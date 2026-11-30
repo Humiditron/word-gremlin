@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "gremlin_tools": {
+      "command": "./gremlin-mcp-tools",
+      "args": [
+        "--data-dir",
+        "${USER_DATA_DIR}"
+      ]
+    }
+  }
+}

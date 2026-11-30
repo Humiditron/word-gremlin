@@ -1,0 +1,19 @@
+{
+  "profile": "4gb_cpu",
+  "active_skin": "gremlin_default",
+  "hotkey": "CommandOrControl+Shift+Space",
+  "clipboard_watch": true,
+  "auto_paste_on_accept": false,
+  "llm": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8080,
+    "ctx_size": 1024,
+    "idle_unload_seconds": 300,
+    "model_filename": "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+  },
+  "mcp": {
+    "enabled": true,
+    "config_path": "mcp_servers.default.json"
+  }
+}
