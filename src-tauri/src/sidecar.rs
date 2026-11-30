@@ -1,13 +1,13 @@
 use crate::config::{resolve_data_dir, resolve_repo_root, AppConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const GGUF_MAGIC: &[u8; 4] = b"GGUF";
 
@@ -31,9 +31,70 @@ pub struct SidecarStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallRecord {
+    pub timestamp_ms: u128,
+    pub source: String,
+    pub tool_name: String,
+    pub arguments: Value,
+    pub elapsed_ms: u128,
+    pub ok: bool,
+    pub output_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatReply {
     pub content: String,
     pub used_mcp_tools: bool,
+    pub tool_calls: Vec<ToolCallRecord>,
+}
+
+fn log_tool_call(record: &ToolCallRecord) {
+    eprintln!(
+        "[MCP TOOL CALL] source={} tool={} ok={} elapsed={}ms args={} -> {}",
+        record.source,
+        record.tool_name,
+        record.ok,
+        record.elapsed_ms,
+        record.arguments,
+        record.output_preview
+    );
+    let log_path = resolve_data_dir().join("mcp_tool_calls.log");
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {
+        if let Ok(line) = serde_json::to_string(record) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+fn make_tool_record(
+    source: &str,
+    tool_name: &str,
+    arguments: &Value,
+    elapsed_ms: u128,
+    res: &Result<String, String>,
+) -> ToolCallRecord {
+    let timestamp_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let (ok, raw_preview) = match res {
+        Ok(out) => (true, out.clone()),
+        Err(err) => (false, err.clone()),
+    };
+    let single_line: String = raw_preview
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let output_preview: String = single_line.chars().take(180).collect();
+    ToolCallRecord {
+        timestamp_ms,
+        source: source.to_string(),
+        tool_name: tool_name.to_string(),
+        arguments: arguments.clone(),
+        elapsed_ms,
+        ok,
+        output_preview,
+    }
 }
 
 /// Validate that a file exists, is at least 1 MB, and begins with GGUF magic bytes.
@@ -167,6 +228,17 @@ fn resolve_mcp_tools_binary() -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn silent_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
 struct RunningSidecar {
@@ -332,7 +404,7 @@ impl SidecarSupervisor {
             .try_clone()
             .map_err(|e| format!("Failed to clone log handle: {e}"))?;
 
-        let mut cmd = Command::new(&preflight.server_exe);
+        let mut cmd = silent_command(&preflight.server_exe);
         cmd.arg("--host")
             .arg(&self.config.llm.host)
             .arg("--port")
@@ -436,10 +508,21 @@ impl SidecarSupervisor {
         // Deterministic pre-router for explicit tool commands (no LLM guesswork, no cross-tool fallback)
         if self.config.mcp.enabled {
             if let Some((tool_name, args)) = parse_direct_tool_intent(prompt) {
-                let out = invoke_mcp_tool_stdio(&tool_name, &args, self.is_allow_web())?;
+                let t0 = Instant::now();
+                let res = invoke_mcp_tool_stdio(&tool_name, &args, self.is_allow_web());
+                let rec = make_tool_record(
+                    "direct_router",
+                    &tool_name,
+                    &args,
+                    t0.elapsed().as_millis(),
+                    &res,
+                );
+                log_tool_call(&rec);
+                let out = res?;
                 return Ok(ChatReply {
                     content: out,
                     used_mcp_tools: true,
+                    tool_calls: vec![rec],
                 });
             }
         }
@@ -460,6 +543,7 @@ impl SidecarSupervisor {
         };
 
         let mut used_mcp_tools = false;
+        let mut recorded_calls: Vec<ToolCallRecord> = Vec::new();
 
         // Turn 0 may invoke tools; Turn 1 synthesizes the final response without re-passing tools
         for turn in 0..2 {
@@ -505,6 +589,7 @@ impl SidecarSupervisor {
                 return Ok(ChatReply {
                     content,
                     used_mcp_tools,
+                    tool_calls: recorded_calls,
                 });
             }
 
@@ -523,7 +608,18 @@ impl SidecarSupervisor {
                 let (cmd, args) = tool_routes.get(fn_name).ok_or_else(|| {
                     format!("LLM requested unknown or unregistered MCP tool '{fn_name}'")
                 })?;
-                let tool_output = invoke_mcp_server_stdio(cmd, args, fn_name, &parsed_args)?;
+                let t0 = Instant::now();
+                let res = invoke_mcp_server_stdio(cmd, args, fn_name, &parsed_args);
+                let rec = make_tool_record(
+                    "llm_tool_call",
+                    fn_name,
+                    &parsed_args,
+                    t0.elapsed().as_millis(),
+                    &res,
+                );
+                log_tool_call(&rec);
+                recorded_calls.push(rec);
+                let tool_output = res?;
                 messages.push(json!({
                     "role": "tool",
                     "tool_call_id": call_id,
@@ -699,7 +795,7 @@ fn discover_all_mcp_tools(
 }
 
 fn list_mcp_server_tools(cmd: &str, args: &[String]) -> Result<Vec<Value>, String> {
-    let mut child = Command::new(cmd)
+    let mut child = silent_command(cmd)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -737,7 +833,7 @@ fn invoke_mcp_server_stdio(
     tool_name: &str,
     tool_args: &Value,
 ) -> Result<String, String> {
-    let mut child = Command::new(cmd)
+    let mut child = silent_command(cmd)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

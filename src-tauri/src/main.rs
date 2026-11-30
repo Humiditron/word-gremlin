@@ -8,17 +8,21 @@ mod skins;
 
 use clipboard::{spawn_clipboard_watcher, ClipboardSentinel};
 use config::{
-    resolve_dict_db_path, resolve_frequency_dict_path, resolve_skins_dirs, AppConfig,
-    MascotPosition,
+    resolve_data_dir, resolve_dict_db_path, resolve_frequency_dict_path, resolve_skins_dirs,
+    AppConfig, MascotPosition,
 };
 use std::collections::HashMap;
 use lexical::{LexicalEngine, LexicalReport};
 use serde::{Deserialize, Serialize};
-use sidecar::{spawn_idle_reaper, ChatReply, SidecarStatus, SidecarSupervisor};
+use sidecar::{spawn_idle_reaper, ChatReply, SidecarStatus, SidecarSupervisor, ToolCallRecord};
 use skins::{LoadedSkin, SkinManager};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{Emitter, Manager, State, WebviewWindow};
+use tauri::{
+    menu::{MenuBuilder, MenuItemBuilder},
+    tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
+    Emitter, Manager, State, WebviewWindow,
+};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 #[cfg(windows)]
@@ -190,13 +194,57 @@ fn inspect_text(state: State<'_, AppState>, text: String) -> Result<LexicalRepor
 
 #[tauri::command]
 fn accept_fix(state: State<'_, AppState>, corrected: String) -> Result<(), String> {
-    state.clipboard.apply_fix(&corrected)
+    state.clipboard.apply_fix(&corrected)?;
+    let auto_paste = state
+        .config
+        .lock()
+        .map(|c| c.auto_paste_on_accept)
+        .unwrap_or(false);
+    if auto_paste {
+        clipboard::synthesize_ctrl_v();
+    }
+    Ok(())
 }
 
 #[tauri::command]
-fn set_clipboard_watch(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+fn get_clipboard_watch(state: State<'_, AppState>) -> Result<bool, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(cfg.clipboard_watch)
+}
+
+#[tauri::command]
+fn set_clipboard_watch(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
     state.clipboard.set_enabled(enabled);
-    Ok(())
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    cfg.clipboard_watch = enabled;
+    cfg.save()?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn get_auto_paste(state: State<'_, AppState>) -> Result<bool, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(cfg.auto_paste_on_accept)
+}
+
+#[tauri::command]
+fn set_auto_paste(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    cfg.auto_paste_on_accept = enabled;
+    cfg.save()?;
+    Ok(enabled)
 }
 
 #[tauri::command]
@@ -245,6 +293,25 @@ async fn chat_send(
 #[tauri::command]
 async fn sidecar_status(state: State<'_, AppState>) -> Result<SidecarStatus, String> {
     Ok(state.sidecar.status().await)
+}
+
+#[tauri::command]
+fn get_tool_call_logs(limit: Option<usize>) -> Result<Vec<ToolCallRecord>, String> {
+    let log_path = resolve_data_dir().join("mcp_tool_calls.log");
+    if !log_path.is_file() {
+        return Ok(Vec::new());
+    }
+    let raw = std::fs::read_to_string(&log_path)
+        .map_err(|e| format!("Failed to read {}: {e}", log_path.display()))?;
+    let max_items = limit.unwrap_or(20);
+    let mut records: Vec<ToolCallRecord> = raw
+        .lines()
+        .filter_map(|line| serde_json::from_str::<ToolCallRecord>(line).ok())
+        .collect();
+    if records.len() > max_items {
+        records = records.split_off(records.len() - max_items);
+    }
+    Ok(records)
 }
 
 #[tauri::command]
@@ -330,14 +397,18 @@ fn main() {
             save_state_fps,
             get_allow_web,
             set_allow_web,
+            get_clipboard_watch,
+            set_clipboard_watch,
+            get_auto_paste,
+            set_auto_paste,
             inspect_text,
             accept_fix,
-            set_clipboard_watch,
             add_user_word,
             set_click_through,
             update_hit_region,
             chat_send,
             sidecar_status,
+            get_tool_call_logs,
             sidecar_stop,
             quit_app,
         ])
@@ -401,6 +472,74 @@ fn main() {
                 eprintln!("ALERT: {msg}");
                 let _ = handle.emit("gremlin://startup-alert", msg);
             }
+
+            // Build native System Tray icon & menu
+            let toggle_chat_item = MenuItemBuilder::with_id("toggle_chat", "Toggle Chat / HUD").build(app)?;
+            let open_settings_item = MenuItemBuilder::with_id("open_settings", "Open Settings & Speeds").build(app)?;
+            let toggle_clip_item = MenuItemBuilder::with_id("toggle_clipboard", "Toggle Clipboard Inspector").build(app)?;
+            let unload_llm_item = MenuItemBuilder::with_id("unload_llm", "Unload LLM Sidecar").build(app)?;
+            let quit_item = MenuItemBuilder::with_id("quit", "Quit Word Gremlin").build(app)?;
+            let tray_menu = MenuBuilder::new(app)
+                .items(&[
+                    &toggle_chat_item,
+                    &open_settings_item,
+                    &toggle_clip_item,
+                    &unload_llm_item,
+                    &quit_item,
+                ])
+                .build()?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&tray_menu)
+                .tooltip("Word Gremlin")
+                .on_menu_event(|app_handle, event| match event.id().as_ref() {
+                    "toggle_chat" => {
+                        let _ = app_handle.emit("gremlin://toggle-chat", ());
+                    }
+                    "open_settings" => {
+                        let _ = app_handle.emit("gremlin://open-settings", ());
+                    }
+                    "toggle_clipboard" => {
+                        if let Some(st) = app_handle.try_state::<AppState>() {
+                            if let Ok(mut cfg) = st.config.lock() {
+                                cfg.clipboard_watch = !cfg.clipboard_watch;
+                                st.clipboard.set_enabled(cfg.clipboard_watch);
+                                let _ = cfg.save();
+                                let _ = app_handle.emit("gremlin://clipboard-watch-changed", cfg.clipboard_watch);
+                            }
+                        }
+                    }
+                    "unload_llm" => {
+                        if let Some(st) = app_handle.try_state::<AppState>() {
+                            st.sidecar.stop();
+                        }
+                    }
+                    "quit" => {
+                        if let Some(st) = app_handle.try_state::<AppState>() {
+                            st.sidecar.stop();
+                        }
+                        if let Some(w) = app_handle.get_webview_window("main") {
+                            let _ = w.close();
+                        } else {
+                            app_handle.exit(0);
+                        }
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        ..
+                    } = event
+                    {
+                        let _ = tray.app_handle().emit("gremlin://toggle-chat", ());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _ = tray_builder.build(app)?;
             spawn_clipboard_watcher(handle, clipboard, lexical);
             spawn_idle_reaper(sidecar.clone(), idle_ttl);
             Ok(())

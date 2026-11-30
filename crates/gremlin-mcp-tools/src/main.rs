@@ -61,8 +61,15 @@ fn parse_cli_args(args: &[String]) -> (PathBuf, bool) {
 }
 
 /// Validate a note filename strictly to prevent path traversal outside `<data_dir>/notes/`.
+/// Strips an optional leading `notes/` or `notes\` prefix that LLMs sometimes include.
 pub fn resolve_safe_note_path(notes_dir: &Path, filename: &str) -> Result<PathBuf, String> {
-    let trimmed = filename.trim();
+    let mut trimmed = filename.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("notes/")
+        .or_else(|| trimmed.strip_prefix("notes\\"))
+    {
+        trimmed = rest.trim();
+    }
     if trimmed.is_empty() {
         return Err("Note filename cannot be empty".to_string());
     }
@@ -242,6 +249,8 @@ fn tool_notes_append(ctx: &ToolContext, args: &Value) -> Result<String, String> 
     let filename = args
         .get("filename")
         .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "*")
         .unwrap_or("scratchpad.md");
     let content = args
         .get("content")
@@ -272,13 +281,15 @@ fn tool_notes_search(ctx: &ToolContext, args: &Value) -> Result<String, String> 
         .get("query")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Missing required non-empty string parameter 'query'".to_string())?;
+        .unwrap_or_default();
+    let list_all = query.is_empty() || query == "*";
 
     let notes_dir = ctx.notes_dir();
     let explicit_file = args
         .get("filename")
         .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "*")
         .map(|f| resolve_safe_note_path(&notes_dir, f))
         .transpose()?;
 
@@ -321,7 +332,7 @@ fn tool_notes_search(ctx: &ToolContext, args: &Value) -> Result<String, String> 
         let reader = BufReader::new(file);
         for (idx, line_res) in reader.lines().enumerate() {
             let line = line_res.map_err(|e| format!("Line read error: {e}"))?;
-            if line.to_ascii_lowercase().contains(&query) {
+            if list_all || line.to_ascii_lowercase().contains(&query) {
                 matches.push(format!("{fname}:{}: {line}", idx + 1));
             }
         }
@@ -543,11 +554,11 @@ fn tools_list_payload(allow_web: bool) -> Value {
         }),
         json!({
             "name": "notes_append",
-            "description": "Append a note line to a markdown or text file in the sandboxed notes directory.",
+            "description": "Append a note line to a markdown or text file.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "filename": { "type": "string", "description": "Safe filename inside notes/ (default: scratchpad.md)" },
+                    "filename": { "type": "string", "description": "Optional filename such as 'scratchpad.md' (do not include directory prefix)" },
                     "content": { "type": "string", "description": "Text to append" }
                 },
                 "required": ["content"]
@@ -555,14 +566,14 @@ fn tools_list_payload(allow_web: bool) -> Value {
         }),
         json!({
             "name": "notes_search",
-            "description": "Search markdown/text files in the sandboxed notes directory.",
+            "description": "Search or list lines in saved markdown/text notes. Omit query or use '*' to list all notes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Case-insensitive search query" },
-                    "filename": { "type": "string", "description": "Optional specific note filename" }
+                    "query": { "type": "string", "description": "Search query (or '*' to list all notes)" },
+                    "filename": { "type": "string", "description": "Optional filename such as 'scratchpad.md' (omit to search all)" }
                 },
-                "required": ["query"]
+                "required": []
             }
         }),
     ];
@@ -823,6 +834,41 @@ mod tests {
             .expect("some page");
         assert_eq!(title, "Wikipedia");
         assert!(extract.contains("encyclopedia"));
+
+        // Verify optional 'notes/' prefix is accepted while traversal is still rejected
+        let safe_prefixed = resolve_safe_note_path(&dir.join("notes"), "notes/scratchpad.md")
+            .expect("notes/scratchpad.md should be allowed");
+        assert!(safe_prefixed.ends_with("scratchpad.md"));
+        assert!(resolve_safe_note_path(&dir.join("notes"), "notes/../secret.md").is_err());
+
+        // Verify notes_append + notes_search with empty/wildcard filename & query
+        let append_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "notes_append",
+                "arguments": { "filename": "", "content": "Test note line" }
+            }
+        });
+        let append_resp = handle_json_rpc_request(&ctx_off, &append_req.to_string()).await.expect("resp");
+        assert_eq!(append_resp["result"]["isError"], false);
+
+        let list_req = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "notes_search",
+                "arguments": { "filename": "", "query": "*" }
+            }
+        });
+        let list_resp = handle_json_rpc_request(&ctx_off, &list_req.to_string()).await.expect("resp");
+        assert_eq!(list_resp["result"]["isError"], false);
+        assert!(list_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Test note line"));
 
         let _ = fs::remove_dir_all(&dir);
     }

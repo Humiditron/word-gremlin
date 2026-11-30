@@ -3,7 +3,14 @@ import { listen } from "@tauri-apps/api/event";
 import { SpriteAnimator } from "./animator";
 import { DiffBubble } from "./bubble";
 import { ChatDrawer } from "./chat";
-import type { ChatReply, LexicalReport, LoadedSkin, SidecarStatus } from "./types";
+import { ConfigDrawer } from "./config_drawer";
+import type {
+  ChatReply,
+  LexicalReport,
+  LoadedSkin,
+  SidecarStatus,
+  ToolCallRecord,
+} from "./types";
 
 interface HitRect {
   x: number;
@@ -16,7 +23,8 @@ async function bootstrap(): Promise<void> {
   const canvas = document.getElementById("gremlin-canvas") as HTMLCanvasElement | null;
   const bubbleEl = document.getElementById("diff-bubble");
   const chatEl = document.getElementById("chat-drawer");
-  if (!canvas || !bubbleEl || !chatEl) {
+  const configEl = document.getElementById("config-drawer");
+  if (!canvas || !bubbleEl || !chatEl || !configEl) {
     return;
   }
 
@@ -25,15 +33,14 @@ async function bootstrap(): Promise<void> {
 
   const syncHitRegions = () => {
     const rects: HitRect[] = [animator.getBounds()];
-    if (!bubbleEl.classList.contains("hidden")) {
-      const r = bubbleEl.getBoundingClientRect();
-      rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
+    for (const el of [bubbleEl, chatEl, configEl]) {
+      if (!el.classList.contains("hidden")) {
+        const r = el.getBoundingClientRect();
+        rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
+      }
     }
-    if (!chatEl.classList.contains("hidden")) {
-      const r = chatEl.getBoundingClientRect();
-      rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
-    }
-    const anyDragging = animator.isDragging() || bubble.isDragging() || chat.isDragging();
+    const anyDragging =
+      animator.isDragging() || bubble.isDragging() || chat.isDragging() || configDrawer.isDragging();
     void invoke("update_hit_region", {
       rects,
       dragging: anyDragging,
@@ -43,8 +50,9 @@ async function bootstrap(): Promise<void> {
   const reanchorPanels = () => {
     const [ox, oy] = animator.getOrigin();
     chat.anchorTo(ox, oy);
-    const stackAboveRect = chat.isVisible() ? chatEl.getBoundingClientRect() : null;
-    bubble.anchorTo(ox, oy, stackAboveRect);
+    const chatRect = chat.isVisible() ? chatEl.getBoundingClientRect() : null;
+    bubble.anchorTo(ox, oy, chatRect);
+    configDrawer.anchorTo(ox, oy, chatRect);
     syncHitRegions();
   };
 
@@ -65,7 +73,7 @@ async function bootstrap(): Promise<void> {
       syncHitRegions();
     },
     onLayoutChange: () => {
-      reanchorPanels();
+      syncHitRegions();
     },
   });
 
@@ -75,7 +83,7 @@ async function bootstrap(): Promise<void> {
     activeSystemPrompt = skin.manifest.persona.system_prompt;
     bubble.setOffset(...skin.manifest.anchors.bubble_offset);
     chat.setOffset(...skin.manifest.anchors.chat_offset);
-    chat.setActiveSkin(skin.manifest.id);
+    configDrawer.setActiveSkin(skin.manifest.id);
 
     if (skin.theme_css) {
       if (!themeStyleEl) {
@@ -112,38 +120,70 @@ async function bootstrap(): Promise<void> {
     onRefreshStatus: async (): Promise<SidecarStatus> => {
       return invoke<SidecarStatus>("sidecar_status");
     },
-    onQuickInspect: async () => {
-      const report = await invoke<LexicalReport>("inspect_text", {
-        text: "I recieve teh message.",
-      });
-      if (report.issues.length > 0 || report.dict_entry) {
-        bubble.showReport(report);
-        animator.setState("smug");
-        reanchorPanels();
-      }
+    onToggleConfig: async () => {
+      await configDrawer.toggle();
+      reanchorPanels();
     },
-    onStopSidecar: async () => {
-      await invoke("sidecar_stop");
-      animator.setState("idle");
+    onLayoutChange: () => {
+      reanchorPanels();
     },
-    onQuitApp: async () => {
-      await invoke("quit_app");
-    },
-    onListSkins: async () => {
-      return invoke<string[]>("list_skins");
-    },
+  });
+
+  const configDrawer = new ConfigDrawer(configEl, {
+    onListSkins: async () => invoke<string[]>("list_skins"),
     onSelectSkin: async (skinId: string) => {
       const skin = await invoke<LoadedSkin>("reload_skin", { skinId });
       await applyLoadedSkin(skin, true);
       reanchorPanels();
+    },
+    onSetClipboardWatch: async (enabled: boolean) => {
+      await invoke("set_clipboard_watch", { enabled });
+    },
+    onSetAutoPaste: async (enabled: boolean) => {
+      await invoke("set_auto_paste", { enabled });
+    },
+    onSetAllowWeb: async (allow: boolean) => {
+      await invoke("set_allow_web", { allow });
     },
     onSetStateFps: async (stateName: string, fps: number) => {
       animator.setSingleStateFps(stateName, fps);
       animator.setState(stateName as never);
       await invoke("save_state_fps", { stateName, fps });
     },
-    onToggleAllowWeb: async (allow: boolean) => {
-      await invoke("set_allow_web", { allow });
+    onQuickInspect: async () => {
+      const report = await invoke<LexicalReport>("inspect_text", {
+        text: "I recieve teh message.",
+      });
+      if (report.issues.length > 0 || report.dict_entry) {
+        bubble.showReport(report);
+        animator.setState("sniff", "smug");
+        reanchorPanels();
+      }
+    },
+    onShowLogs: async () => {
+      await chat.open();
+      const logs = await invoke<ToolCallRecord[]>("get_tool_call_logs", { limit: 15 });
+      if (logs.length === 0) {
+        chat.appendSystemNotice("No MCP tool calls logged yet (.word-gremlin/mcp_tool_calls.log).");
+      } else {
+        const summary = logs
+          .slice(-8)
+          .map(
+            (r) =>
+              `[${r.source}] ${r.tool_name}(${JSON.stringify(r.arguments)}) • ${r.elapsed_ms}ms • ${r.ok ? "OK" : "ERR"}`,
+          )
+          .join("\n");
+        chat.appendSystemNotice(`Recent MCP Tool Calls:\n${summary}`);
+      }
+      reanchorPanels();
+    },
+    onStopSidecar: async () => {
+      await invoke("sidecar_stop");
+      animator.setState("idle");
+      await chat.refreshStatus();
+    },
+    onQuitApp: async () => {
+      await invoke("quit_app");
     },
     onLayoutChange: () => {
       reanchorPanels();
@@ -174,21 +214,22 @@ async function bootstrap(): Promise<void> {
     },
   );
 
-  // Sync hit regions whenever bubble or chat visibility or size mutates
   const observer = new MutationObserver(() => syncHitRegions());
   observer.observe(bubbleEl, { attributes: true, attributeFilter: ["class"] });
   observer.observe(chatEl, { attributes: true, attributeFilter: ["class"] });
+  observer.observe(configEl, { attributes: true, attributeFilter: ["class"] });
   const resizeObserver = new ResizeObserver(() => syncHitRegions());
   resizeObserver.observe(bubbleEl);
   resizeObserver.observe(chatEl);
+  resizeObserver.observe(configEl);
   window.addEventListener("resize", () => reanchorPanels());
 
-  // Load active skin & saved (x, y) position from Rust backend
+  // Load active skin & persisted settings from Rust backend
   try {
     const skin = await invoke<LoadedSkin>("get_active_skin");
     await applyLoadedSkin(skin, false);
-    await chat.refreshSkins();
-    chat.setActiveSkin(skin.manifest.id);
+    await configDrawer.refreshSkins();
+    configDrawer.setActiveSkin(skin.manifest.id);
 
     const savedPos = await invoke<{ x: number; y: number } | null>("get_mascot_position");
     if (savedPos) {
@@ -199,10 +240,11 @@ async function bootstrap(): Promise<void> {
 
     const savedFps = await invoke<Record<string, number>>("get_state_fps");
     animator.setStateFps(savedFps);
-    chat.setStateFpsMap(savedFps);
+    configDrawer.setStateFpsMap(savedFps);
 
-    const allowWeb = await invoke<boolean>("get_allow_web");
-    chat.setAllowWeb(allowWeb);
+    configDrawer.setClipboardWatch(await invoke<boolean>("get_clipboard_watch"));
+    configDrawer.setAutoPaste(await invoke<boolean>("get_auto_paste"));
+    configDrawer.setAllowWeb(await invoke<boolean>("get_allow_web"));
 
     reanchorPanels();
   } catch (err) {
@@ -210,7 +252,6 @@ async function bootstrap(): Promise<void> {
     reanchorPanels();
   }
 
-  // Check for startup preflight alerts (e.g. missing server_config.json or model)
   try {
     const startupAlert = await invoke<string | null>("get_startup_alert");
     if (startupAlert) {
@@ -229,12 +270,20 @@ async function bootstrap(): Promise<void> {
 
   await listen<{ report: LexicalReport }>("gremlin://lexical-finding", (ev) => {
     bubble.showReport(ev.payload.report);
-    animator.setState("smug");
+    animator.setState("sniff", "smug");
     reanchorPanels();
   });
 
   await listen<void>("gremlin://toggle-chat", () => {
     void chat.toggle().then(reanchorPanels);
+  });
+
+  await listen<void>("gremlin://open-settings", () => {
+    void configDrawer.open().then(reanchorPanels);
+  });
+
+  await listen<boolean>("gremlin://clipboard-watch-changed", (ev) => {
+    configDrawer.setClipboardWatch(ev.payload);
   });
 }
 

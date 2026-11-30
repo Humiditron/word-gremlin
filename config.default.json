@@ -1,18 +1,18 @@
 {
   "profile": "1_cpu_4gb",
-  "active_skin": "gremlin_purple",
+  "active_skin": "gremlin_default",
   "mascot_position": {
-    "x": 1,
-    "y": 947
+    "x": 12,
+    "y": 945
   },
   "state_fps": {
     "drag": 4,
-    "casting": 4,
     "idle": 4,
-    "smug": 4,
-    "blink": 4,
-    "sniff": 4,
+    "casting": 4,
     "thinking": 4,
+    "blink": 4,
+    "smug": 4,
+    "sniff": 4,
     "fixed": 4
   },
   "hotkey": "CommandOrControl+Shift+Space",
@@ -28,13 +28,13 @@
     "models_dir": ".word-gremlin/models",
     "active_backend": "cpu",
     "backends": {
-      "cpu": {
-        "server_exe": "C:\\llama-b12633-bin-win-cpu-x64\\llama-server.exe",
-        "n_gpu_layers": 0
-      },
       "vulkan": {
         "server_exe": "C:\\llama-b12633-bin-win-vulkan-x64\\llama-server.exe",
         "n_gpu_layers": 99
+      },
+      "cpu": {
+        "server_exe": "C:\\llama-b12633-bin-win-cpu-x64\\llama-server.exe",
+        "n_gpu_layers": 0
       }
     }
   },

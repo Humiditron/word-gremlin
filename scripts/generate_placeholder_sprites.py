@@ -107,6 +107,19 @@ def draw_gremlin_frame(
     return img
 
 
+def clean_alpha_halos(img: Image.Image) -> Image.Image:
+    """Snap semi-transparent fringe pixels (0 < alpha < 64) to 0 per SPEC-SKIN-PIXEL-AI-004."""
+    rgba = img.convert("RGBA")
+    pixels = rgba.load()
+    w, h = rgba.size
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = pixels[x, y]
+            if 0 < a < 64:
+                pixels[x, y] = (0, 0, 0, 0)
+    return rgba
+
+
 def build_strip(
     out_path: Path,
     frame_size: int,
@@ -119,14 +132,24 @@ def build_strip(
         frame = draw_gremlin_frame(frame_size, i, frames, state, palette)
         strip.paste(frame, (i * frame_size, 0))
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    strip.save(out_path, format="PNG")
+    clean_alpha_halos(strip).save(out_path, format="PNG")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate Word Gremlin pixel-art sprite strips.")
+    parser = argparse.ArgumentParser(description="Generate or clean Word Gremlin pixel-art sprite strips.")
     parser.add_argument("--skin-json", type=Path, default=Path("skins/gremlin_default/skin.json"))
     parser.add_argument("--out-dir", type=Path, default=Path("skins/gremlin_default/sprites"))
+    parser.add_argument("--clean-dir", type=Path, help="Snap 0 < alpha < 64 to 0 on all PNGs in directory.")
     args = parser.parse_args()
+
+    if args.clean_dir:
+        cleaned = 0
+        for png in sorted(args.clean_dir.glob("*.png")):
+            with Image.open(png) as im:
+                clean_alpha_halos(im).save(png, format="PNG")
+            cleaned += 1
+        print(f"Cleaned alpha halos on {cleaned} PNGs in {args.clean_dir}")
+        return
 
     palette = {
         "outline": (24, 24, 32, 255),

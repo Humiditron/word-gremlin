@@ -104,8 +104,16 @@ impl AppConfig {
     }
 }
 
-/// Locate the repository/portable root by walking up from current_dir or current_exe.
+/// Locate the repository/portable root by checking the executable's own folder first,
+/// then walking up from current_dir or current_exe.
 pub fn resolve_repo_root() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            if exe_dir.join("config.default.json").is_file() && exe_dir.join("skins").is_dir() {
+                return exe_dir.to_path_buf();
+            }
+        }
+    }
     if let Ok(cwd) = std::env::current_dir() {
         for ancestor in cwd.ancestors() {
             if ancestor.join("config.default.json").is_file() || ancestor.join("skins").is_dir() {

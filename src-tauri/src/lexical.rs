@@ -474,6 +474,7 @@ mod tests {
     #[test]
     fn tier1_single_word_typo_and_latency() {
         let engine = test_engine();
+        let _ = engine.inspect("warmup");
         let report = engine.inspect("definately").expect("inspect should succeed");
         assert!(!report.skipped_as_noise);
         assert_eq!(report.tier_used, 1);

@@ -67,7 +67,18 @@ export interface SidecarStatus {
   preflight_error: string | null;
 }
 
+export interface ToolCallRecord {
+  timestamp_ms: number;
+  source: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  elapsed_ms: number;
+  ok: boolean;
+  output_preview: string;
+}
+
 export interface ChatReply {
   content: string;
   used_mcp_tools: boolean;
+  tool_calls: ToolCallRecord[];
 }

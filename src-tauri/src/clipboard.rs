@@ -134,6 +134,28 @@ impl ClipboardSentinel {
     }
 }
 
+#[cfg(windows)]
+pub fn synthesize_ctrl_v() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
+    }
+    const VK_CONTROL: u8 = 0x11;
+    const VK_V: u8 = 0x56;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    std::thread::sleep(Duration::from_millis(50));
+    // SAFETY: keybd_event synthesizes standard Ctrl+V keystrokes.
+    unsafe {
+        keybd_event(VK_CONTROL, 0, 0, 0);
+        keybd_event(VK_V, 0, 0, 0);
+        keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0);
+        keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn synthesize_ctrl_v() {}
+
 pub fn spawn_clipboard_watcher(
     app: AppHandle,
     sentinel: Arc<ClipboardSentinel>,

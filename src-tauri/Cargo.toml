@@ -17,3 +17,8 @@ tokio = { version = "1", features = ["full"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
+[features]
+# Used for production/portable builds so Tauri embeds ../dist instead of connecting to devUrl (http://localhost:5173)
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
