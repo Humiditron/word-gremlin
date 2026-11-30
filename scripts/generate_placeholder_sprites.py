@@ -23,12 +23,15 @@ def draw_gremlin_frame(
     offset_y = (frame_size - 32 * scale) // 2
 
     bob = 0
-    if state in ("idle", "thinking", "casting"):
-        bob = -1 if (frame_idx % 2 == 1) else 0
+    if state == "idle":
+        # Gentle breathing: hold still most frames, bob 1px on frames 3-4 only
+        bob = -1 if (frame_idx in (3, 4)) else 0
+    elif state in ("thinking", "casting"):
+        bob = -1 if (frame_idx // 2) % 2 == 1 else 0
     elif state == "sniff":
         bob = 1 if frame_idx % 2 == 0 else 0
     elif state == "drag":
-        bob = -1 if frame_idx % 2 == 0 else 1
+        bob = -1 if (frame_idx // 2) % 2 == 0 else 1
 
     def px(gx: int, gy: int, color_key: str) -> None:
         if gx < 0 or gy < 0 or gx >= 32 or gy >= 32:

@@ -1,20 +1,46 @@
 {
   "profile": "1_cpu_4gb",
-  "active_skin": "gremlin_default",
+  "active_skin": "gremlin_purple",
+  "mascot_position": {
+    "x": 1,
+    "y": 947
+  },
+  "state_fps": {
+    "drag": 4,
+    "casting": 4,
+    "idle": 4,
+    "smug": 4,
+    "blink": 4,
+    "sniff": 4,
+    "thinking": 4,
+    "fixed": 4
+  },
   "hotkey": "CommandOrControl+Shift+Space",
   "clipboard_watch": true,
   "auto_paste_on_accept": false,
   "llm": {
     "enabled": true,
     "host": "127.0.0.1",
-    "port": 8080,
+    "port": 18080,
     "ctx_size": 1024,
     "idle_unload_seconds": 300,
     "model_filename": "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
-    "server_config_path": ".word-gremlin/models/server_config.json"
+    "models_dir": ".word-gremlin/models",
+    "active_backend": "cpu",
+    "backends": {
+      "cpu": {
+        "server_exe": "C:\\llama-b12633-bin-win-cpu-x64\\llama-server.exe",
+        "n_gpu_layers": 0
+      },
+      "vulkan": {
+        "server_exe": "C:\\llama-b12633-bin-win-vulkan-x64\\llama-server.exe",
+        "n_gpu_layers": 99
+      }
+    }
   },
   "mcp": {
     "enabled": true,
+    "allow_web": true,
     "config_path": "mcp_servers.default.json"
   }
 }

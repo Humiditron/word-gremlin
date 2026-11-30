@@ -102,8 +102,12 @@ Then launch `.\release\WordGremlin-Portable\word-gremlin.exe` directly, or run `
 
 ## Configuration
 
-* **`config.default.json`** (or `.word-gremlin/config.json`): Controls `active_skin`, `hotkey`, `clipboard_watch`, `llm.model_filename`, `llm.ctx_size`, `llm.idle_unload_seconds`, and `llm.server_config_path`.
-* **`.word-gremlin/models/server_config.json`**: Defines `active_backend` (`"cpu"` or `"vulkan"`), exact `server_exe` paths, `n_gpu_layers`, and `models_dir`.
+Everything is configured in **one single file**, `config.default.json`:
+* `active_skin`: Active skin pack in `skins/` (e.g. `"gremlin_default"`, `"gremlin_purple"`). Switchable live from the Chat Drawer dropdown.
+* `mascot_position`: Saved `{ "x": ..., "y": ... }` coordinates (updated automatically whenever you drag the gremlin).
+* `hotkey` & `clipboard_watch`: Global chat hotkey and passive clipboard monitoring toggle.
+* `llm`: Model filename (`model_filename`), `models_dir`, `ctx_size`, `port` (`18080`), `idle_unload_seconds`, and `active_backend` (`"cpu"` or `"vulkan"`) with `backends.<name>.server_exe`.
+* `mcp`: Enables `gremlin-mcp-tools` (`mcp_servers.default.json`).
 
 ---
 

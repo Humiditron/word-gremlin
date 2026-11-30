@@ -16,6 +16,8 @@ export class SpriteAnimator {
   private skin: LoadedSkin | null = null;
   private images: Map<string, HTMLImageElement> = new Map();
   private state: GremlinState = "idle";
+  private oneShotNext: GremlinState | null = null;
+  private stateFps: Record<string, number> = {};
   private frameIdx = 0;
   private lastTick = 0;
   private rafId: number | null = null;
@@ -28,6 +30,7 @@ export class SpriteAnimator {
   private dragOffsetY = 0;
   private onMoveCallback?: (x: number, y: number) => void;
   private onClickCallback?: () => void;
+  private onDragChangeCallback?: (dragging: boolean) => void;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -40,13 +43,34 @@ export class SpriteAnimator {
     this.bindPointerEvents();
   }
 
-  public setCallbacks(onMove: (x: number, y: number) => void, onClick: () => void): void {
+  public setCallbacks(
+    onMove: (x: number, y: number) => void,
+    onClick: () => void,
+    onDragChange?: (dragging: boolean) => void,
+  ): void {
     this.onMoveCallback = onMove;
     this.onClickCallback = onClick;
+    this.onDragChangeCallback = onDragChange;
   }
 
   public getOrigin(): [number, number] {
     return [this.originX, this.originY];
+  }
+
+  public getBounds(): { x: number; y: number; width: number; height: number } {
+    // Tightly bind hit/outline box to the visible gremlin silhouette inside 128x128
+    const padX = Math.round(this.canvas.width * 0.18);
+    const padY = Math.round(this.canvas.height * 0.20);
+    return {
+      x: this.originX + padX,
+      y: this.originY + padY,
+      width: Math.max(40, this.canvas.width - padX * 2),
+      height: Math.max(40, this.canvas.height - padY * 2),
+    };
+  }
+
+  public isDragging(): boolean {
+    return this.dragging;
   }
 
   public async loadSkin(skin: LoadedSkin): Promise<void> {
@@ -77,20 +101,33 @@ export class SpriteAnimator {
   }
 
   public setOrigin(x: number, y: number): void {
-    const maxX = Math.max(0, window.innerWidth - this.canvas.width);
-    const maxY = Math.max(0, window.innerHeight - this.canvas.height);
-    this.originX = Math.max(0, Math.min(x, maxX));
-    this.originY = Math.max(0, Math.min(y, maxY));
+    const padX = Math.round(this.canvas.width * 0.18);
+    const padY = Math.round(this.canvas.height * 0.20);
+    const minX = -padX;
+    const minY = -padY;
+    const maxX = Math.max(minX, window.innerWidth - this.canvas.width + padX);
+    const maxY = Math.max(minY, window.innerHeight - this.canvas.height + padY);
+    this.originX = Math.max(minX, Math.min(x, maxX));
+    this.originY = Math.max(minY, Math.min(y, maxY));
     this.canvas.style.left = `${this.originX}px`;
     this.canvas.style.top = `${this.originY}px`;
     this.onMoveCallback?.(this.originX, this.originY);
   }
 
-  public setState(nextState: GremlinState): void {
-    if (this.state === nextState && nextState !== "idle") {
+  public setStateFps(fpsMap: Record<string, number>): void {
+    this.stateFps = { ...fpsMap };
+  }
+
+  public setSingleStateFps(stateName: string, fps: number): void {
+    this.stateFps[stateName] = Math.max(1, Math.min(24, fps));
+  }
+
+  public setState(nextState: GremlinState, oneShotNext?: GremlinState): void {
+    if (this.state === nextState && nextState !== "idle" && !oneShotNext) {
       return;
     }
     this.state = nextState;
+    this.oneShotNext = oneShotNext ?? null;
     this.frameIdx = 0;
     this.idleLoops = 0;
   }
@@ -122,8 +159,8 @@ export class SpriteAnimator {
     if (!this.skin) {
       return;
     }
-    const fps = this.skin.manifest.fps || 10;
-    const frameDuration = 1000 / fps;
+    const baseFps = this.stateFps[this.state] ?? this.skin.manifest.fps ?? 8;
+    const frameDuration = 1000 / Math.max(1, baseFps);
     if (now - this.lastTick < frameDuration) {
       return;
     }
@@ -143,11 +180,15 @@ export class SpriteAnimator {
 
     this.frameIdx += 1;
     if (this.frameIdx >= stateCfg.frames) {
-      if (stateCfg.loop) {
+      if (this.oneShotNext) {
+        const next = this.oneShotNext;
+        this.oneShotNext = null;
+        this.setState(next);
+      } else if (stateCfg.loop) {
         this.frameIdx = 0;
         if (this.state === "idle") {
           this.idleLoops += 1;
-          if (this.idleLoops >= 4) {
+          if (this.idleLoops >= 2) {
             this.setState("blink");
           }
         }
@@ -159,38 +200,51 @@ export class SpriteAnimator {
   }
 
   private bindPointerEvents(): void {
+    let pointerDown = false;
     let downX = 0;
     let downY = 0;
 
     this.canvas.addEventListener("mousedown", (ev: MouseEvent) => {
-      if (!this.isOpaqueAtClient(ev.clientX, ev.clientY)) {
+      if (ev.button !== 0) {
         return;
       }
-      this.dragging = true;
+      pointerDown = true;
       downX = ev.clientX;
       downY = ev.clientY;
       this.dragOffsetX = ev.clientX - this.originX;
       this.dragOffsetY = ev.clientY - this.originY;
-      this.setState("drag");
     });
 
     window.addEventListener("mousemove", (ev: MouseEvent) => {
-      if (!this.dragging) {
+      if (!pointerDown) {
         return;
+      }
+      if (!this.dragging) {
+        if (Math.hypot(ev.clientX - downX, ev.clientY - downY) <= 5) {
+          return;
+        }
+        this.dragging = true;
+        this.setState("drag");
+        this.onDragChangeCallback?.(true);
       }
       this.setOrigin(ev.clientX - this.dragOffsetX, ev.clientY - this.dragOffsetY);
     });
 
     window.addEventListener("mouseup", (ev: MouseEvent) => {
-      if (!this.dragging) {
+      if (!pointerDown || ev.button !== 0) {
         return;
       }
-      this.dragging = false;
-      this.setState("idle");
-      const moved = Math.hypot(ev.clientX - downX, ev.clientY - downY);
-      if (moved < 5) {
-        this.onClickCallback?.();
+      pointerDown = false;
+      if (this.dragging) {
+        this.dragging = false;
+        this.setState("idle");
+        this.onDragChangeCallback?.(false);
       }
+    });
+
+    this.canvas.addEventListener("dblclick", (ev: MouseEvent) => {
+      ev.preventDefault();
+      this.onClickCallback?.();
     });
   }
 }

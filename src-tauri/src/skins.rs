@@ -260,6 +260,14 @@ mod tests {
         assert_eq!(loaded.manifest.frame_width, 128);
         assert_eq!(loaded.sprites_data_urls.len(), 8);
         assert!(loaded.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
+
+        if skins.contains(&"gremlin_purple".to_string()) {
+            let purple = mgr
+                .load_skin("gremlin_purple")
+                .expect("gremlin_purple skin should validate cleanly");
+            assert_eq!(purple.manifest.id, "gremlin_purple");
+            assert_eq!(purple.sprites_data_urls.len(), 8);
+        }
     }
 
     #[test]

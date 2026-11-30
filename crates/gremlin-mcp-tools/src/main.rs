@@ -8,11 +8,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
 #[derive(Debug, Clone)]
 pub struct ToolContext {
     pub data_dir: PathBuf,
+    pub allow_web: bool,
 }
 
 impl ToolContext {
-    pub fn new(data_dir: PathBuf) -> Self {
-        Self { data_dir }
+    pub fn new(data_dir: PathBuf, allow_web: bool) -> Self {
+        Self { data_dir, allow_web }
     }
 
     pub fn dict_db_path(&self) -> PathBuf {
@@ -41,18 +42,22 @@ fn resolve_default_data_dir() -> PathBuf {
     PathBuf::from(".word-gremlin")
 }
 
-fn parse_data_dir_arg(args: &[String]) -> PathBuf {
+fn parse_cli_args(args: &[String]) -> (PathBuf, bool) {
+    let mut data_dir = None;
+    let mut allow_web = false;
     let mut iter = args.iter().skip(1);
     while let Some(arg) = iter.next() {
         if arg == "--data-dir" {
             if let Some(val) = iter.next() {
                 if !val.trim().is_empty() && val != "${USER_DATA_DIR}" {
-                    return PathBuf::from(val);
+                    data_dir = Some(PathBuf::from(val));
                 }
             }
+        } else if arg == "--allow-web" {
+            allow_web = true;
         }
     }
-    resolve_default_data_dir()
+    (data_dir.unwrap_or_else(resolve_default_data_dir), allow_web)
 }
 
 /// Validate a note filename strictly to prevent path traversal outside `<data_dir>/notes/`.
@@ -172,7 +177,7 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
         return Ok(format!("{w} ({pos}) [user_dictionary]\nDefinition: {def}"));
     }
 
-    Ok(format!("No dictionary entry found for '{word}'."))
+    Err(format!("No dictionary entry found in local dict.db for '{word}'."))
 }
 
 fn tool_user_dict_add(ctx: &ToolContext, args: &Value) -> Result<String, String> {
@@ -329,62 +334,268 @@ fn tool_notes_search(ctx: &ToolContext, args: &Value) -> Result<String, String> 
     }
 }
 
-fn tools_list_payload() -> Value {
-    json!({
-        "tools": [
-            {
-                "name": "dict_lookup",
-                "description": "Look up a word in the local SQLite dictionary (POS, IPA, definition, synonyms).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "word": { "type": "string", "description": "Word to look up" }
-                    },
-                    "required": ["word"]
-                }
-            },
-            {
-                "name": "user_dict_add",
-                "description": "Add a custom word to the local user dictionary and frequency list.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "word": { "type": "string", "description": "Word to add" },
-                        "pos": { "type": "string", "description": "Part of speech (optional)" },
-                        "definition": { "type": "string", "description": "Definition (optional)" }
-                    },
-                    "required": ["word"]
-                }
-            },
-            {
-                "name": "notes_append",
-                "description": "Append a note line to a markdown or text file in the sandboxed notes directory.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "filename": { "type": "string", "description": "Safe filename inside notes/ (default: scratchpad.md)" },
-                        "content": { "type": "string", "description": "Text to append" }
-                    },
-                    "required": ["content"]
-                }
-            },
-            {
-                "name": "notes_search",
-                "description": "Search markdown/text files in the sandboxed notes directory.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string", "description": "Case-insensitive search query" },
-                        "filename": { "type": "string", "description": "Optional specific note filename" }
-                    },
-                    "required": ["query"]
+fn parse_free_dict_json(val: &Value) -> Result<String, String> {
+    let arr = val
+        .as_array()
+        .ok_or_else(|| "No dictionary entries found".to_string())?;
+    let entry = arr
+        .first()
+        .ok_or_else(|| "Empty dictionary response".to_string())?;
+    let word = entry["word"].as_str().unwrap_or("");
+    let phonetic = entry["phonetic"]
+        .as_str()
+        .or_else(|| {
+            entry["phonetics"]
+                .as_array()
+                .and_then(|p| p.iter().find_map(|item| item["text"].as_str()))
+        })
+        .unwrap_or("");
+
+    let mut lines = vec![format!("{word} {phonetic}").trim().to_string()];
+    if let Some(meanings) = entry["meanings"].as_array() {
+        for m in meanings.iter().take(3) {
+            let pos = m["partOfSpeech"].as_str().unwrap_or("unknown");
+            if let Some(defs) = m["definitions"].as_array() {
+                for d in defs.iter().take(2) {
+                    if let Some(def_txt) = d["definition"].as_str() {
+                        lines.push(format!("- ({pos}) {def_txt}"));
+                    }
                 }
             }
-        ]
-    })
+        }
+    }
+    Ok(lines.join("\n"))
 }
 
-pub fn handle_json_rpc_request(ctx: &ToolContext, raw: &str) -> Option<Value> {
+fn parse_wiki_query_json(val: &Value) -> Result<Option<(String, String)>, String> {
+    if let Some(err) = val.get("error") {
+        let info = err["info"].as_str().unwrap_or("MediaWiki API error");
+        return Err(info.to_string());
+    }
+    let pages = val["query"]["pages"]
+        .as_array()
+        .ok_or_else(|| "Invalid MediaWiki query response".to_string())?;
+    let Some(page) = pages.first() else {
+        return Ok(None);
+    };
+    if page["missing"].as_bool() == Some(true) {
+        return Ok(None);
+    }
+    let title = page["title"].as_str().unwrap_or("").to_string();
+    let extract = page["extract"].as_str().unwrap_or("").trim().to_string();
+    if extract.is_empty() {
+        return Ok(None);
+    }
+    let clipped: String = extract.chars().take(700).collect();
+    Ok(Some((title, clipped)))
+}
+
+async fn tool_web_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
+    if !ctx.allow_web {
+        return Err("Web lookup is disabled (mcp.allow_web = false in config.default.json)".to_string());
+    }
+    let word = args
+        .get("word")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing required string parameter 'word'".to_string())?;
+
+    let client = reqwest::Client::builder()
+        .user_agent("WordGremlin/0.1.0 (https://github.com/word-gremlin; local-desktop-agent)")
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let url = format!("https://api.dictionaryapi.dev/api/v2/entries/en/{word}");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Free Dictionary API request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Free Dictionary API lookup failed for '{word}' (HTTP {}).",
+            resp.status()
+        ));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid Free Dictionary API JSON: {e}"))?;
+    parse_free_dict_json(&val)
+}
+
+async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
+    if !ctx.allow_web {
+        return Err("Web lookup is disabled (mcp.allow_web = false in config.default.json)".to_string());
+    }
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .or_else(|| args.get("title").and_then(|v| v.as_str()))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing required string parameter 'query'".to_string())?;
+
+    let client = reqwest::Client::builder()
+        .user_agent("WordGremlin/0.1.0 (https://github.com/word-gremlin; local-desktop-agent) reqwest/0.12")
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    // Stage 1: Resolve canonical article title via MediaWiki search API
+    let search_resp = client
+        .get("https://en.wikipedia.org/w/api.php")
+        .query(&[
+            ("action", "query"),
+            ("list", "search"),
+            ("srsearch", query),
+            ("srlimit", "1"),
+            ("format", "json"),
+            ("formatversion", "2"),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("Wikipedia search request failed: {e}"))?;
+
+    if !search_resp.status().is_success() {
+        return Err(format!(
+            "Wikipedia search failed for '{query}' (HTTP {}).",
+            search_resp.status()
+        ));
+    }
+    let search_val: Value = search_resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid Wikipedia search JSON: {e}"))?;
+    if let Some(err) = search_val.get("error") {
+        let info = err["info"].as_str().unwrap_or("MediaWiki API error");
+        return Err(info.to_string());
+    }
+    let canonical_title = search_val["query"]["search"][0]["title"]
+        .as_str()
+        .unwrap_or("")
+        .trim();
+    if canonical_title.is_empty() {
+        return Err(format!("Wikipedia lookup failed for '{query}': no matching article found."));
+    }
+
+    // Stage 2: Fetch plain-text intro extract for the canonical title
+    let resp = client
+        .get("https://en.wikipedia.org/w/api.php")
+        .query(&[
+            ("action", "query"),
+            ("titles", canonical_title),
+            ("redirects", "1"),
+            ("prop", "extracts|info"),
+            ("exintro", "1"),
+            ("explaintext", "1"),
+            ("format", "json"),
+            ("formatversion", "2"),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("Wikipedia extract request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Wikipedia extract failed for '{canonical_title}' (HTTP {}).",
+            resp.status()
+        ));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid Wikipedia extract JSON: {e}"))?;
+    if let Some((title, extract)) = parse_wiki_query_json(&val)? {
+        return Ok(format!("Wikipedia — {title}:\n{extract}"));
+    }
+    Err(format!("Wikipedia extract unavailable for '{canonical_title}'."))
+}
+
+fn tools_list_payload(allow_web: bool) -> Value {
+    let mut tools = vec![
+        json!({
+            "name": "dict_lookup",
+            "description": "Look up a word in the local SQLite dictionary (POS, IPA, definition, synonyms).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "word": { "type": "string", "description": "Word to look up" }
+                },
+                "required": ["word"]
+            }
+        }),
+        json!({
+            "name": "user_dict_add",
+            "description": "Add a custom word to the local user dictionary and frequency list.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "word": { "type": "string", "description": "Word to add" },
+                    "pos": { "type": "string", "description": "Part of speech (optional)" },
+                    "definition": { "type": "string", "description": "Definition (optional)" }
+                },
+                "required": ["word"]
+            }
+        }),
+        json!({
+            "name": "notes_append",
+            "description": "Append a note line to a markdown or text file in the sandboxed notes directory.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "filename": { "type": "string", "description": "Safe filename inside notes/ (default: scratchpad.md)" },
+                    "content": { "type": "string", "description": "Text to append" }
+                },
+                "required": ["content"]
+            }
+        }),
+        json!({
+            "name": "notes_search",
+            "description": "Search markdown/text files in the sandboxed notes directory.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Case-insensitive search query" },
+                    "filename": { "type": "string", "description": "Optional specific note filename" }
+                },
+                "required": ["query"]
+            }
+        }),
+    ];
+
+    if allow_web {
+        tools.push(json!({
+            "name": "web_dict_lookup",
+            "description": "Look up a word's modern definition, phonetics, and examples via Free Dictionary API v2.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "word": { "type": "string", "description": "English word to look up online" }
+                },
+                "required": ["word"]
+            }
+        }));
+        tools.push(json!({
+            "name": "wiki_lookup",
+            "description": "Look up an encyclopedia summary from English Wikipedia via the MediaWiki Action API.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Topic or article title to search on Wikipedia" }
+                },
+                "required": ["query"]
+            }
+        }));
+    }
+
+    json!({ "tools": tools })
+}
+
+pub async fn handle_json_rpc_request(ctx: &ToolContext, raw: &str) -> Option<Value> {
     let req: Value = match serde_json::from_str(raw) {
         Ok(v) => v,
         Err(e) => {
@@ -425,7 +636,7 @@ pub fn handle_json_rpc_request(ctx: &ToolContext, raw: &str) -> Option<Value> {
         "tools/list" => json!({
             "jsonrpc": "2.0",
             "id": req_id,
-            "result": tools_list_payload()
+            "result": tools_list_payload(ctx.allow_web)
         }),
         "tools/call" => {
             let params = req.get("params").unwrap_or(&Value::Null);
@@ -437,6 +648,8 @@ pub fn handle_json_rpc_request(ctx: &ToolContext, raw: &str) -> Option<Value> {
                 "user_dict_add" => tool_user_dict_add(ctx, args),
                 "notes_append" => tool_notes_append(ctx, args),
                 "notes_search" => tool_notes_search(ctx, args),
+                "web_dict_lookup" => tool_web_dict_lookup(ctx, args).await,
+                "wiki_lookup" => tool_wiki_lookup(ctx, args).await,
                 _ => Err(format!("Unknown tool: '{tool_name}'")),
             };
 
@@ -472,8 +685,8 @@ pub fn handle_json_rpc_request(ctx: &ToolContext, raw: &str) -> Option<Value> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let data_dir = parse_data_dir_arg(&args);
-    let ctx = ToolContext::new(data_dir);
+    let (data_dir, allow_web) = parse_cli_args(&args);
+    let ctx = ToolContext::new(data_dir, allow_web);
 
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
@@ -484,7 +697,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(resp) = handle_json_rpc_request(&ctx, trimmed) {
+        if let Some(resp) = handle_json_rpc_request(&ctx, trimmed).await {
             let mut out = serde_json::to_string(&resp)?;
             out.push('\n');
             stdout.write_all(out.as_bytes()).await?;
@@ -524,10 +737,10 @@ mod tests {
         dir
     }
 
-    #[test]
-    fn path_traversal_is_rejected() {
+    #[tokio::test]
+    async fn path_traversal_is_rejected() {
         let dir = temp_data_dir("traversal");
-        let ctx = ToolContext::new(dir.clone());
+        let ctx = ToolContext::new(dir.clone(), false);
 
         for bad in [
             "../secret.md",
@@ -546,7 +759,7 @@ mod tests {
                     "arguments": { "filename": bad, "content": "should fail" }
                 }
             });
-            let resp = handle_json_rpc_request(&ctx, &req.to_string()).expect("response");
+            let resp = handle_json_rpc_request(&ctx, &req.to_string()).await.expect("response");
             assert_eq!(resp["result"]["isError"], true, "Expected error for {bad}");
 
             let search_req = json!({
@@ -559,12 +772,57 @@ mod tests {
                 }
             });
             let search_resp =
-                handle_json_rpc_request(&ctx, &search_req.to_string()).expect("response");
+                handle_json_rpc_request(&ctx, &search_req.to_string()).await.expect("response");
             assert_eq!(
                 search_resp["result"]["isError"], true,
                 "Expected search error for {bad}"
             );
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn web_tools_respect_allow_web_flag_and_parse_apis() {
+        let dir = temp_data_dir("webgate");
+        let ctx_off = ToolContext::new(dir.clone(), false);
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "wiki_lookup", "arguments": { "query": "Wikipedia" } }
+        });
+        let resp = handle_json_rpc_request(&ctx_off, &req.to_string()).await.expect("resp");
+        assert_eq!(resp["result"]["isError"], true);
+        assert!(resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("disabled"));
+
+        let free_dict_sample = json!([{
+            "word": "hello",
+            "phonetic": "həˈləʊ",
+            "meanings": [{
+                "partOfSpeech": "exclamation",
+                "definitions": [{ "definition": "used as a greeting" }]
+            }]
+        }]);
+        let parsed_dict = parse_free_dict_json(&free_dict_sample).expect("parse dict");
+        assert!(parsed_dict.contains("used as a greeting"));
+
+        let wiki_sample = json!({
+            "query": {
+                "pages": [{
+                    "title": "Wikipedia",
+                    "extract": "Wikipedia is a free online encyclopedia."
+                }]
+            }
+        });
+        let (title, extract) = parse_wiki_query_json(&wiki_sample)
+            .expect("parse wiki")
+            .expect("some page");
+        assert_eq!(title, "Wikipedia");
+        assert!(extract.contains("encyclopedia"));
 
         let _ = fs::remove_dir_all(&dir);
     }

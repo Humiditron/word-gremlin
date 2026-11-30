@@ -1,10 +1,11 @@
-use crate::config::{resolve_data_dir, resolve_repo_root, AppConfig, ServerConfig};
+use crate::config::{resolve_data_dir, resolve_repo_root, AppConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -60,22 +61,21 @@ pub fn validate_gguf_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Resolve `server_exe`, `n_gpu_layers`, and `models_dir` strictly from `server_config.json`.
-pub fn resolve_server_from_config(server_config_path: &Path) -> Result<(PathBuf, u32, PathBuf), String> {
-    let sc = ServerConfig::load(server_config_path)?;
-    let backend = sc.active_backend_config()?;
+/// Resolve `server_exe`, `n_gpu_layers`, and `models_dir` strictly from `AppConfig.llm`.
+pub fn resolve_server_from_app_config(cfg: &AppConfig) -> Result<(PathBuf, u32, PathBuf), String> {
+    let backend = cfg.llm.active_backend_config()?;
     let server_exe = PathBuf::from(&backend.server_exe);
     if !server_exe.is_file() {
         return Err(format!(
             "Configured llama-server for backend '{}' not found at: {}",
-            sc.active_backend,
+            cfg.llm.active_backend,
             server_exe.display()
         ));
     }
-    let models_dir = PathBuf::from(&sc.models_dir);
+    let models_dir = cfg.llm.resolved_models_dir();
     if !models_dir.is_dir() {
         return Err(format!(
-            "Configured models_dir not found at: {}",
+            "Configured llm.models_dir not found at: {}",
             models_dir.display()
         ));
     }
@@ -96,11 +96,12 @@ pub fn resolve_exact_model_path(models_dir: &Path, configured_filename: &str) ->
     Ok(model_path)
 }
 
-/// Materialize `mcp_servers.runtime.json` with resolved `gremlin-mcp-tools` binary and `${USER_DATA_DIR}`.
+/// Materialize `mcp_servers.runtime.json` with resolved `gremlin-mcp-tools` binary, `${USER_DATA_DIR}`, and `--allow-web` if enabled.
 pub fn materialize_mcp_config(
     template_path: &Path,
     data_dir: &Path,
     out_path: &Path,
+    allow_web: bool,
 ) -> Result<PathBuf, String> {
     let raw = fs::read_to_string(template_path)
         .map_err(|e| format!("Failed to read MCP config {}: {e}", template_path.display()))?;
@@ -126,6 +127,9 @@ pub fn materialize_mcp_config(
                     if item.as_str() == Some("${USER_DATA_DIR}") {
                         *item = json!(data_dir_str);
                     }
+                }
+                if allow_web && !args.iter().any(|a| a.as_str() == Some("--allow-web")) {
+                    args.push(json!("--allow-web"));
                 }
             }
         }
@@ -173,21 +177,32 @@ struct RunningSidecar {
 
 pub struct SidecarSupervisor {
     config: AppConfig,
+    allow_web: AtomicBool,
     state: Mutex<Option<RunningSidecar>>,
     http: reqwest::Client,
 }
 
 impl SidecarSupervisor {
     pub fn new(config: AppConfig) -> Self {
+        let allow_web = AtomicBool::new(config.mcp.allow_web);
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             config,
+            allow_web,
             state: Mutex::new(None),
             http,
         }
+    }
+
+    pub fn set_allow_web(&self, allow: bool) {
+        self.allow_web.store(allow, Ordering::Relaxed);
+    }
+
+    pub fn is_allow_web(&self) -> bool {
+        self.allow_web.load(Ordering::Relaxed)
     }
 
     pub fn endpoint_base(&self) -> String {
@@ -195,14 +210,7 @@ impl SidecarSupervisor {
     }
 
     pub fn preflight_check(&self) -> Result<SidecarPreflight, String> {
-        let sc_path = Path::new(&self.config.llm.server_config_path);
-        let resolved_sc = if sc_path.is_absolute() {
-            sc_path.to_path_buf()
-        } else {
-            resolve_repo_root().join(sc_path)
-        };
-
-        let (server_exe, n_gpu_layers, models_dir) = resolve_server_from_config(&resolved_sc)?;
+        let (server_exe, n_gpu_layers, models_dir) = resolve_server_from_app_config(&self.config)?;
         let model_path = resolve_exact_model_path(&models_dir, &self.config.llm.model_filename)?;
 
         let mcp_config_path = if self.config.mcp.enabled {
@@ -215,7 +223,12 @@ impl SidecarSupervisor {
             }
             let data_dir = resolve_data_dir();
             let runtime_out = data_dir.join("mcp_servers.runtime.json");
-            Some(materialize_mcp_config(&template, &data_dir, &runtime_out)?)
+            Some(materialize_mcp_config(
+                &template,
+                &data_dir,
+                &runtime_out,
+                self.is_allow_web(),
+            )?)
         } else {
             None
         };
@@ -312,6 +325,13 @@ impl SidecarSupervisor {
             .unwrap_or(&self.config.llm.model_filename)
             .to_string();
 
+        let log_path = resolve_data_dir().join("llama-server.log");
+        let log_file = File::create(&log_path)
+            .map_err(|e| format!("Failed to create {}: {e}", log_path.display()))?;
+        let err_file = log_file
+            .try_clone()
+            .map_err(|e| format!("Failed to clone log handle: {e}"))?;
+
         let mut cmd = Command::new(&preflight.server_exe);
         cmd.arg("--host")
             .arg(&self.config.llm.host)
@@ -324,8 +344,8 @@ impl SidecarSupervisor {
             .arg("--n-gpu-layers")
             .arg(preflight.n_gpu_layers.to_string())
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(err_file));
 
         if let Some(ref mcp_cfg) = preflight.mcp_config_path {
             cmd.arg("--mcp-servers-config").arg(mcp_cfg);
@@ -348,6 +368,28 @@ impl SidecarSupervisor {
         }
 
         for _ in 0..60 {
+            // Check if child exited prematurely before polling /health
+            if let Ok(mut guard) = self.state.lock() {
+                if let Some(ref mut running) = *guard {
+                    if let Ok(Some(status)) = running.child.try_wait() {
+                        *guard = None;
+                        let tail = fs::read_to_string(&log_path)
+                            .unwrap_or_default()
+                            .lines()
+                            .rev()
+                            .take(6)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<Vec<_>>()
+                            .join(" | ");
+                        return Err(format!(
+                            "llama-server exited ({status}) on port {}: {tail}",
+                            self.config.llm.port
+                        ));
+                    }
+                }
+            }
             if self.check_health().await {
                 self.touch_activity();
                 return Ok(());
@@ -356,7 +398,10 @@ impl SidecarSupervisor {
         }
 
         self.stop();
-        Err("llama-server did not become healthy within 30 seconds".to_string())
+        Err(format!(
+            "llama-server did not become healthy within 30 seconds (see {})",
+            log_path.display()
+        ))
     }
 
     pub fn stop(&self) {
@@ -388,59 +433,377 @@ impl SidecarSupervisor {
         prompt: &str,
         system_prompt: &str,
     ) -> Result<ChatReply, String> {
+        // Deterministic pre-router for explicit tool commands (no LLM guesswork, no cross-tool fallback)
+        if self.config.mcp.enabled {
+            if let Some((tool_name, args)) = parse_direct_tool_intent(prompt) {
+                let out = invoke_mcp_tool_stdio(&tool_name, &args, self.is_allow_web())?;
+                return Ok(ChatReply {
+                    content: out,
+                    used_mcp_tools: true,
+                });
+            }
+        }
+
         self.ensure_started().await?;
         self.touch_activity();
 
         let url = format!("{}/v1/chat/completions", self.endpoint_base());
-        let body = json!({
-            "messages": [
-                { "role": "system", "content": system_prompt },
-                { "role": "user", "content": prompt }
-            ],
-            "temperature": 0.3,
-            "max_tokens": 384
-        });
+        let mut messages = vec![
+            json!({ "role": "system", "content": system_prompt }),
+            json!({ "role": "user", "content": prompt }),
+        ];
+        let mut tool_routes = std::collections::HashMap::<String, (String, Vec<String>)>::new();
+        let tools_schema = if self.config.mcp.enabled && prompt_wants_tools(prompt) {
+            Some(discover_all_mcp_tools(&mut tool_routes)?)
+        } else {
+            None
+        };
 
-        let resp = self
-            .http
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| format!("llama-server chat request failed: {e}"))?;
+        let mut used_mcp_tools = false;
 
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let txt = resp.text().await.unwrap_or_default();
-            return Err(format!("llama-server returned {status}: {txt}"));
+        // Turn 0 may invoke tools; Turn 1 synthesizes the final response without re-passing tools
+        for turn in 0..2 {
+            let mut body = json!({
+                "messages": messages,
+                "temperature": 0.3,
+                "max_tokens": 384
+            });
+            if turn == 0 {
+                if let Some(ref tools) = tools_schema {
+                    if !tools.as_array().map(|a| a.is_empty()).unwrap_or(true) {
+                        body["tools"] = tools.clone();
+                        body["tool_choice"] = json!("auto");
+                    }
+                }
+            }
+
+            let resp = self
+                .http
+                .post(&url)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("llama-server chat request failed: {e}"))?;
+
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let txt = resp.text().await.unwrap_or_default();
+                return Err(format!("llama-server returned {status}: {txt}"));
+            }
+
+            let val: Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Invalid JSON from llama-server: {e}"))?;
+            self.touch_activity();
+
+            let msg = &val["choices"][0]["message"];
+            let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
+
+            if tool_calls.is_empty() {
+                let content = msg["content"].as_str().unwrap_or("").trim().to_string();
+                return Ok(ChatReply {
+                    content,
+                    used_mcp_tools,
+                });
+            }
+
+            used_mcp_tools = true;
+            messages.push(msg.clone());
+
+            for tc in tool_calls {
+                let call_id = tc["id"].as_str().unwrap_or("call_1").to_string();
+                let fn_name = tc["function"]["name"].as_str().unwrap_or("");
+                let raw_args = tc["function"]["arguments"].as_str().unwrap_or("{}");
+                let parsed_args: Value = serde_json::from_str(raw_args).map_err(|e| {
+                    format!("LLM emitted invalid JSON arguments for tool '{fn_name}': {e}")
+                })?;
+                validate_tool_call_args(fn_name, &parsed_args)?;
+
+                let (cmd, args) = tool_routes.get(fn_name).ok_or_else(|| {
+                    format!("LLM requested unknown or unregistered MCP tool '{fn_name}'")
+                })?;
+                let tool_output = invoke_mcp_server_stdio(cmd, args, fn_name, &parsed_args)?;
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": tool_output
+                }));
+            }
         }
 
-        let val: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Invalid JSON from llama-server: {e}"))?;
-        self.touch_activity();
-
-        let content = val["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let used_mcp_tools = val["choices"][0]["message"]["tool_calls"]
-            .as_array()
-            .map(|a| !a.is_empty())
-            .unwrap_or(false);
-
-        Ok(ChatReply {
-            content,
-            used_mcp_tools,
-        })
+        Err("Exceeded maximum MCP tool call turns".to_string())
     }
+}
+
+fn parse_direct_tool_intent(prompt: &str) -> Option<(String, Value)> {
+    let trimmed = prompt.trim();
+    let lower = trimmed.to_ascii_lowercase();
+
+    for prefix in ["wiki lookup ", "wiki search ", "wikipedia ", "wiki "] {
+        if lower.starts_with(prefix) {
+            let q = trimmed[prefix.len()..].trim();
+            if !q.is_empty() {
+                return Some(("wiki_lookup".to_string(), json!({ "query": q })));
+            }
+        }
+    }
+
+    for prefix in ["web dict lookup ", "web dict ", "online dict ", "web_dict_lookup "] {
+        if lower.starts_with(prefix) {
+            let w = trimmed[prefix.len()..].trim();
+            if !w.is_empty() {
+                return Some(("web_dict_lookup".to_string(), json!({ "word": w })));
+            }
+        }
+    }
+
+    for prefix in ["dict lookup ", "dict ", "define ", "definition of ", "lookup "] {
+        if lower.starts_with(prefix) {
+            let w = trimmed[prefix.len()..].trim().trim_end_matches(['?', '.', '!']);
+            if !w.is_empty() && !w.contains(' ') {
+                return Some(("dict_lookup".to_string(), json!({ "word": w })));
+            }
+        }
+    }
+
+    for prefix in ["add word ", "add to dict ", "user_dict_add "] {
+        if lower.starts_with(prefix) {
+            let w = trimmed[prefix.len()..].trim();
+            if !w.is_empty() {
+                return Some(("user_dict_add".to_string(), json!({ "word": w })));
+            }
+        }
+    }
+
+    for prefix in ["note:", "save note ", "notes_append "] {
+        if lower.starts_with(prefix) {
+            let c = trimmed[prefix.len()..].trim();
+            if !c.is_empty() {
+                return Some(("notes_append".to_string(), json!({ "content": c })));
+            }
+        }
+    }
+
+    for prefix in ["search notes ", "notes_search "] {
+        if lower.starts_with(prefix) {
+            let q = trimmed[prefix.len()..].trim();
+            if !q.is_empty() {
+                return Some(("notes_search".to_string(), json!({ "query": q })));
+            }
+        }
+    }
+
+    None
+}
+
+fn validate_tool_call_args(fn_name: &str, args: &Value) -> Result<(), String> {
+    if matches!(fn_name, "dict_lookup" | "web_dict_lookup" | "user_dict_add") {
+        let cur = args.get("word").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if cur.is_empty() || cur.eq_ignore_ascii_case("word") {
+            return Err(format!(
+                "LLM emitted invalid or placeholder 'word' argument ('{cur}') for '{fn_name}'"
+            ));
+        }
+    } else if fn_name == "wiki_lookup" {
+        let cur = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if cur.is_empty() || cur.eq_ignore_ascii_case("query") {
+            return Err(format!(
+                "LLM emitted invalid or placeholder 'query' argument ('{cur}') for '{fn_name}'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn prompt_wants_tools(prompt: &str) -> bool {
+    let lower = prompt.to_ascii_lowercase();
+    let triggers = [
+        "define ",
+        "definition",
+        "meaning of",
+        "look up",
+        "lookup",
+        "dictionary",
+        "synonym",
+        "wiki",
+        "wikipedia",
+        "who is ",
+        "what is ",
+        "add word",
+        "add to dict",
+        "note",
+        "scratchpad",
+        "remember ",
+        "save ",
+        "search ",
+    ];
+    triggers.iter().any(|t| lower.contains(t))
+}
+
+/// Discover tools strictly from all stdio MCP servers configured in `mcp_servers.runtime.json`.
+/// Fails loudly if `mcp_servers.runtime.json` is missing, malformed, or any server fails `tools/list`.
+fn discover_all_mcp_tools(
+    routes: &mut std::collections::HashMap<String, (String, Vec<String>)>,
+) -> Result<Value, String> {
+    let data_dir = resolve_data_dir();
+    let runtime_cfg = data_dir.join("mcp_servers.runtime.json");
+    if !runtime_cfg.is_file() {
+        return Err(format!(
+            "Required runtime MCP config not found at {}",
+            runtime_cfg.display()
+        ));
+    }
+
+    let raw = fs::read_to_string(&runtime_cfg)
+        .map_err(|e| format!("Failed to read {}: {e}", runtime_cfg.display()))?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Failed to parse {}: {e}", runtime_cfg.display()))?;
+    let servers = val["mcpServers"]
+        .as_object()
+        .ok_or_else(|| format!("Missing 'mcpServers' object in {}", runtime_cfg.display()))?;
+
+    let mut openai_tools = Vec::new();
+    for (name, srv) in servers {
+        let cmd = srv["command"]
+            .as_str()
+            .ok_or_else(|| format!("MCP server '{name}' missing 'command' string"))?;
+        let args: Vec<String> = srv["args"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let tools = list_mcp_server_tools(cmd, &args)?;
+        for t in tools {
+            if let Some(tname) = t["name"].as_str() {
+                routes.insert(tname.to_string(), (cmd.to_string(), args.clone()));
+                openai_tools.push(json!({
+                    "type": "function",
+                    "function": {
+                        "name": tname,
+                        "description": t["description"].as_str().unwrap_or(""),
+                        "parameters": t["inputSchema"].clone()
+                    }
+                }));
+            }
+        }
+    }
+
+    if openai_tools.is_empty() {
+        return Err("No MCP tools discovered from configured mcpServers".to_string());
+    }
+    Ok(Value::Array(openai_tools))
+}
+
+fn list_mcp_server_tools(cmd: &str, args: &[String]) -> Result<Vec<Value>, String> {
+    let mut child = Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn MCP server {cmd}: {e}"))?;
+
+    let mut stdin = child.stdin.take().ok_or("Failed to open MCP stdin")?;
+    let stdout = child.stdout.take().ok_or("Failed to open MCP stdout")?;
+    let mut reader = BufReader::new(stdout);
+
+    let init_req = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
+    let list_req = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    writeln!(stdin, "{init_req}").map_err(|e| e.to_string())?;
+    writeln!(stdin, "{list_req}").map_err(|e| e.to_string())?;
+    stdin.flush().map_err(|e| e.to_string())?;
+    drop(stdin);
+
+    let mut line = String::new();
+    reader.read_line(&mut line).map_err(|e| e.to_string())?;
+    line.clear();
+    reader.read_line(&mut line).map_err(|e| e.to_string())?;
+    let _ = child.wait();
+
+    let resp: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    Ok(resp["result"]["tools"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn invoke_mcp_server_stdio(
+    cmd: &str,
+    args: &[String],
+    tool_name: &str,
+    tool_args: &Value,
+) -> Result<String, String> {
+    let mut child = Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn MCP server {cmd}: {e}"))?;
+
+    let mut stdin = child.stdin.take().ok_or("Failed to open MCP stdin")?;
+    let stdout = child.stdout.take().ok_or("Failed to open MCP stdout")?;
+    let mut reader = BufReader::new(stdout);
+
+    let init_req = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
+    let call_req = json!({
+        "jsonrpc":"2.0",
+        "id":2,
+        "method":"tools/call",
+        "params":{"name":tool_name,"arguments":tool_args}
+    });
+
+    writeln!(stdin, "{init_req}").map_err(|e| e.to_string())?;
+    writeln!(stdin, "{call_req}").map_err(|e| e.to_string())?;
+    stdin.flush().map_err(|e| e.to_string())?;
+    drop(stdin);
+
+    let mut resp_line = String::new();
+    reader.read_line(&mut resp_line).map_err(|e| e.to_string())?;
+    resp_line.clear();
+    reader.read_line(&mut resp_line).map_err(|e| e.to_string())?;
+    let _ = child.wait();
+
+    let resp: Value = serde_json::from_str(&resp_line)
+        .map_err(|e| format!("Invalid MCP tool response JSON: {e}"))?;
+    let text = resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    if resp["result"]["isError"].as_bool() == Some(true) {
+        return Err(if text.is_empty() {
+            format!("MCP tool '{tool_name}' failed")
+        } else {
+            text
+        });
+    }
+    Ok(text)
+}
+
+fn invoke_mcp_tool_stdio(tool_name: &str, args: &Value, allow_web: bool) -> Result<String, String> {
+    let bin = resolve_mcp_tools_binary()
+        .ok_or_else(|| "gremlin-mcp-tools binary not found".to_string())?;
+    let bin_str = bin
+        .to_str()
+        .ok_or_else(|| "gremlin-mcp-tools path is not valid UTF-8".to_string())?;
+    let data_dir = resolve_data_dir();
+    let mut cli_args = vec![
+        "--data-dir".to_string(),
+        data_dir.to_string_lossy().to_string(),
+    ];
+    if allow_web {
+        cli_args.push("--allow-web".to_string());
+    }
+    invoke_mcp_server_stdio(bin_str, &cli_args, tool_name, args)
 }
 
 pub fn spawn_idle_reaper(supervisor: Arc<SidecarSupervisor>, ttl_seconds: u64) {
     let ttl = Duration::from_secs(ttl_seconds.max(10));
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         loop {
             interval.tick().await;
@@ -504,9 +867,9 @@ mod tests {
     }
 
     #[test]
-    fn missing_server_config_fails_loudly() {
+    fn missing_backend_fails_loudly() {
         let mut cfg = AppConfig::load(None).expect("default config should load");
-        cfg.llm.server_config_path = ".word-gremlin/models/does_not_exist.json".to_string();
+        cfg.llm.active_backend = "nonexistent_backend".to_string();
         let sup = SidecarSupervisor::new(cfg);
         let res = sup.preflight_check();
         assert!(res.is_err());
@@ -546,5 +909,29 @@ mod tests {
 
         assert!(sup.reap_if_idle(Duration::from_secs(5)));
         assert!(sup.state.lock().expect("lock").is_none());
+    }
+
+    #[test]
+    fn sidecar_invokes_gremlin_mcp_dict_lookup() {
+        let out = invoke_mcp_tool_stdio("dict_lookup", &json!({ "word": "ubiquitous" }), false)
+            .expect("dict_lookup via gremlin-mcp-tools should succeed");
+        assert!(out.contains("everywhere"), "Unexpected output: {out}");
+    }
+
+    #[test]
+    fn direct_tool_intent_and_strict_validation_work() {
+        let (name, args) =
+            parse_direct_tool_intent("wiki lookup potatos").expect("should parse wiki lookup");
+        assert_eq!(name, "wiki_lookup");
+        assert_eq!(args["query"], "potatos");
+
+        let (dname, dargs) =
+            parse_direct_tool_intent("web dict lookup giving").expect("should parse web dict");
+        assert_eq!(dname, "web_dict_lookup");
+        assert_eq!(dargs["word"], "giving");
+
+        assert!(validate_tool_call_args("web_dict_lookup", &json!({ "word": "word" })).is_err());
+        assert!(validate_tool_call_args("wiki_lookup", &json!({ "query": "" })).is_err());
+        assert!(validate_tool_call_args("web_dict_lookup", &json!({ "word": "giving" })).is_ok());
     }
 }

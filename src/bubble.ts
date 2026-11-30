@@ -1,16 +1,19 @@
-import type { LexicalReport } from "./types";
+import type { LexicalIssue, LexicalReport } from "./types";
 
 export interface BubbleHandlers {
   onAcceptFix: (corrected: string) => Promise<void>;
   onAddWord: (word: string) => Promise<void>;
   onDismiss: () => void;
+  onLayoutChange?: () => void;
 }
 
 export class DiffBubble {
   private el: HTMLElement;
   private handlers: BubbleHandlers;
-  private offsetX = -260;
-  private offsetY = -90;
+  private offsetX = -360;
+  private offsetY = -150;
+  private pinnedPos: [number, number] | null = null;
+  private dragging = false;
 
   constructor(el: HTMLElement, handlers: BubbleHandlers) {
     this.el = el;
@@ -22,29 +25,57 @@ export class DiffBubble {
     this.offsetY = dy;
   }
 
-  public anchorTo(mascotX: number, mascotY: number): void {
-    const left = Math.max(8, Math.min(mascotX + this.offsetX, window.innerWidth - 270));
-    const top = Math.max(8, Math.min(mascotY + this.offsetY, window.innerHeight - 160));
-    this.el.style.left = `${left}px`;
-    this.el.style.top = `${top}px`;
+  public isDragging(): boolean {
+    return this.dragging;
+  }
+
+  public resetPin(): void {
+    this.pinnedPos = null;
+  }
+
+  public anchorTo(mascotX: number, mascotY: number, stackAboveRect?: DOMRect | null): void {
+    const w = this.el.offsetWidth || 340;
+    const h = this.el.offsetHeight || 200;
+    let left: number;
+    let top: number;
+
+    if (this.pinnedPos) {
+      [left, top] = this.pinnedPos;
+    } else if (stackAboveRect && stackAboveRect.width > 0 && stackAboveRect.height > 0) {
+      // Flush window stack directly above the open Chat Drawer (or below if near top edge)
+      left = stackAboveRect.left;
+      const aboveTop = stackAboveRect.top - h - 6;
+      if (aboveTop >= 8) {
+        top = aboveTop;
+      } else {
+        top = stackAboveRect.bottom + 6;
+      }
+    } else {
+      left = mascotX - w - 12;
+      if (left < 8) {
+        left = mascotX + 116;
+      }
+      top = mascotY - h + 80;
+      if (top < 8) {
+        top = mascotY + 12;
+      }
+    }
+
+    const maxLeft = Math.max(8, window.innerWidth - w - 8);
+    const maxTop = Math.max(8, window.innerHeight - h - 8);
+    this.el.style.left = `${Math.max(8, Math.min(left, maxLeft))}px`;
+    this.el.style.top = `${Math.max(8, Math.min(top, maxTop))}px`;
   }
 
   public isVisible(): boolean {
     return !this.el.classList.contains("hidden");
   }
 
-  public containsPoint(clientX: number, clientY: number): boolean {
-    if (!this.isVisible()) {
-      return false;
-    }
-    const r = this.el.getBoundingClientRect();
-    return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
-  }
-
   public hide(): void {
     this.el.classList.add("hidden");
     this.el.classList.remove("alert-mode");
     this.el.innerHTML = "";
+    this.pinnedPos = null;
   }
 
   public showAlert(title: string, detail: string): void {
@@ -54,6 +85,7 @@ export class DiffBubble {
     const header = document.createElement("div");
     header.className = "bubble-header";
     header.textContent = `ALERT: ${title}`;
+    this.bindDrag(header);
     this.el.appendChild(header);
 
     const body = document.createElement("div");
@@ -74,65 +106,209 @@ export class DiffBubble {
   }
 
   public showReport(report: LexicalReport): void {
-    this.el.classList.remove("alert-mode");
-    this.el.innerHTML = "";
+    const target = this.el;
+    target.classList.remove("alert-mode");
+    target.innerHTML = "";
+
+    const sortedIssues = [...report.issues].sort((a, b) => a.start - b.start);
+    const enabled = sortedIssues.map(() => true);
 
     const header = document.createElement("div");
     header.className = "bubble-header";
-    const tierLabel = report.tier_used === 1 ? "Tier 1 (<2ms)" : "Tier 2 (Harper)";
-    header.textContent = `Word Gremlin • ${tierLabel} • ${(report.elapsed_micros / 1000).toFixed(1)}ms`;
-    this.el.appendChild(header);
+    const tierLabel = report.tier_used === 1 ? "Tier 1" : "Tier 2 (Harper)";
+    const fixCount =
+      sortedIssues.length > 0
+        ? ` • ${sortedIssues.length} fix${sortedIssues.length > 1 ? "es" : ""}`
+        : "";
+    header.textContent = `Word Gremlin • ${tierLabel} • ${(report.elapsed_micros / 1000).toFixed(1)}ms${fixCount}`;
+    this.bindDrag(header);
+    target.appendChild(header);
 
     const preview = document.createElement("div");
     preview.className = "diff-preview";
+    target.appendChild(preview);
 
-    if (report.dict_entry) {
-      const title = document.createElement("div");
-      title.innerHTML = `<strong>${this.escapeHtml(report.dict_entry.word)}</strong> <em>(${this.escapeHtml(report.dict_entry.pos)})</em> ${this.escapeHtml(report.dict_entry.ipa)}`;
-      const def = document.createElement("div");
-      def.textContent = report.dict_entry.definition;
-      preview.appendChild(title);
-      preview.appendChild(def);
-    } else if (report.issues.length > 0) {
-      const first = report.issues[0];
-      const oldSpan = document.createElement("span");
-      oldSpan.className = "diff-old";
-      oldSpan.textContent = first.original;
-      const newSpan = document.createElement("span");
-      newSpan.className = "diff-new";
-      newSpan.textContent = first.suggestion;
-      const msgDiv = document.createElement("div");
-      msgDiv.style.marginTop = "4px";
-      msgDiv.textContent = first.message;
-      preview.appendChild(oldSpan);
-      preview.appendChild(newSpan);
-      preview.appendChild(msgDiv);
+    const chipList = document.createElement("div");
+    chipList.className = "diff-fix-list";
+    if (sortedIssues.length > 1) {
+      target.appendChild(chipList);
     }
-    this.el.appendChild(preview);
 
     const actions = document.createElement("div");
     actions.className = "bubble-actions";
+    target.appendChild(actions);
 
-    if (report.issues.length > 0 && report.corrected !== report.original) {
-      const acceptBtn = document.createElement("button");
-      acceptBtn.className = "gremlin-btn primary";
-      acceptBtn.textContent = "Accept Fix";
+    const acceptBtn = document.createElement("button");
+    acceptBtn.className = "gremlin-btn primary";
+
+    const buildSelectedText = (): string => {
+      const chars = Array.from(report.original);
+      for (let i = sortedIssues.length - 1; i >= 0; i--) {
+        if (!enabled[i]) continue;
+        const issue = sortedIssues[i];
+        if (issue.end <= chars.length) {
+          chars.splice(issue.start, issue.end - issue.start, ...Array.from(issue.suggestion));
+        }
+      }
+      return chars.join("");
+    };
+
+    const renderDiffContent = () => {
+      preview.innerHTML = "";
+      chipList.innerHTML = "";
+
+      if (report.dict_entry && sortedIssues.length === 0) {
+        const title = document.createElement("div");
+        title.className = "dict-title";
+        title.innerHTML = `<strong>${this.escapeHtml(report.dict_entry.word)}</strong> <em>(${this.escapeHtml(report.dict_entry.pos)})</em> ${this.escapeHtml(report.dict_entry.ipa)}`;
+        preview.appendChild(title);
+
+        const senses = this.splitDefinitions(report.dict_entry.definition);
+        const list = document.createElement("div");
+        list.className = "dict-senses";
+        for (const s of senses.slice(0, 6)) {
+          const item = document.createElement("div");
+          item.className = "dict-sense";
+          item.textContent = s;
+          list.appendChild(item);
+        }
+        if (senses.length > 6) {
+          const more = document.createElement("div");
+          more.className = "diff-issue-msg";
+          more.textContent = `...and ${senses.length - 6} more senses`;
+          list.appendChild(more);
+        }
+        preview.appendChild(list);
+        return;
+      }
+
+      if (sortedIssues.length === 0) {
+        const cleanDiv = document.createElement("div");
+        cleanDiv.textContent = "No spelling or grammar issues found ✓";
+        const snippet = document.createElement("div");
+        snippet.className = "diff-issue-msg";
+        snippet.textContent = report.original.slice(0, 140);
+        preview.appendChild(cleanDiv);
+        preview.appendChild(snippet);
+        return;
+      }
+
+      if (sortedIssues.length > 0) {
+        const chars = Array.from(report.original);
+        let cursor = 0;
+        sortedIssues.forEach((issue: LexicalIssue, idx: number) => {
+          if (issue.start > cursor) {
+            preview.appendChild(document.createTextNode(chars.slice(cursor, issue.start).join("")));
+          }
+          const token = document.createElement("span");
+          token.className = enabled[idx] ? "diff-fix-token" : "diff-fix-token skipped";
+          token.title = enabled[idx] ? "Click to skip this fix" : "Click to include this fix";
+          token.onclick = () => {
+            enabled[idx] = !enabled[idx];
+            renderDiffContent();
+          };
+
+          if (enabled[idx]) {
+            const oldSpan = document.createElement("span");
+            oldSpan.className = "diff-old";
+            oldSpan.textContent = issue.original;
+            const newSpan = document.createElement("span");
+            newSpan.className = "diff-new";
+            newSpan.textContent = issue.suggestion;
+            token.appendChild(oldSpan);
+            token.appendChild(newSpan);
+          } else {
+            token.textContent = issue.original;
+          }
+          preview.appendChild(token);
+          cursor = issue.end;
+
+          if (sortedIssues.length > 1) {
+            const chip = document.createElement("label");
+            chip.className = enabled[idx] ? "diff-fix-chip" : "diff-fix-chip skipped";
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.checked = enabled[idx];
+            cb.onchange = () => {
+              enabled[idx] = cb.checked;
+              renderDiffContent();
+            };
+            const txt = document.createElement("span");
+            txt.textContent = `${issue.original} → ${issue.suggestion}`;
+            chip.appendChild(cb);
+            chip.appendChild(txt);
+
+            if (/^[a-zA-Z-]{2,48}$/.test(issue.original.trim())) {
+              const addBtn = document.createElement("button");
+              addBtn.className = "gremlin-btn";
+              addBtn.style.padding = "1px 4px";
+              addBtn.style.fontSize = "10px";
+              addBtn.textContent = "+Dict";
+              addBtn.title = `Add '${issue.original.trim()}' to user dictionary`;
+              addBtn.onclick = async (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                await this.handlers.onAddWord(issue.original.trim());
+                enabled[idx] = false;
+                renderDiffContent();
+              };
+              chip.appendChild(addBtn);
+            }
+            chipList.appendChild(chip);
+          }
+        });
+
+        if (cursor < chars.length) {
+          preview.appendChild(document.createTextNode(chars.slice(cursor).join("")));
+        }
+
+        const msgDiv = document.createElement("div");
+        msgDiv.className = "diff-issue-msg";
+        const selectedCount = enabled.filter(Boolean).length;
+        msgDiv.textContent =
+          sortedIssues.length === 1
+            ? sortedIssues[0].message
+            : `Click any fix above or uncheck chips below (${selectedCount}/${sortedIssues.length} selected)`;
+        preview.appendChild(msgDiv);
+
+        acceptBtn.textContent =
+          selectedCount === 0
+            ? "Keep Original"
+            : sortedIssues.length === 1
+              ? "Accept Fix"
+              : `Apply Selected (${selectedCount})`;
+        acceptBtn.disabled = false;
+      }
+    };
+
+    renderDiffContent();
+
+    if (sortedIssues.length > 0 && report.corrected !== report.original) {
       acceptBtn.onclick = async () => {
-        await this.handlers.onAcceptFix(report.corrected);
+        const selectedCount = enabled.filter(Boolean).length;
+        if (selectedCount === 0) {
+          this.hide();
+          this.handlers.onDismiss();
+          return;
+        }
+        const finalCorrected = buildSelectedText();
+        await this.handlers.onAcceptFix(finalCorrected);
         this.hide();
       };
       actions.appendChild(acceptBtn);
 
-      const firstWord = report.issues[0]?.original.trim() ?? "";
-      if (/^[a-zA-Z-]{2,48}$/.test(firstWord)) {
-        const dictBtn = document.createElement("button");
-        dictBtn.className = "gremlin-btn";
-        dictBtn.textContent = "+ Dict";
-        dictBtn.onclick = async () => {
-          await this.handlers.onAddWord(firstWord);
-          this.hide();
-        };
-        actions.appendChild(dictBtn);
+      if (sortedIssues.length === 1) {
+        const firstWord = sortedIssues[0]?.original.trim() ?? "";
+        if (/^[a-zA-Z-]{2,48}$/.test(firstWord)) {
+          const dictBtn = document.createElement("button");
+          dictBtn.className = "gremlin-btn";
+          dictBtn.textContent = "+ Dict";
+          dictBtn.onclick = async () => {
+            await this.handlers.onAddWord(firstWord);
+            this.hide();
+          };
+          actions.appendChild(dictBtn);
+        }
       }
     }
 
@@ -142,8 +318,55 @@ export class DiffBubble {
     dismissBtn.onclick = () => this.handlers.onDismiss();
     actions.appendChild(dismissBtn);
 
-    this.el.appendChild(actions);
-    this.el.classList.remove("hidden");
+    target.classList.remove("hidden");
+  }
+
+  private bindDrag(handle: HTMLElement): void {
+    let startX = 0;
+    let startY = 0;
+    let origLeft = 0;
+    let origTop = 0;
+
+    handle.addEventListener("mousedown", (ev: MouseEvent) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      this.dragging = true;
+      const rect = this.el.getBoundingClientRect();
+      startX = ev.clientX;
+      startY = ev.clientY;
+      origLeft = rect.left;
+      origTop = rect.top;
+      this.handlers.onLayoutChange?.();
+    });
+
+    const onMove = (ev: MouseEvent) => {
+      if (!this.dragging) return;
+      const w = this.el.offsetWidth || 340;
+      const h = this.el.offsetHeight || 200;
+      const nextLeft = Math.max(8, Math.min(origLeft + (ev.clientX - startX), window.innerWidth - w - 8));
+      const nextTop = Math.max(8, Math.min(origTop + (ev.clientY - startY), window.innerHeight - h - 8));
+      this.pinnedPos = [nextLeft, nextTop];
+      this.el.style.left = `${nextLeft}px`;
+      this.el.style.top = `${nextTop}px`;
+      this.handlers.onLayoutChange?.();
+    };
+
+    const onUp = () => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      this.handlers.onLayoutChange?.();
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
+  private splitDefinitions(raw: string): string[] {
+    const parts = raw
+      .split(/(?=\b\d+\.\s)/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return parts.length > 0 ? parts : [raw.trim()];
   }
 
   private escapeHtml(raw: string): string {

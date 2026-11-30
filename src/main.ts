@@ -1,36 +1,15 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { SpriteAnimator } from "./animator";
 import { DiffBubble } from "./bubble";
 import { ChatDrawer } from "./chat";
 import type { ChatReply, LexicalReport, LoadedSkin, SidecarStatus } from "./types";
 
-interface TauriInternals {
-  invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
-}
-
-interface TauriEventApi {
-  listen: <T>(event: string, cb: (ev: { payload: T }) => void) => Promise<() => void>;
-}
-
-declare global {
-  interface Window {
-    __TAURI_INTERNALS__?: TauriInternals;
-    __TAURI__?: {
-      event?: TauriEventApi;
-    };
-  }
-}
-
-async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (window.__TAURI_INTERNALS__?.invoke) {
-    return window.__TAURI_INTERNALS__.invoke<T>(cmd, args);
-  }
-  throw new Error(`Tauri IPC unavailable for command '${cmd}'`);
-}
-
-async function tauriListen<T>(event: string, cb: (payload: T) => void): Promise<void> {
-  if (window.__TAURI__?.event?.listen) {
-    await window.__TAURI__.event.listen<T>(event, (ev) => cb(ev.payload));
-  }
+interface HitRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 async function bootstrap(): Promise<void> {
@@ -44,30 +23,86 @@ async function bootstrap(): Promise<void> {
   const animator = new SpriteAnimator(canvas);
   let activeSystemPrompt = "";
 
+  const syncHitRegions = () => {
+    const rects: HitRect[] = [animator.getBounds()];
+    if (!bubbleEl.classList.contains("hidden")) {
+      const r = bubbleEl.getBoundingClientRect();
+      rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
+    }
+    if (!chatEl.classList.contains("hidden")) {
+      const r = chatEl.getBoundingClientRect();
+      rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
+    }
+    const anyDragging = animator.isDragging() || bubble.isDragging() || chat.isDragging();
+    void invoke("update_hit_region", {
+      rects,
+      dragging: anyDragging,
+    }).catch(() => {});
+  };
+
+  const reanchorPanels = () => {
+    const [ox, oy] = animator.getOrigin();
+    chat.anchorTo(ox, oy);
+    const stackAboveRect = chat.isVisible() ? chatEl.getBoundingClientRect() : null;
+    bubble.anchorTo(ox, oy, stackAboveRect);
+    syncHitRegions();
+  };
+
   const bubble = new DiffBubble(bubbleEl, {
     onAcceptFix: async (corrected) => {
-      await tauriInvoke("accept_fix", { corrected });
+      await invoke("accept_fix", { corrected });
       animator.setState("fixed");
+      syncHitRegions();
     },
     onAddWord: async (word) => {
-      await tauriInvoke("add_user_word", { word });
+      await invoke("add_user_word", { word });
       animator.setState("fixed");
+      syncHitRegions();
     },
     onDismiss: () => {
       bubble.hide();
       animator.setState("idle");
+      syncHitRegions();
+    },
+    onLayoutChange: () => {
+      reanchorPanels();
     },
   });
+
+  let themeStyleEl: HTMLStyleElement | null = null;
+  const applyLoadedSkin = async (skin: LoadedSkin, preservePos: boolean) => {
+    const prevOrigin = animator.getOrigin();
+    activeSystemPrompt = skin.manifest.persona.system_prompt;
+    bubble.setOffset(...skin.manifest.anchors.bubble_offset);
+    chat.setOffset(...skin.manifest.anchors.chat_offset);
+    chat.setActiveSkin(skin.manifest.id);
+
+    if (skin.theme_css) {
+      if (!themeStyleEl) {
+        themeStyleEl = document.createElement("style");
+        document.head.appendChild(themeStyleEl);
+      }
+      themeStyleEl.textContent = skin.theme_css;
+    }
+    await animator.loadSkin(skin);
+    if (preservePos) {
+      animator.setOrigin(prevOrigin[0], prevOrigin[1]);
+    }
+  };
 
   const chat = new ChatDrawer(chatEl, {
     onSend: async (prompt): Promise<ChatReply> => {
       animator.setState("thinking");
       try {
-        const reply = await tauriInvoke<ChatReply>("chat_send", {
+        const reply = await invoke<ChatReply>("chat_send", {
           prompt,
           systemPrompt: activeSystemPrompt || null,
         });
-        animator.setState(reply.used_mcp_tools ? "casting" : "fixed");
+        if (reply.used_mcp_tools) {
+          animator.setState("casting", "fixed");
+        } else {
+          animator.setState("fixed");
+        }
         return reply;
       } catch (err) {
         animator.setState("idle");
@@ -75,107 +110,131 @@ async function bootstrap(): Promise<void> {
       }
     },
     onRefreshStatus: async (): Promise<SidecarStatus> => {
-      return tauriInvoke<SidecarStatus>("sidecar_status");
+      return invoke<SidecarStatus>("sidecar_status");
     },
     onQuickInspect: async () => {
-      const report = await tauriInvoke<LexicalReport>("inspect_text", {
+      const report = await invoke<LexicalReport>("inspect_text", {
         text: "I recieve teh message.",
       });
       if (report.issues.length > 0 || report.dict_entry) {
-        const [ox, oy] = animator.getOrigin();
-        bubble.anchorTo(ox, oy);
         bubble.showReport(report);
         animator.setState("smug");
+        reanchorPanels();
       }
     },
     onStopSidecar: async () => {
-      await tauriInvoke("sidecar_stop");
+      await invoke("sidecar_stop");
       animator.setState("idle");
     },
     onQuitApp: async () => {
-      await tauriInvoke("quit_app");
+      await invoke("quit_app");
+    },
+    onListSkins: async () => {
+      return invoke<string[]>("list_skins");
+    },
+    onSelectSkin: async (skinId: string) => {
+      const skin = await invoke<LoadedSkin>("reload_skin", { skinId });
+      await applyLoadedSkin(skin, true);
+      reanchorPanels();
+    },
+    onSetStateFps: async (stateName: string, fps: number) => {
+      animator.setSingleStateFps(stateName, fps);
+      animator.setState(stateName as never);
+      await invoke("save_state_fps", { stateName, fps });
+    },
+    onToggleAllowWeb: async (allow: boolean) => {
+      await invoke("set_allow_web", { allow });
+    },
+    onLayoutChange: () => {
+      reanchorPanels();
     },
   });
 
   canvas.addEventListener("contextmenu", (ev: MouseEvent) => {
     ev.preventDefault();
-    if (animator.isOpaqueAtClient(ev.clientX, ev.clientY)) {
-      void chat.toggle();
-    }
+    void chat.toggle().then(reanchorPanels);
   });
 
   animator.setCallbacks(
-    (x, y) => {
-      bubble.anchorTo(x, y);
-      chat.anchorTo(x, y);
+    () => {
+      reanchorPanels();
     },
     () => {
-      void chat.toggle();
+      void chat.toggle().then(reanchorPanels);
+    },
+    (dragging: boolean) => {
+      syncHitRegions();
+      if (!dragging) {
+        const [ox, oy] = animator.getOrigin();
+        void invoke("save_mascot_position", {
+          x: Math.round(ox),
+          y: Math.round(oy),
+        }).catch(() => {});
+      }
     },
   );
 
-  // Load active skin from Rust backend (fail loudly in UI if missing/invalid)
-  try {
-    const skin = await tauriInvoke<LoadedSkin>("get_active_skin");
-    activeSystemPrompt = skin.manifest.persona.system_prompt;
-    bubble.setOffset(...skin.manifest.anchors.bubble_offset);
-    chat.setOffset(...skin.manifest.anchors.chat_offset);
+  // Sync hit regions whenever bubble or chat visibility or size mutates
+  const observer = new MutationObserver(() => syncHitRegions());
+  observer.observe(bubbleEl, { attributes: true, attributeFilter: ["class"] });
+  observer.observe(chatEl, { attributes: true, attributeFilter: ["class"] });
+  const resizeObserver = new ResizeObserver(() => syncHitRegions());
+  resizeObserver.observe(bubbleEl);
+  resizeObserver.observe(chatEl);
+  window.addEventListener("resize", () => reanchorPanels());
 
-    if (skin.theme_css) {
-      const styleTag = document.createElement("style");
-      styleTag.textContent = skin.theme_css;
-      document.head.appendChild(styleTag);
+  // Load active skin & saved (x, y) position from Rust backend
+  try {
+    const skin = await invoke<LoadedSkin>("get_active_skin");
+    await applyLoadedSkin(skin, false);
+    await chat.refreshSkins();
+    chat.setActiveSkin(skin.manifest.id);
+
+    const savedPos = await invoke<{ x: number; y: number } | null>("get_mascot_position");
+    if (savedPos) {
+      animator.setOrigin(savedPos.x, savedPos.y);
+    } else if (window.innerWidth > 900 && window.innerHeight > 700) {
+      animator.setOrigin(window.innerWidth - 180, window.innerHeight - 180);
     }
-    await animator.loadSkin(skin);
+
+    const savedFps = await invoke<Record<string, number>>("get_state_fps");
+    animator.setStateFps(savedFps);
+    chat.setStateFpsMap(savedFps);
+
+    const allowWeb = await invoke<boolean>("get_allow_web");
+    chat.setAllowWeb(allowWeb);
+
+    reanchorPanels();
   } catch (err) {
-    const [ox, oy] = animator.getOrigin();
-    bubble.anchorTo(ox, oy);
     bubble.showAlert("Skin Load Failed", String(err));
+    reanchorPanels();
   }
 
   // Check for startup preflight alerts (e.g. missing server_config.json or model)
   try {
-    const startupAlert = await tauriInvoke<string | null>("get_startup_alert");
+    const startupAlert = await invoke<string | null>("get_startup_alert");
     if (startupAlert) {
-      const [ox, oy] = animator.getOrigin();
-      bubble.anchorTo(ox, oy);
       bubble.showAlert("Startup Preflight Failed", startupAlert);
+      reanchorPanels();
     }
   } catch (err) {
-    const [ox, oy] = animator.getOrigin();
-    bubble.anchorTo(ox, oy);
     bubble.showAlert("Backend IPC Error", String(err));
+    reanchorPanels();
   }
 
-  await tauriListen<string>("gremlin://startup-alert", (msg) => {
-    const [ox, oy] = animator.getOrigin();
-    bubble.anchorTo(ox, oy);
-    bubble.showAlert("Startup Alert", msg);
+  await listen<string>("gremlin://startup-alert", (ev) => {
+    bubble.showAlert("Startup Alert", ev.payload);
+    reanchorPanels();
   });
 
-  // Click-through hit-testing on transparent overlay background
-  let lastIgnore: boolean | null = null;
-  window.addEventListener("mousemove", (ev: MouseEvent) => {
-    const interactive =
-      animator.isOpaqueAtClient(ev.clientX, ev.clientY) ||
-      bubble.containsPoint(ev.clientX, ev.clientY) ||
-      chat.containsPoint(ev.clientX, ev.clientY);
-    const shouldIgnore = !interactive;
-    if (shouldIgnore !== lastIgnore) {
-      lastIgnore = shouldIgnore;
-      void tauriInvoke("set_click_through", { ignore: shouldIgnore }).catch(() => {});
-    }
-  });
-
-  await tauriListen<{ report: LexicalReport }>("gremlin://lexical-finding", ({ report }) => {
-    const [ox, oy] = animator.getOrigin();
-    bubble.anchorTo(ox, oy);
-    bubble.showReport(report);
+  await listen<{ report: LexicalReport }>("gremlin://lexical-finding", (ev) => {
+    bubble.showReport(ev.payload.report);
     animator.setState("smug");
+    reanchorPanels();
   });
 
-  await tauriListen<void>("gremlin://toggle-chat", () => {
-    void chat.toggle();
+  await listen<void>("gremlin://toggle-chat", () => {
+    void chat.toggle().then(reanchorPanels);
   });
 }
 

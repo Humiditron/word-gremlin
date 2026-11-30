@@ -95,20 +95,17 @@ def main() -> int:
 
         app_cfg = json.loads((repo_root / "config.default.json").read_text(encoding="utf-8"))
         model_filename = app_cfg["llm"]["model_filename"]
-        server_cfg_src = data_dir / "models" / "server_config.json"
-        server_cfg = json.loads(server_cfg_src.read_text(encoding="utf-8"))
+        raw_models_dir = Path(app_cfg["llm"].get("models_dir", ".word-gremlin/models"))
+        src_models_dir = raw_models_dir if raw_models_dir.is_absolute() else (repo_root / raw_models_dir)
 
         if not args.skip_model_copy:
-            src_model = Path(server_cfg["models_dir"]) / model_filename
+            src_model = src_models_dir / model_filename
             dst_model = out_models / model_filename
             print(f"Staging model {src_model} -> {dst_model}")
             try:
                 dst_model.hardlink_to(src_model)
             except OSError:
                 shutil.copy2(src_model, dst_model)
-            server_cfg["models_dir"] = str(out_models.resolve())
-
-        (out_models / "server_config.json").write_text(json.dumps(server_cfg, indent=2) + "\n", encoding="utf-8")
 
         print(f"\nPortable release ready at: {out_dir}")
 

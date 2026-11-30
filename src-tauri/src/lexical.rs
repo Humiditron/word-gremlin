@@ -199,30 +199,20 @@ impl LexicalEngine {
             }));
         }
 
-        // Check user_dictionary if table exists
-        let has_user_table: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_dictionary')",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(false);
-        if has_user_table {
-            let mut ustmt = conn
-                .prepare("SELECT word, pos, definition FROM user_dictionary WHERE word = ?1")
-                .map_err(|e| format!("Failed to prepare user_dictionary query: {e}"))?;
-            let mut urows = ustmt
-                .query(params![clean])
-                .map_err(|e| format!("Failed to query user_dictionary: {e}"))?;
-            if let Some(row) = urows.next().map_err(|e| format!("Row read error: {e}"))? {
-                return Ok(Some(DictEntry {
-                    word: row.get(0).map_err(|e| e.to_string())?,
-                    pos: row.get(1).map_err(|e| e.to_string())?,
-                    ipa: String::new(),
-                    definition: row.get(2).map_err(|e| e.to_string())?,
-                    synonyms: String::new(),
-                }));
-            }
+        let mut ustmt = conn
+            .prepare("SELECT word, pos, definition FROM user_dictionary WHERE word = ?1")
+            .map_err(|e| format!("Failed to prepare user_dictionary query: {e}"))?;
+        let mut urows = ustmt
+            .query(params![clean])
+            .map_err(|e| format!("Failed to query user_dictionary: {e}"))?;
+        if let Some(row) = urows.next().map_err(|e| format!("Row read error: {e}"))? {
+            return Ok(Some(DictEntry {
+                word: row.get(0).map_err(|e| e.to_string())?,
+                pos: row.get(1).map_err(|e| e.to_string())?,
+                ipa: String::new(),
+                definition: row.get(2).map_err(|e| e.to_string())?,
+                synonyms: String::new(),
+            }));
         }
 
         Ok(None)
@@ -339,40 +329,6 @@ impl LexicalEngine {
             }
         }
 
-        // Fallback to Harper curated dictionary for words not in the seed frequency list
-        let doc = Document::new_curated(word, &PlainEnglish);
-        let lints = with_linter(&self.harper_dict, |linter| linter.lint(&doc));
-        if let Some(first) = lints.first() {
-            if let Some(sugg) = first.suggestions.first() {
-                let replacement: String = match sugg {
-                    harper_core::linting::Suggestion::ReplaceWith(chars) => chars.iter().collect(),
-                    harper_core::linting::Suggestion::Remove => String::new(),
-                    harper_core::linting::Suggestion::InsertAfter(chars) => {
-                        format!("{word}{}", chars.iter().collect::<String>())
-                    }
-                };
-                if !replacement.is_empty() && replacement != word {
-                    let issue = LexicalIssue {
-                        start: 0,
-                        end: word.len(),
-                        original: word.to_string(),
-                        suggestion: replacement.clone(),
-                        message: first.message.clone(),
-                        kind: "spelling".to_string(),
-                    };
-                    return Ok(LexicalReport {
-                        skipped_as_noise: false,
-                        tier_used: 1,
-                        elapsed_micros: start.elapsed().as_micros(),
-                        original: word.to_string(),
-                        corrected: replacement,
-                        issues: vec![issue],
-                        dict_entry: None,
-                    });
-                }
-            }
-        }
-
         Ok(LexicalReport {
             skipped_as_noise: false,
             tier_used: 1,
@@ -389,7 +345,7 @@ impl LexicalEngine {
         let lints = with_linter(&self.harper_dict, |linter| linter.lint(&doc));
 
         let chars: Vec<char> = text.chars().collect();
-        let mut issues = Vec::new();
+        let mut raw_issues: Vec<(LexicalIssue, bool)> = Vec::new();
 
         for lint in lints {
             let span = lint.span;
@@ -407,6 +363,20 @@ impl LexicalEngine {
                     format!("{orig}{}", c.iter().collect::<String>())
                 }
             };
+            let is_cap = matches!(
+                lint.lint_kind,
+                harper_core::linting::LintKind::Capitalization
+            ) || (span.start == 0
+                && replacement
+                    .chars()
+                    .next()
+                    .map(|c| c.is_uppercase())
+                    .unwrap_or(false)
+                && !orig
+                    .chars()
+                    .next()
+                    .map(|c| c.is_uppercase())
+                    .unwrap_or(false));
             // Prefer SymSpell high-frequency English suggestion for single-word spelling lints
             if matches!(lint.lint_kind, harper_core::linting::LintKind::Spelling) {
                 let sym_suggs = self
@@ -417,6 +387,9 @@ impl LexicalEngine {
                         replacement = best.term.clone();
                     }
                 }
+                if orig.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
+                    replacement = capitalize_first(&replacement);
+                }
             }
             if replacement == orig {
                 continue;
@@ -425,18 +398,40 @@ impl LexicalEngine {
             if let Ok(Some(_)) = self.lookup_word(&orig) {
                 continue;
             }
-            issues.push(LexicalIssue {
-                start: span.start,
-                end: span.end,
-                original: orig,
-                suggestion: replacement,
-                message: lint.message.clone(),
-                kind: format!("{:?}", lint.lint_kind).to_ascii_lowercase(),
-            });
+            raw_issues.push((
+                LexicalIssue {
+                    start: span.start,
+                    end: span.end,
+                    original: orig,
+                    suggestion: replacement,
+                    message: lint.message.clone(),
+                    kind: format!("{:?}", lint.lint_kind).to_ascii_lowercase(),
+                },
+                is_cap,
+            ));
+        }
+
+        // Merge & deduplicate overlapping spans (e.g., SpellCheck + SentenceCapitalization on 0..7)
+        raw_issues.sort_by_key(|(i, _)| (i.start, i.end));
+        let mut issues: Vec<LexicalIssue> = Vec::new();
+        for (issue, is_cap) in raw_issues {
+            if let Some(prev) = issues.last_mut() {
+                if issue.start < prev.end {
+                    // Overlapping span: merge capitalization into spelling fix
+                    if is_cap && prev.kind == "spelling" {
+                        prev.suggestion = capitalize_first(&prev.suggestion);
+                    } else if prev.kind == "capitalization" && issue.kind == "spelling" {
+                        prev.suggestion = capitalize_first(&issue.suggestion);
+                        prev.message = issue.message;
+                        prev.kind = issue.kind;
+                    }
+                    continue;
+                }
+            }
+            issues.push(issue);
         }
 
         // Apply non-overlapping replacements right-to-left to produce `corrected`
-        issues.sort_by_key(|i| i.start);
         let mut corrected_chars = chars;
         for issue in issues.iter().rev() {
             if issue.end <= corrected_chars.len() {
@@ -455,6 +450,14 @@ impl LexicalEngine {
             issues,
             dict_entry: None,
         })
+    }
+}
+
+fn capitalize_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
     }
 }
 
@@ -522,5 +525,24 @@ mod tests {
         assert!(LexicalEngine::is_noise_or_code(r#"fn main() { println!("hi"); }"#));
         assert!(LexicalEngine::is_noise_or_code(r#"{"key": "value"}"#));
         assert!(!LexicalEngine::is_noise_or_code("I recieve teh message."));
+    }
+
+    #[test]
+    fn deduplicates_overlapping_spelling_and_capitalization_lints() {
+        let engine = test_engine();
+        let report = engine
+            .inspect("grammer fixes are kinda spotty.")
+            .expect("inspect should succeed");
+        let first_word_issues: Vec<_> = report
+            .issues
+            .iter()
+            .filter(|i| i.start == 0)
+            .collect();
+        assert_eq!(first_word_issues.len(), 1, "Expected 1 merged issue at span 0");
+        assert!(
+            first_word_issues[0].suggestion.eq_ignore_ascii_case("grammar"),
+            "Unexpected suggestion: {}",
+            first_word_issues[0].suggestion
+        );
     }
 }

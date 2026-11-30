@@ -9,13 +9,54 @@ mod skins;
 use clipboard::{spawn_clipboard_watcher, ClipboardSentinel};
 use config::{
     resolve_dict_db_path, resolve_frequency_dict_path, resolve_skins_dirs, AppConfig,
+    MascotPosition,
 };
+use std::collections::HashMap;
 use lexical::{LexicalEngine, LexicalReport};
+use serde::{Deserialize, Serialize};
 use sidecar::{spawn_idle_reaper, ChatReply, SidecarStatus, SidecarSupervisor};
 use skins::{LoadedSkin, SkinManager};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+#[cfg(windows)]
+fn virtual_screen_bounds() -> Option<(i32, i32, u32, u32)> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(nIndex: i32) -> i32;
+    }
+    const SM_XVIRTUALSCREEN: i32 = 76;
+    const SM_YVIRTUALSCREEN: i32 = 77;
+    const SM_CXVIRTUALSCREEN: i32 = 78;
+    const SM_CYVIRTUALSCREEN: i32 = 79;
+    // SAFETY: GetSystemMetrics takes integer constants and returns screen metrics.
+    unsafe {
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if w > 0 && h > 0 {
+            Some((x, y, w as u32, h as u32))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn virtual_screen_bounds() -> Option<(i32, i32, u32, u32)> {
+    None
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HitRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
 
 struct AppState {
     config: Mutex<AppConfig>,
@@ -24,6 +65,8 @@ struct AppState {
     clipboard: Arc<ClipboardSentinel>,
     sidecar: Arc<SidecarSupervisor>,
     startup_alert: Option<String>,
+    hit_rects: Arc<Mutex<Vec<HitRect>>>,
+    is_dragging: Arc<Mutex<bool>>,
 }
 
 #[tauri::command]
@@ -67,7 +110,73 @@ fn reload_skin(state: State<'_, AppState>, skin_id: String) -> Result<LoadedSkin
         .lock()
         .map_err(|_| "Config lock poisoned".to_string())?;
     cfg.active_skin = skin_id;
+    cfg.save()?;
     Ok(loaded)
+}
+
+#[tauri::command]
+fn get_mascot_position(state: State<'_, AppState>) -> Result<Option<MascotPosition>, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(cfg.mascot_position.clone())
+}
+
+#[tauri::command]
+fn save_mascot_position(state: State<'_, AppState>, x: i32, y: i32) -> Result<(), String> {
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    cfg.mascot_position = Some(MascotPosition { x, y });
+    cfg.save()
+}
+
+#[tauri::command]
+fn get_state_fps(state: State<'_, AppState>) -> Result<HashMap<String, u32>, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(cfg.state_fps.clone())
+}
+
+#[tauri::command]
+fn save_state_fps(
+    state: State<'_, AppState>,
+    state_name: String,
+    fps: u32,
+) -> Result<HashMap<String, u32>, String> {
+    let clamped = fps.clamp(1, 24);
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    cfg.state_fps.insert(state_name, clamped);
+    cfg.save()?;
+    Ok(cfg.state_fps.clone())
+}
+
+#[tauri::command]
+fn get_allow_web(state: State<'_, AppState>) -> Result<bool, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(cfg.mcp.allow_web)
+}
+
+#[tauri::command]
+fn set_allow_web(state: State<'_, AppState>, allow: bool) -> Result<bool, String> {
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    cfg.mcp.allow_web = allow;
+    cfg.save()?;
+    state.sidecar.set_allow_web(allow);
+    Ok(allow)
 }
 
 #[tauri::command]
@@ -107,6 +216,21 @@ fn set_click_through(window: WebviewWindow, ignore: bool) -> Result<(), String> 
 }
 
 #[tauri::command]
+fn update_hit_region(
+    state: State<'_, AppState>,
+    rects: Vec<HitRect>,
+    dragging: bool,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.hit_rects.lock() {
+        *guard = rects;
+    }
+    if let Ok(mut drag_guard) = state.is_dragging.lock() {
+        *drag_guard = dragging;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn chat_send(
     state: State<'_, AppState>,
     prompt: String,
@@ -132,7 +256,11 @@ fn sidecar_stop(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.sidecar.stop();
-    app.exit(0);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.close();
+    } else {
+        app.exit(0);
+    }
     Ok(())
 }
 
@@ -166,6 +294,9 @@ fn main() {
     let hotkey = cfg.hotkey.clone();
     let idle_ttl = cfg.llm.idle_unload_seconds;
 
+    let hit_rects = Arc::new(Mutex::new(Vec::new()));
+    let is_dragging = Arc::new(Mutex::new(false));
+
     let app_state = AppState {
         config: Mutex::new(cfg),
         lexical: lexical.clone(),
@@ -173,6 +304,8 @@ fn main() {
         clipboard: clipboard.clone(),
         sidecar: sidecar.clone(),
         startup_alert: startup_alert.clone(),
+        hit_rects: hit_rects.clone(),
+        is_dragging: is_dragging.clone(),
     };
 
     let builder = tauri::Builder::default()
@@ -191,11 +324,18 @@ fn main() {
             get_active_skin,
             list_skins,
             reload_skin,
+            get_mascot_position,
+            save_mascot_position,
+            get_state_fps,
+            save_state_fps,
+            get_allow_web,
+            set_allow_web,
             inspect_text,
             accept_fix,
             set_clipboard_watch,
             add_user_word,
             set_click_through,
+            update_hit_region,
             chat_send,
             sidecar_status,
             sidecar_stop,
@@ -203,6 +343,56 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.set_shadow(false);
+                if let Some((vx, vy, vw, vh)) = virtual_screen_bounds() {
+                    let _ = main_win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(vx, vy)));
+                    let _ = main_win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(vw, vh)));
+                } else if let Ok(Some(monitor)) = main_win.current_monitor().or_else(|_| main_win.primary_monitor()) {
+                    let _ = main_win.set_position(*monitor.position());
+                    let _ = main_win.set_size(*monitor.size());
+                }
+                let rects_ref = hit_rects.clone();
+                let drag_ref = is_dragging.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut last_ignore: Option<bool> = None;
+                    let mut interval = tokio::time::interval(Duration::from_millis(40));
+                    loop {
+                        interval.tick().await;
+                        let dragging = drag_ref.lock().map(|g| *g).unwrap_or(false);
+                        let should_ignore = if dragging {
+                            false
+                        } else if let (Ok(cursor), Ok(win_pos), Ok(scale)) = (
+                            main_win.cursor_position(),
+                            main_win.inner_position(),
+                            main_win.scale_factor(),
+                        ) {
+                            let lx = (cursor.x - win_pos.x as f64) / scale;
+                            let ly = (cursor.y - win_pos.y as f64) / scale;
+                            let inside = rects_ref
+                                .lock()
+                                .map(|rects| {
+                                    rects.iter().any(|r| {
+                                        let pad = 6.0;
+                                        lx >= (r.x - pad)
+                                            && lx <= (r.x + r.width + pad)
+                                            && ly >= (r.y - pad)
+                                            && ly <= (r.y + r.height + pad)
+                                    })
+                                })
+                                .unwrap_or(false);
+                            !inside
+                        } else {
+                            false
+                        };
+
+                        if last_ignore != Some(should_ignore) {
+                            last_ignore = Some(should_ignore);
+                            let _ = main_win.set_ignore_cursor_events(should_ignore);
+                        }
+                    }
+                });
+            }
             if let Some(ref alert) = startup_alert {
                 let _ = handle.emit("gremlin://startup-alert", alert.clone());
             }

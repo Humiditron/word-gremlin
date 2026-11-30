@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Serialize)]
@@ -18,15 +18,40 @@ fn hash_text(s: &str) -> u64 {
     hasher.finish()
 }
 
+#[cfg(windows)]
+fn clipboard_sequence_number() -> u32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetClipboardSequenceNumber() -> u32;
+    }
+    // SAFETY: GetClipboardSequenceNumber takes no pointers and returns a u32 counter.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+#[cfg(not(windows))]
+fn clipboard_sequence_number() -> u32 {
+    0
+}
+
+struct ClipboardState {
+    last_hash: u64,
+    last_seq: u32,
+    last_copy_at: Option<Instant>,
+}
+
 pub struct ClipboardSentinel {
-    last_hash: Mutex<u64>,
+    state: Mutex<ClipboardState>,
     enabled: Mutex<bool>,
 }
 
 impl ClipboardSentinel {
     pub fn new(enabled: bool) -> Self {
         Self {
-            last_hash: Mutex::new(0),
+            state: Mutex::new(ClipboardState {
+                last_hash: 0,
+                last_seq: clipboard_sequence_number(),
+                last_copy_at: None,
+            }),
             enabled: Mutex::new(enabled),
         }
     }
@@ -37,44 +62,75 @@ impl ClipboardSentinel {
         }
     }
 
-    /// Write accepted fix to the system clipboard and record its hash so we don't re-trigger.
+    /// Write accepted fix to the system clipboard and record its hash/sequence so we don't re-trigger.
     pub fn apply_fix(&self, corrected: &str) -> Result<(), String> {
         let mut cb = Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?;
         cb.set_text(corrected.to_string())
             .map_err(|e| format!("Failed to write clipboard: {e}"))?;
-        if let Ok(mut guard) = self.last_hash.lock() {
-            *guard = hash_text(corrected);
+        if let Ok(mut guard) = self.state.lock() {
+            guard.last_hash = hash_text(corrected);
+            guard.last_seq = clipboard_sequence_number();
+            guard.last_copy_at = None;
         }
         Ok(())
     }
 
-    /// Read current clipboard text once without triggering duplicate hashes.
+    /// Poll clipboard:
+    /// - Single Ctrl+C: emits only when spelling/grammar issues are found (words, sentences, or paragraphs).
+    /// - Double Ctrl+C (within 1.5s on same text): also emits dictionary lookup or re-summons finding.
     pub fn poll_once(&self, engine: &LexicalEngine) -> Result<Option<LexicalReport>, String> {
         let enabled = self.enabled.lock().map(|g| *g).unwrap_or(false);
         if !enabled {
             return Ok(None);
         }
+
+        let seq = clipboard_sequence_number();
         let mut cb = Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?;
         let text = match cb.get_text() {
             Ok(t) => t,
             Err(_) => return Ok(None),
         };
         let h = hash_text(&text);
-        {
+
+        let is_double_copy = {
             let mut guard = self
-                .last_hash
+                .state
                 .lock()
-                .map_err(|_| "Clipboard hash lock poisoned".to_string())?;
-            if *guard == h {
+                .map_err(|_| "Clipboard state lock poisoned".to_string())?;
+
+            let same_seq = seq != 0 && seq == guard.last_seq;
+            let same_hash = h == guard.last_hash;
+
+            if same_seq || (seq == 0 && same_hash) {
                 return Ok(None);
             }
-            *guard = h;
-        }
+
+            let double_copy = same_hash
+                && guard
+                    .last_copy_at
+                    .map(|t| t.elapsed() <= Duration::from_millis(2000))
+                    .unwrap_or(false);
+
+            guard.last_hash = h;
+            guard.last_seq = seq;
+            guard.last_copy_at = Some(Instant::now());
+            double_copy
+        };
+
         let report = engine.inspect(&text)?;
-        if report.skipped_as_noise || (report.issues.is_empty() && report.dict_entry.is_none()) {
+        if report.skipped_as_noise {
             return Ok(None);
         }
-        Ok(Some(report))
+
+        if !report.issues.is_empty() {
+            return Ok(Some(report));
+        }
+
+        if is_double_copy {
+            return Ok(Some(report));
+        }
+
+        Ok(None)
     }
 }
 
@@ -83,8 +139,8 @@ pub fn spawn_clipboard_watcher(
     sentinel: Arc<ClipboardSentinel>,
     engine: Arc<Mutex<LexicalEngine>>,
 ) {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(300));
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(250));
         loop {
             interval.tick().await;
             let report_opt = {

@@ -1,18 +1,29 @@
 # AGENTS.md - Word Gremlin Autonomous Build Contract
 
 ## 1. Objective
-Build **Word Gremlin** (`docs/SPEC-DESK-SPELL-003.md` and `docs/SPEC-SKIN-PIXEL-AI-004.md`), a CPU-only (4-8 GB RAM) Tauri v2 + Rust desktop spellcheck co-pilot with hot-reloadable pixel-art skins, a lazy `llama.cpp` sidecar, and a Rust `rmcp` stdio MCP server.
+Build **Word Gremlin** (`docs/SPEC-DESK-SPELL-003.md` and `docs/SPEC-SKIN-PIXEL-AI-004.md`), a CPU-only (4-8 GB RAM) Tauri v2 + Rust desktop spellcheck co-pilot with hot-reloadable pixel-art skins, a lazy `llama.cpp` sidecar, and a Rust stdio MCP tool server (`crates/gremlin-mcp-tools`).
 
-## 2. Hard Constraints
-- Zero cloud APIs or telemetry.
-- Passive clipboard checks and single-word lookups must remain deterministic (`symspell` + SQLite dictionary + `harper-core`) with zero LLM or MCP calls.
-- No Node.js/`npx` or heavy Python MCP servers; use `crates/gremlin-mcp-tools`.
-- No React/Vue/Angular; keep `src/` in TypeScript + HTML5 Canvas + CSS.
+## 2. Standing Orders: Zero Fallbacks ("Sound Off and Wait for Instruction")
+- **WE DO NOT FALL BACK. FALLBACK IS FAILURE.**
+- Never implement silent fallbacks, default-config substitutions, directory-glob model guessing, `PATH` guessing, heuristic argument rewriting, raw-text JSON scraping, or silent cross-tool redirection (`"sometimes"`, `"what if"`, `"maybe"`).
+- If any configuration file (`config.default.json`), binary (`llama-server.exe`, `gremlin-mcp-tools.exe`), model (`.gguf`), database (`dict.db`, `frequency_dictionary_en.txt`), skin asset, or MCP tool call is missing, malformed, or fails:
+  1. **SOUND OFF immediately** (raise an explicit `ALERT` / `Err(...)` naming the exact failure and path),
+  2. **HALT that operation**, and
+  3. **WAIT for user instruction.**
+
+## 3. Hard Constraints
+- Zero telemetry. All configuration lives in the single unified `config.default.json` (`profile`, `active_skin`, `mascot_position`, `state_fps`, `hotkey`, `clipboard_watch`, `llm`, `mcp`).
+- Online lookups (`web_dict_lookup` via Free Dictionary API v2, `wiki_lookup` via MediaWiki Action API `formatversion=2`) are strictly gated behind `mcp.allow_web` / `--allow-web` and must fail loudly when disabled.
+- Passive clipboard checks and single-word lookups must remain deterministic (`symspell` + SQLite `dict.db` + `harper-core`) with zero LLM or MCP calls.
+- Upstream dictionary assets (`dict.db` >= 50,000 entries, `frequency_dictionary_en.txt` >= 80,000 words) must be compiled from known-good open-source corpora via `scripts/build_dict_db.py` (no toy fallbacks).
+- No Node.js/`npx` or heavy Python MCP servers; use `crates/gremlin-mcp-tools` and any custom stdio MCP servers registered in `mcp_servers.default.json`.
+- No React/Vue/Angular; keep `src/` in Vanilla TypeScript + HTML5 Canvas + CSS.
 - Never use `unwrap()` on fallible runtime I/O in production Rust code; propagate errors explicitly.
 - Never stub or fake test passes or health checks.
 
-## 3. Execution Sequence
-1. **Phase 1:** Scaffold Cargo workspace (`src-tauri` + `crates/gremlin-mcp-tools`), verify/run `scripts/generate_placeholder_sprites.py` and `scripts/build_dict_db.py`, implement `src-tauri/src/lexical.rs`, and pass `cargo test` unit tests for Tier 1/Tier 2.
-2. **Phase 2:** Implement `crates/gremlin-mcp-tools/src/main.rs` (`dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`) and pass stdio JSON-RPC integration tests including path-traversal rejection.
-3. **Phase 3:** Implement `src-tauri/src/skins.rs`, `clipboard.rs`, `main.rs`, and `src/{animator.ts,bubble.ts,main.ts}` with click-through hit-testing and diff bubble apply.
-4. **Phase 4:** Implement `src-tauri/src/sidecar.rs` (`llama-server` health check, `--mcp-servers-config`, idle TTL reaper) and `src/chat.ts`.
+## 4. Architecture & Tooling Map
+1. **Core Lexical (`src-tauri/src/lexical.rs`):** Tier 1 (`symspell` + SQLite `dict.db`) and Tier 2 (`harper-core` with deduplicated overlapping spans).
+2. **MCP Stdio Server (`crates/gremlin-mcp-tools/src/main.rs`):** `dict_lookup`, `user_dict_add`, `notes_append`, `notes_search` (with path-traversal rejection), plus `--allow-web`-gated `web_dict_lookup` and `wiki_lookup`.
+3. **Overlay & Skins (`src-tauri/src/{skins.rs,clipboard.rs,main.rs}` & `src/{animator.ts,bubble.ts,chat.ts,main.ts}`):** Full virtual-screen transparent overlay, OS-level cursor hit-testing, hot-reloadable skins (`skins/*`), per-state `state_fps` sliders, persistent `mascot_position`, and flush window stacking.
+4. **Sidecar (`src-tauri/src/sidecar.rs`):** Lazy `llama-server` lifecycle, `mcp_servers.runtime.json` discovery, strict MCP tool routing, and idle TTL reaper.
+5. **Scripts (`scripts/`):** `generate_placeholder_sprites.py`, `build_dict_db.py`, `fetch_models.py` (1–8 hardware wizard), and `package_release.py` (portable release builder).
