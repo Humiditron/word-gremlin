@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Capability for Word Gremlin transparent overlay window","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-set-ignore-cursor-events","core:window:allow-start-dragging","global-shortcut:allow-register","global-shortcut:allow-unregister","global-shortcut:allow-is-registered"]}}

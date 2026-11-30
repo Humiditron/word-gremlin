@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+  "src-tauri",
+  "crates/gremlin-mcp-tools",
+]
+
+[profile.dev.package.harper-core]
+opt-level = 2
+

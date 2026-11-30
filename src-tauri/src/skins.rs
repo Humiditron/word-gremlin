@@ -1,0 +1,270 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const REQUIRED_STATES: &[&str] = &[
+    "idle", "blink", "sniff", "smug", "thinking", "casting", "fixed", "drag",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkinStateConfig {
+    pub sheet: String,
+    pub frames: u32,
+    #[serde(rename = "loop")]
+    pub loop_anim: bool,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkinAnchors {
+    pub mascot_origin: [i32; 2],
+    pub bubble_offset: [i32; 2],
+    pub chat_offset: [i32; 2],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkinPersona {
+    pub system_prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkinManifest {
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub frame_width: u32,
+    pub frame_height: u32,
+    pub fps: u32,
+    pub states: HashMap<String, SkinStateConfig>,
+    pub anchors: SkinAnchors,
+    pub persona: SkinPersona,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoadedSkin {
+    pub manifest: SkinManifest,
+    pub theme_css: String,
+    pub sprites_data_urls: HashMap<String, String>,
+}
+
+/// Inspect PNG IHDR header: returns `(width, height, color_type)`.
+/// `color_type == 6` is RGBA.
+fn parse_png_ihdr(bytes: &[u8]) -> Result<(u32, u32, u8), String> {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 33 || &bytes[0..8] != PNG_SIG {
+        return Err("Invalid PNG signature".to_string());
+    }
+    if &bytes[12..16] != b"IHDR" {
+        return Err("Missing PNG IHDR chunk".to_string());
+    }
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    let color_type = bytes[25];
+    Ok((width, height, color_type))
+}
+
+fn validate_theme_css(css: &str) -> Result<(), String> {
+    let lower = css.to_ascii_lowercase();
+    for forbidden in ["http://", "https://", "//", "<script", "javascript:"] {
+        if lower.contains(forbidden) {
+            return Err(format!(
+                "theme.css contains forbidden external/script reference: '{forbidden}'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(n >> 18) & 0x3f] as char);
+        out.push(TABLE[(n >> 12) & 0x3f] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) & 0x3f] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n & 0x3f] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn load_and_validate_skin(skin_dir: &Path) -> Result<LoadedSkin, String> {
+    let manifest_path = skin_dir.join("skin.json");
+    let raw_manifest = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("Failed to read {}: {e}", manifest_path.display()))?;
+    let manifest: SkinManifest = serde_json::from_str(&raw_manifest)
+        .map_err(|e| format!("Failed to parse {}: {e}", manifest_path.display()))?;
+
+    if !(32..=256).contains(&manifest.frame_width) || !(32..=256).contains(&manifest.frame_height) {
+        return Err(format!(
+            "Skin frame dimensions {}x{} outside allowed range 32..=256",
+            manifest.frame_width, manifest.frame_height
+        ));
+    }
+    if manifest.fps == 0 || manifest.fps > 60 {
+        return Err(format!("Skin fps {} must be in 1..=60", manifest.fps));
+    }
+
+    for req in REQUIRED_STATES {
+        if !manifest.states.contains_key(*req) {
+            return Err(format!("Skin '{}' missing required state '{req}'", manifest.id));
+        }
+    }
+
+    let css_path = skin_dir.join("theme.css");
+    let theme_css = if css_path.is_file() {
+        let css = fs::read_to_string(&css_path)
+            .map_err(|e| format!("Failed to read {}: {e}", css_path.display()))?;
+        validate_theme_css(&css)?;
+        css
+    } else {
+        String::new()
+    };
+
+    let canon_skin_dir = fs::canonicalize(skin_dir)
+        .map_err(|e| format!("Failed to canonicalize {}: {e}", skin_dir.display()))?;
+
+    let mut sprites_data_urls = HashMap::new();
+    for (state_name, state_cfg) in &manifest.states {
+        if state_cfg.frames == 0 || state_cfg.frames > 32 {
+            return Err(format!(
+                "State '{state_name}' has invalid frame count {} (must be 1..=32)",
+                state_cfg.frames
+            ));
+        }
+        if state_cfg.sheet.contains("..") || state_cfg.sheet.starts_with('/') || state_cfg.sheet.contains(':') {
+            return Err(format!(
+                "State '{state_name}' sheet path '{}' contains invalid traversal",
+                state_cfg.sheet
+            ));
+        }
+
+        let sprite_path = canon_skin_dir.join(&state_cfg.sheet);
+        let canon_sprite = fs::canonicalize(&sprite_path).map_err(|e| {
+            format!(
+                "Missing sprite for state '{state_name}' at {}: {e}",
+                sprite_path.display()
+            )
+        })?;
+        if !canon_sprite.starts_with(&canon_skin_dir) {
+            return Err(format!(
+                "Sprite path for state '{state_name}' escapes skin directory"
+            ));
+        }
+
+        let bytes = fs::read(&canon_sprite)
+            .map_err(|e| format!("Failed to read {}: {e}", canon_sprite.display()))?;
+        let (w, h, color_type) = parse_png_ihdr(&bytes)
+            .map_err(|e| format!("Invalid PNG in {}: {e}", canon_sprite.display()))?;
+
+        if color_type != 6 {
+            return Err(format!(
+                "Sprite {} must use RGBA (color_type=6), got {color_type}",
+                canon_sprite.display()
+            ));
+        }
+        let expected_w = manifest.frame_width * state_cfg.frames;
+        if w != expected_w || h != manifest.frame_height {
+            return Err(format!(
+                "Sprite {} dimensions {}x{} do not match expected {}x{}",
+                canon_sprite.display(),
+                w,
+                h,
+                expected_w,
+                manifest.frame_height
+            ));
+        }
+
+        let data_url = format!("data:image/png;base64,{}", encode_base64(&bytes));
+        sprites_data_urls.insert(state_name.clone(), data_url);
+    }
+
+    Ok(LoadedSkin {
+        manifest,
+        theme_css,
+        sprites_data_urls,
+    })
+}
+
+pub struct SkinManager {
+    search_dirs: Vec<PathBuf>,
+}
+
+impl SkinManager {
+    pub fn new(search_dirs: Vec<PathBuf>) -> Self {
+        Self { search_dirs }
+    }
+
+    pub fn list_skins(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        for dir in &self.search_dirs {
+            if let Ok(entries) = fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() && p.join("skin.json").is_file() {
+                        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                            if !ids.contains(&name.to_string()) {
+                                ids.push(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ids.sort();
+        ids
+    }
+
+    pub fn load_skin(&self, skin_id: &str) -> Result<LoadedSkin, String> {
+        if skin_id.contains("..") || skin_id.contains('/') || skin_id.contains('\\') {
+            return Err(format!("Invalid skin id: '{skin_id}'"));
+        }
+        for dir in &self.search_dirs {
+            let candidate = dir.join(skin_id);
+            if candidate.is_dir() && candidate.join("skin.json").is_file() {
+                return load_and_validate_skin(&candidate);
+            }
+        }
+        Err(format!("Skin '{skin_id}' not found in search directories"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::resolve_skins_dirs;
+
+    #[test]
+    fn loads_and_validates_gremlin_default_skin() {
+        let mgr = SkinManager::new(resolve_skins_dirs());
+        let skins = mgr.list_skins();
+        assert!(skins.contains(&"gremlin_default".to_string()));
+
+        let loaded = mgr
+            .load_skin("gremlin_default")
+            .expect("gremlin_default skin should validate cleanly");
+        assert_eq!(loaded.manifest.id, "gremlin_default");
+        assert_eq!(loaded.manifest.frame_width, 128);
+        assert_eq!(loaded.sprites_data_urls.len(), 8);
+        assert!(loaded.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn rejects_external_url_in_theme_css() {
+        let res = validate_theme_css("body { background: url(https://evil.example/bg.png); }");
+        assert!(res.is_err());
+    }
+}

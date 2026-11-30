@@ -1,1 +1,7 @@
 /.word-gremlin
+target/
+node_modules/
+dist/
+*.gguf
+mcp_servers.runtime.json
+release/

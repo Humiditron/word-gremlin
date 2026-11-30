@@ -1,0 +1,73 @@
+export interface SkinStateConfig {
+  sheet: string;
+  frames: number;
+  loop: boolean;
+  next?: string;
+}
+
+export interface SkinManifest {
+  schema_version: number;
+  id: string;
+  name: string;
+  author: string;
+  frame_width: number;
+  frame_height: number;
+  fps: number;
+  states: Record<string, SkinStateConfig>;
+  anchors: {
+    mascot_origin: [number, number];
+    bubble_offset: [number, number];
+    chat_offset: [number, number];
+  };
+  persona: {
+    system_prompt: string;
+  };
+}
+
+export interface LoadedSkin {
+  manifest: SkinManifest;
+  theme_css: string;
+  sprites_data_urls: Record<string, string>;
+}
+
+export interface DictEntry {
+  word: string;
+  pos: string;
+  ipa: string;
+  definition: string;
+  synonyms: string;
+}
+
+export interface LexicalIssue {
+  start: number;
+  end: number;
+  original: string;
+  suggestion: string;
+  message: string;
+  kind: string;
+}
+
+export interface LexicalReport {
+  skipped_as_noise: boolean;
+  tier_used: number;
+  elapsed_micros: number;
+  original: string;
+  corrected: string;
+  issues: LexicalIssue[];
+  dict_entry: DictEntry | null;
+}
+
+export interface SidecarStatus {
+  running: boolean;
+  healthy: boolean;
+  model_name: string;
+  endpoint: string;
+  idle_seconds: number | null;
+  preflight_ok: boolean;
+  preflight_error: string | null;
+}
+
+export interface ChatReply {
+  content: string;
+  used_mcp_tools: boolean;
+}
