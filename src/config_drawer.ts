@@ -1,6 +1,7 @@
 export interface ConfigDrawerHandlers {
   onListSkins: () => Promise<string[]>;
   onSelectSkin: (skinId: string) => Promise<void>;
+  onSetSkinScale: (skinId: string, scale: number, persist: boolean) => Promise<void>;
   onSetClipboardWatch: (enabled: boolean) => Promise<void>;
   onSetAutoPaste: (enabled: boolean) => Promise<void>;
   onSetAllowWeb: (allow: boolean) => Promise<void>;
@@ -18,11 +19,17 @@ export class ConfigDrawer {
   private el: HTMLElement;
   private handlers: ConfigDrawerHandlers;
   private skinSelectEl!: HTMLSelectElement;
+  private sizeSliderEl!: HTMLInputElement;
+  private sizeMetricEl!: HTMLElement;
   private clipWatchInput!: HTMLInputElement;
   private autoPasteInput!: HTMLInputElement;
   private allowWebInput!: HTMLInputElement;
   private speedsEl!: HTMLElement;
   private stateFpsMap: Record<string, number> = {};
+  private skinScales: Record<string, number> = {};
+  private activeSkinId = "";
+  private nativeWidth = 128;
+  private nativeHeight = 128;
   private pinnedPos: [number, number] | null = null;
   private dragging = false;
 
@@ -88,9 +95,33 @@ export class ConfigDrawer {
   }
 
   public setActiveSkin(skinId: string): void {
+    this.activeSkinId = skinId;
     if (this.skinSelectEl) {
       this.skinSelectEl.value = skinId;
     }
+    this.syncSizeControls();
+  }
+
+  public setSkinScalesMap(map: Record<string, number>): void {
+    this.skinScales = { ...map };
+    this.syncSizeControls();
+  }
+
+  public setSkinMetrics(skinId: string, nativeWidth: number, nativeHeight: number): void {
+    this.activeSkinId = skinId;
+    this.nativeWidth = nativeWidth;
+    this.nativeHeight = nativeHeight;
+    this.syncSizeControls();
+  }
+
+  private syncSizeControls(): void {
+    if (!this.sizeSliderEl || !this.sizeMetricEl) return;
+    const scale = this.skinScales[this.activeSkinId] ?? 1.0;
+    const clamped = Math.max(0.1, Math.min(3.0, scale));
+    this.sizeSliderEl.value = clamped.toFixed(2);
+    const dw = Math.max(16, Math.round(this.nativeWidth * clamped));
+    const dh = Math.max(16, Math.round(this.nativeHeight * clamped));
+    this.sizeMetricEl.textContent = `${Math.round(clamped * 100)}% (${dw}×${dh}px)`;
   }
 
   public setClipboardWatch(enabled: boolean): void {
@@ -169,6 +200,40 @@ export class ConfigDrawer {
     skinRow.appendChild(skinLbl);
     skinRow.appendChild(this.skinSelectEl);
     genSec.appendChild(skinRow);
+
+    const sizeRow = document.createElement("div");
+    sizeRow.className = "size-row";
+    const sizeLbl = document.createElement("span");
+    sizeLbl.textContent = "Size";
+    this.sizeSliderEl = document.createElement("input");
+    this.sizeSliderEl.type = "range";
+    this.sizeSliderEl.min = "0.1";
+    this.sizeSliderEl.max = "3.0";
+    this.sizeSliderEl.step = "0.05";
+    this.sizeSliderEl.value = "1.00";
+    this.sizeMetricEl = document.createElement("span");
+    this.sizeMetricEl.className = "size-metric";
+    this.sizeMetricEl.textContent = "100% (128×128px)";
+
+    this.sizeSliderEl.oninput = () => {
+      if (!this.activeSkinId) return;
+      const val = Number(this.sizeSliderEl.value);
+      this.skinScales[this.activeSkinId] = val;
+      this.syncSizeControls();
+      void this.handlers.onSetSkinScale(this.activeSkinId, val, false);
+    };
+    this.sizeSliderEl.onchange = () => {
+      if (!this.activeSkinId) return;
+      const val = Number(this.sizeSliderEl.value);
+      this.skinScales[this.activeSkinId] = val;
+      this.syncSizeControls();
+      void this.handlers.onSetSkinScale(this.activeSkinId, val, true);
+    };
+
+    sizeRow.appendChild(sizeLbl);
+    sizeRow.appendChild(this.sizeSliderEl);
+    sizeRow.appendChild(this.sizeMetricEl);
+    genSec.appendChild(sizeRow);
 
     this.clipWatchInput = this.makeToggle(genSec, "Clipboard Inspector (Ctrl+C)", (v) =>
       this.handlers.onSetClipboardWatch(v),

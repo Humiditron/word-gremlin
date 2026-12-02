@@ -251,6 +251,26 @@ select.gremlin-select {
   cursor: pointer;
 }
 
+.size-row {
+  display: grid;
+  grid-template-columns: 32px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.size-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--gremlin-accent);
+  cursor: pointer;
+}
+
+.size-metric {
+  font-variant-numeric: tabular-nums;
+  color: var(--gremlin-accent);
+  white-space: nowrap;
+}
+
 .web-toggle-label {
   display: inline-flex;
   align-items: center;
@@ -264,8 +284,8 @@ select.gremlin-select {
 }
 
 #config-drawer {
-  width: 280px;
-  height: 360px;
+  width: 295px;
+  height: 395px;
   display: flex;
   flex-direction: column;
   gap: 8px;

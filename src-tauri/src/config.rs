@@ -64,6 +64,8 @@ pub struct AppConfig {
     pub mascot_position: Option<MascotPosition>,
     #[serde(default)]
     pub state_fps: HashMap<String, u32>,
+    #[serde(default)]
+    pub skin_scales: HashMap<String, f64>,
     pub hotkey: String,
     pub clipboard_watch: bool,
     pub auto_paste_on_accept: bool,

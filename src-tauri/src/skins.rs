@@ -108,9 +108,9 @@ pub fn load_and_validate_skin(skin_dir: &Path) -> Result<LoadedSkin, String> {
     let manifest: SkinManifest = serde_json::from_str(&raw_manifest)
         .map_err(|e| format!("Failed to parse {}: {e}", manifest_path.display()))?;
 
-    if !(32..=256).contains(&manifest.frame_width) || !(32..=256).contains(&manifest.frame_height) {
+    if !(32..=2048).contains(&manifest.frame_width) || !(32..=2048).contains(&manifest.frame_height) {
         return Err(format!(
-            "Skin frame dimensions {}x{} outside allowed range 32..=256",
+            "Skin frame dimensions {}x{} outside allowed range 32..=2048",
             manifest.frame_width, manifest.frame_height
         ));
     }
@@ -269,6 +269,22 @@ mod tests {
         assert_eq!(goth.manifest.frame_width, 128);
         assert_eq!(goth.sprites_data_urls.len(), 8);
         assert!(goth.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn loads_and_validates_lynx_cat_skin() {
+        let mgr = SkinManager::new(resolve_skins_dirs());
+        let skins = mgr.list_skins();
+        assert!(skins.contains(&"lynx_cat".to_string()));
+
+        let lynx = mgr
+            .load_skin("lynx_cat")
+            .expect("lynx_cat skin should validate cleanly");
+        assert_eq!(lynx.manifest.id, "lynx_cat");
+        assert_eq!(lynx.manifest.frame_width, 512);
+        assert_eq!(lynx.manifest.frame_height, 600);
+        assert_eq!(lynx.sprites_data_urls.len(), 8);
+        assert!(lynx.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
     }
 
     #[test]

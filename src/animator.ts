@@ -25,6 +25,7 @@ export class SpriteAnimator {
 
   private originX = 320;
   private originY = 400;
+  private scale = 1.0;
   private dragging = false;
   private dragOffsetX = 0;
   private dragOffsetY = 0;
@@ -57,15 +58,37 @@ export class SpriteAnimator {
     return [this.originX, this.originY];
   }
 
+  public getDisplaySize(): [number, number] {
+    return [
+      Math.max(16, Math.round(this.canvas.width * this.scale)),
+      Math.max(16, Math.round(this.canvas.height * this.scale)),
+    ];
+  }
+
+  private applyCanvasScale(): void {
+    const [dw, dh] = this.getDisplaySize();
+    this.canvas.style.width = `${dw}px`;
+    this.canvas.style.height = `${dh}px`;
+    this.canvas.style.imageRendering = this.scale < 1 ? "auto" : "pixelated";
+  }
+
+  public setScale(scale: number): void {
+    const clamped = Math.max(0.1, Math.min(3.0, Number.isFinite(scale) ? scale : 1.0));
+    this.scale = Math.round(clamped * 100) / 100;
+    this.applyCanvasScale();
+    this.setOrigin(this.originX, this.originY);
+  }
+
   public getBounds(): { x: number; y: number; width: number; height: number } {
-    // Tightly bind hit/outline box to the visible gremlin silhouette inside 128x128
-    const padX = Math.round(this.canvas.width * 0.18);
-    const padY = Math.round(this.canvas.height * 0.20);
+    // Tightly bind hit/outline box to the visible gremlin silhouette at current display size
+    const [dw, dh] = this.getDisplaySize();
+    const padX = Math.round(dw * 0.18);
+    const padY = Math.round(dh * 0.20);
     return {
       x: this.originX + padX,
       y: this.originY + padY,
-      width: Math.max(40, this.canvas.width - padX * 2),
-      height: Math.max(40, this.canvas.height - padY * 2),
+      width: Math.max(24, dw - padX * 2),
+      height: Math.max(24, dh - padY * 2),
     };
   }
 
@@ -78,6 +101,7 @@ export class SpriteAnimator {
     this.canvas.width = skin.manifest.frame_width;
     this.canvas.height = skin.manifest.frame_height;
     this.ctx.imageSmoothingEnabled = false;
+    this.applyCanvasScale();
 
     const [ox, oy] = skin.manifest.anchors.mascot_origin;
     this.setOrigin(ox, oy);
@@ -101,12 +125,13 @@ export class SpriteAnimator {
   }
 
   public setOrigin(x: number, y: number): void {
-    const padX = Math.round(this.canvas.width * 0.18);
-    const padY = Math.round(this.canvas.height * 0.20);
+    const [dw, dh] = this.getDisplaySize();
+    const padX = Math.round(dw * 0.18);
+    const padY = Math.round(dh * 0.20);
     const minX = -padX;
     const minY = -padY;
-    const maxX = Math.max(minX, window.innerWidth - this.canvas.width + padX);
-    const maxY = Math.max(minY, window.innerHeight - this.canvas.height + padY);
+    const maxX = Math.max(minX, window.innerWidth - dw + padX);
+    const maxY = Math.max(minY, window.innerHeight - dh + padY);
     this.originX = Math.max(minX, Math.min(x, maxX));
     this.originY = Math.max(minY, Math.min(y, maxY));
     this.canvas.style.left = `${this.originX}px`;
@@ -134,8 +159,11 @@ export class SpriteAnimator {
 
   public isOpaqueAtClient(clientX: number, clientY: number): boolean {
     const rect = this.canvas.getBoundingClientRect();
-    const localX = Math.floor(clientX - rect.left);
-    const localY = Math.floor(clientY - rect.top);
+    if (rect.width <= 0 || rect.height <= 0) {
+      return false;
+    }
+    const localX = Math.floor(((clientX - rect.left) / rect.width) * this.canvas.width);
+    const localY = Math.floor(((clientY - rect.top) / rect.height) * this.canvas.height);
     if (localX < 0 || localY < 0 || localX >= this.canvas.width || localY >= this.canvas.height) {
       return false;
     }

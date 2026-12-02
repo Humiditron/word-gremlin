@@ -163,6 +163,34 @@ fn save_state_fps(
 }
 
 #[tauri::command]
+fn get_skin_scales(state: State<'_, AppState>) -> Result<HashMap<String, f64>, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(cfg.skin_scales.clone())
+}
+
+#[tauri::command]
+fn save_skin_scale(
+    state: State<'_, AppState>,
+    skin_id: String,
+    scale: f64,
+) -> Result<HashMap<String, f64>, String> {
+    if !scale.is_finite() {
+        return Err("Invalid skin scale".to_string());
+    }
+    let normalized = (scale.clamp(0.1, 3.0) * 100.0).round() / 100.0;
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    cfg.skin_scales.insert(skin_id, normalized);
+    cfg.save()?;
+    Ok(cfg.skin_scales.clone())
+}
+
+#[tauri::command]
 fn get_allow_web(state: State<'_, AppState>) -> Result<bool, String> {
     let cfg = state
         .config
@@ -395,6 +423,8 @@ fn main() {
             save_mascot_position,
             get_state_fps,
             save_state_fps,
+            get_skin_scales,
+            save_skin_scale,
             get_allow_web,
             set_allow_web,
             get_clipboard_watch,

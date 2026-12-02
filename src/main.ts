@@ -30,6 +30,8 @@ async function bootstrap(): Promise<void> {
 
   const animator = new SpriteAnimator(canvas);
   let activeSystemPrompt = "";
+  let skinScales: Record<string, number> = {};
+  let currentSkinId = "";
 
   const syncHitRegions = () => {
     const rects: HitRect[] = [animator.getBounds()];
@@ -80,10 +82,16 @@ async function bootstrap(): Promise<void> {
   let themeStyleEl: HTMLStyleElement | null = null;
   const applyLoadedSkin = async (skin: LoadedSkin, preservePos: boolean) => {
     const prevOrigin = animator.getOrigin();
+    currentSkinId = skin.manifest.id;
     activeSystemPrompt = skin.manifest.persona.system_prompt;
     bubble.setOffset(...skin.manifest.anchors.bubble_offset);
     chat.setOffset(...skin.manifest.anchors.chat_offset);
     configDrawer.setActiveSkin(skin.manifest.id);
+    configDrawer.setSkinMetrics(
+      skin.manifest.id,
+      skin.manifest.frame_width,
+      skin.manifest.frame_height,
+    );
 
     if (skin.theme_css) {
       if (!themeStyleEl) {
@@ -93,6 +101,7 @@ async function bootstrap(): Promise<void> {
       themeStyleEl.textContent = skin.theme_css;
     }
     await animator.loadSkin(skin);
+    animator.setScale(skinScales[skin.manifest.id] ?? 1.0);
     if (preservePos) {
       animator.setOrigin(prevOrigin[0], prevOrigin[1]);
     }
@@ -132,9 +141,33 @@ async function bootstrap(): Promise<void> {
   const configDrawer = new ConfigDrawer(configEl, {
     onListSkins: async () => invoke<string[]>("list_skins"),
     onSelectSkin: async (skinId: string) => {
-      const skin = await invoke<LoadedSkin>("reload_skin", { skinId });
-      await applyLoadedSkin(skin, true);
-      reanchorPanels();
+      try {
+        const skin = await invoke<LoadedSkin>("reload_skin", { skinId });
+        await applyLoadedSkin(skin, true);
+        reanchorPanels();
+      } catch (err) {
+        bubble.showAlert("Skin Load Failed", String(err));
+        if (currentSkinId) {
+          configDrawer.setActiveSkin(currentSkinId);
+        }
+        reanchorPanels();
+      }
+    },
+    onSetSkinScale: async (skinId: string, scale: number, persist: boolean) => {
+      skinScales[skinId] = scale;
+      animator.setScale(scale);
+      if (persist) {
+        try {
+          skinScales = await invoke<Record<string, number>>("save_skin_scale", {
+            skinId,
+            scale,
+          });
+          configDrawer.setSkinScalesMap(skinScales);
+        } catch (err) {
+          bubble.showAlert("Save Skin Scale Failed", String(err));
+          reanchorPanels();
+        }
+      }
     },
     onSetClipboardWatch: async (enabled: boolean) => {
       await invoke("set_clipboard_watch", { enabled });
@@ -226,6 +259,9 @@ async function bootstrap(): Promise<void> {
 
   // Load active skin & persisted settings from Rust backend
   try {
+    skinScales = await invoke<Record<string, number>>("get_skin_scales");
+    configDrawer.setSkinScalesMap(skinScales);
+
     const skin = await invoke<LoadedSkin>("get_active_skin");
     await applyLoadedSkin(skin, false);
     await configDrawer.refreshSkins();
