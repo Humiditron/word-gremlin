@@ -45,6 +45,39 @@ export interface LexicalIssue {
   suggestion: string;
   message: string;
   kind: string;
+  alternatives?: string[];
+}
+
+export interface LlmSettings {
+  provider: string;
+  profile: string;
+  active_model_filename: string;
+  openai_base_url: string;
+  openai_model: string;
+  openai_api_key_env: string;
+  openai_api_key: string;
+  openai_has_env_key: boolean;
+}
+
+export interface ModelProfileStatus {
+  key: string;
+  label: string;
+  backend: string;
+  n_gpu_layers: number;
+  ctx_size: number;
+  filename: string;
+  size_hint: string;
+  downloaded: boolean;
+  active: boolean;
+}
+
+export interface ModelDownloadProgress {
+  key: string;
+  filename: string;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  percent: number | null;
+  done: boolean;
 }
 
 export interface LexicalReport {

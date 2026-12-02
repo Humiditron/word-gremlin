@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
 
 const GGUF_MAGIC: &[u8; 4] = b"GGUF";
 
@@ -47,6 +48,133 @@ pub struct ChatReply {
     pub used_mcp_tools: bool,
     pub tool_calls: Vec<ToolCallRecord>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelProfile {
+    pub num: u8,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub backend: &'static str,
+    pub n_gpu_layers: u32,
+    pub ctx_size: u32,
+    pub filename: &'static str,
+    pub size_hint: &'static str,
+    pub url: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelProfileStatus {
+    pub key: String,
+    pub label: String,
+    pub backend: String,
+    pub n_gpu_layers: u32,
+    pub ctx_size: u32,
+    pub filename: String,
+    pub size_hint: String,
+    pub downloaded: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelDownloadProgress {
+    pub key: String,
+    pub filename: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<u8>,
+    pub done: bool,
+}
+
+pub const MODEL_PROFILES: &[ModelProfile] = &[
+    ModelProfile {
+        num: 1,
+        key: "1_cpu_4gb",
+        label: "4 GB RAM (CPU / Fast)",
+        backend: "cpu",
+        n_gpu_layers: 0,
+        ctx_size: 1024,
+        filename: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+        size_hint: "~1.0 GB",
+        url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+    },
+    ModelProfile {
+        num: 2,
+        key: "2_cpu_8gb",
+        label: "8 GB RAM (CPU Standard)",
+        backend: "cpu",
+        n_gpu_layers: 0,
+        ctx_size: 2048,
+        filename: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        size_hint: "~2.0 GB",
+        url: "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+    },
+    ModelProfile {
+        num: 3,
+        key: "3_cpu_16gb",
+        label: "16+ GB RAM (CPU 7B)",
+        backend: "cpu",
+        n_gpu_layers: 0,
+        ctx_size: 4096,
+        filename: "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        size_hint: "~4.7 GB",
+        url: "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q4_k_m.gguf",
+    },
+    ModelProfile {
+        num: 4,
+        key: "4_gpu_2gb",
+        label: "GPU 2-4 GB (Vulkan 1.5B)",
+        backend: "vulkan",
+        n_gpu_layers: 99,
+        ctx_size: 2048,
+        filename: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+        size_hint: "~1.0 GB",
+        url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+    },
+    ModelProfile {
+        num: 5,
+        key: "5_gpu_4gb",
+        label: "GPU 4-6 GB (Vulkan 3B)",
+        backend: "vulkan",
+        n_gpu_layers: 99,
+        ctx_size: 4096,
+        filename: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        size_hint: "~2.0 GB",
+        url: "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+    },
+    ModelProfile {
+        num: 6,
+        key: "6_gpu_8gb",
+        label: "GPU 8 GB (Vulkan 7B)",
+        backend: "vulkan",
+        n_gpu_layers: 99,
+        ctx_size: 8192,
+        filename: "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        size_hint: "~4.7 GB",
+        url: "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q4_k_m.gguf",
+    },
+    ModelProfile {
+        num: 7,
+        key: "7_gpu_12gb",
+        label: "GPU 12 GB (Vulkan 7B Q6_K)",
+        backend: "vulkan",
+        n_gpu_layers: 99,
+        ctx_size: 8192,
+        filename: "Qwen2.5-7B-Instruct-Q6_K.gguf",
+        size_hint: "~6.2 GB",
+        url: "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q6_k.gguf",
+    },
+    ModelProfile {
+        num: 8,
+        key: "8_gpu_16gb",
+        label: "GPU 16+ GB (Vulkan 14B)",
+        backend: "vulkan",
+        n_gpu_layers: 99,
+        ctx_size: 8192,
+        filename: "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
+        size_hint: "~9.0 GB",
+        url: "https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-GGUF/resolve/main/qwen2.5-14b-instruct-q4_k_m.gguf",
+    },
+];
 
 fn log_tool_call(record: &ToolCallRecord) {
     eprintln!(
@@ -122,10 +250,9 @@ pub fn validate_gguf_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Resolve `server_exe`, `n_gpu_layers`, and `models_dir` strictly from `AppConfig.llm`.
+/// Resolve `server_exe`, `n_gpu_layers`, and `models_dir` strictly from `AppConfig.llm` (or env override).
 pub fn resolve_server_from_app_config(cfg: &AppConfig) -> Result<(PathBuf, u32, PathBuf), String> {
-    let backend = cfg.llm.active_backend_config()?;
-    let server_exe = PathBuf::from(&backend.server_exe);
+    let (server_exe, n_gpu_layers) = cfg.llm.resolved_server_exe()?;
     if !server_exe.is_file() {
         return Err(format!(
             "Configured llama-server for backend '{}' not found at: {}",
@@ -140,7 +267,7 @@ pub fn resolve_server_from_app_config(cfg: &AppConfig) -> Result<(PathBuf, u32, 
             models_dir.display()
         ));
     }
-    Ok((server_exe, backend.n_gpu_layers, models_dir))
+    Ok((server_exe, n_gpu_layers, models_dir))
 }
 
 /// Resolve the exact configured `.gguf` model in `models_dir` without falling back to other models.
@@ -209,6 +336,14 @@ fn resolve_mcp_tools_binary() -> Option<PathBuf> {
     } else {
         "gremlin-mcp-tools"
     };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let sibling = parent.join(bin_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
     let repo_root = resolve_repo_root();
     let candidates = [
         repo_root.join("target").join("release").join(bin_name),
@@ -217,14 +352,6 @@ fn resolve_mcp_tools_binary() -> Option<PathBuf> {
     for c in candidates {
         if c.is_file() {
             return Some(c);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let sibling = parent.join(bin_name);
-            if sibling.is_file() {
-                return Some(sibling);
-            }
         }
     }
     None
@@ -248,7 +375,7 @@ struct RunningSidecar {
 }
 
 pub struct SidecarSupervisor {
-    config: AppConfig,
+    config: Mutex<AppConfig>,
     allow_web: AtomicBool,
     state: Mutex<Option<RunningSidecar>>,
     http: reqwest::Client,
@@ -262,10 +389,33 @@ impl SidecarSupervisor {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            config,
+            config: Mutex::new(config),
             allow_web,
             state: Mutex::new(None),
             http,
+        }
+    }
+
+    fn config_snapshot(&self) -> Result<AppConfig, String> {
+        self.config
+            .lock()
+            .map(|g| g.clone())
+            .map_err(|_| "Sidecar config lock poisoned".to_string())
+    }
+
+    pub fn update_config(&self, next: AppConfig) {
+        let should_stop = if let Ok(mut guard) = self.config.lock() {
+            let changed = guard.llm.provider != next.llm.provider
+                || guard.llm.model_filename != next.llm.model_filename
+                || guard.llm.active_backend != next.llm.active_backend
+                || guard.llm.ctx_size != next.llm.ctx_size;
+            *guard = next;
+            changed
+        } else {
+            false
+        };
+        if should_stop {
+            self.stop();
         }
     }
 
@@ -278,39 +428,212 @@ impl SidecarSupervisor {
     }
 
     pub fn endpoint_base(&self) -> String {
-        format!("http://{}:{}", self.config.llm.host, self.config.llm.port)
+        let cfg = match self.config_snapshot() {
+            Ok(c) => c,
+            Err(_) => return "http://127.0.0.1:18080".to_string(),
+        };
+        if cfg.llm.provider.eq_ignore_ascii_case("openai") {
+            cfg.llm.openai.base_url.trim_end_matches('/').to_string()
+        } else {
+            format!("http://{}:{}", cfg.llm.host, cfg.llm.port)
+        }
+    }
+
+    fn materialize_mcp_if_enabled(&self, cfg: &AppConfig) -> Result<Option<PathBuf>, String> {
+        if !cfg.mcp.enabled {
+            return Ok(None);
+        }
+        let template = resolve_repo_root().join(&cfg.mcp.config_path);
+        if !template.is_file() {
+            return Err(format!(
+                "MCP enabled in config, but template not found at {}",
+                template.display()
+            ));
+        }
+        let data_dir = resolve_data_dir();
+        let runtime_out = data_dir.join("mcp_servers.runtime.json");
+        Ok(Some(materialize_mcp_config(
+            &template,
+            &data_dir,
+            &runtime_out,
+            self.is_allow_web(),
+        )?))
     }
 
     pub fn preflight_check(&self) -> Result<SidecarPreflight, String> {
-        let (server_exe, n_gpu_layers, models_dir) = resolve_server_from_app_config(&self.config)?;
-        let model_path = resolve_exact_model_path(&models_dir, &self.config.llm.model_filename)?;
+        let cfg = self.config_snapshot()?;
+        let mcp_config_path = self.materialize_mcp_if_enabled(&cfg)?;
 
-        let mcp_config_path = if self.config.mcp.enabled {
-            let template = resolve_repo_root().join(&self.config.mcp.config_path);
-            if !template.is_file() {
-                return Err(format!(
-                    "MCP enabled in config, but template not found at {}",
-                    template.display()
-                ));
+        match cfg.llm.provider.trim().to_ascii_lowercase().as_str() {
+            "local" => {
+                let (server_exe, n_gpu_layers, models_dir) = resolve_server_from_app_config(&cfg)?;
+                let model_path = resolve_exact_model_path(&models_dir, &cfg.llm.model_filename)?;
+                Ok(SidecarPreflight {
+                    server_exe,
+                    n_gpu_layers,
+                    model_path,
+                    mcp_config_path,
+                })
             }
-            let data_dir = resolve_data_dir();
-            let runtime_out = data_dir.join("mcp_servers.runtime.json");
-            Some(materialize_mcp_config(
-                &template,
-                &data_dir,
-                &runtime_out,
-                self.is_allow_web(),
-            )?)
-        } else {
-            None
-        };
+            "openai" => {
+                let _ = cfg.llm.openai.resolve_api_key()?;
+                let base = cfg.llm.openai.base_url.trim();
+                if !(base.starts_with("http://") || base.starts_with("https://")) {
+                    return Err(format!(
+                        "Invalid llm.openai.base_url '{base}': must start with http:// or https://"
+                    ));
+                }
+                if cfg.llm.openai.model.trim().is_empty() {
+                    return Err("llm.openai.model must not be empty".to_string());
+                }
+                Ok(SidecarPreflight {
+                    server_exe: PathBuf::new(),
+                    n_gpu_layers: 0,
+                    model_path: PathBuf::from(&cfg.llm.openai.model),
+                    mcp_config_path,
+                })
+            }
+            other => Err(format!(
+                "Unknown llm.provider '{other}' (expected 'local' or 'openai')"
+            )),
+        }
+    }
 
-        Ok(SidecarPreflight {
-            server_exe,
-            n_gpu_layers,
-            model_path,
-            mcp_config_path,
-        })
+    pub fn list_model_profiles(&self) -> Result<Vec<ModelProfileStatus>, String> {
+        let cfg = self.config_snapshot()?;
+        let models_dir = cfg.llm.resolved_models_dir();
+        Ok(MODEL_PROFILES
+            .iter()
+            .map(|p| {
+                let path = models_dir.join(p.filename);
+                let downloaded = validate_gguf_file(&path).is_ok();
+                let active = cfg.llm.model_filename == p.filename && cfg.profile == p.key;
+                ModelProfileStatus {
+                    key: p.key.to_string(),
+                    label: p.label.to_string(),
+                    backend: p.backend.to_string(),
+                    n_gpu_layers: p.n_gpu_layers,
+                    ctx_size: p.ctx_size,
+                    filename: p.filename.to_string(),
+                    size_hint: p.size_hint.to_string(),
+                    downloaded,
+                    active,
+                }
+            })
+            .collect())
+    }
+
+    pub async fn download_model_profile(
+        &self,
+        profile_key: &str,
+        app: &AppHandle,
+    ) -> Result<&'static ModelProfile, String> {
+        let profile = MODEL_PROFILES
+            .iter()
+            .find(|p| p.key == profile_key)
+            .ok_or_else(|| format!("Unknown model profile '{profile_key}'"))?;
+
+        let cfg = self.config_snapshot()?;
+        let models_dir = cfg.llm.resolved_models_dir();
+        fs::create_dir_all(&models_dir)
+            .map_err(|e| format!("Failed to create models dir {}: {e}", models_dir.display()))?;
+
+        let dest = models_dir.join(profile.filename);
+        if validate_gguf_file(&dest).is_ok() {
+            let _ = app.emit(
+                "gremlin://model-download-progress",
+                ModelDownloadProgress {
+                    key: profile.key.to_string(),
+                    filename: profile.filename.to_string(),
+                    downloaded_bytes: fs::metadata(&dest).map(|m| m.len()).unwrap_or(0),
+                    total_bytes: None,
+                    percent: Some(100),
+                    done: true,
+                },
+            );
+            return Ok(profile);
+        }
+
+        let dl_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("Failed to create download client: {e}"))?;
+        let mut resp = dl_client
+            .get(profile.url)
+            .header("User-Agent", "word-gremlin/0.1")
+            .send()
+            .await
+            .map_err(|e| format!("Failed to download {}: {e}", profile.filename))?;
+
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Model download failed with HTTP {} for {}",
+                resp.status(),
+                profile.url
+            ));
+        }
+
+        let total_bytes = resp.content_length();
+        let part = dest.with_extension("gguf.part");
+        let mut out = File::create(&part)
+            .map_err(|e| format!("Failed to create {}: {e}", part.display()))?;
+        let mut downloaded: u64 = 0;
+        let mut last_emit = Instant::now();
+
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("Stream error downloading {}: {e}", profile.filename))?
+        {
+            out.write_all(&chunk)
+                .map_err(|e| format!("Disk write error on {}: {e}", part.display()))?;
+            downloaded += chunk.len() as u64;
+            if last_emit.elapsed() >= Duration::from_millis(250) {
+                last_emit = Instant::now();
+                let percent = total_bytes
+                    .filter(|&t| t > 0)
+                    .map(|t| ((downloaded.saturating_mul(100)) / t).min(99) as u8);
+                let _ = app.emit(
+                    "gremlin://model-download-progress",
+                    ModelDownloadProgress {
+                        key: profile.key.to_string(),
+                        filename: profile.filename.to_string(),
+                        downloaded_bytes: downloaded,
+                        total_bytes,
+                        percent,
+                        done: false,
+                    },
+                );
+            }
+        }
+        out.flush()
+            .map_err(|e| format!("Failed to flush {}: {e}", part.display()))?;
+        drop(out);
+
+        if let Err(e) = validate_gguf_file(&part) {
+            let _ = fs::remove_file(&part);
+            return Err(format!("Downloaded file failed GGUF verification: {e}"));
+        }
+        fs::rename(&part, &dest).map_err(|e| {
+            format!(
+                "Failed to finalize model {} -> {}: {e}",
+                part.display(),
+                dest.display()
+            )
+        })?;
+
+        let _ = app.emit(
+            "gremlin://model-download-progress",
+            ModelDownloadProgress {
+                key: profile.key.to_string(),
+                filename: profile.filename.to_string(),
+                downloaded_bytes: downloaded,
+                total_bytes,
+                percent: Some(100),
+                done: true,
+            },
+        );
+        Ok(profile)
     }
 
     pub fn touch_activity(&self) {
@@ -330,7 +653,34 @@ impl SidecarSupervisor {
     }
 
     pub async fn status(&self) -> SidecarStatus {
+        let cfg = match self.config_snapshot() {
+            Ok(c) => c,
+            Err(e) => {
+                return SidecarStatus {
+                    running: false,
+                    healthy: false,
+                    model_name: String::new(),
+                    endpoint: String::new(),
+                    idle_seconds: None,
+                    preflight_ok: false,
+                    preflight_error: Some(e),
+                }
+            }
+        };
         let preflight = self.preflight_check();
+        if cfg.llm.provider.eq_ignore_ascii_case("openai") {
+            let ok = preflight.is_ok();
+            return SidecarStatus {
+                running: ok,
+                healthy: ok,
+                model_name: format!("openai:{}", cfg.llm.openai.model),
+                endpoint: self.endpoint_base(),
+                idle_seconds: None,
+                preflight_ok: ok,
+                preflight_error: preflight.err(),
+            };
+        }
+
         let (running, model_name, idle_seconds) = {
             let mut guard = match self.state.lock() {
                 Ok(g) => g,
@@ -338,7 +688,7 @@ impl SidecarSupervisor {
                     return SidecarStatus {
                         running: false,
                         healthy: false,
-                        model_name: self.config.llm.model_filename.clone(),
+                        model_name: cfg.llm.model_filename.clone(),
                         endpoint: self.endpoint_base(),
                         idle_seconds: None,
                         preflight_ok: preflight.is_ok(),
@@ -350,7 +700,7 @@ impl SidecarSupervisor {
                 match proc_state.child.try_wait() {
                     Ok(Some(_)) => {
                         *guard = None;
-                        (false, self.config.llm.model_filename.clone(), None)
+                        (false, cfg.llm.model_filename.clone(), None)
                     }
                     _ => (
                         true,
@@ -359,7 +709,7 @@ impl SidecarSupervisor {
                     ),
                 }
             } else {
-                (false, self.config.llm.model_filename.clone(), None)
+                (false, cfg.llm.model_filename.clone(), None)
             }
         };
 
@@ -381,8 +731,13 @@ impl SidecarSupervisor {
     }
 
     pub async fn ensure_started(&self) -> Result<(), String> {
-        if !self.config.llm.enabled {
-            return Err("Local LLM sidecar is disabled in config".to_string());
+        let cfg = self.config_snapshot()?;
+        if !cfg.llm.enabled {
+            return Err("LLM inference is disabled in config".to_string());
+        }
+        if cfg.llm.provider.eq_ignore_ascii_case("openai") {
+            let _ = self.preflight_check()?;
+            return Ok(());
         }
         if self.check_health().await {
             self.touch_activity();
@@ -394,7 +749,7 @@ impl SidecarSupervisor {
             .model_path
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or(&self.config.llm.model_filename)
+            .unwrap_or(&cfg.llm.model_filename)
             .to_string();
 
         let log_path = resolve_data_dir().join("llama-server.log");
@@ -406,13 +761,13 @@ impl SidecarSupervisor {
 
         let mut cmd = silent_command(&preflight.server_exe);
         cmd.arg("--host")
-            .arg(&self.config.llm.host)
+            .arg(&cfg.llm.host)
             .arg("--port")
-            .arg(self.config.llm.port.to_string())
+            .arg(cfg.llm.port.to_string())
             .arg("-m")
             .arg(&preflight.model_path)
             .arg("-c")
-            .arg(self.config.llm.ctx_size.to_string())
+            .arg(cfg.llm.ctx_size.to_string())
             .arg("--n-gpu-layers")
             .arg(preflight.n_gpu_layers.to_string())
             .stdin(Stdio::null())
@@ -440,7 +795,6 @@ impl SidecarSupervisor {
         }
 
         for _ in 0..60 {
-            // Check if child exited prematurely before polling /health
             if let Ok(mut guard) = self.state.lock() {
                 if let Some(ref mut running) = *guard {
                     if let Ok(Some(status)) = running.child.try_wait() {
@@ -457,7 +811,7 @@ impl SidecarSupervisor {
                             .join(" | ");
                         return Err(format!(
                             "llama-server exited ({status}) on port {}: {tail}",
-                            self.config.llm.port
+                            cfg.llm.port
                         ));
                     }
                 }
@@ -500,13 +854,41 @@ impl SidecarSupervisor {
         false
     }
 
+    pub async fn smart_fix(&self, text: &str) -> Result<String, String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err("Nothing to fix".to_string());
+        }
+        let sys = "Correct spelling, phonetic typos, and grammar in the user's text. Preserve original intent, tone, and formatting. Reply with ONLY the corrected text, with no explanation or surrounding quotes.";
+        let reply = self.complete_messages(trimmed, sys, false).await?;
+        let cleaned = reply
+            .content
+            .trim()
+            .trim_matches('"')
+            .trim()
+            .to_string();
+        if cleaned.is_empty() {
+            return Err("LLM returned an empty correction".to_string());
+        }
+        Ok(cleaned)
+    }
+
     pub async fn chat_completion(
         &self,
         prompt: &str,
         system_prompt: &str,
     ) -> Result<ChatReply, String> {
-        // Deterministic pre-router for explicit tool commands (no LLM guesswork, no cross-tool fallback)
-        if self.config.mcp.enabled {
+        self.complete_messages(prompt, system_prompt, true).await
+    }
+
+    async fn complete_messages(
+        &self,
+        prompt: &str,
+        system_prompt: &str,
+        allow_tools: bool,
+    ) -> Result<ChatReply, String> {
+        let cfg = self.config_snapshot()?;
+        if allow_tools && cfg.mcp.enabled {
             if let Some((tool_name, args)) = parse_direct_tool_intent(prompt) {
                 let t0 = Instant::now();
                 let res = invoke_mcp_tool_stdio(&tool_name, &args, self.is_allow_web());
@@ -530,13 +912,27 @@ impl SidecarSupervisor {
         self.ensure_started().await?;
         self.touch_activity();
 
-        let url = format!("{}/v1/chat/completions", self.endpoint_base());
+        let is_openai = cfg.llm.provider.eq_ignore_ascii_case("openai");
+        let openai_auth = if is_openai {
+            Some(cfg.llm.openai.resolve_api_key()?.0)
+        } else {
+            None
+        };
+        let url = if is_openai {
+            format!(
+                "{}/chat/completions",
+                cfg.llm.openai.base_url.trim_end_matches('/')
+            )
+        } else {
+            format!("{}/v1/chat/completions", self.endpoint_base())
+        };
+
         let mut messages = vec![
             json!({ "role": "system", "content": system_prompt }),
             json!({ "role": "user", "content": prompt }),
         ];
         let mut tool_routes = std::collections::HashMap::<String, (String, Vec<String>)>::new();
-        let tools_schema = if self.config.mcp.enabled && prompt_wants_tools(prompt) {
+        let tools_schema = if allow_tools && cfg.mcp.enabled && prompt_wants_tools(prompt) {
             Some(discover_all_mcp_tools(&mut tool_routes)?)
         } else {
             None
@@ -549,9 +945,12 @@ impl SidecarSupervisor {
         for turn in 0..2 {
             let mut body = json!({
                 "messages": messages,
-                "temperature": 0.3,
+                "temperature": if allow_tools { 0.3 } else { 0.1 },
                 "max_tokens": 384
             });
+            if is_openai {
+                body["model"] = json!(cfg.llm.openai.model);
+            }
             if turn == 0 {
                 if let Some(ref tools) = tools_schema {
                     if !tools.as_array().map(|a| a.is_empty()).unwrap_or(true) {
@@ -561,24 +960,25 @@ impl SidecarSupervisor {
                 }
             }
 
-            let resp = self
-                .http
-                .post(&url)
-                .json(&body)
+            let mut req = self.http.post(&url).json(&body);
+            if let Some(ref key) = openai_auth {
+                req = req.bearer_auth(key);
+            }
+            let resp = req
                 .send()
                 .await
-                .map_err(|e| format!("llama-server chat request failed: {e}"))?;
+                .map_err(|e| format!("LLM chat request failed: {e}"))?;
 
             if !resp.status().is_success() {
                 let status = resp.status();
                 let txt = resp.text().await.unwrap_or_default();
-                return Err(format!("llama-server returned {status}: {txt}"));
+                return Err(format!("LLM endpoint returned {status}: {txt}"));
             }
 
             let val: Value = resp
                 .json()
                 .await
-                .map_err(|e| format!("Invalid JSON from llama-server: {e}"))?;
+                .map_err(|e| format!("Invalid JSON from LLM endpoint: {e}"))?;
             self.touch_activity();
 
             let msg = &val["choices"][0]["message"];
@@ -1029,5 +1429,36 @@ mod tests {
         assert!(validate_tool_call_args("web_dict_lookup", &json!({ "word": "word" })).is_err());
         assert!(validate_tool_call_args("wiki_lookup", &json!({ "query": "" })).is_err());
         assert!(validate_tool_call_args("web_dict_lookup", &json!({ "word": "giving" })).is_ok());
+    }
+
+    #[test]
+    fn openai_provider_missing_key_fails_loudly() {
+        let mut cfg = AppConfig::load(None).expect("default config should load");
+        cfg.llm.provider = "openai".to_string();
+        cfg.llm.openai.api_key_env = "WORD_GREMLIN_NONEXISTENT_TEST_KEY".to_string();
+        cfg.llm.openai.api_key = String::new();
+        let sup = SidecarSupervisor::new(cfg);
+        let err = sup.preflight_check().expect_err("missing key must fail");
+        assert!(err.contains("WORD_GREMLIN_NONEXISTENT_TEST_KEY"));
+    }
+
+    #[test]
+    fn openai_provider_with_key_passes_preflight() {
+        let mut cfg = AppConfig::load(None).expect("default config should load");
+        cfg.llm.provider = "openai".to_string();
+        cfg.llm.openai.api_key_env = "WORD_GREMLIN_NONEXISTENT_TEST_KEY".to_string();
+        cfg.llm.openai.api_key = "sk-test-12345".to_string();
+        let sup = SidecarSupervisor::new(cfg);
+        let pf = sup.preflight_check().expect("inline key should pass");
+        assert_eq!(pf.model_path, PathBuf::from("gpt-4o-mini"));
+    }
+
+    #[test]
+    fn unknown_provider_fails_loudly() {
+        let mut cfg = AppConfig::load(None).expect("default config should load");
+        cfg.llm.provider = "magic_cloud".to_string();
+        let sup = SidecarSupervisor::new(cfg);
+        let err = sup.preflight_check().expect_err("unknown provider must fail");
+        assert!(err.contains("Unknown llm.provider"));
     }
 }

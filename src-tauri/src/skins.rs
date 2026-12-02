@@ -288,6 +288,22 @@ mod tests {
     }
 
     #[test]
+    fn loads_and_validates_bad_seed_value_skin() {
+        let mgr = SkinManager::new(resolve_skins_dirs());
+        let skins = mgr.list_skins();
+        assert!(skins.contains(&"bad_seed_value".to_string()));
+
+        let bad_seed = mgr
+            .load_skin("bad_seed_value")
+            .expect("bad_seed_value skin should validate cleanly");
+        assert_eq!(bad_seed.manifest.id, "bad_seed_value");
+        assert_eq!(bad_seed.manifest.frame_width, 784);
+        assert_eq!(bad_seed.manifest.frame_height, 988);
+        assert_eq!(bad_seed.sprites_data_urls.len(), 8);
+        assert!(bad_seed.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
     fn rejects_external_url_in_theme_css() {
         let res = validate_theme_css("body { background: url(https://evil.example/bg.png); }");
         assert!(res.is_err());

@@ -3,6 +3,7 @@ import type { LexicalIssue, LexicalReport } from "./types";
 export interface BubbleHandlers {
   onAcceptFix: (corrected: string) => Promise<void>;
   onAddWord: (word: string) => Promise<void>;
+  onSmartFix?: (original: string) => Promise<string>;
   onDismiss: () => void;
   onLayoutChange?: () => void;
 }
@@ -14,6 +15,7 @@ export class DiffBubble {
   private offsetY = -150;
   private pinnedPos: [number, number] | null = null;
   private dragging = false;
+  private acceptTrigger: (() => Promise<boolean>) | null = null;
 
   constructor(el: HTMLElement, handlers: BubbleHandlers) {
     this.el = el;
@@ -71,16 +73,25 @@ export class DiffBubble {
     return !this.el.classList.contains("hidden");
   }
 
+  public async acceptCurrentFix(): Promise<boolean> {
+    if (!this.isVisible() || !this.acceptTrigger) {
+      return false;
+    }
+    return this.acceptTrigger();
+  }
+
   public hide(): void {
     this.el.classList.add("hidden");
     this.el.classList.remove("alert-mode");
     this.el.innerHTML = "";
     this.pinnedPos = null;
+    this.acceptTrigger = null;
   }
 
   public showAlert(title: string, detail: string): void {
     this.el.innerHTML = "";
     this.el.classList.add("alert-mode");
+    this.acceptTrigger = null;
 
     const header = document.createElement("div");
     header.className = "bubble-header";
@@ -109,13 +120,21 @@ export class DiffBubble {
     const target = this.el;
     target.classList.remove("alert-mode");
     target.innerHTML = "";
+    this.acceptTrigger = null;
 
     const sortedIssues = [...report.issues].sort((a, b) => a.start - b.start);
     const enabled = sortedIssues.map(() => true);
+    const selectedText = sortedIssues.map((i) => i.suggestion);
+    const hasAlternatives = sortedIssues.some((i) => (i.alternatives?.length ?? 0) > 1);
 
     const header = document.createElement("div");
     header.className = "bubble-header";
-    const tierLabel = report.tier_used === 1 ? "Tier 1" : "Tier 2 (Harper)";
+    const tierLabel =
+      report.tier_used === 1
+        ? "Tier 1"
+        : report.tier_used === 3
+          ? "Tier 3 (LLM)"
+          : "Tier 2 (Harper)";
     const fixCount =
       sortedIssues.length > 0
         ? ` • ${sortedIssues.length} fix${sortedIssues.length > 1 ? "es" : ""}`
@@ -130,7 +149,7 @@ export class DiffBubble {
 
     const chipList = document.createElement("div");
     chipList.className = "diff-fix-list";
-    if (sortedIssues.length > 1) {
+    if (sortedIssues.length > 1 || hasAlternatives) {
       target.appendChild(chipList);
     }
 
@@ -147,7 +166,7 @@ export class DiffBubble {
         if (!enabled[i]) continue;
         const issue = sortedIssues[i];
         if (issue.end <= chars.length) {
-          chars.splice(issue.start, issue.end - issue.start, ...Array.from(issue.suggestion));
+          chars.splice(issue.start, issue.end - issue.start, ...Array.from(selectedText[i]));
         }
       }
       return chars.join("");
@@ -214,7 +233,7 @@ export class DiffBubble {
             oldSpan.textContent = issue.original;
             const newSpan = document.createElement("span");
             newSpan.className = "diff-new";
-            newSpan.textContent = issue.suggestion;
+            newSpan.textContent = selectedText[idx];
             token.appendChild(oldSpan);
             token.appendChild(newSpan);
           } else {
@@ -223,7 +242,7 @@ export class DiffBubble {
           preview.appendChild(token);
           cursor = issue.end;
 
-          if (sortedIssues.length > 1) {
+          if (sortedIssues.length > 1 || hasAlternatives) {
             const chip = document.createElement("label");
             chip.className = enabled[idx] ? "diff-fix-chip" : "diff-fix-chip skipped";
             const cb = document.createElement("input");
@@ -234,7 +253,7 @@ export class DiffBubble {
               renderDiffContent();
             };
             const txt = document.createElement("span");
-            txt.textContent = `${issue.original} → ${issue.suggestion}`;
+            txt.textContent = `${issue.original} → ${selectedText[idx]}`;
             chip.appendChild(cb);
             chip.appendChild(txt);
 
@@ -253,6 +272,28 @@ export class DiffBubble {
                 renderDiffContent();
               };
               chip.appendChild(addBtn);
+            }
+
+            const alts = issue.alternatives ?? [];
+            if (alts.length > 1) {
+              const altRow = document.createElement("div");
+              altRow.className = "diff-alt-row";
+              for (const alt of alts.slice(0, 4)) {
+                const pill = document.createElement("button");
+                pill.type = "button";
+                pill.className =
+                  alt === selectedText[idx] ? "diff-alt-pill active" : "diff-alt-pill";
+                pill.textContent = alt;
+                pill.onclick = (ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  selectedText[idx] = alt;
+                  enabled[idx] = true;
+                  renderDiffContent();
+                };
+                altRow.appendChild(pill);
+              }
+              chip.appendChild(altRow);
             }
             chipList.appendChild(chip);
           }
@@ -284,17 +325,20 @@ export class DiffBubble {
     renderDiffContent();
 
     if (sortedIssues.length > 0 && report.corrected !== report.original) {
-      acceptBtn.onclick = async () => {
+      const performAccept = async (): Promise<boolean> => {
         const selectedCount = enabled.filter(Boolean).length;
         if (selectedCount === 0) {
           this.hide();
           this.handlers.onDismiss();
-          return;
+          return true;
         }
         const finalCorrected = buildSelectedText();
         await this.handlers.onAcceptFix(finalCorrected);
         this.hide();
+        return true;
       };
+      this.acceptTrigger = performAccept;
+      acceptBtn.onclick = () => void performAccept();
       actions.appendChild(acceptBtn);
 
       if (sortedIssues.length === 1) {
@@ -310,6 +354,49 @@ export class DiffBubble {
           actions.appendChild(dictBtn);
         }
       }
+    }
+
+    if (this.handlers.onSmartFix && !report.dict_entry) {
+      const smartBtn = document.createElement("button");
+      smartBtn.className = "gremlin-btn";
+      smartBtn.textContent = "✨ Smart Fix";
+      smartBtn.title = "Rewrite with active LLM (local or OpenAI)";
+      smartBtn.onclick = async () => {
+        const t0 = performance.now();
+        smartBtn.disabled = true;
+        smartBtn.textContent = "Fixing...";
+        try {
+          const fixed = await this.handlers.onSmartFix!(report.original);
+          const elapsedMicros = Math.round((performance.now() - t0) * 1000);
+          this.showReport({
+            skipped_as_noise: false,
+            tier_used: 3,
+            elapsed_micros: elapsedMicros,
+            original: report.original,
+            corrected: fixed,
+            issues:
+              fixed === report.original
+                ? []
+                : [
+                    {
+                      start: 0,
+                      end: Array.from(report.original).length,
+                      original: report.original,
+                      suggestion: fixed,
+                      message: "LLM phonetic & grammar rewrite",
+                      kind: "smart_fix",
+                      alternatives: [fixed],
+                    },
+                  ],
+            dict_entry: null,
+          });
+          this.handlers.onLayoutChange?.();
+        } catch (err) {
+          this.showAlert("Smart Fix Failed", String(err));
+          this.handlers.onLayoutChange?.();
+        }
+      };
+      actions.appendChild(smartBtn);
     }
 
     const dismissBtn = document.createElement("button");

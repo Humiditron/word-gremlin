@@ -38,6 +38,57 @@ def verify_dict_assets(data_dir: Path) -> None:
     print(f"Verified dictionary assets: {count} SQLite entries, {freq_count} SymSpell frequency words")
 
 
+def sanitize_release_config(src_cfg_path: Path, dst_cfg_path: Path) -> dict:
+    cfg = json.loads(src_cfg_path.read_text(encoding="utf-8"))
+    cfg["mascot_position"] = None
+    llm = cfg.setdefault("llm", {})
+    llm["models_dir"] = ".word-gremlin/models"
+    openai = llm.setdefault("openai", {})
+    openai["api_key"] = ""
+    dst_cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    return cfg
+
+
+def verify_staged_release(out_dir: Path, ext: str) -> None:
+    required_files = [
+        out_dir / f"word-gremlin{ext}",
+        out_dir / f"gremlin-mcp-tools{ext}",
+        out_dir / "config.default.json",
+        out_dir / "mcp_servers.default.json",
+        out_dir / ".word-gremlin" / "dict.db",
+        out_dir / ".word-gremlin" / "frequency_dictionary_en.txt",
+    ]
+    for path in required_files:
+        if not path.is_file():
+            raise RuntimeError(f"Release verification failed: missing {path}")
+
+    staged_cfg = json.loads((out_dir / "config.default.json").read_text(encoding="utf-8"))
+    if staged_cfg.get("llm", {}).get("openai", {}).get("api_key", ""):
+        raise RuntimeError("Release verification failed: OpenAI API key was not stripped from staged config")
+
+    skins_dir = out_dir / "skins"
+    for skin_id in ("gremlin_default", "goth_bat_girl", "lynx_cat", "bad_seed_value"):
+        if not (skins_dir / skin_id / "skin.json").is_file():
+            raise RuntimeError(f"Release verification failed: missing skin '{skin_id}'")
+
+    # Smoke-test staged gremlin-mcp-tools binary via JSON-RPC stdio
+    mcp_bin = out_dir / f"gremlin-mcp-tools{ext}"
+    init_req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    list_req = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    proc = subprocess.run(
+        [str(mcp_bin), "--data-dir", str(out_dir / ".word-gremlin")],
+        input=f"{init_req}\n{list_req}\n",
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    if proc.returncode != 0 or "dict_lookup" not in proc.stdout:
+        raise RuntimeError(
+            f"Release verification failed: gremlin-mcp-tools smoke test failed (rc={proc.returncode}): {proc.stderr}"
+        )
+    print("Verified staged release binaries, skins, config, and MCP stdio tools.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build and package Word Gremlin portable release.")
     parser.add_argument("--out-dir", type=Path, default=Path("release/WordGremlin-Portable"))
@@ -54,7 +105,10 @@ def main() -> int:
             run_step([sys.executable, "scripts/build_dict_db.py", "--out-dir", ".word-gremlin"], repo_root)
 
         verify_dict_assets(data_dir)
-        run_step([sys.executable, "scripts/fetch_models.py", "--verify-only"], repo_root)
+        app_cfg = json.loads((repo_root / "config.default.json").read_text(encoding="utf-8"))
+        provider = str(app_cfg.get("llm", {}).get("provider", "local")).lower()
+        if not args.skip_model_copy and provider == "local":
+            run_step([sys.executable, "scripts/fetch_models.py", "--verify-only"], repo_root)
 
         # Build frontend & release Rust binaries
         run_step(["npm", "run", "build"], repo_root)
@@ -74,7 +128,8 @@ def main() -> int:
 
         shutil.copy2(app_bin, out_dir / app_bin.name)
         shutil.copy2(mcp_bin, out_dir / mcp_bin.name)
-        for cfg_file in ("config.default.json", "mcp_servers.default.json", "README.md", "LICENSE"):
+        sanitize_release_config(repo_root / "config.default.json", out_dir / "config.default.json")
+        for cfg_file in ("mcp_servers.default.json", "README.md", "LICENSE"):
             src = repo_root / cfg_file
             if src.is_file():
                 shutil.copy2(src, out_dir / cfg_file)
@@ -82,7 +137,7 @@ def main() -> int:
         shutil.copytree(repo_root / "skins", out_dir / "skins")
         out_scripts = out_dir / "scripts"
         out_scripts.mkdir(parents=True, exist_ok=True)
-        for script_name in ("fetch_models.py", "build_dict_db.py"):
+        for script_name in ("gremlin.py", "fetch_models.py", "build_dict_db.py"):
             s = repo_root / "scripts" / script_name
             if s.is_file():
                 shutil.copy2(s, out_scripts / script_name)
@@ -93,12 +148,11 @@ def main() -> int:
         shutil.copy2(data_dir / "dict.db", out_data / "dict.db")
         shutil.copy2(data_dir / "frequency_dictionary_en.txt", out_data / "frequency_dictionary_en.txt")
 
-        app_cfg = json.loads((repo_root / "config.default.json").read_text(encoding="utf-8"))
         model_filename = app_cfg["llm"]["model_filename"]
         raw_models_dir = Path(app_cfg["llm"].get("models_dir", ".word-gremlin/models"))
         src_models_dir = raw_models_dir if raw_models_dir.is_absolute() else (repo_root / raw_models_dir)
 
-        if not args.skip_model_copy:
+        if not args.skip_model_copy and provider == "local":
             src_model = src_models_dir / model_filename
             dst_model = out_models / model_filename
             print(f"Staging model {src_model} -> {dst_model}")
@@ -107,6 +161,7 @@ def main() -> int:
             except OSError:
                 shutil.copy2(src_model, dst_model)
 
+        verify_staged_release(out_dir, ext)
         print(f"\nPortable release ready at: {out_dir}")
 
         if args.zip:

@@ -151,6 +151,31 @@ canvas.gremlin-canvas:active {
   border-color: rgba(255, 255, 255, 0.2);
 }
 
+.diff-alt-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-left: 4px;
+}
+
+.diff-alt-pill {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--gremlin-fg);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 3px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.diff-alt-pill.active {
+  background: var(--gremlin-border);
+  color: #0e1116;
+  border-color: var(--gremlin-border);
+  font-weight: 700;
+}
+
 .dict-title {
   font-size: 13px;
   margin-bottom: 6px;
@@ -284,11 +309,28 @@ select.gremlin-select {
 }
 
 #config-drawer {
-  width: 295px;
-  height: 395px;
+  width: 300px;
+  height: 465px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.llm-subpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.config-input {
+  width: 100%;
+  background: #0f1119;
+  color: var(--gremlin-fg);
+  border: 1px solid var(--gremlin-border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-family: inherit;
+  font-size: 11px;
 }
 
 .config-section {

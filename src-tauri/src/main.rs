@@ -14,7 +14,10 @@ use config::{
 use std::collections::HashMap;
 use lexical::{LexicalEngine, LexicalReport};
 use serde::{Deserialize, Serialize};
-use sidecar::{spawn_idle_reaper, ChatReply, SidecarStatus, SidecarSupervisor, ToolCallRecord};
+use sidecar::{
+    spawn_idle_reaper, ChatReply, ModelProfileStatus, SidecarStatus, SidecarSupervisor,
+    ToolCallRecord,
+};
 use skins::{LoadedSkin, SkinManager};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -222,6 +225,7 @@ fn inspect_text(state: State<'_, AppState>, text: String) -> Result<LexicalRepor
 
 #[tauri::command]
 fn accept_fix(state: State<'_, AppState>, corrected: String) -> Result<(), String> {
+    let target_hwnd = state.clipboard.last_source_hwnd();
     state.clipboard.apply_fix(&corrected)?;
     let auto_paste = state
         .config
@@ -229,7 +233,9 @@ fn accept_fix(state: State<'_, AppState>, corrected: String) -> Result<(), Strin
         .map(|c| c.auto_paste_on_accept)
         .unwrap_or(false);
     if auto_paste {
-        clipboard::synthesize_ctrl_v();
+        std::thread::spawn(move || {
+            clipboard::synthesize_ctrl_v(target_hwnd);
+        });
     }
     Ok(())
 }
@@ -324,6 +330,116 @@ async fn sidecar_status(state: State<'_, AppState>) -> Result<SidecarStatus, Str
 }
 
 #[tauri::command]
+async fn smart_fix_text(state: State<'_, AppState>, text: String) -> Result<String, String> {
+    state.sidecar.smart_fix(&text).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LlmSettingsDto {
+    provider: String,
+    profile: String,
+    active_model_filename: String,
+    openai_base_url: String,
+    openai_model: String,
+    openai_api_key_env: String,
+    openai_api_key: String,
+    openai_has_env_key: bool,
+}
+
+fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
+    let env_name = cfg.llm.openai.api_key_env.trim();
+    let has_env_key = !env_name.is_empty()
+        && std::env::var(env_name)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+    LlmSettingsDto {
+        provider: cfg.llm.provider.clone(),
+        profile: cfg.profile.clone(),
+        active_model_filename: cfg.llm.model_filename.clone(),
+        openai_base_url: cfg.llm.openai.base_url.clone(),
+        openai_model: cfg.llm.openai.model.clone(),
+        openai_api_key_env: cfg.llm.openai.api_key_env.clone(),
+        openai_api_key: cfg.llm.openai.api_key.clone(),
+        openai_has_env_key: has_env_key,
+    }
+}
+
+#[tauri::command]
+fn get_llm_settings(state: State<'_, AppState>) -> Result<LlmSettingsDto, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(build_llm_settings_dto(&cfg))
+}
+
+#[tauri::command]
+fn save_llm_settings(
+    state: State<'_, AppState>,
+    provider: String,
+    openai_base_url: String,
+    openai_model: String,
+    openai_api_key: String,
+) -> Result<LlmSettingsDto, String> {
+    let clean_provider = provider.trim().to_ascii_lowercase();
+    if clean_provider != "local" && clean_provider != "openai" {
+        return Err(format!(
+            "Invalid llm.provider '{provider}' (expected 'local' or 'openai')"
+        ));
+    }
+    let updated = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.llm.provider = clean_provider;
+        if !openai_base_url.trim().is_empty() {
+            cfg.llm.openai.base_url = openai_base_url.trim().to_string();
+        }
+        if !openai_model.trim().is_empty() {
+            cfg.llm.openai.model = openai_model.trim().to_string();
+        }
+        cfg.llm.openai.api_key = openai_api_key.trim().to_string();
+        cfg.save()?;
+        cfg.clone()
+    };
+    state.sidecar.update_config(updated.clone());
+    Ok(build_llm_settings_dto(&updated))
+}
+
+#[tauri::command]
+fn list_model_profiles(state: State<'_, AppState>) -> Result<Vec<ModelProfileStatus>, String> {
+    state.sidecar.list_model_profiles()
+}
+
+#[tauri::command]
+async fn select_or_download_model(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    profile_key: String,
+) -> Result<LlmSettingsDto, String> {
+    let profile = state
+        .sidecar
+        .download_model_profile(&profile_key, &app)
+        .await?;
+    let updated = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.profile = profile.key.to_string();
+        cfg.llm.provider = "local".to_string();
+        cfg.llm.model_filename = profile.filename.to_string();
+        cfg.llm.ctx_size = profile.ctx_size;
+        cfg.llm.active_backend = profile.backend.to_string();
+        cfg.save()?;
+        cfg.clone()
+    };
+    state.sidecar.update_config(updated.clone());
+    Ok(build_llm_settings_dto(&updated))
+}
+
+#[tauri::command]
 fn get_tool_call_logs(limit: Option<usize>) -> Result<Vec<ToolCallRecord>, String> {
     let log_path = resolve_data_dir().join("mcp_tool_calls.log");
     if !log_path.is_file() {
@@ -387,6 +503,10 @@ fn main() {
     };
     let skins = Mutex::new(SkinManager::new(resolve_skins_dirs()));
     let hotkey = cfg.hotkey.clone();
+    let accept_hotkey = cfg.accept_hotkey.clone();
+    let accept_shortcut = accept_hotkey
+        .parse::<tauri_plugin_global_shortcut::Shortcut>()
+        .ok();
     let idle_ttl = cfg.llm.idle_unload_seconds;
 
     let hit_rects = Arc::new(Mutex::new(Vec::new()));
@@ -406,9 +526,13 @@ fn main() {
     let builder = tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(move |app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        let _ = app.emit("gremlin://toggle-chat", ());
+                        if accept_shortcut.as_ref() == Some(shortcut) {
+                            let _ = app.emit("gremlin://quick-accept", ());
+                        } else {
+                            let _ = app.emit("gremlin://toggle-chat", ());
+                        }
                     }
                 })
                 .build(),
@@ -437,7 +561,12 @@ fn main() {
             set_click_through,
             update_hit_region,
             chat_send,
+            smart_fix_text,
             sidecar_status,
+            get_llm_settings,
+            save_llm_settings,
+            list_model_profiles,
+            select_or_download_model,
             get_tool_call_logs,
             sidecar_stop,
             quit_app,
@@ -501,6 +630,13 @@ fn main() {
                 let msg = format!("Could not register global shortcut '{hotkey}': {e}");
                 eprintln!("ALERT: {msg}");
                 let _ = handle.emit("gremlin://startup-alert", msg);
+            }
+            if !accept_hotkey.trim().is_empty() {
+                if let Err(e) = handle.global_shortcut().register(accept_hotkey.as_str()) {
+                    let msg = format!("Could not register accept shortcut '{accept_hotkey}': {e}");
+                    eprintln!("ALERT: {msg}");
+                    let _ = handle.emit("gremlin://startup-alert", msg);
+                }
             }
 
             // Build native System Tray icon & menu

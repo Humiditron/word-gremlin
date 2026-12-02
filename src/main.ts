@@ -7,7 +7,10 @@ import { ConfigDrawer } from "./config_drawer";
 import type {
   ChatReply,
   LexicalReport,
+  LlmSettings,
   LoadedSkin,
+  ModelDownloadProgress,
+  ModelProfileStatus,
   SidecarStatus,
   ToolCallRecord,
 } from "./types";
@@ -68,6 +71,17 @@ async function bootstrap(): Promise<void> {
       await invoke("add_user_word", { word });
       animator.setState("fixed");
       syncHitRegions();
+    },
+    onSmartFix: async (original) => {
+      animator.setState("thinking");
+      try {
+        const fixed = await invoke<string>("smart_fix_text", { text: original });
+        animator.setState("fixed");
+        return fixed;
+      } catch (err) {
+        animator.setState("idle");
+        throw err;
+      }
     },
     onDismiss: () => {
       bubble.hide();
@@ -183,6 +197,31 @@ async function bootstrap(): Promise<void> {
       animator.setState(stateName as never);
       await invoke("save_state_fps", { stateName, fps });
     },
+    onSaveLlmSettings: async (
+      provider: string,
+      openaiBaseUrl: string,
+      openaiModel: string,
+      openaiApiKey: string,
+    ) => {
+      const updated = await invoke<LlmSettings>("save_llm_settings", {
+        provider,
+        openaiBaseUrl,
+        openaiModel,
+        openaiApiKey,
+      });
+      await chat.refreshStatus();
+      return updated;
+    },
+    onSelectOrDownloadModel: async (profileKey: string) => {
+      const updated = await invoke<LlmSettings>("select_or_download_model", {
+        profileKey,
+      });
+      await chat.refreshStatus();
+      return updated;
+    },
+    onListModelProfiles: async () => {
+      return invoke<ModelProfileStatus[]>("list_model_profiles");
+    },
     onQuickInspect: async () => {
       const report = await invoke<LexicalReport>("inspect_text", {
         text: "I recieve teh message.",
@@ -281,6 +320,8 @@ async function bootstrap(): Promise<void> {
     configDrawer.setClipboardWatch(await invoke<boolean>("get_clipboard_watch"));
     configDrawer.setAutoPaste(await invoke<boolean>("get_auto_paste"));
     configDrawer.setAllowWeb(await invoke<boolean>("get_allow_web"));
+    configDrawer.setLlmSettings(await invoke<LlmSettings>("get_llm_settings"));
+    configDrawer.setModelProfiles(await invoke<ModelProfileStatus[]>("list_model_profiles"));
 
     reanchorPanels();
   } catch (err) {
@@ -320,6 +361,18 @@ async function bootstrap(): Promise<void> {
 
   await listen<boolean>("gremlin://clipboard-watch-changed", (ev) => {
     configDrawer.setClipboardWatch(ev.payload);
+  });
+
+  await listen<void>("gremlin://quick-accept", () => {
+    void bubble.acceptCurrentFix().then((accepted) => {
+      if (accepted) {
+        reanchorPanels();
+      }
+    });
+  });
+
+  await listen<ModelDownloadProgress>("gremlin://model-download-progress", (ev) => {
+    configDrawer.updateDownloadProgress(ev.payload);
   });
 }
 

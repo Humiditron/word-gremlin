@@ -1,3 +1,5 @@
+import type { LlmSettings, ModelDownloadProgress, ModelProfileStatus } from "./types";
+
 export interface ConfigDrawerHandlers {
   onListSkins: () => Promise<string[]>;
   onSelectSkin: (skinId: string) => Promise<void>;
@@ -6,6 +8,14 @@ export interface ConfigDrawerHandlers {
   onSetAutoPaste: (enabled: boolean) => Promise<void>;
   onSetAllowWeb: (allow: boolean) => Promise<void>;
   onSetStateFps: (stateName: string, fps: number) => Promise<void>;
+  onSaveLlmSettings: (
+    provider: string,
+    openaiBaseUrl: string,
+    openaiModel: string,
+    openaiApiKey: string,
+  ) => Promise<LlmSettings>;
+  onSelectOrDownloadModel: (profileKey: string) => Promise<LlmSettings>;
+  onListModelProfiles: () => Promise<ModelProfileStatus[]>;
   onQuickInspect: () => Promise<void>;
   onShowLogs: () => Promise<void>;
   onStopSidecar: () => Promise<void>;
@@ -24,12 +34,22 @@ export class ConfigDrawer {
   private clipWatchInput!: HTMLInputElement;
   private autoPasteInput!: HTMLInputElement;
   private allowWebInput!: HTMLInputElement;
+  private providerSelectEl!: HTMLSelectElement;
+  private localPanelEl!: HTMLElement;
+  private openaiPanelEl!: HTMLElement;
+  private modelSelectEl!: HTMLSelectElement;
+  private modelBtnEl!: HTMLButtonElement;
+  private modelStatusEl!: HTMLElement;
+  private openaiKeyInput!: HTMLInputElement;
+  private openaiModelInput!: HTMLInputElement;
+  private openaiUrlInput!: HTMLInputElement;
   private speedsEl!: HTMLElement;
   private stateFpsMap: Record<string, number> = {};
   private skinScales: Record<string, number> = {};
   private activeSkinId = "";
   private nativeWidth = 128;
   private nativeHeight = 128;
+  private llmSettings: LlmSettings | null = null;
   private pinnedPos: [number, number] | null = null;
   private dragging = false;
 
@@ -142,6 +162,60 @@ export class ConfigDrawer {
     }
   }
 
+  public setLlmSettings(settings: LlmSettings): void {
+    this.llmSettings = settings;
+    if (this.providerSelectEl) {
+      this.providerSelectEl.value = settings.provider === "openai" ? "openai" : "local";
+    }
+    if (this.openaiKeyInput) {
+      this.openaiKeyInput.value = settings.openai_api_key;
+      this.openaiKeyInput.placeholder = settings.openai_has_env_key
+        ? `Using ${settings.openai_api_key_env} env var`
+        : "sk-...";
+    }
+    if (this.openaiModelInput) {
+      this.openaiModelInput.value = settings.openai_model;
+    }
+    if (this.openaiUrlInput) {
+      this.openaiUrlInput.value = settings.openai_base_url;
+    }
+    this.syncProviderPanels();
+  }
+
+  public setModelProfiles(profiles: ModelProfileStatus[]): void {
+    if (!this.modelSelectEl) return;
+    this.modelSelectEl.innerHTML = "";
+    for (const p of profiles) {
+      const opt = document.createElement("option");
+      opt.value = p.key;
+      opt.textContent = `${p.downloaded ? "✓ " : "↓ "}${p.label} (${p.size_hint})`;
+      this.modelSelectEl.appendChild(opt);
+    }
+    const active = profiles.find((p) => p.active);
+    if (active) {
+      this.modelSelectEl.value = active.key;
+    }
+  }
+
+  public updateDownloadProgress(prog: ModelDownloadProgress): void {
+    if (!this.modelStatusEl) return;
+    if (prog.done) {
+      this.modelStatusEl.textContent = `Ready: ${prog.filename}`;
+      if (this.modelBtnEl) this.modelBtnEl.disabled = false;
+    } else {
+      const mb = (prog.downloaded_bytes / (1024 * 1024)).toFixed(0);
+      const pct = prog.percent !== null ? ` (${prog.percent}%)` : "";
+      this.modelStatusEl.textContent = `Downloading ${prog.filename}: ${mb} MB${pct}`;
+    }
+  }
+
+  private syncProviderPanels(): void {
+    if (!this.providerSelectEl || !this.localPanelEl || !this.openaiPanelEl) return;
+    const isOpenAi = this.providerSelectEl.value === "openai";
+    this.localPanelEl.classList.toggle("hidden", isOpenAi);
+    this.openaiPanelEl.classList.toggle("hidden", !isOpenAi);
+  }
+
   public setStateFpsMap(map: Record<string, number>): void {
     this.stateFpsMap = { ...map };
     this.renderSpeedSliders();
@@ -246,6 +320,101 @@ export class ConfigDrawer {
     );
     this.el.appendChild(genSec);
 
+    // LLM & Models
+    const llmTitle = document.createElement("div");
+    llmTitle.className = "config-section-title";
+    llmTitle.textContent = "LLM & Models";
+    this.el.appendChild(llmTitle);
+
+    const llmSec = document.createElement("div");
+    llmSec.className = "config-section";
+
+    const provRow = document.createElement("div");
+    provRow.className = "config-row";
+    const provLbl = document.createElement("span");
+    provLbl.textContent = "Provider";
+    this.providerSelectEl = document.createElement("select");
+    this.providerSelectEl.className = "gremlin-select";
+    for (const [val, label] of [
+      ["local", "Local (llama.cpp)"],
+      ["openai", "OpenAI API"],
+    ]) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = label;
+      this.providerSelectEl.appendChild(o);
+    }
+    this.providerSelectEl.onchange = () => {
+      this.syncProviderPanels();
+      void this.saveLlmConfig();
+    };
+    provRow.appendChild(provLbl);
+    provRow.appendChild(this.providerSelectEl);
+    llmSec.appendChild(provRow);
+
+    this.localPanelEl = document.createElement("div");
+    this.localPanelEl.className = "llm-subpanel";
+    const modelRow = document.createElement("div");
+    modelRow.className = "config-row";
+    this.modelSelectEl = document.createElement("select");
+    this.modelSelectEl.className = "gremlin-select";
+    this.modelSelectEl.style.flex = "1";
+    this.modelSelectEl.style.minWidth = "0";
+    this.modelBtnEl = document.createElement("button");
+    this.modelBtnEl.className = "gremlin-btn";
+    this.modelBtnEl.textContent = "Use";
+    this.modelBtnEl.title = "Activate or download selected GGUF model";
+    this.modelBtnEl.onclick = async () => {
+      const key = this.modelSelectEl.value;
+      if (!key) return;
+      this.modelBtnEl.disabled = true;
+      this.modelStatusEl.textContent = "Checking / downloading model...";
+      try {
+        const updated = await this.handlers.onSelectOrDownloadModel(key);
+        this.setLlmSettings(updated);
+        const profiles = await this.handlers.onListModelProfiles();
+        this.setModelProfiles(profiles);
+        this.modelStatusEl.textContent = `Active: ${updated.active_model_filename}`;
+      } catch (err) {
+        this.modelStatusEl.textContent = `Error: ${String(err)}`;
+      } finally {
+        this.modelBtnEl.disabled = false;
+      }
+    };
+    modelRow.appendChild(this.modelSelectEl);
+    modelRow.appendChild(this.modelBtnEl);
+    this.modelStatusEl = document.createElement("div");
+    this.modelStatusEl.className = "size-metric";
+    this.modelStatusEl.style.fontSize = "10px";
+    this.localPanelEl.appendChild(modelRow);
+    this.localPanelEl.appendChild(this.modelStatusEl);
+    llmSec.appendChild(this.localPanelEl);
+
+    this.openaiPanelEl = document.createElement("div");
+    this.openaiPanelEl.className = "llm-subpanel hidden";
+    this.openaiKeyInput = document.createElement("input");
+    this.openaiKeyInput.type = "password";
+    this.openaiKeyInput.className = "config-input";
+    this.openaiKeyInput.placeholder = "OpenAI API Key (or OPENAI_API_KEY env)";
+    this.openaiModelInput = document.createElement("input");
+    this.openaiModelInput.type = "text";
+    this.openaiModelInput.className = "config-input";
+    this.openaiModelInput.placeholder = "Model (e.g. gpt-4o-mini)";
+    this.openaiUrlInput = document.createElement("input");
+    this.openaiUrlInput.type = "text";
+    this.openaiUrlInput.className = "config-input";
+    this.openaiUrlInput.placeholder = "https://api.openai.com/v1";
+    const saveOpenAiBtn = document.createElement("button");
+    saveOpenAiBtn.className = "gremlin-btn";
+    saveOpenAiBtn.textContent = "Save OpenAI Config";
+    saveOpenAiBtn.onclick = () => void this.saveLlmConfig();
+    this.openaiPanelEl.appendChild(this.openaiKeyInput);
+    this.openaiPanelEl.appendChild(this.openaiModelInput);
+    this.openaiPanelEl.appendChild(this.openaiUrlInput);
+    this.openaiPanelEl.appendChild(saveOpenAiBtn);
+    llmSec.appendChild(this.openaiPanelEl);
+    this.el.appendChild(llmSec);
+
     // Action Speed Sliders
     const speedTitle = document.createElement("div");
     speedTitle.className = "config-section-title";
@@ -273,6 +442,21 @@ export class ConfigDrawer {
     mkBtn("Unload LLM", this.handlers.onStopSidecar);
     mkBtn("Quit", this.handlers.onQuitApp);
     this.el.appendChild(footer);
+  }
+
+  private async saveLlmConfig(): Promise<void> {
+    const provider = this.providerSelectEl?.value || "local";
+    const baseUrl = this.openaiUrlInput?.value || this.llmSettings?.openai_base_url || "https://api.openai.com/v1";
+    const model = this.openaiModelInput?.value || this.llmSettings?.openai_model || "gpt-4o-mini";
+    const apiKey = this.openaiKeyInput?.value ?? "";
+    try {
+      const updated = await this.handlers.onSaveLlmSettings(provider, baseUrl, model, apiKey);
+      this.setLlmSettings(updated);
+    } catch (err) {
+      if (this.modelStatusEl) {
+        this.modelStatusEl.textContent = `Error: ${String(err)}`;
+      }
+    }
   }
 
   private makeToggle(

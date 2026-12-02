@@ -15,9 +15,76 @@ pub struct ServerBackendConfig {
     pub n_gpu_layers: u32,
 }
 
+fn default_llm_provider() -> String {
+    "local".to_string()
+}
+
+fn default_openai_base_url() -> String {
+    "https://api.openai.com/v1".to_string()
+}
+
+fn default_openai_model() -> String {
+    "gpt-4o-mini".to_string()
+}
+
+fn default_openai_api_key_env() -> String {
+    "OPENAI_API_KEY".to_string()
+}
+
+fn default_accept_hotkey() -> String {
+    "CommandOrControl+Shift+A".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenAiConfig {
+    #[serde(default = "default_openai_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_openai_model")]
+    pub model: String,
+    #[serde(default = "default_openai_api_key_env")]
+    pub api_key_env: String,
+    #[serde(default)]
+    pub api_key: String,
+}
+
+impl Default for OpenAiConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_openai_base_url(),
+            model: default_openai_model(),
+            api_key_env: default_openai_api_key_env(),
+            api_key: String::new(),
+        }
+    }
+}
+
+impl OpenAiConfig {
+    pub fn resolve_api_key(&self) -> Result<(String, String), String> {
+        let env_name = self.api_key_env.trim();
+        if !env_name.is_empty() {
+            if let Ok(val) = std::env::var(env_name) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return Ok((trimmed.to_string(), format!("env:{env_name}")));
+                }
+            }
+        }
+        let inline = self.api_key.trim();
+        if !inline.is_empty() {
+            return Ok((inline.to_string(), "config".to_string()));
+        }
+        Err(format!(
+            "OpenAI API key missing: set environment variable '{}' or enter it in Settings -> LLM & Models",
+            if env_name.is_empty() { "OPENAI_API_KEY" } else { env_name }
+        ))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmConfig {
     pub enabled: bool,
+    #[serde(default = "default_llm_provider")]
+    pub provider: String,
     pub host: String,
     pub port: u16,
     pub ctx_size: u32,
@@ -26,6 +93,8 @@ pub struct LlmConfig {
     pub models_dir: String,
     pub active_backend: String,
     pub backends: HashMap<String, ServerBackendConfig>,
+    #[serde(default)]
+    pub openai: OpenAiConfig,
 }
 
 impl LlmConfig {
@@ -40,12 +109,34 @@ impl LlmConfig {
     }
 
     pub fn resolved_models_dir(&self) -> PathBuf {
+        if let Ok(env_dir) = std::env::var("WORD_GREMLIN_MODELS_DIR") {
+            let trimmed = env_dir.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                return if p.is_absolute() {
+                    p
+                } else {
+                    resolve_repo_root().join(p)
+                };
+            }
+        }
         let p = Path::new(&self.models_dir);
         if p.is_absolute() {
             p.to_path_buf()
         } else {
             resolve_repo_root().join(p)
         }
+    }
+
+    pub fn resolved_server_exe(&self) -> Result<(PathBuf, u32), String> {
+        let backend = self.active_backend_config()?;
+        if let Ok(env_exe) = std::env::var("WORD_GREMLIN_LLAMA_SERVER") {
+            let trimmed = env_exe.trim();
+            if !trimmed.is_empty() {
+                return Ok((PathBuf::from(trimmed), backend.n_gpu_layers));
+            }
+        }
+        Ok((PathBuf::from(&backend.server_exe), backend.n_gpu_layers))
     }
 }
 
@@ -67,6 +158,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub skin_scales: HashMap<String, f64>,
     pub hotkey: String,
+    #[serde(default = "default_accept_hotkey")]
+    pub accept_hotkey: String,
     pub clipboard_watch: bool,
     pub auto_paste_on_accept: bool,
     pub llm: LlmConfig,

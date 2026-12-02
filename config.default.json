@@ -2,8 +2,8 @@
   "profile": "1_cpu_4gb",
   "active_skin": "lynx_cat",
   "mascot_position": {
-    "x": 1,
-    "y": 906
+    "x": -1,
+    "y": 912
   },
   "state_fps": {
     "idle": 4,
@@ -16,13 +16,16 @@
     "fixed": 4
   },
   "skin_scales": {
-    "lynx_cat": 0.25
+    "lynx_cat": 0.25,
+    "bad_seed_value": 0.25
   },
   "hotkey": "CommandOrControl+Shift+Space",
+  "accept_hotkey": "CommandOrControl+Shift+A",
   "clipboard_watch": true,
   "auto_paste_on_accept": false,
   "llm": {
     "enabled": true,
+    "provider": "local",
     "host": "127.0.0.1",
     "port": 18080,
     "ctx_size": 1024,
@@ -39,6 +42,12 @@
         "server_exe": "C:\\llama-b12633-bin-win-vulkan-x64\\llama-server.exe",
         "n_gpu_layers": 99
       }
+    },
+    "openai": {
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini",
+      "api_key_env": "OPENAI_API_KEY",
+      "api_key": ""
     }
   },
   "mcp": {

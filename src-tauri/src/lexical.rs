@@ -6,6 +6,8 @@ use harper_core::{
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -43,6 +45,8 @@ pub struct LexicalIssue {
     pub suggestion: String,
     pub message: String,
     pub kind: String,
+    #[serde(default)]
+    pub alternatives: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +64,8 @@ pub struct LexicalEngine {
     db_path: PathBuf,
     symspell: SymSpell<AsciiStringStrategy>,
     harper_dict: Arc<FstDictionary>,
+    phonetic_index: HashMap<String, Vec<(String, i64)>>,
+    word_freqs: HashMap<String, i64>,
 }
 
 impl LexicalEngine {
@@ -113,6 +119,8 @@ impl LexicalEngine {
             ));
         }
 
+        let (word_freqs, phonetic_index) = Self::build_phonetic_index(freq_path)?;
+
         let harper_dict = FstDictionary::curated();
         let warmup = Document::new_curated("Warmup.", &PlainEnglish);
         let _ = with_linter(&harper_dict, |linter| linter.lint(&warmup));
@@ -121,7 +129,41 @@ impl LexicalEngine {
             db_path,
             symspell: sym,
             harper_dict,
+            phonetic_index,
+            word_freqs,
         })
+    }
+
+    fn build_phonetic_index(
+        freq_path: &Path,
+    ) -> Result<(HashMap<String, i64>, HashMap<String, Vec<(String, i64)>>), String> {
+        let raw = fs::read_to_string(freq_path)
+            .map_err(|e| format!("Failed to read {}: {e}", freq_path.display()))?;
+        let mut word_freqs = HashMap::new();
+        let mut phonetic_index: HashMap<String, Vec<(String, i64)>> = HashMap::new();
+
+        for line in raw.trim_start_matches('\u{feff}').lines() {
+            let mut parts = line.split_whitespace();
+            let Some(word) = parts.next() else { continue };
+            let Some(freq_str) = parts.next() else { continue };
+            let Ok(freq) = freq_str.parse::<i64>() else { continue };
+            let lower = word.trim_start_matches('\u{feff}').to_ascii_lowercase();
+            word_freqs.insert(lower.clone(), freq);
+
+            if lower.len() >= 3 && lower.bytes().all(|b| b.is_ascii_alphabetic()) {
+                let skel = phonetic_skeleton(&lower);
+                if !skel.is_empty() {
+                    phonetic_index.entry(skel).or_default().push((lower, freq));
+                }
+            }
+        }
+
+        for entries in phonetic_index.values_mut() {
+            entries.sort_by(|a, b| b.1.cmp(&a.1));
+            entries.truncate(12);
+        }
+
+        Ok((word_freqs, phonetic_index))
     }
 
     /// Filter out URLs, file paths, JSON, and source code snippets so clipboard noise is ignored.
@@ -247,6 +289,15 @@ impl LexicalEngine {
         .map_err(|e| format!("Failed to insert user word: {e}"))?;
 
         self.symspell.load_dictionary_line(&format!("{clean} 50000"), 0, 1, " ");
+        self.word_freqs.insert(clean.clone(), 50_000);
+        let skel = phonetic_skeleton(&clean);
+        if !skel.is_empty() {
+            let entry = self.phonetic_index.entry(skel).or_default();
+            entry.retain(|(w, _)| w != &clean);
+            entry.push((clean, 50_000));
+            entry.sort_by(|a, b| b.1.cmp(&a.1));
+            entry.truncate(12);
+        }
         Ok(())
     }
 
@@ -294,35 +345,38 @@ impl LexicalEngine {
             });
         }
 
-        // Check SymSpell first
-        let suggestions = self.symspell.lookup(&lower, Verbosity::Top, 2);
-        if let Some(best) = suggestions.first() {
-            if best.distance == 0 {
-                return Ok(LexicalReport {
-                    skipped_as_noise: false,
-                    tier_used: 1,
-                    elapsed_micros: start.elapsed().as_micros(),
-                    original: word.to_string(),
-                    corrected: word.to_string(),
-                    issues: Vec::new(),
-                    dict_entry: None,
-                });
-            }
-            if best.term != lower {
+        // If exact word exists in SymSpell frequency dictionary, it's valid
+        let exact = self.symspell.lookup(&lower, Verbosity::Top, 0);
+        if exact.first().map(|s| s.distance == 0).unwrap_or(false) {
+            return Ok(LexicalReport {
+                skipped_as_noise: false,
+                tier_used: 1,
+                elapsed_micros: start.elapsed().as_micros(),
+                original: word.to_string(),
+                corrected: word.to_string(),
+                issues: Vec::new(),
+                dict_entry: None,
+            });
+        }
+
+        let candidates = self.rank_spelling_candidates(word, &[]);
+        if let Some(best) = candidates.first() {
+            if best.to_ascii_lowercase() != lower {
                 let issue = LexicalIssue {
                     start: 0,
                     end: word.len(),
                     original: word.to_string(),
-                    suggestion: best.term.clone(),
-                    message: format!("Possible typo: did you mean '{}'?", best.term),
+                    suggestion: best.clone(),
+                    message: format!("Possible typo: did you mean '{}'?", best),
                     kind: "spelling".to_string(),
+                    alternatives: candidates.clone(),
                 };
                 return Ok(LexicalReport {
                     skipped_as_noise: false,
                     tier_used: 1,
                     elapsed_micros: start.elapsed().as_micros(),
                     original: word.to_string(),
-                    corrected: best.term.clone(),
+                    corrected: best.clone(),
                     issues: vec![issue],
                     dict_entry: None,
                 });
@@ -363,6 +417,19 @@ impl LexicalEngine {
                     format!("{orig}{}", c.iter().collect::<String>())
                 }
             };
+            let mut alternatives: Vec<String> = Vec::new();
+            for s in lint.suggestions.iter().take(4) {
+                let txt = match s {
+                    harper_core::linting::Suggestion::ReplaceWith(c) => c.iter().collect(),
+                    harper_core::linting::Suggestion::Remove => String::new(),
+                    harper_core::linting::Suggestion::InsertAfter(c) => {
+                        format!("{orig}{}", c.iter().collect::<String>())
+                    }
+                };
+                if !alternatives.contains(&txt) {
+                    alternatives.push(txt);
+                }
+            }
             let is_cap = matches!(
                 lint.lint_kind,
                 harper_core::linting::LintKind::Capitalization
@@ -377,17 +444,23 @@ impl LexicalEngine {
                     .next()
                     .map(|c| c.is_uppercase())
                     .unwrap_or(false));
-            // Prefer SymSpell high-frequency English suggestion for single-word spelling lints
+            // Prefer phonetic + frequency re-ranked candidates for single-word spelling lints
             if matches!(lint.lint_kind, harper_core::linting::LintKind::Spelling) {
-                let sym_suggs = self
-                    .symspell
-                    .lookup(&orig.to_ascii_lowercase(), Verbosity::Top, 2);
-                if let Some(best) = sym_suggs.first() {
-                    if best.distance > 0 && best.distance <= 2 {
-                        replacement = best.term.clone();
-                    }
-                }
-                if orig.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
+                let harper_extras: Vec<String> = lint
+                    .suggestions
+                    .iter()
+                    .filter_map(|s| match s {
+                        harper_core::linting::Suggestion::ReplaceWith(c) => {
+                            Some(c.iter().collect())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let ranked = self.rank_spelling_candidates(&orig, &harper_extras);
+                if let Some(best) = ranked.first() {
+                    replacement = best.clone();
+                    alternatives = ranked;
+                } else if orig.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
                     replacement = capitalize_first(&replacement);
                 }
             }
@@ -406,6 +479,7 @@ impl LexicalEngine {
                     suggestion: replacement,
                     message: lint.message.clone(),
                     kind: format!("{:?}", lint.lint_kind).to_ascii_lowercase(),
+                    alternatives,
                 },
                 is_cap,
             ));
@@ -420,8 +494,16 @@ impl LexicalEngine {
                     // Overlapping span: merge capitalization into spelling fix
                     if is_cap && prev.kind == "spelling" {
                         prev.suggestion = capitalize_first(&prev.suggestion);
+                        for alt in &mut prev.alternatives {
+                            *alt = capitalize_first(alt);
+                        }
                     } else if prev.kind == "capitalization" && issue.kind == "spelling" {
                         prev.suggestion = capitalize_first(&issue.suggestion);
+                        prev.alternatives = issue
+                            .alternatives
+                            .into_iter()
+                            .map(|a| capitalize_first(&a))
+                            .collect();
                         prev.message = issue.message;
                         prev.kind = issue.kind;
                     }
@@ -451,6 +533,211 @@ impl LexicalEngine {
             dict_entry: None,
         })
     }
+}
+
+impl LexicalEngine {
+    fn rank_spelling_candidates(&self, orig: &str, harper_extras: &[String]) -> Vec<String> {
+        let lower = orig.to_ascii_lowercase();
+        let orig_skel = phonetic_skeleton(&lower);
+        let preserve_cap = orig.chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
+
+        let mut seen = HashSet::new();
+        let mut pool: Vec<String> = Vec::new();
+
+        for s in self
+            .symspell
+            .lookup(&lower, Verbosity::Top, 2)
+            .into_iter()
+            .chain(self.symspell.lookup(&lower, Verbosity::All, 2))
+        {
+            let term = s.term.to_ascii_lowercase();
+            if term != lower && !term.is_empty() && seen.insert(term.clone()) {
+                pool.push(term);
+            }
+        }
+
+        if !orig_skel.is_empty() {
+            if let Some(phonetic_hits) = self.phonetic_index.get(&orig_skel) {
+                for (cand, _) in phonetic_hits {
+                    let len_diff = (cand.len() as isize - lower.len() as isize).abs();
+                    if cand != &lower
+                        && len_diff <= 4
+                        && damerau_levenshtein(&lower, cand) <= 4
+                        && seen.insert(cand.clone())
+                    {
+                        pool.push(cand.clone());
+                    }
+                }
+            }
+        }
+
+        for extra in harper_extras {
+            let term = extra.trim().to_ascii_lowercase();
+            if term != lower && !term.is_empty() && seen.insert(term.clone()) {
+                pool.push(term);
+            }
+        }
+
+        let mut scored: Vec<(f64, String)> = pool
+            .into_iter()
+            .map(|cand| {
+                let ed = damerau_levenshtein(&lower, &cand) as f64;
+                let cand_skel = phonetic_skeleton(&cand);
+                let mut score = ed * 1.8;
+                if lower.len() >= 4 && !orig_skel.is_empty() {
+                    if cand_skel == orig_skel {
+                        score -= 1.35;
+                    } else if damerau_levenshtein(&orig_skel, &cand_skel) == 1 {
+                        score -= 0.45;
+                    }
+                    if orig_skel.chars().next() == cand_skel.chars().next() {
+                        score -= 0.20;
+                    }
+                }
+                let freq = self.word_freqs.get(&cand).copied().unwrap_or(1).max(1) as f64;
+                score -= 0.07 * (freq + 1.0).ln();
+                (score, cand)
+            })
+            .collect();
+
+        scored.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        scored
+            .into_iter()
+            .take(5)
+            .map(|(_, w)| if preserve_cap { capitalize_first(&w) } else { w })
+            .collect()
+    }
+}
+
+fn phonetic_skeleton(word: &str) -> String {
+    let clean: String = word
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if clean.is_empty() {
+        return String::new();
+    }
+
+    let mut s = clean;
+    for (prefix, repl) in [
+        ("kn", "n"),
+        ("gn", "n"),
+        ("pn", "n"),
+        ("wr", "r"),
+        ("ps", "s"),
+        ("wh", "w"),
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = format!("{repl}{rest}");
+            break;
+        }
+    }
+    if let Some(rest) = s.strip_prefix('x') {
+        s = format!("s{rest}");
+    }
+
+    s = s
+        .replace("tion", "Xn")
+        .replace("sion", "Xn")
+        .replace("cion", "Xn")
+        .replace("ph", "f")
+        .replace("ck", "k")
+        .replace("ch", "X")
+        .replace("sh", "X")
+        .replace("th", "0")
+        .replace("dg", "j")
+        .replace("ough", "of")
+        .replace("augh", "af")
+        .replace("gh", "");
+
+    let bytes = s.as_bytes();
+    let mut mapped = String::with_capacity(bytes.len());
+    for i in 0..bytes.len() {
+        let ch = bytes[i] as char;
+        let prev = if i > 0 { Some(bytes[i - 1] as char) } else { None };
+        let next = bytes.get(i + 1).map(|&b| b as char);
+        let mapped_ch = match ch {
+            'c' => {
+                if matches!(next, Some('e' | 'i' | 'y')) {
+                    's'
+                } else {
+                    'k'
+                }
+            }
+            'g' => {
+                if matches!(next, Some('e' | 'i' | 'y')) {
+                    'j'
+                } else {
+                    'g'
+                }
+            }
+            'q' => 'k',
+            'z' => 's',
+            'v' => 'f',
+            'h' => {
+                if matches!(prev, Some('a' | 'e' | 'i' | 'o' | 'u')) {
+                    continue;
+                }
+                'h'
+            }
+            other => other,
+        };
+        if mapped.chars().last() != Some(mapped_ch) {
+            mapped.push(mapped_ch);
+        }
+    }
+
+    let chars: Vec<char> = mapped.chars().collect();
+    let mut out = String::with_capacity(chars.len());
+    for (idx, &ch) in chars.iter().enumerate() {
+        let is_vowel = matches!(ch, 'a' | 'e' | 'i' | 'o' | 'u' | 'y');
+        if idx == 0 {
+            out.push(if is_vowel { 'a' } else { ch });
+        } else if idx == chars.len() - 1 && matches!(ch, 'y' | 'i') {
+            out.push('i');
+        } else if !is_vowel {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let n = a_chars.len();
+    let m = b_chars.len();
+    if n == 0 {
+        return m;
+    }
+    if m == 0 {
+        return n;
+    }
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in 0..=n {
+        dp[i][0] = i;
+    }
+    for j in 0..=m {
+        dp[0][j] = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
+            let mut best = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+            if i > 1
+                && j > 1
+                && a_chars[i - 1] == b_chars[j - 2]
+                && a_chars[i - 2] == b_chars[j - 1]
+            {
+                best = best.min(dp[i - 2][j - 2] + 1);
+            }
+            dp[i][j] = best;
+        }
+    }
+    dp[n][m]
 }
 
 fn capitalize_first(s: &str) -> String {
@@ -512,7 +799,11 @@ mod tests {
             !report.issues.is_empty(),
             "Expected harper-core to catch 'teh'"
         );
-        assert!(report.corrected.contains("the"));
+        assert!(
+            report.corrected.contains("the"),
+            "Expected 'the' in corrected text, got {:?}",
+            report.corrected
+        );
         assert!(
             report.elapsed_micros < 15_000,
             "Tier 2 inspect took {} us",
@@ -545,5 +836,31 @@ mod tests {
             "Unexpected suggestion: {}",
             first_word_issues[0].suggestion
         );
+    }
+
+    #[test]
+    fn phonetic_misspellings_rank_accurately() {
+        let engine = test_engine();
+        let swaer = engine.inspect("swaer").expect("inspect swaer");
+        assert!(!swaer.issues.is_empty());
+        assert!(
+            swaer.issues[0].alternatives.iter().take(3).any(|a| a == "swear"),
+            "Expected 'swear' in top 3 for 'swaer', got {:?}",
+            swaer.issues[0].alternatives
+        );
+
+        let fonetik = engine.inspect("fonetik").expect("inspect fonetik");
+        assert!(!fonetik.issues.is_empty());
+        assert!(
+            fonetik.issues[0].alternatives.iter().any(|a| a == "phonetic"),
+            "Expected 'phonetic' for 'fonetik', got {:?}",
+            fonetik.issues[0].alternatives
+        );
+
+        let aprec = engine.inspect("apreciate").expect("inspect apreciate");
+        assert_eq!(aprec.corrected, "appreciate");
+
+        let gram = engine.inspect("grammer").expect("inspect grammer");
+        assert_eq!(gram.corrected, "grammar");
     }
 }

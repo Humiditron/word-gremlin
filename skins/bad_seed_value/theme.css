@@ -1,0 +1,11 @@
+:root {
+  --gremlin-bg: #161822;
+  --gremlin-fg: #f3f5f8;
+  --gremlin-accent: #a3e635;
+  --gremlin-border: #65a30d;
+}
+
+canvas.gremlin-canvas {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
