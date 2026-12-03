@@ -16,10 +16,49 @@ export class DiffBubble {
   private pinnedPos: [number, number] | null = null;
   private dragging = false;
   private acceptTrigger: (() => Promise<boolean>) | null = null;
+  private autoHideSeconds = 0;
+  private autoHideTimer: number | null = null;
+  private hovered = false;
 
   constructor(el: HTMLElement, handlers: BubbleHandlers) {
     this.el = el;
     this.handlers = handlers;
+    this.el.addEventListener("mouseenter", () => {
+      this.hovered = true;
+      this.clearAutoHideTimer();
+    });
+    this.el.addEventListener("mouseleave", () => {
+      this.hovered = false;
+      this.scheduleAutoHide();
+    });
+  }
+
+  public setAutoHideSeconds(seconds: number): void {
+    this.autoHideSeconds = Math.max(0, Math.min(60, Math.round(seconds)));
+    if (this.isVisible() && !this.el.classList.contains("alert-mode")) {
+      this.scheduleAutoHide();
+    }
+  }
+
+  private clearAutoHideTimer(): void {
+    if (this.autoHideTimer !== null) {
+      window.clearTimeout(this.autoHideTimer);
+      this.autoHideTimer = null;
+    }
+  }
+
+  private scheduleAutoHide(): void {
+    this.clearAutoHideTimer();
+    if (this.autoHideSeconds <= 0 || this.hovered || !this.isVisible()) {
+      return;
+    }
+    this.autoHideTimer = window.setTimeout(() => {
+      this.autoHideTimer = null;
+      if (!this.hovered && this.isVisible()) {
+        this.hide();
+        this.handlers.onDismiss();
+      }
+    }, this.autoHideSeconds * 1000);
   }
 
   public setOffset(dx: number, dy: number): void {
@@ -81,6 +120,7 @@ export class DiffBubble {
   }
 
   public hide(): void {
+    this.clearAutoHideTimer();
     this.el.classList.add("hidden");
     this.el.classList.remove("alert-mode");
     this.el.innerHTML = "";
@@ -89,6 +129,7 @@ export class DiffBubble {
   }
 
   public showAlert(title: string, detail: string): void {
+    this.clearAutoHideTimer();
     this.el.innerHTML = "";
     this.el.classList.add("alert-mode");
     this.acceptTrigger = null;
@@ -406,6 +447,7 @@ export class DiffBubble {
     actions.appendChild(dismissBtn);
 
     target.classList.remove("hidden");
+    this.scheduleAutoHide();
   }
 
   private bindDrag(handle: HTMLElement): void {

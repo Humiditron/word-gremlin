@@ -6,6 +6,7 @@ export interface ConfigDrawerHandlers {
   onSetSkinScale: (skinId: string, scale: number, persist: boolean) => Promise<void>;
   onSetClipboardWatch: (enabled: boolean) => Promise<void>;
   onSetAutoPaste: (enabled: boolean) => Promise<void>;
+  onSetBubbleAutoHide: (seconds: number) => Promise<void>;
   onSetAllowWeb: (allow: boolean) => Promise<void>;
   onSetStateFps: (stateName: string, fps: number) => Promise<void>;
   onSaveLlmSettings: (
@@ -31,6 +32,8 @@ export class ConfigDrawer {
   private skinSelectEl!: HTMLSelectElement;
   private sizeSliderEl!: HTMLInputElement;
   private sizeMetricEl!: HTMLElement;
+  private hideSliderEl!: HTMLInputElement;
+  private hideMetricEl!: HTMLElement;
   private clipWatchInput!: HTMLInputElement;
   private autoPasteInput!: HTMLInputElement;
   private allowWebInput!: HTMLInputElement;
@@ -159,6 +162,16 @@ export class ConfigDrawer {
   public setAllowWeb(allow: boolean): void {
     if (this.allowWebInput) {
       this.allowWebInput.checked = allow;
+    }
+  }
+
+  public setBubbleAutoHide(seconds: number): void {
+    const clamped = Math.max(0, Math.min(30, Math.round(seconds)));
+    if (this.hideSliderEl) {
+      this.hideSliderEl.value = String(clamped);
+    }
+    if (this.hideMetricEl) {
+      this.hideMetricEl.textContent = clamped === 0 ? "Off" : `${clamped}s`;
     }
   }
 
@@ -308,6 +321,33 @@ export class ConfigDrawer {
     sizeRow.appendChild(this.sizeSliderEl);
     sizeRow.appendChild(this.sizeMetricEl);
     genSec.appendChild(sizeRow);
+
+    const hideRow = document.createElement("div");
+    hideRow.className = "size-row";
+    const hideLbl = document.createElement("span");
+    hideLbl.textContent = "Hide";
+    this.hideSliderEl = document.createElement("input");
+    this.hideSliderEl.type = "range";
+    this.hideSliderEl.min = "0";
+    this.hideSliderEl.max = "30";
+    this.hideSliderEl.step = "1";
+    this.hideSliderEl.value = "0";
+    this.hideMetricEl = document.createElement("span");
+    this.hideMetricEl.className = "size-metric";
+    this.hideMetricEl.textContent = "Off";
+    this.hideSliderEl.oninput = () => {
+      const s = Number(this.hideSliderEl.value);
+      this.setBubbleAutoHide(s);
+    };
+    this.hideSliderEl.onchange = () => {
+      const s = Number(this.hideSliderEl.value);
+      this.setBubbleAutoHide(s);
+      void this.handlers.onSetBubbleAutoHide(s);
+    };
+    hideRow.appendChild(hideLbl);
+    hideRow.appendChild(this.hideSliderEl);
+    hideRow.appendChild(this.hideMetricEl);
+    genSec.appendChild(hideRow);
 
     this.clipWatchInput = this.makeToggle(genSec, "Clipboard Inspector (Ctrl+C)", (v) =>
       this.handlers.onSetClipboardWatch(v),

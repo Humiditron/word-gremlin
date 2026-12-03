@@ -66,6 +66,7 @@ pub struct LexicalEngine {
     harper_dict: Arc<FstDictionary>,
     phonetic_index: HashMap<String, Vec<(String, i64)>>,
     word_freqs: HashMap<String, i64>,
+    user_words: HashSet<String>,
 }
 
 impl LexicalEngine {
@@ -120,6 +121,14 @@ impl LexicalEngine {
         }
 
         let (word_freqs, phonetic_index) = Self::build_phonetic_index(freq_path)?;
+        let mut user_words = HashSet::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT word FROM user_dictionary") {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for w in rows.flatten() {
+                    user_words.insert(w.trim().to_ascii_lowercase());
+                }
+            }
+        }
 
         let harper_dict = FstDictionary::curated();
         let warmup = Document::new_curated("Warmup.", &PlainEnglish);
@@ -131,6 +140,7 @@ impl LexicalEngine {
             harper_dict,
             phonetic_index,
             word_freqs,
+            user_words,
         })
     }
 
@@ -260,6 +270,12 @@ impl LexicalEngine {
         Ok(None)
     }
 
+    /// Check whether `word` exists in the user's custom `user_dictionary` cache.
+    pub fn is_user_word(&self, word: &str) -> Result<bool, String> {
+        let clean = word.trim().to_ascii_lowercase();
+        Ok(!clean.is_empty() && self.user_words.contains(&clean))
+    }
+
     /// Add a custom word to `user_dictionary` in SQLite and SymSpell frequency dictionary.
     pub fn add_user_word(&mut self, word: &str, pos: &str, definition: &str) -> Result<(), String> {
         let clean = word.trim().to_ascii_lowercase();
@@ -289,6 +305,7 @@ impl LexicalEngine {
         .map_err(|e| format!("Failed to insert user word: {e}"))?;
 
         self.symspell.load_dictionary_line(&format!("{clean} 50000"), 0, 1, " ");
+        self.user_words.insert(clean.clone());
         self.word_freqs.insert(clean.clone(), 50_000);
         let skel = phonetic_skeleton(&clean);
         if !skel.is_empty() {
@@ -444,8 +461,10 @@ impl LexicalEngine {
                     .next()
                     .map(|c| c.is_uppercase())
                     .unwrap_or(false));
-            // Prefer phonetic + frequency re-ranked candidates for single-word spelling lints
-            if matches!(lint.lint_kind, harper_core::linting::LintKind::Spelling) {
+            // Prefer phonetic + frequency re-ranked candidates for single-word spelling lints,
+            // unless Harper's suggestion is a case-only capitalization fix (e.g. "monday" -> "Monday").
+            let is_case_only_fix = replacement.eq_ignore_ascii_case(&orig) && replacement != orig;
+            if matches!(lint.lint_kind, harper_core::linting::LintKind::Spelling) && !is_case_only_fix {
                 let harper_extras: Vec<String> = lint
                     .suggestions
                     .iter()
@@ -467,8 +486,10 @@ impl LexicalEngine {
             if replacement == orig {
                 continue;
             }
-            // Skip if word is in user_dictionary
-            if let Ok(Some(_)) = self.lookup_word(&orig) {
+            // Skip spelling lints only if word is explicitly in user_dictionary
+            if matches!(lint.lint_kind, harper_core::linting::LintKind::Spelling)
+                && self.is_user_word(&orig).unwrap_or(false)
+            {
                 continue;
             }
             raw_issues.push((
@@ -862,5 +883,28 @@ mod tests {
 
         let gram = engine.inspect("grammer").expect("inspect grammer");
         assert_eq!(gram.corrected, "grammar");
+    }
+
+    #[test]
+    fn catches_capitalization_errors_consistently() {
+        let engine = test_engine();
+        let report = engine
+            .inspect("hello world. i went to a monday meeting.")
+            .expect("inspect should succeed");
+        assert!(
+            report.corrected.contains("Hello world."),
+            "Expected sentence-start capitalization, got {:?}",
+            report.corrected
+        );
+        assert!(
+            report.corrected.contains("I went"),
+            "Expected pronoun 'I' capitalization, got {:?}",
+            report.corrected
+        );
+        assert!(
+            report.corrected.contains("Monday"),
+            "Expected proper noun 'Monday' capitalization, got {:?}",
+            report.corrected
+        );
     }
 }

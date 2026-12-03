@@ -1,38 +1,39 @@
 {
-  "profile": "1_cpu_4gb",
-  "active_skin": "lynx_cat",
+  "profile": "4_gpu_2gb",
+  "active_skin": "bad_seed_value",
   "mascot_position": {
-    "x": -1,
-    "y": 912
+    "x": -19,
+    "y": 831
   },
   "state_fps": {
+    "fixed": 4,
+    "blink": 8,
     "idle": 4,
-    "drag": 4,
-    "blink": 4,
-    "smug": 4,
-    "sniff": 4,
-    "thinking": 4,
     "casting": 4,
-    "fixed": 4
+    "sniff": 4,
+    "smug": 4,
+    "thinking": 4,
+    "drag": 4
   },
   "skin_scales": {
-    "lynx_cat": 0.25,
-    "bad_seed_value": 0.25
+    "bad_seed_value": 0.25,
+    "lynx_cat": 0.45
   },
   "hotkey": "CommandOrControl+Shift+Space",
   "accept_hotkey": "CommandOrControl+Shift+A",
   "clipboard_watch": true,
   "auto_paste_on_accept": false,
+  "bubble_auto_hide_seconds": 0,
   "llm": {
     "enabled": true,
     "provider": "local",
     "host": "127.0.0.1",
     "port": 18080,
-    "ctx_size": 1024,
+    "ctx_size": 2048,
     "idle_unload_seconds": 300,
     "model_filename": "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
     "models_dir": ".word-gremlin/models",
-    "active_backend": "cpu",
+    "active_backend": "vulkan",
     "backends": {
       "cpu": {
         "server_exe": "C:\\llama-b12633-bin-win-cpu-x64\\llama-server.exe",

@@ -27,7 +27,8 @@ def main() -> int:
 
     p_rel = sub.add_parser("release", help="Build and verify the portable release package.")
     p_rel.add_argument("--zip", action="store_true", help="Also create a .zip archive.")
-    p_rel.add_argument("--skip-model-copy", action="store_true", help="Omit .gguf model from release folder.")
+    p_rel.add_argument("--include-model", action="store_true", help="Bundle the configured .gguf model into the release.")
+    p_rel.add_argument("--skip-model-copy", action="store_true", help="(Default) Omit .gguf model from release folder.")
     p_rel.add_argument("--rebuild-dict", action="store_true", help="Rebuild dict.db before packaging.")
 
     args = parser.parse_args()
@@ -54,6 +55,8 @@ def main() -> int:
         cmd = [sys.executable, "scripts/package_release.py"]
         if args.zip:
             cmd.append("--zip")
+        if args.include_model:
+            cmd.append("--include-model")
         if args.skip_model_copy:
             cmd.append("--skip-model-copy")
         if args.rebuild_dict:

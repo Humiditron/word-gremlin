@@ -93,7 +93,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build and package Word Gremlin portable release.")
     parser.add_argument("--out-dir", type=Path, default=Path("release/WordGremlin-Portable"))
     parser.add_argument("--rebuild-dict", action="store_true", help="Rebuild dict.db before packaging.")
-    parser.add_argument("--skip-model-copy", action="store_true", help="Keep server_config.json pointing to shared .word-gremlin/models.")
+    parser.add_argument("--include-model", action="store_true", help="Bundle the configured .gguf model into the release package.")
+    parser.add_argument("--skip-model-copy", action="store_true", help="(Default) Omit .gguf model from release package.")
     parser.add_argument("--zip", action="store_true", help="Also create a .zip archive next to --out-dir.")
     args = parser.parse_args()
 
@@ -107,7 +108,8 @@ def main() -> int:
         verify_dict_assets(data_dir)
         app_cfg = json.loads((repo_root / "config.default.json").read_text(encoding="utf-8"))
         provider = str(app_cfg.get("llm", {}).get("provider", "local")).lower()
-        if not args.skip_model_copy and provider == "local":
+        include_model = args.include_model and not args.skip_model_copy and provider == "local"
+        if include_model:
             run_step([sys.executable, "scripts/fetch_models.py", "--verify-only"], repo_root)
 
         # Build frontend & release Rust binaries
@@ -152,7 +154,7 @@ def main() -> int:
         raw_models_dir = Path(app_cfg["llm"].get("models_dir", ".word-gremlin/models"))
         src_models_dir = raw_models_dir if raw_models_dir.is_absolute() else (repo_root / raw_models_dir)
 
-        if not args.skip_model_copy and provider == "local":
+        if include_model:
             src_model = src_models_dir / model_filename
             dst_model = out_models / model_filename
             print(f"Staging model {src_model} -> {dst_model}")
@@ -160,6 +162,8 @@ def main() -> int:
                 dst_model.hardlink_to(src_model)
             except OSError:
                 shutil.copy2(src_model, dst_model)
+        else:
+            print("Skipping .gguf model copy (compact release; fetch via Settings -> LLM & Models or scripts/gremlin.py setup).")
 
         verify_staged_release(out_dir, ext)
         print(f"\nPortable release ready at: {out_dir}")

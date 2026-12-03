@@ -162,6 +162,8 @@ pub struct AppConfig {
     pub accept_hotkey: String,
     pub clipboard_watch: bool,
     pub auto_paste_on_accept: bool,
+    #[serde(default)]
+    pub bubble_auto_hide_seconds: u32,
     pub llm: LlmConfig,
     pub mcp: McpConfig,
 }

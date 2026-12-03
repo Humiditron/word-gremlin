@@ -282,6 +282,27 @@ fn set_auto_paste(state: State<'_, AppState>, enabled: bool) -> Result<bool, Str
 }
 
 #[tauri::command]
+fn get_bubble_auto_hide(state: State<'_, AppState>) -> Result<u32, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(cfg.bubble_auto_hide_seconds.min(60))
+}
+
+#[tauri::command]
+fn save_bubble_auto_hide(state: State<'_, AppState>, seconds: u32) -> Result<u32, String> {
+    let clamped = seconds.min(60);
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    cfg.bubble_auto_hide_seconds = clamped;
+    cfg.save()?;
+    Ok(clamped)
+}
+
+#[tauri::command]
 fn add_user_word(state: State<'_, AppState>, word: String) -> Result<(), String> {
     let mut engine = state
         .lexical
@@ -555,6 +576,8 @@ fn main() {
             set_clipboard_watch,
             get_auto_paste,
             set_auto_paste,
+            get_bubble_auto_hide,
+            save_bubble_auto_hide,
             inspect_text,
             accept_fix,
             add_user_word,
@@ -641,6 +664,7 @@ fn main() {
 
             // Build native System Tray icon & menu
             let toggle_chat_item = MenuItemBuilder::with_id("toggle_chat", "Toggle Chat / HUD").build(app)?;
+            let toggle_hide_item = MenuItemBuilder::with_id("toggle_hide", "Hide / Show Mascot").build(app)?;
             let open_settings_item = MenuItemBuilder::with_id("open_settings", "Open Settings & Speeds").build(app)?;
             let toggle_clip_item = MenuItemBuilder::with_id("toggle_clipboard", "Toggle Clipboard Inspector").build(app)?;
             let unload_llm_item = MenuItemBuilder::with_id("unload_llm", "Unload LLM Sidecar").build(app)?;
@@ -648,6 +672,7 @@ fn main() {
             let tray_menu = MenuBuilder::new(app)
                 .items(&[
                     &toggle_chat_item,
+                    &toggle_hide_item,
                     &open_settings_item,
                     &toggle_clip_item,
                     &unload_llm_item,
@@ -661,6 +686,9 @@ fn main() {
                 .on_menu_event(|app_handle, event| match event.id().as_ref() {
                     "toggle_chat" => {
                         let _ = app_handle.emit("gremlin://toggle-chat", ());
+                    }
+                    "toggle_hide" => {
+                        let _ = app_handle.emit("gremlin://toggle-hide", ());
                     }
                     "open_settings" => {
                         let _ = app_handle.emit("gremlin://open-settings", ());

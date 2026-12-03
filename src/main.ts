@@ -32,11 +32,17 @@ async function bootstrap(): Promise<void> {
   }
 
   const animator = new SpriteAnimator(canvas);
+  const overlayRoot = document.getElementById("overlay-root");
+  let mascotHidden = false;
   let activeSystemPrompt = "";
   let skinScales: Record<string, number> = {};
   let currentSkinId = "";
 
   const syncHitRegions = () => {
+    if (mascotHidden) {
+      void invoke("update_hit_region", { rects: [], dragging: false }).catch(() => {});
+      return;
+    }
     const rects: HitRect[] = [animator.getBounds()];
     for (const el of [bubbleEl, chatEl, configEl]) {
       if (!el.classList.contains("hidden")) {
@@ -189,6 +195,10 @@ async function bootstrap(): Promise<void> {
     onSetAutoPaste: async (enabled: boolean) => {
       await invoke("set_auto_paste", { enabled });
     },
+    onSetBubbleAutoHide: async (seconds: number) => {
+      const saved = await invoke<number>("save_bubble_auto_hide", { seconds });
+      bubble.setAutoHideSeconds(saved);
+    },
     onSetAllowWeb: async (allow: boolean) => {
       await invoke("set_allow_web", { allow });
     },
@@ -319,6 +329,9 @@ async function bootstrap(): Promise<void> {
 
     configDrawer.setClipboardWatch(await invoke<boolean>("get_clipboard_watch"));
     configDrawer.setAutoPaste(await invoke<boolean>("get_auto_paste"));
+    const autoHideSecs = await invoke<number>("get_bubble_auto_hide");
+    bubble.setAutoHideSeconds(autoHideSecs);
+    configDrawer.setBubbleAutoHide(autoHideSecs);
     configDrawer.setAllowWeb(await invoke<boolean>("get_allow_web"));
     configDrawer.setLlmSettings(await invoke<LlmSettings>("get_llm_settings"));
     configDrawer.setModelProfiles(await invoke<ModelProfileStatus[]>("list_model_profiles"));
@@ -373,6 +386,14 @@ async function bootstrap(): Promise<void> {
 
   await listen<ModelDownloadProgress>("gremlin://model-download-progress", (ev) => {
     configDrawer.updateDownloadProgress(ev.payload);
+  });
+
+  await listen<void>("gremlin://toggle-hide", () => {
+    mascotHidden = !mascotHidden;
+    if (overlayRoot) {
+      overlayRoot.classList.toggle("hidden", mascotHidden);
+    }
+    syncHitRegions();
   });
 }
 

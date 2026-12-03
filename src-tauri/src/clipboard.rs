@@ -252,52 +252,117 @@ mod win_input {
     pub const INPUT_KEYBOARD: u32 = 1;
     pub const KEYEVENTF_KEYUP: u32 = 0x0002;
     pub const VK_CONTROL: u16 = 0x11;
+    pub const VK_SHIFT: i32 = 0x10;
+    pub const VK_MENU: i32 = 0x12;
+    pub const VK_LWIN: i32 = 0x5B;
+    pub const VK_RWIN: i32 = 0x5C;
     pub const VK_V: u16 = 0x56;
+    pub const SW_RESTORE: i32 = 9;
 
     #[link(name = "user32")]
     extern "system" {
         pub fn IsWindow(hwnd: isize) -> i32;
+        pub fn IsIconic(hwnd: isize) -> i32;
+        pub fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        pub fn GetForegroundWindow() -> isize;
         pub fn SetForegroundWindow(hwnd: isize) -> i32;
+        pub fn BringWindowToTop(hwnd: isize) -> i32;
+        pub fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+        pub fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+        pub fn GetAsyncKeyState(v_key: i32) -> i16;
         pub fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn GetCurrentThreadId() -> u32;
     }
 }
 
 #[cfg(windows)]
 pub fn synthesize_ctrl_v(target_hwnd: isize) {
     use win_input::*;
-    // SAFETY: IsWindow / SetForegroundWindow / SendInput use standard Win32 structs.
+    // SAFETY: Win32 window focus, key state, and SendInput calls with valid structs.
     unsafe {
         if target_hwnd != 0 && IsWindow(target_hwnd) != 0 {
+            if IsIconic(target_hwnd) != 0 {
+                let _ = ShowWindow(target_hwnd, SW_RESTORE);
+            }
+
+            let cur_tid = GetCurrentThreadId();
+            let fg_hwnd = GetForegroundWindow();
+            let fg_tid = if fg_hwnd != 0 {
+                GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut())
+            } else {
+                0
+            };
+            let target_tid = GetWindowThreadProcessId(target_hwnd, std::ptr::null_mut());
+
+            let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+            let attached_target = target_tid != 0
+                && target_tid != cur_tid
+                && target_tid != fg_tid
+                && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+
+            let _ = BringWindowToTop(target_hwnd);
             let _ = SetForegroundWindow(target_hwnd);
-            std::thread::sleep(Duration::from_millis(60));
+
+            if attached_target {
+                let _ = AttachThreadInput(cur_tid, target_tid, 0);
+            }
+            if attached_fg {
+                let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+            }
+
+            let mut focused = false;
+            for _ in 0..27 {
+                if GetForegroundWindow() == target_hwnd {
+                    focused = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            if !focused {
+                return;
+            }
         } else {
             std::thread::sleep(Duration::from_millis(50));
         }
 
-        let key = |vk: u16, flags: u32| INPUT {
-            r#type: INPUT_KEYBOARD,
-            u: INPUT_UNION {
-                ki: KEYBDINPUT {
-                    w_vk: vk,
-                    w_scan: 0,
-                    dw_flags: flags,
-                    time: 0,
-                    dw_extra_info: 0,
+        // Wait up to 250ms for physical Shift/Alt/Win modifiers (e.g. from Ctrl+Shift+A) to release
+        for _ in 0..17 {
+            let down = [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
+                .iter()
+                .any(|&vk| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0);
+            if !down {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        std::thread::sleep(Duration::from_millis(40));
+
+        let send_key = |vk: u16, flags: u32| {
+            let inp = INPUT {
+                r#type: INPUT_KEYBOARD,
+                u: INPUT_UNION {
+                    ki: KEYBDINPUT {
+                        w_vk: vk,
+                        w_scan: 0,
+                        dw_flags: flags,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
                 },
-            },
+            };
+            SendInput(1, &inp, std::mem::size_of::<INPUT>() as i32);
         };
 
-        let inputs = [
-            key(VK_CONTROL, 0),
-            key(VK_V, 0),
-            key(VK_V, KEYEVENTF_KEYUP),
-            key(VK_CONTROL, KEYEVENTF_KEYUP),
-        ];
-        SendInput(
-            inputs.len() as u32,
-            inputs.as_ptr(),
-            std::mem::size_of::<INPUT>() as i32,
-        );
+        send_key(VK_CONTROL, 0);
+        std::thread::sleep(Duration::from_millis(15));
+        send_key(VK_V, 0);
+        std::thread::sleep(Duration::from_millis(15));
+        send_key(VK_V, KEYEVENTF_KEYUP);
+        send_key(VK_CONTROL, KEYEVENTF_KEYUP);
     }
 }
 
