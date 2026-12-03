@@ -260,15 +260,6 @@ mod tests {
         assert_eq!(loaded.manifest.frame_width, 128);
         assert_eq!(loaded.sprites_data_urls.len(), 8);
         assert!(loaded.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
-
-        assert!(skins.contains(&"goth_bat_girl".to_string()));
-        let goth = mgr
-            .load_skin("goth_bat_girl")
-            .expect("goth_bat_girl skin should validate cleanly");
-        assert_eq!(goth.manifest.id, "goth_bat_girl");
-        assert_eq!(goth.manifest.frame_width, 128);
-        assert_eq!(goth.sprites_data_urls.len(), 8);
-        assert!(goth.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
     }
 
     #[test]

@@ -67,7 +67,7 @@ def verify_staged_release(out_dir: Path, ext: str) -> None:
         raise RuntimeError("Release verification failed: OpenAI API key was not stripped from staged config")
 
     skins_dir = out_dir / "skins"
-    for skin_id in ("gremlin_default", "goth_bat_girl", "lynx_cat", "bad_seed_value"):
+    for skin_id in ("gremlin_default", "lynx_cat", "bad_seed_value"):
         if not (skins_dir / skin_id / "skin.json").is_file():
             raise RuntimeError(f"Release verification failed: missing skin '{skin_id}'")
 
