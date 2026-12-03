@@ -290,6 +290,20 @@ select.gremlin-select {
   cursor: pointer;
 }
 
+.auto-hide-row {
+  display: grid;
+  grid-template-columns: 60px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.auto-hide-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--gremlin-accent);
+  cursor: pointer;
+}
+
 .size-metric {
   font-variant-numeric: tabular-nums;
   color: var(--gremlin-accent);

@@ -166,7 +166,7 @@ export class ConfigDrawer {
   }
 
   public setBubbleAutoHide(seconds: number): void {
-    const clamped = Math.max(0, Math.min(30, Math.round(seconds)));
+    const clamped = Math.max(0, Math.min(60, Math.round(seconds)));
     if (this.hideSliderEl) {
       this.hideSliderEl.value = String(clamped);
     }
@@ -323,13 +323,14 @@ export class ConfigDrawer {
     genSec.appendChild(sizeRow);
 
     const hideRow = document.createElement("div");
-    hideRow.className = "size-row";
+    hideRow.className = "auto-hide-row";
+    hideRow.title = "Auto-hide diff bubble after N seconds (0 = Off, pauses on hover)";
     const hideLbl = document.createElement("span");
-    hideLbl.textContent = "Hide";
+    hideLbl.textContent = "Auto-Hide";
     this.hideSliderEl = document.createElement("input");
     this.hideSliderEl.type = "range";
     this.hideSliderEl.min = "0";
-    this.hideSliderEl.max = "30";
+    this.hideSliderEl.max = "60";
     this.hideSliderEl.step = "1";
     this.hideSliderEl.value = "0";
     this.hideMetricEl = document.createElement("span");
