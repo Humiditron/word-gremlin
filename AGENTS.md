@@ -11,6 +11,15 @@ Build **Word Gremlin** (`docs/SPEC-DESK-SPELL-003.md` and `docs/SPEC-SKIN-PIXEL-
   2. **HALT that operation**, and
   3. **WAIT for user instruction.**
 
+### 2.1 Asset Generation & Subagent Guardrails (Anti-Loop & Double-Confirmation)
+- **Treat asset generation with respect and care:** Every generative image or video API call consumes paid quota/credits and produces non-deterministic media; treat every call as an intentional, metered action—never a disposable background operation.
+- **Zero autonomous generation or retry loops:**
+  - Never run automatic retry loops, unattended backoff loops (e.g., on `429`/`503`/queue-full errors), or autonomous "regenerate until good" loops around image/video generation unless the user explicitly asks for a bounded retry window in that turn.
+  - On any generation error, unexpected output, or quality defect, **STOP after a single attempt**, report the exact error or visual discrepancy, and wait for user instruction.
+- **Mandatory double-confirmation before generating assets or spawning `skin-walker`:**
+  - Before calling any generative media API/tool (image or video generation/editing) **or** invoking/spawning the `skin-walker` subagent, present the exact model(s), call count, estimated cost/credits, prompt(s), reference inputs, and target output path(s), and **explicitly double-confirm with the user** before executing.
+  - Never chain from Master generation into action sheets, videos, or batch states without a separate explicit user confirmation on the generated Master image.
+
 ## 3. Hard Constraints
 - Zero telemetry. All configuration lives in the single unified `config.default.json` (`profile`, `active_skin`, `mascot_position`, `state_fps`, `hotkey`, `clipboard_watch`, `llm`, `mcp`).
 - Online lookups (`web_dict_lookup` via Free Dictionary API v2, `wiki_lookup` via MediaWiki Action API `formatversion=2`) are strictly gated behind `mcp.allow_web` / `--allow-web` and must fail loudly when disabled.
