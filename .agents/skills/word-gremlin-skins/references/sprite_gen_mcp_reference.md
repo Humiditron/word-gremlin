@@ -36,7 +36,7 @@ This reference documents all 39 tools exposed by `sprite-gen-mcp` (`C:/Users/Mat
 
 | Tool | Purpose |
 | :--- | :--- |
-| `sprite_generate_image` | Core text-to-image and image-to-image (`imageUrls`) generator; supports `skip_cutout: true` for raw provider output or auto-cutout + sheet packing |
+| `sprite_generate_image` | Core text-to-image and image-to-image (`imageUrls`) generator; supports `style: "none"` (raw prompt passthrough), `skip_cutout: true` for raw B/W backgrounds, or auto-cutout + sheet packing |
 | `sprite_edit` | Iterative natural-language edit referencing a prior `session_id` |
 | `sprite_animation_sequence` | Generates a multi-frame animation sheet from `reference_image_path` |
 | `sprite_generate_effect` | Generates VFX sprites from preset IDs |
@@ -93,9 +93,9 @@ Verify `data.defaultProvider === "agnes"` and `"agnes"` is in `data.configured`.
   "tool": "sprite_generate_image",
   "arguments": {
     "provider": "agnes",
-    "style": "pixel_perfect",
-    "width": 1024,
-    "height": 1024,
+    "style": "clean_hd",
+    "width": 736,
+    "height": 1312,
     "grid_cols": 1,
     "grid_rows": 1,
     "crop_mode": "none",
@@ -116,7 +116,7 @@ Use `16:9` (`1312x736` or `2048x1152`) or `21:9` (`2048x878`) depending on frame
   "tool": "sprite_generate_image",
   "arguments": {
     "provider": "agnes",
-    "style": "pixel_perfect",
+    "style": "clean_hd",
     "width": 2048,
     "height": 878,
     "grid_cols": 1,
@@ -132,14 +132,14 @@ Use `16:9` (`1312x736` or `2048x1152`) or `21:9` (`2048x878`) depending on frame
 
 ### 3.4 Derive Paired Black-Background Action Sheet (`assets/black/<action>_black.png`)
 
-Pass the exact generated white-background sheet as `imageUrls[0]` with `skip_cutout: true` and the identical dimensions so `extract.py` receives pixel-aligned pairs:
+Pass the exact generated white-background sheet as `imageUrls[0]` with `style: "none"`, `skip_cutout: true`, and the identical dimensions so `extract.py` receives pixel-aligned pairs:
 
 ```json
 {
   "tool": "sprite_generate_image",
   "arguments": {
     "provider": "agnes",
-    "style": "pixel_perfect",
+    "style": "none",
     "width": 2048,
     "height": 878,
     "grid_cols": 1,
@@ -148,7 +148,7 @@ Pass the exact generated white-background sheet as `imageUrls[0]` with `skip_cut
     "skip_cutout": true,
     "imageUrls": ["<ABS_PATH_TO_WHITE_SHEET>"],
     "output_path": "./output/idle_black.png",
-    "prompt": "please make the background solid black hex 0x000000. Keep every pixel, pose, expression, palette, framing, and cell alignment of the character and effects completely identical."
+    "prompt": "please make the background solid black hex 0x000000. Keep every pixel, pose, expression, palette, shading, lighting, framing, and cell alignment of the character and effects completely identical."
   }
 }
 ```

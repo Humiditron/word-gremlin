@@ -47,7 +47,8 @@ Use the `nth_girl` layout (`C:\Users\Matt\Documents\new_skins_WG\work\nth_girl`)
 ```text
 work/
 ├── scripts/                              # init_skin.py, extract.py, scene_pipeline.py, stitch.py
-├── gimp_plugins/                         # wg-autocrop-center-groups/, wg-export-layers-by-group/, install_gimp_plugins.py
+├── gimp_plugins/                         # wg-autocrop-center-groups/, wg-export-layers-by-group/, pixellator-x9/, install_gimp_plugins.py
+├── palettes/                             # Saved/exported .json and .gpl color palettes
 ├── exports/                              # Default output target for export_layers_by_group.py
 └── skins/<skin_id>/
     ├── ref/
@@ -94,9 +95,9 @@ See [sprite_gen_mcp_reference.md](./references/sprite_gen_mcp_reference.md) for 
 | Sub-Task | Tool / Script | Key Arguments / Notes |
 | :--- | :--- | :--- |
 | Verify Agnes & server health | `sprite__info` | Confirm `defaultProvider === "agnes"` and `"agnes"` in `configured` |
-| Generate `master_img/master.png` | `sprite_generate_image` | `provider: "agnes"`, `style: "pixel_perfect"`, `imageUrls: [ref]`, `skip_cutout: true`, `crop_mode: "none"` |
-| Derive White-BG sheet | `sprite_generate_image` | `imageUrls: [master.png]`, `skip_cutout: true`, `crop_mode: "none"`, `width: 2048`, `height: 878` (or `1312x736`) |
-| Derive Black-BG sheet | `sprite_generate_image` | `imageUrls: [white_sheet]`, `skip_cutout: true`, `crop_mode: "none"`, identical `width`/`height` |
+| Generate `master_img/master.png` | `sprite_generate_image` | `provider: "agnes"`, `style: "clean_hd"`, `imageUrls: [ref]`, `skip_cutout: true`, `crop_mode: "none"` |
+| Derive White-BG sheet | `sprite_generate_image` | `imageUrls: [master.png]`, `style: "clean_hd"`, `skip_cutout: true`, `crop_mode: "none"`, `width: 2048`, `height: 878` (or `1312x736`) |
+| Derive Black-BG sheet | `sprite_generate_image` | `imageUrls: [white_sheet]`, `style: "none"`, `skip_cutout: true`, `crop_mode: "none"`, identical `width`/`height` |
 | Two-pass alpha extraction | [extract.py](./scripts/extract.py) | `python extract.py <white> <black> <alpha.png>` |
 | Single-pass chroma cutout (alt) | `sprite_cutout` | Corner-sampled chroma removal + `all_ok` validation (not for B/W diff) |
 | Post-handoff stitching | [scene_pipeline.py](./scripts/scene_pipeline.py) | `python scene_pipeline.py <exports_dir> --direction rtl` |
@@ -110,12 +111,12 @@ See [sprite_gen_mcp_reference.md](./references/sprite_gen_mcp_reference.md) for 
    - Remember `sprite-gen-mcp`'s `validateOutputPath` requires `output_path` to resolve inside `process.cwd()` (satisfied directly by `./work/skins/<skin_id>/...`) and refuses to overwrite existing files.
 
 2. **Stage 1 — Generate Master Rig (`master_img/master.png`):**
-   - Run `sprite_generate_image` with `imageUrls: ["<path_to_ref>"]`, `style: "pixel_perfect"`, `width: 1024`, `height: 1024`, `grid_cols: 1`, `grid_rows: 1`, `crop_mode: "none"`, `skip_cutout: true`, using **Master Prompt Section 0** (Section 4.2).
+   - Run `sprite_generate_image` with `imageUrls: ["<path_to_ref>"]`, `style: "clean_hd"`, `width: 736`, `height: 1312` (or `1024x1024` for square subjects), `grid_cols: 1`, `grid_rows: 1`, `crop_mode: "none"`, `skip_cutout: true`, using **Master Prompt Section 0** (Section 4.2) with `"solid uniform #00FF00 background, flat single color, no pattern, no checkerboard"` (avoid the phrase `"chroma-key"`, which triggers checkerboard artifacts).
    - Inspect the generated `master.png` visually and obtain user confirmation before generating all 8 action sheets.
 
 3. **Stage 2 — Derive White & Black Action Sheets:**
-   - **Pass A (White `#FFFFFF`):** For each state (`1`–`8`), call `sprite_generate_image` with `imageUrls: ["<path_to_master.png>"]`, `style: "pixel_perfect"`, `crop_mode: "none"`, `skip_cutout: true`, using the state's prompt from **Section 4.2** combined with **Global Constraints 0–7** (Section 4.1) and specifying **solid flat pure white `#FFFFFF` background** (replacing `#00FF00`).
-   - **Pass B (Black `#000000`):** Pass the exact generated White sheet as `imageUrls: ["<path_to_white_sheet>"]` with identical `width`/`height`, `crop_mode: "none"`, `skip_cutout: true`, and prompt: `"please make the background solid black hex 0x000000. Keep every pixel, pose, expression, palette, framing, and cell alignment of the character and effects completely identical."`
+   - **Pass A (White `#FFFFFF`):** For each state (`1`–`8`), call `sprite_generate_image` with `imageUrls: ["<path_to_master.png>"]`, `style: "clean_hd"`, `crop_mode: "none"`, `skip_cutout: true`, using the state's prompt from **Section 4.2** combined with **Global Constraints 0–7** (Section 4.1) and specifying **solid uniform pure white `#FFFFFF` background, flat single color, no pattern, no checkerboard** (replacing `#00FF00`).
+   - **Pass B (Black `#000000`):** Pass the exact generated White sheet as `imageUrls: ["<path_to_white_sheet>"]` with `style: "none"` (raw prompt passthrough so no style suffix relights the foreground), identical `width`/`height`, `crop_mode: "none"`, `skip_cutout: true`, and prompt: `"please make the background solid black hex 0x000000. Keep every pixel, pose, expression, palette, shading, lighting, framing, and cell alignment of the character and effects completely identical."`
    - Verify `white.size == black.size` before proceeding.
 
 4. **Stage 3 — Two-Pass Difference Matting (`extract.py`):**
@@ -205,7 +206,7 @@ Apply all 8 numbered rules across every generation prompt:
 
 After the Stage 4 hard stop, the user completes final sheet assembly by hand:
 
-1. **GIMP Editing (`assets/alphas/*.xcf`, `master_imgs.xcf`):** Align frames, fix any pixel artifacts, and group frames into named action folders (`1`..`6`). Use **Word Gremlin → Autocrop & Center Group Layers...** (`wg-autocrop-center-groups`) in GIMP 3 to autocrop & center group layers.
+1. **GIMP Editing & Pixelation (`assets/alphas/*.xcf`, `master_imgs.xcf`):** Align frames, fix any pixel artifacts, and optionally run **Word Gremlin → Pixellator-X9...** (`pixellator-x9`) with configurable X/Y grid offset, `Nearest`/`Cubic`/`Average`/`Dominant` sampling, alpha preservation, and saved `.json`/`.gpl` palettes (`work/palettes/`). Group frames into named action folders (`1`..`6`) and use **Word Gremlin → Autocrop & Center Group Layers...** (`wg-autocrop-center-groups`) in GIMP 3 to autocrop & center group layers.
 2. **Layer Group Export:** Run **Word Gremlin → Export Layers by Group...** (`wg-export-layers-by-group`) in GIMP 3 to export numbered frames to `work/exports/<action>/1.png .. N.png` (or choose `work/skins/<skin_id>/assets/exports/` in the plug-in dialog). Install/update both plug-ins anytime via `python work/gimp_plugins/install_gimp_plugins.py`.
 3. **Normalize & Stitch:** Run `work/scripts/scene_pipeline.py` (or `work/scripts/stitch.py` for pre-numbered strips):
 
