@@ -5,3 +5,4 @@ dist/
 *.gguf
 mcp_servers.runtime.json
 release/
+/work/
