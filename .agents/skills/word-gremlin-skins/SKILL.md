@@ -46,7 +46,7 @@ All working skin files live under gitignored `work/skins/<skin_id>/`:
 
 ```text
 work/
-├── .env                                  # GEMINI_API_KEY (gitignored, never print)
+├── .env                                  # GEMINI_API_KEY & AGNES_API_KEY (gitignored, never print)
 ├── scripts/
 │   ├── init_skin.py                      # Scaffold work/skins/<skin_id>/
 │   ├── gemini_master.py                  # Stage 1: Master (#FFFFFF + local #00FF00)
