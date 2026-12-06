@@ -381,8 +381,8 @@ mod tests {
             .load_skin("bad_seed_value")
             .expect("bad_seed_value skin should validate cleanly");
         assert_eq!(bad_seed.manifest.id, "bad_seed_value");
-        assert_eq!(bad_seed.manifest.frame_width, 784);
-        assert_eq!(bad_seed.manifest.frame_height, 988);
+        assert_eq!(bad_seed.manifest.frame_width, 574);
+        assert_eq!(bad_seed.manifest.frame_height, 1024);
         assert_eq!(bad_seed.sprites_data_urls.len(), 8);
         assert!(bad_seed.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
     }

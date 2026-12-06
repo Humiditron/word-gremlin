@@ -2,11 +2,11 @@
 > converter: [HSV2HEX](https://codeshack.io/hex-to-hsb-converter/?hex=000000)
 
 ## Bad_Seed_Value
---gremlin-bg:     #1d2116; /* hsv(83, 34%, 13%) */
---gremlin-fg:     #f5f7f2; /* hsv(83,  2%, 97%) */
---gremlin-accent: #a1e632; /* hsv(83, 78%, 90%) */
---gremlin-border: #71a321; /* hsv(83, 80%, 64%) */
---gremlin-ok:     #9fed21; /* hsv(83, 86%, 93%) */
+--gremlin-bg:     #211616; /* hsv(0, 34%, 13%) */
+--gremlin-fg:     #f7f2f2; /* hsv(0,  2%, 97%) */
+--gremlin-accent: #e63232; /* hsv(0, 78%, 90%) */
+--gremlin-border: #a32121; /* hsv(0, 80%, 64%) */
+--gremlin-ok:     #ed2121; /* hsv(0, 86%, 93%) */
 
 ## Cyber_Girl
 --gremlin-bg:     #161e21; /* hsv(199, 34%, 13%) */
@@ -33,7 +33,7 @@
 
 # --| Scales |--
 
-## Bad_Seed_Value   = 988  px, scale = 00.20, 198px
+## Bad_Seed_Value   = 1024 px, scale = 00.19, 195px
 ## Cyber_Girl       = 1024 px, scale = 00.19, 195px
 ## Lynx_Cat         = 600  px, scale = 00.32, 192px
 ## Gremlin_Default  = 128  px, scale = 01.50, 192px
