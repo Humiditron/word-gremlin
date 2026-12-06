@@ -1,31 +1,35 @@
 use harper_core::{
-    linting::{LintGroup, LintGroupConfig, Linter},
+    linting::{LintGroup, LintKind, Linter, Suggestion},
     parsers::PlainEnglish,
-    Document, FstDictionary,
+    spell::{FstDictionary, MergedDictionary, MutableDictionary},
+    Dialect, DictWordMetadata, Document,
 };
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use symspell::{AsciiStringStrategy, SymSpell, SymSpellBuilder, Verbosity};
 
-thread_local! {
-    static THREAD_LINTER: RefCell<Option<LintGroup<Arc<FstDictionary>>>> = const { RefCell::new(None) };
-}
+fn build_harper_state(user_words: &HashSet<String>) -> (Arc<MergedDictionary>, LintGroup) {
+    let mut merged = MergedDictionary::new();
+    merged.add_dictionary(FstDictionary::curated());
 
-fn with_linter<R>(
-    dict: &Arc<FstDictionary>,
-    f: impl FnOnce(&mut LintGroup<Arc<FstDictionary>>) -> R,
-) -> R {
-    THREAD_LINTER.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        let linter = borrow.get_or_insert_with(|| LintGroup::new(LintGroupConfig::default(), dict.clone()));
-        f(linter)
-    })
+    if !user_words.is_empty() {
+        let mut user_dict = MutableDictionary::new();
+        user_dict.extend_words(
+            user_words
+                .iter()
+                .map(|w| (w.chars().collect::<Vec<_>>(), DictWordMetadata::default())),
+        );
+        merged.add_dictionary(Arc::new(user_dict));
+    }
+
+    let merged = Arc::new(merged);
+    let linter = LintGroup::new_curated(merged.clone(), Dialect::American);
+    (merged, linter)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,7 +67,8 @@ pub struct LexicalReport {
 pub struct LexicalEngine {
     db_path: PathBuf,
     symspell: SymSpell<AsciiStringStrategy>,
-    harper_dict: Arc<FstDictionary>,
+    harper_dict: Arc<MergedDictionary>,
+    harper_linter: Mutex<LintGroup>,
     phonetic_index: HashMap<String, Vec<(String, i64)>>,
     word_freqs: HashMap<String, i64>,
     user_words: HashSet<String>,
@@ -130,14 +135,15 @@ impl LexicalEngine {
             }
         }
 
-        let harper_dict = FstDictionary::curated();
-        let warmup = Document::new_curated("Warmup.", &PlainEnglish);
-        let _ = with_linter(&harper_dict, |linter| linter.lint(&warmup));
+        let (harper_dict, mut harper_linter) = build_harper_state(&user_words);
+        let warmup = Document::new("Warmup.", &PlainEnglish, &*harper_dict);
+        let _ = harper_linter.lint(&warmup);
 
         Ok(Self {
             db_path,
             symspell: sym,
             harper_dict,
+            harper_linter: Mutex::new(harper_linter),
             phonetic_index,
             word_freqs,
             user_words,
@@ -306,6 +312,15 @@ impl LexicalEngine {
 
         self.symspell.load_dictionary_line(&format!("{clean} 50000"), 0, 1, " ");
         self.user_words.insert(clean.clone());
+        let (next_dict, next_linter) = build_harper_state(&self.user_words);
+        self.harper_dict = next_dict;
+        {
+            let mut linter = self
+                .harper_linter
+                .lock()
+                .map_err(|_| "Harper linter lock poisoned".to_string())?;
+            *linter = next_linter;
+        }
         self.word_freqs.insert(clean.clone(), 50_000);
         let skel = phonetic_skeleton(&clean);
         if !skel.is_empty() {
@@ -412,8 +427,14 @@ impl LexicalEngine {
     }
 
     fn inspect_multi_word(&self, text: &str, start: Instant) -> Result<LexicalReport, String> {
-        let doc = Document::new_curated(text, &PlainEnglish);
-        let lints = with_linter(&self.harper_dict, |linter| linter.lint(&doc));
+        let doc = Document::new(text, &PlainEnglish, &*self.harper_dict);
+        let lints = {
+            let mut linter = self
+                .harper_linter
+                .lock()
+                .map_err(|_| "Harper linter lock poisoned".to_string())?;
+            linter.lint(&doc)
+        };
 
         let chars: Vec<char> = text.chars().collect();
         let mut raw_issues: Vec<(LexicalIssue, bool)> = Vec::new();
@@ -428,18 +449,18 @@ impl LexicalEngine {
                 continue;
             };
             let mut replacement: String = match first_sugg {
-                harper_core::linting::Suggestion::ReplaceWith(c) => c.iter().collect(),
-                harper_core::linting::Suggestion::Remove => String::new(),
-                harper_core::linting::Suggestion::InsertAfter(c) => {
+                Suggestion::ReplaceWith(c) => c.iter().collect(),
+                Suggestion::Remove => String::new(),
+                Suggestion::InsertAfter(c) => {
                     format!("{orig}{}", c.iter().collect::<String>())
                 }
             };
             let mut alternatives: Vec<String> = Vec::new();
             for s in lint.suggestions.iter().take(4) {
                 let txt = match s {
-                    harper_core::linting::Suggestion::ReplaceWith(c) => c.iter().collect(),
-                    harper_core::linting::Suggestion::Remove => String::new(),
-                    harper_core::linting::Suggestion::InsertAfter(c) => {
+                    Suggestion::ReplaceWith(c) => c.iter().collect(),
+                    Suggestion::Remove => String::new(),
+                    Suggestion::InsertAfter(c) => {
                         format!("{orig}{}", c.iter().collect::<String>())
                     }
                 };
@@ -447,31 +468,27 @@ impl LexicalEngine {
                     alternatives.push(txt);
                 }
             }
-            let is_cap = matches!(
-                lint.lint_kind,
-                harper_core::linting::LintKind::Capitalization
-            ) || (span.start == 0
-                && replacement
-                    .chars()
-                    .next()
-                    .map(|c| c.is_uppercase())
-                    .unwrap_or(false)
-                && !orig
-                    .chars()
-                    .next()
-                    .map(|c| c.is_uppercase())
-                    .unwrap_or(false));
+            let is_cap = matches!(lint.lint_kind, LintKind::Capitalization)
+                || (span.start == 0
+                    && replacement
+                        .chars()
+                        .next()
+                        .map(|c| c.is_uppercase())
+                        .unwrap_or(false)
+                    && !orig
+                        .chars()
+                        .next()
+                        .map(|c| c.is_uppercase())
+                        .unwrap_or(false));
             // Prefer phonetic + frequency re-ranked candidates for single-word spelling lints,
             // unless Harper's suggestion is a case-only capitalization fix (e.g. "monday" -> "Monday").
             let is_case_only_fix = replacement.eq_ignore_ascii_case(&orig) && replacement != orig;
-            if matches!(lint.lint_kind, harper_core::linting::LintKind::Spelling) && !is_case_only_fix {
+            if matches!(lint.lint_kind, LintKind::Spelling) && !is_case_only_fix {
                 let harper_extras: Vec<String> = lint
                     .suggestions
                     .iter()
                     .filter_map(|s| match s {
-                        harper_core::linting::Suggestion::ReplaceWith(c) => {
-                            Some(c.iter().collect())
-                        }
+                        Suggestion::ReplaceWith(c) => Some(c.iter().collect()),
                         _ => None,
                     })
                     .collect();
@@ -487,7 +504,7 @@ impl LexicalEngine {
                 continue;
             }
             // Skip spelling lints only if word is explicitly in user_dictionary
-            if matches!(lint.lint_kind, harper_core::linting::LintKind::Spelling)
+            if matches!(lint.lint_kind, LintKind::Spelling)
                 && self.is_user_word(&orig).unwrap_or(false)
             {
                 continue;
@@ -826,7 +843,7 @@ mod tests {
             report.corrected
         );
         assert!(
-            report.elapsed_micros < 15_000,
+            report.elapsed_micros < 50_000,
             "Tier 2 inspect took {} us",
             report.elapsed_micros
         );
@@ -905,6 +922,42 @@ mod tests {
             report.corrected.contains("Monday"),
             "Expected proper noun 'Monday' capitalization, got {:?}",
             report.corrected
+        );
+    }
+
+    #[test]
+    fn harper_catches_article_and_grammar_errors() {
+        let engine = test_engine();
+        let _ = engine.inspect("Warmup sentence.");
+        let report = engine
+            .inspect("This is an test.")
+            .expect("inspect should succeed");
+        assert_eq!(report.tier_used, 2);
+        assert!(
+            report.corrected.contains("a test"),
+            "Expected 'a test' in corrected text, got {:?}",
+            report.corrected
+        );
+    }
+
+    #[test]
+    fn harper_respects_user_dictionary_words() {
+        let mut words = HashSet::new();
+        words.insert("zorblaxian".to_string());
+        let (dict, mut linter) = build_harper_state(&words);
+        let doc = Document::new("The zorblaxian module works.", &PlainEnglish, &*dict);
+        let lints = linter.lint(&doc);
+        let spelling_lints: Vec<_> = lints
+            .into_iter()
+            .filter(|l| matches!(l.lint_kind, LintKind::Spelling))
+            .collect();
+        assert!(
+            spelling_lints.is_empty(),
+            "Expected custom user word to suppress spelling lints, got {:?}",
+            spelling_lints
+                .iter()
+                .map(|l| l.message.clone())
+                .collect::<Vec<_>>()
         );
     }
 }

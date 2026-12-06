@@ -8,3 +8,9 @@ members = [
 [profile.dev.package.harper-core]
 opt-level = 2
 
+[profile.dev.package.harper-brill]
+opt-level = 2
+
+[profile.dev.package.harper-pos-utils]
+opt-level = 2
+
