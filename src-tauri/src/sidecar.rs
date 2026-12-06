@@ -43,6 +43,12 @@ pub struct ToolCallRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteModelInfo {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatReply {
     pub content: String,
     pub used_mcp_tools: bool,
@@ -936,6 +942,7 @@ impl SidecarSupervisor {
                 if status == reqwest::StatusCode::NOT_FOUND
                     && remote_cfg.map(|(p, _)| p == "openrouter").unwrap_or(false)
                     && txt.to_ascii_lowercase().contains("data policy")
+                    && !txt.to_ascii_lowercase().contains("guardrail")
                 {
                     return Err(format!(
                         "OpenRouter 404 data-policy error: {txt}. Enable free-model prompt policy at https://openrouter.ai/settings/privacy"
@@ -1023,6 +1030,120 @@ impl SidecarSupervisor {
 
         Err("Exceeded maximum MCP tool call turns".to_string())
     }
+
+    pub async fn list_remote_models(
+        &self,
+        provider: &str,
+        base_url: Option<&str>,
+        api_key: Option<&str>,
+        free_only: bool,
+    ) -> Result<Vec<RemoteModelInfo>, String> {
+        let cfg = self.config_snapshot()?;
+        let clean_provider = provider.trim().to_ascii_lowercase();
+        let remote = match clean_provider.as_str() {
+            "openrouter" => &cfg.llm.openrouter,
+            "agnes" => &cfg.llm.agnes,
+            "openai" => &cfg.llm.openai,
+            other => {
+                return Err(format!(
+                    "Cannot list remote models for provider '{other}' (expected 'openrouter', 'agnes', or 'openai')"
+                ));
+            }
+        };
+
+        let base = base_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| remote.base_url.trim())
+            .trim_end_matches('/');
+        if !(base.starts_with("http://") || base.starts_with("https://")) {
+            return Err(format!(
+                "Invalid base_url '{base}': must start with http:// or https://"
+            ));
+        }
+
+        let auth_key = api_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| remote.resolve_api_key().ok().map(|(k, _)| k));
+
+        let url = format!("{base}/models");
+        let mut req = self.http.get(&url);
+        if let Some(ref key) = auth_key {
+            req = req.bearer_auth(key);
+        }
+        for (hdr_name, hdr_val) in &remote.extra_headers {
+            if !hdr_name.trim().is_empty() && !hdr_val.trim().is_empty() {
+                req = req.header(hdr_name.trim(), hdr_val.trim());
+            }
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Failed to fetch models from {url}: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(format!("Model list endpoint returned {status}: {txt}"));
+        }
+
+        let val: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid JSON from {url}: {e}"))?;
+        parse_remote_models_json(&val, &clean_provider, free_only)
+    }
+}
+
+fn parse_remote_models_json(
+    val: &Value,
+    provider: &str,
+    free_only: bool,
+) -> Result<Vec<RemoteModelInfo>, String> {
+    let data = val["data"]
+        .as_array()
+        .ok_or_else(|| "Model list JSON missing 'data' array".to_string())?;
+
+    let mut models: Vec<RemoteModelInfo> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in data {
+        let Some(id) = item["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if free_only && !id.ends_with(":free") && id != "openrouter/free" {
+            continue;
+        }
+        if !seen.insert(id.to_string()) {
+            continue;
+        }
+        let name = item["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id)
+            .to_string();
+        models.push(RemoteModelInfo {
+            id: id.to_string(),
+            name,
+        });
+    }
+
+    models.sort_by(|a, b| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()));
+
+    if provider.eq_ignore_ascii_case("openrouter") {
+        models.retain(|m| m.id != "openrouter/free");
+        models.insert(
+            0,
+            RemoteModelInfo {
+                id: "openrouter/free".to_string(),
+                name: "openrouter/free (Auto Router)".to_string(),
+            },
+        );
+    }
+
+    Ok(models)
 }
 
 fn extract_message_content(msg: &Value) -> String {
@@ -1341,7 +1462,8 @@ mod tests {
 
     #[test]
     fn preflight_resolves_server_config_and_exact_model() {
-        let cfg = AppConfig::load(None).expect("default config should load");
+        let mut cfg = AppConfig::load(None).expect("default config should load");
+        cfg.llm.provider = "local".to_string();
         let sup = SidecarSupervisor::new(cfg);
         let preflight = sup
             .preflight_check()
@@ -1361,6 +1483,7 @@ mod tests {
     #[test]
     fn missing_configured_model_fails_loudly_without_fallback() {
         let mut cfg = AppConfig::load(None).expect("default config should load");
+        cfg.llm.provider = "local".to_string();
         cfg.llm.model_filename = "NonExistent-Model-Q4_K_M.gguf".to_string();
         let sup = SidecarSupervisor::new(cfg);
         let res = sup.preflight_check();
@@ -1372,6 +1495,7 @@ mod tests {
     #[test]
     fn missing_backend_fails_loudly() {
         let mut cfg = AppConfig::load(None).expect("default config should load");
+        cfg.llm.provider = "local".to_string();
         cfg.llm.active_backend = "nonexistent_backend".to_string();
         let sup = SidecarSupervisor::new(cfg);
         let res = sup.preflight_check();
@@ -1520,5 +1644,35 @@ mod tests {
         let pf = sup.preflight_check().expect("inline key should pass");
         assert_eq!(pf.model_path, PathBuf::from("agnes-3.0-flash"));
         assert_eq!(sup.endpoint_base(), "https://apihub.agnes-ai.com/v1");
+    }
+
+    #[test]
+    fn parse_remote_models_filters_free_variant() {
+        let sample = json!({
+            "data": [
+                { "id": "openai/gpt-4o", "name": "GPT-4o" },
+                { "id": "nvidia/nemotron-3-ultra-550b-a55b:free", "name": "Nemotron 3 Ultra (free)" },
+                { "id": "google/gemma-4-31b-it:free" },
+                { "id": "openrouter/free", "name": "Free Models Router" }
+            ]
+        });
+
+        let free = parse_remote_models_json(&sample, "openrouter", true)
+            .expect("free filter should succeed");
+        let ids: Vec<&str> = free.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "openrouter/free",
+                "google/gemma-4-31b-it:free",
+                "nvidia/nemotron-3-ultra-550b-a55b:free",
+            ]
+        );
+
+        let all = parse_remote_models_json(&sample, "openrouter", false)
+            .expect("unfiltered list should succeed");
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[0].id, "openrouter/free");
+        assert!(all.iter().any(|m| m.id == "openai/gpt-4o"));
     }
 }

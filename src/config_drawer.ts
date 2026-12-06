@@ -3,6 +3,7 @@ import type {
   LlmSettings,
   ModelDownloadProgress,
   ModelProfileStatus,
+  RemoteModelInfo,
   SkinPreview,
   ThemeColorSettings,
 } from "./types";
@@ -24,6 +25,12 @@ export interface ConfigDrawerHandlers {
     openaiModel: string,
     openaiApiKey: string,
   ) => Promise<LlmSettings>;
+  onListRemoteModels: (
+    provider: string,
+    baseUrl: string,
+    apiKey: string,
+    freeOnly: boolean,
+  ) => Promise<RemoteModelInfo[]>;
   onSelectOrDownloadModel: (profileKey: string) => Promise<LlmSettings>;
   onListModelProfiles: () => Promise<ModelProfileStatus[]>;
   onQuickInspect: () => Promise<void>;
@@ -86,6 +93,12 @@ export class ConfigDrawer {
   private openaiKeyInput!: HTMLInputElement;
   private openaiModelInput!: HTMLInputElement;
   private openaiUrlInput!: HTMLInputElement;
+  private remoteModelSelectEl!: HTMLSelectElement;
+  private remoteRefreshBtnEl!: HTMLButtonElement;
+  private showFreeRowEl!: HTMLLabelElement;
+  private showFreeInput!: HTMLInputElement;
+  private remoteModelStatusEl!: HTMLElement;
+  private remoteModelReqSeq = 0;
   private speedsEl!: HTMLElement;
   private stateFpsMap: Record<string, number> = {};
   private skinScales: Record<string, number> = {};
@@ -262,6 +275,9 @@ export class ConfigDrawer {
     }
     this.populateRemoteInputs(activeProvider);
     this.syncProviderPanels();
+    if (activeProvider !== "local") {
+      void this.refreshRemoteModels();
+    }
   }
 
   private populateRemoteInputs(provider: string): void {
@@ -343,9 +359,63 @@ export class ConfigDrawer {
 
   private syncProviderPanels(): void {
     if (!this.providerSelectEl || !this.localPanelEl || !this.openaiPanelEl) return;
-    const isRemote = this.providerSelectEl.value !== "local";
+    const prov = this.providerSelectEl.value;
+    const isRemote = prov !== "local";
     this.localPanelEl.classList.toggle("hidden", isRemote);
     this.openaiPanelEl.classList.toggle("hidden", !isRemote);
+    if (this.showFreeRowEl) {
+      this.showFreeRowEl.classList.toggle("hidden", prov !== "openrouter");
+    }
+  }
+
+  private async refreshRemoteModels(): Promise<void> {
+    if (!this.providerSelectEl || !this.remoteModelSelectEl || !this.remoteModelStatusEl) return;
+    const provider = this.providerSelectEl.value;
+    if (provider === "local") return;
+
+    const seq = ++this.remoteModelReqSeq;
+    const remote = this.llmSettings?.remotes?.[provider];
+    const baseUrl = this.openaiUrlInput?.value || remote?.base_url || "";
+    const apiKey = this.openaiKeyInput?.value ?? "";
+    const freeOnly = provider === "openrouter" ? Boolean(this.showFreeInput?.checked) : false;
+
+    if (this.remoteRefreshBtnEl) this.remoteRefreshBtnEl.disabled = true;
+    this.remoteModelStatusEl.textContent = "Fetching models...";
+
+    try {
+      const models = await this.handlers.onListRemoteModels(provider, baseUrl, apiKey, freeOnly);
+      if (seq !== this.remoteModelReqSeq) return;
+
+      const currentModel = (this.openaiModelInput?.value || remote?.model || "").trim();
+      this.remoteModelSelectEl.innerHTML = "";
+      for (const m of models) {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.id;
+        opt.title = m.name;
+        this.remoteModelSelectEl.appendChild(opt);
+      }
+
+      if (currentModel && !models.some((m) => m.id === currentModel)) {
+        const customOpt = document.createElement("option");
+        customOpt.value = currentModel;
+        customOpt.textContent = `${currentModel} (custom)`;
+        this.remoteModelSelectEl.appendChild(customOpt);
+      }
+      if (currentModel) {
+        this.remoteModelSelectEl.value = currentModel;
+      }
+
+      const tag = freeOnly ? " :free" : "";
+      this.remoteModelStatusEl.textContent = `${models.length}${tag} model(s) loaded`;
+    } catch (err) {
+      if (seq !== this.remoteModelReqSeq) return;
+      this.remoteModelStatusEl.textContent = `Model list: ${String(err)}`;
+    } finally {
+      if (seq === this.remoteModelReqSeq && this.remoteRefreshBtnEl) {
+        this.remoteRefreshBtnEl.disabled = false;
+      }
+    }
   }
 
   public setStateFpsMap(map: Record<string, number>): void {
@@ -713,6 +783,9 @@ export class ConfigDrawer {
       this.populateRemoteInputs(selected);
       this.syncProviderPanels();
       void this.saveLlmConfig();
+      if (selected !== "local") {
+        void this.refreshRemoteModels();
+      }
     };
     provRow.appendChild(provLbl);
     provRow.appendChild(this.providerSelectEl);
@@ -759,6 +832,43 @@ export class ConfigDrawer {
 
     this.openaiPanelEl = document.createElement("div");
     this.openaiPanelEl.className = "llm-subpanel hidden";
+
+    const remoteModelRow = document.createElement("div");
+    remoteModelRow.className = "config-row";
+    this.remoteModelSelectEl = document.createElement("select");
+    this.remoteModelSelectEl.className = "gremlin-select";
+    this.remoteModelSelectEl.style.flex = "1";
+    this.remoteModelSelectEl.style.minWidth = "0";
+    this.remoteModelSelectEl.onchange = () => {
+      const chosen = this.remoteModelSelectEl.value;
+      if (chosen && this.openaiModelInput) {
+        this.openaiModelInput.value = chosen;
+        void this.saveLlmConfig();
+      }
+    };
+    this.remoteRefreshBtnEl = document.createElement("button");
+    this.remoteRefreshBtnEl.className = "gremlin-btn";
+    this.remoteRefreshBtnEl.textContent = "↻";
+    this.remoteRefreshBtnEl.title = "Fetch models from provider /v1/models";
+    this.remoteRefreshBtnEl.onclick = () => void this.refreshRemoteModels();
+    remoteModelRow.appendChild(this.remoteModelSelectEl);
+    remoteModelRow.appendChild(this.remoteRefreshBtnEl);
+
+    this.showFreeRowEl = document.createElement("label");
+    this.showFreeRowEl.className = "web-toggle-label";
+    this.showFreeInput = document.createElement("input");
+    this.showFreeInput.type = "checkbox";
+    this.showFreeInput.checked = true;
+    this.showFreeInput.onchange = () => void this.refreshRemoteModels();
+    const showFreeSpan = document.createElement("span");
+    showFreeSpan.textContent = "Show :free";
+    this.showFreeRowEl.appendChild(this.showFreeInput);
+    this.showFreeRowEl.appendChild(showFreeSpan);
+
+    this.remoteModelStatusEl = document.createElement("div");
+    this.remoteModelStatusEl.className = "size-metric";
+    this.remoteModelStatusEl.style.fontSize = "10px";
+
     this.openaiKeyInput = document.createElement("input");
     this.openaiKeyInput.type = "password";
     this.openaiKeyInput.className = "config-input";
@@ -775,6 +885,9 @@ export class ConfigDrawer {
     saveOpenAiBtn.className = "gremlin-btn";
     saveOpenAiBtn.textContent = "Save Provider Config";
     saveOpenAiBtn.onclick = () => void this.saveLlmConfig();
+    this.openaiPanelEl.appendChild(remoteModelRow);
+    this.openaiPanelEl.appendChild(this.showFreeRowEl);
+    this.openaiPanelEl.appendChild(this.remoteModelStatusEl);
     this.openaiPanelEl.appendChild(this.openaiKeyInput);
     this.openaiPanelEl.appendChild(this.openaiModelInput);
     this.openaiPanelEl.appendChild(this.openaiUrlInput);

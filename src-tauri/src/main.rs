@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use lexical::{LexicalEngine, LexicalReport};
 use serde::{Deserialize, Serialize};
 use sidecar::{
-    spawn_idle_reaper, ChatReply, ModelProfileStatus, SidecarStatus, SidecarSupervisor,
-    ToolCallRecord,
+    spawn_idle_reaper, ChatReply, ModelProfileStatus, RemoteModelInfo, SidecarStatus,
+    SidecarSupervisor, ToolCallRecord,
 };
 use skins::{LoadedSkin, SkinManager, SkinPreview};
 use std::sync::{Arc, Mutex};
@@ -523,6 +523,20 @@ fn save_llm_settings(
 }
 
 #[tauri::command]
+async fn list_remote_models(
+    state: State<'_, AppState>,
+    provider: String,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    free_only: bool,
+) -> Result<Vec<RemoteModelInfo>, String> {
+    state
+        .sidecar
+        .list_remote_models(&provider, base_url.as_deref(), api_key.as_deref(), free_only)
+        .await
+}
+
+#[tauri::command]
 fn list_model_profiles(state: State<'_, AppState>) -> Result<Vec<ModelProfileStatus>, String> {
     state.sidecar.list_model_profiles()
 }
@@ -687,6 +701,7 @@ fn main() {
             sidecar_status,
             get_llm_settings,
             save_llm_settings,
+            list_remote_models,
             list_model_profiles,
             select_or_download_model,
             get_tool_call_logs,

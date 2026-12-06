@@ -66,6 +66,11 @@ export interface LexicalIssue {
   alternatives?: string[];
 }
 
+export interface RemoteModelInfo {
+  id: string;
+  name: string;
+}
+
 export interface RemoteProviderSettings {
   base_url: string;
   model: string;

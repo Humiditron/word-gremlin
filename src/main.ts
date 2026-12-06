@@ -12,6 +12,7 @@ import type {
   LoadedSkin,
   ModelDownloadProgress,
   ModelProfileStatus,
+  RemoteModelInfo,
   SidecarStatus,
   SkinPreview,
   ThemeColorSettings,
@@ -301,6 +302,18 @@ async function bootstrap(): Promise<void> {
       await chat.refreshStatus();
       return updated;
     },
+    onListRemoteModels: async (
+      provider: string,
+      baseUrl: string,
+      apiKey: string,
+      freeOnly: boolean,
+    ) =>
+      invoke<RemoteModelInfo[]>("list_remote_models", {
+        provider,
+        baseUrl,
+        apiKey,
+        freeOnly,
+      }),
     onSelectOrDownloadModel: async (profileKey: string) => {
       const updated = await invoke<LlmSettings>("select_or_download_model", {
         profileKey,
