@@ -890,12 +890,21 @@ impl SidecarSupervisor {
         // Turn 0 may invoke tools; Turn 1 synthesizes the final response without re-passing tools
         for turn in 0..2 {
             let mut body = json!({
-                "messages": messages,
-                "temperature": if allow_tools { 0.3 } else { 0.1 },
-                "max_tokens": max_tokens
+                "messages": messages
             });
-            if let Some((_, remote)) = remote_cfg {
+            if let Some((prov_name, remote)) = remote_cfg {
                 body["model"] = json!(remote.model);
+                if uses_max_completion_tokens(prov_name, &remote.model) {
+                    body["max_completion_tokens"] = json!(max_tokens);
+                } else {
+                    body["max_tokens"] = json!(max_tokens);
+                }
+                if !is_reasoning_no_temp(prov_name, &remote.model) {
+                    body["temperature"] = json!(if allow_tools { 0.3 } else { 0.1 });
+                }
+            } else {
+                body["temperature"] = json!(if allow_tools { 0.3 } else { 0.1 });
+                body["max_tokens"] = json!(max_tokens);
             }
             if turn == 0 {
                 if let Some(ref tools) = tools_schema {
@@ -1037,6 +1046,7 @@ impl SidecarSupervisor {
         base_url: Option<&str>,
         api_key: Option<&str>,
         free_only: bool,
+        chat_only: bool,
     ) -> Result<Vec<RemoteModelInfo>, String> {
         let cfg = self.config_snapshot()?;
         let clean_provider = provider.trim().to_ascii_lowercase();
@@ -1093,14 +1103,60 @@ impl SidecarSupervisor {
             .json()
             .await
             .map_err(|e| format!("Invalid JSON from {url}: {e}"))?;
-        parse_remote_models_json(&val, &clean_provider, free_only)
+        parse_remote_models_json(&val, &clean_provider, free_only, chat_only)
     }
+}
+
+fn uses_max_completion_tokens(provider: &str, model: &str) -> bool {
+    if !provider.eq_ignore_ascii_case("openai") {
+        return false;
+    }
+    let m = model.trim().to_ascii_lowercase();
+    m.starts_with("gpt-5")
+        || m.starts_with("gpt-6")
+        || m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+}
+
+fn is_reasoning_no_temp(provider: &str, model: &str) -> bool {
+    if !provider.eq_ignore_ascii_case("openai") {
+        return false;
+    }
+    let m = model.trim().to_ascii_lowercase();
+    m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4")
+}
+
+fn is_chat_compatible_model(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower == "openrouter/free" {
+        return true;
+    }
+    const NON_CHAT_MARKERS: &[&str] = &[
+        "embedding",
+        "whisper",
+        "transcribe",
+        "tts-",
+        "dall-e",
+        "gpt-image",
+        "agnes-image",
+        "agnes-video",
+        "moderation",
+        "realtime",
+        "gpt-live",
+        "gpt-audio",
+        "sora",
+        "babbage",
+        "davinci",
+    ];
+    !NON_CHAT_MARKERS.iter().any(|m| lower.contains(m))
 }
 
 fn parse_remote_models_json(
     val: &Value,
     provider: &str,
     free_only: bool,
+    chat_only: bool,
 ) -> Result<Vec<RemoteModelInfo>, String> {
     let data = val["data"]
         .as_array()
@@ -1112,6 +1168,9 @@ fn parse_remote_models_json(
         let Some(id) = item["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             continue;
         };
+        if chat_only && !is_chat_compatible_model(id) {
+            continue;
+        }
         if free_only && !id.ends_with(":free") && id != "openrouter/free" {
             continue;
         }
@@ -1657,7 +1716,7 @@ mod tests {
             ]
         });
 
-        let free = parse_remote_models_json(&sample, "openrouter", true)
+        let free = parse_remote_models_json(&sample, "openrouter", true, true)
             .expect("free filter should succeed");
         let ids: Vec<&str> = free.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(
@@ -1669,10 +1728,59 @@ mod tests {
             ]
         );
 
-        let all = parse_remote_models_json(&sample, "openrouter", false)
+        let all = parse_remote_models_json(&sample, "openrouter", false, true)
             .expect("unfiltered list should succeed");
         assert_eq!(all.len(), 4);
         assert_eq!(all[0].id, "openrouter/free");
         assert!(all.iter().any(|m| m.id == "openai/gpt-4o"));
+    }
+
+    #[test]
+    fn parse_remote_models_filters_non_chat_models() {
+        let openai_sample = json!({
+            "data": [
+                { "id": "gpt-5.4-mini" },
+                { "id": "gpt-5.5" },
+                { "id": "tts-1" },
+                { "id": "whisper-1" },
+                { "id": "text-embedding-3-small" },
+                { "id": "gpt-image-2" },
+                { "id": "gpt-realtime" },
+                { "id": "omni-moderation-latest" }
+            ]
+        });
+        let chat = parse_remote_models_json(&openai_sample, "openai", false, true)
+            .expect("chat filter should succeed");
+        let chat_ids: Vec<&str> = chat.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(chat_ids, vec!["gpt-5.4-mini", "gpt-5.5"]);
+
+        let all = parse_remote_models_json(&openai_sample, "openai", false, false)
+            .expect("unfiltered should keep all");
+        assert_eq!(all.len(), 8);
+
+        let agnes_sample = json!({
+            "data": [
+                { "id": "agnes-3.0-flash" },
+                { "id": "agnes-image-2.5-flash" },
+                { "id": "agnes-video-v2.0" }
+            ]
+        });
+        let agnes_chat = parse_remote_models_json(&agnes_sample, "agnes", false, true)
+            .expect("agnes chat filter should succeed");
+        let agnes_ids: Vec<&str> = agnes_chat.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(agnes_ids, vec!["agnes-3.0-flash"]);
+    }
+
+    #[test]
+    fn openai_gpt5_and_o3_use_max_completion_tokens() {
+        assert!(uses_max_completion_tokens("openai", "gpt-5.4-mini"));
+        assert!(uses_max_completion_tokens("openai", "gpt-6.2-sol"));
+        assert!(uses_max_completion_tokens("openai", "o3"));
+        assert!(!uses_max_completion_tokens("openai", "gpt-4o-mini"));
+        assert!(!uses_max_completion_tokens("openrouter", "openai/gpt-5.4-mini"));
+
+        assert!(is_reasoning_no_temp("openai", "o3"));
+        assert!(is_reasoning_no_temp("openai", "o1-mini"));
+        assert!(!is_reasoning_no_temp("openai", "gpt-5.4-mini"));
     }
 }

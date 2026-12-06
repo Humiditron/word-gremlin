@@ -30,6 +30,7 @@ export interface ConfigDrawerHandlers {
     baseUrl: string,
     apiKey: string,
     freeOnly: boolean,
+    chatOnly: boolean,
   ) => Promise<RemoteModelInfo[]>;
   onSelectOrDownloadModel: (profileKey: string) => Promise<LlmSettings>;
   onListModelProfiles: () => Promise<ModelProfileStatus[]>;
@@ -97,6 +98,8 @@ export class ConfigDrawer {
   private remoteRefreshBtnEl!: HTMLButtonElement;
   private showFreeRowEl!: HTMLLabelElement;
   private showFreeInput!: HTMLInputElement;
+  private chatOnlyRowEl!: HTMLLabelElement;
+  private chatOnlyInput!: HTMLInputElement;
   private remoteModelStatusEl!: HTMLElement;
   private remoteModelReqSeq = 0;
   private speedsEl!: HTMLElement;
@@ -366,6 +369,9 @@ export class ConfigDrawer {
     if (this.showFreeRowEl) {
       this.showFreeRowEl.classList.toggle("hidden", prov !== "openrouter");
     }
+    if (this.chatOnlyRowEl) {
+      this.chatOnlyRowEl.classList.toggle("hidden", prov !== "openai" && prov !== "agnes");
+    }
   }
 
   private async refreshRemoteModels(): Promise<void> {
@@ -378,12 +384,13 @@ export class ConfigDrawer {
     const baseUrl = this.openaiUrlInput?.value || remote?.base_url || "";
     const apiKey = this.openaiKeyInput?.value ?? "";
     const freeOnly = provider === "openrouter" ? Boolean(this.showFreeInput?.checked) : false;
+    const chatOnly = provider === "openrouter" ? true : Boolean(this.chatOnlyInput?.checked);
 
     if (this.remoteRefreshBtnEl) this.remoteRefreshBtnEl.disabled = true;
     this.remoteModelStatusEl.textContent = "Fetching models...";
 
     try {
-      const models = await this.handlers.onListRemoteModels(provider, baseUrl, apiKey, freeOnly);
+      const models = await this.handlers.onListRemoteModels(provider, baseUrl, apiKey, freeOnly, chatOnly);
       if (seq !== this.remoteModelReqSeq) return;
 
       const currentModel = (this.openaiModelInput?.value || remote?.model || "").trim();
@@ -406,7 +413,7 @@ export class ConfigDrawer {
         this.remoteModelSelectEl.value = currentModel;
       }
 
-      const tag = freeOnly ? " :free" : "";
+      const tag = freeOnly ? " :free" : chatOnly ? " chat" : "";
       this.remoteModelStatusEl.textContent = `${models.length}${tag} model(s) loaded`;
     } catch (err) {
       if (seq !== this.remoteModelReqSeq) return;
@@ -865,6 +872,17 @@ export class ConfigDrawer {
     this.showFreeRowEl.appendChild(this.showFreeInput);
     this.showFreeRowEl.appendChild(showFreeSpan);
 
+    this.chatOnlyRowEl = document.createElement("label");
+    this.chatOnlyRowEl.className = "web-toggle-label hidden";
+    this.chatOnlyInput = document.createElement("input");
+    this.chatOnlyInput.type = "checkbox";
+    this.chatOnlyInput.checked = true;
+    this.chatOnlyInput.onchange = () => void this.refreshRemoteModels();
+    const chatOnlySpan = document.createElement("span");
+    chatOnlySpan.textContent = "Chat models only";
+    this.chatOnlyRowEl.appendChild(this.chatOnlyInput);
+    this.chatOnlyRowEl.appendChild(chatOnlySpan);
+
     this.remoteModelStatusEl = document.createElement("div");
     this.remoteModelStatusEl.className = "size-metric";
     this.remoteModelStatusEl.style.fontSize = "10px";
@@ -887,6 +905,7 @@ export class ConfigDrawer {
     saveOpenAiBtn.onclick = () => void this.saveLlmConfig();
     this.openaiPanelEl.appendChild(remoteModelRow);
     this.openaiPanelEl.appendChild(this.showFreeRowEl);
+    this.openaiPanelEl.appendChild(this.chatOnlyRowEl);
     this.openaiPanelEl.appendChild(this.remoteModelStatusEl);
     this.openaiPanelEl.appendChild(this.openaiKeyInput);
     this.openaiPanelEl.appendChild(this.openaiModelInput);

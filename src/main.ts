@@ -307,12 +307,14 @@ async function bootstrap(): Promise<void> {
       baseUrl: string,
       apiKey: string,
       freeOnly: boolean,
+      chatOnly: boolean,
     ) =>
       invoke<RemoteModelInfo[]>("list_remote_models", {
         provider,
         baseUrl,
         apiKey,
         freeOnly,
+        chatOnly,
       }),
     onSelectOrDownloadModel: async (profileKey: string) => {
       const updated = await invoke<LlmSettings>("select_or_download_model", {

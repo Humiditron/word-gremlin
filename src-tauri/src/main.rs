@@ -529,10 +529,17 @@ async fn list_remote_models(
     base_url: Option<String>,
     api_key: Option<String>,
     free_only: bool,
+    chat_only: Option<bool>,
 ) -> Result<Vec<RemoteModelInfo>, String> {
     state
         .sidecar
-        .list_remote_models(&provider, base_url.as_deref(), api_key.as_deref(), free_only)
+        .list_remote_models(
+            &provider,
+            base_url.as_deref(),
+            api_key.as_deref(),
+            free_only,
+            chat_only.unwrap_or(true),
+        )
         .await
 }
 
