@@ -255,22 +255,30 @@ export class ConfigDrawer {
 
   public setLlmSettings(settings: LlmSettings): void {
     this.llmSettings = settings;
+    const validProviders = new Set(["local", "openrouter", "agnes", "openai"]);
+    const activeProvider = validProviders.has(settings.provider) ? settings.provider : "local";
     if (this.providerSelectEl) {
-      this.providerSelectEl.value = settings.provider === "openai" ? "openai" : "local";
+      this.providerSelectEl.value = activeProvider;
     }
+    this.populateRemoteInputs(activeProvider);
+    this.syncProviderPanels();
+  }
+
+  private populateRemoteInputs(provider: string): void {
+    const remote = this.llmSettings?.remotes?.[provider];
+    if (!remote) return;
     if (this.openaiKeyInput) {
-      this.openaiKeyInput.value = settings.openai_api_key;
-      this.openaiKeyInput.placeholder = settings.openai_has_env_key
-        ? `Using ${settings.openai_api_key_env} env var`
-        : "sk-...";
+      this.openaiKeyInput.value = remote.api_key ?? "";
+      this.openaiKeyInput.placeholder = remote.has_env_key
+        ? `Using ${remote.api_key_env} env var`
+        : `${remote.api_key_env} (or paste key)`;
     }
     if (this.openaiModelInput) {
-      this.openaiModelInput.value = settings.openai_model;
+      this.openaiModelInput.value = remote.model ?? "";
     }
     if (this.openaiUrlInput) {
-      this.openaiUrlInput.value = settings.openai_base_url;
+      this.openaiUrlInput.value = remote.base_url ?? "";
     }
-    this.syncProviderPanels();
   }
 
   public setThemeColor(settings: ThemeColorSettings): void {
@@ -335,9 +343,9 @@ export class ConfigDrawer {
 
   private syncProviderPanels(): void {
     if (!this.providerSelectEl || !this.localPanelEl || !this.openaiPanelEl) return;
-    const isOpenAi = this.providerSelectEl.value === "openai";
-    this.localPanelEl.classList.toggle("hidden", isOpenAi);
-    this.openaiPanelEl.classList.toggle("hidden", !isOpenAi);
+    const isRemote = this.providerSelectEl.value !== "local";
+    this.localPanelEl.classList.toggle("hidden", isRemote);
+    this.openaiPanelEl.classList.toggle("hidden", !isRemote);
   }
 
   public setStateFpsMap(map: Record<string, number>): void {
@@ -691,7 +699,9 @@ export class ConfigDrawer {
     this.providerSelectEl.className = "gremlin-select";
     for (const [val, label] of [
       ["local", "Local (llama.cpp)"],
-      ["openai", "OpenAI API"],
+      ["openrouter", "OpenRouter (Free Router)"],
+      ["agnes", "Agnes AI"],
+      ["openai", "OpenAI / Custom"],
     ]) {
       const o = document.createElement("option");
       o.value = val;
@@ -699,6 +709,8 @@ export class ConfigDrawer {
       this.providerSelectEl.appendChild(o);
     }
     this.providerSelectEl.onchange = () => {
+      const selected = this.providerSelectEl.value;
+      this.populateRemoteInputs(selected);
       this.syncProviderPanels();
       void this.saveLlmConfig();
     };
@@ -740,6 +752,7 @@ export class ConfigDrawer {
     this.modelStatusEl = document.createElement("div");
     this.modelStatusEl.className = "size-metric";
     this.modelStatusEl.style.fontSize = "10px";
+    this.modelStatusEl.textContent = "Edit config.default.json for custom GGUFs.";
     this.localPanelEl.appendChild(modelRow);
     this.localPanelEl.appendChild(this.modelStatusEl);
     llmSec.appendChild(this.localPanelEl);
@@ -749,18 +762,18 @@ export class ConfigDrawer {
     this.openaiKeyInput = document.createElement("input");
     this.openaiKeyInput.type = "password";
     this.openaiKeyInput.className = "config-input";
-    this.openaiKeyInput.placeholder = "OpenAI API Key (or OPENAI_API_KEY env)";
+    this.openaiKeyInput.placeholder = "API Key (or env var)";
     this.openaiModelInput = document.createElement("input");
     this.openaiModelInput.type = "text";
     this.openaiModelInput.className = "config-input";
-    this.openaiModelInput.placeholder = "Model (e.g. gpt-4o-mini)";
+    this.openaiModelInput.placeholder = "Model ID";
     this.openaiUrlInput = document.createElement("input");
     this.openaiUrlInput.type = "text";
     this.openaiUrlInput.className = "config-input";
-    this.openaiUrlInput.placeholder = "https://api.openai.com/v1";
+    this.openaiUrlInput.placeholder = "Base URL (https://.../v1)";
     const saveOpenAiBtn = document.createElement("button");
     saveOpenAiBtn.className = "gremlin-btn";
-    saveOpenAiBtn.textContent = "Save OpenAI Config";
+    saveOpenAiBtn.textContent = "Save Provider Config";
     saveOpenAiBtn.onclick = () => void this.saveLlmConfig();
     this.openaiPanelEl.appendChild(this.openaiKeyInput);
     this.openaiPanelEl.appendChild(this.openaiModelInput);
@@ -879,8 +892,9 @@ export class ConfigDrawer {
 
   private async saveLlmConfig(): Promise<void> {
     const provider = this.providerSelectEl?.value || "local";
-    const baseUrl = this.openaiUrlInput?.value || this.llmSettings?.openai_base_url || "https://api.openai.com/v1";
-    const model = this.openaiModelInput?.value || this.llmSettings?.openai_model || "gpt-4o-mini";
+    const remote = this.llmSettings?.remotes?.[provider];
+    const baseUrl = this.openaiUrlInput?.value || remote?.base_url || "";
+    const model = this.openaiModelInput?.value || remote?.model || "";
     const apiKey = this.openaiKeyInput?.value ?? "";
     try {
       const updated = await this.handlers.onSaveLlmSettings(provider, baseUrl, model, apiKey);

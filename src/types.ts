@@ -66,15 +66,20 @@ export interface LexicalIssue {
   alternatives?: string[];
 }
 
+export interface RemoteProviderSettings {
+  base_url: string;
+  model: string;
+  api_key_env: string;
+  api_key: string;
+  max_tokens: number;
+  has_env_key: boolean;
+}
+
 export interface LlmSettings {
   provider: string;
   profile: string;
   active_model_filename: string;
-  openai_base_url: string;
-  openai_model: string;
-  openai_api_key_env: string;
-  openai_api_key: string;
-  openai_has_env_key: boolean;
+  remotes: Record<string, RemoteProviderSettings>;
 }
 
 export interface ModelProfileStatus {
@@ -132,4 +137,5 @@ export interface ChatReply {
   content: string;
   used_mcp_tools: boolean;
   tool_calls: ToolCallRecord[];
+  resolved_model?: string;
 }

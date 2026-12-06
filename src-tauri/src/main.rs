@@ -428,32 +428,49 @@ async fn smart_fix_text(state: State<'_, AppState>, text: String) -> Result<Stri
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct RemoteProviderDto {
+    base_url: String,
+    model: String,
+    api_key_env: String,
+    api_key: String,
+    max_tokens: u32,
+    has_env_key: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct LlmSettingsDto {
     provider: String,
     profile: String,
     active_model_filename: String,
-    openai_base_url: String,
-    openai_model: String,
-    openai_api_key_env: String,
-    openai_api_key: String,
-    openai_has_env_key: bool,
+    remotes: HashMap<String, RemoteProviderDto>,
 }
 
-fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
-    let env_name = cfg.llm.openai.api_key_env.trim();
+fn build_remote_dto(remote: &config::OpenAiConfig) -> RemoteProviderDto {
+    let env_name = remote.api_key_env.trim();
     let has_env_key = !env_name.is_empty()
         && std::env::var(env_name)
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false);
+    RemoteProviderDto {
+        base_url: remote.base_url.clone(),
+        model: remote.model.clone(),
+        api_key_env: remote.api_key_env.clone(),
+        api_key: remote.api_key.clone(),
+        max_tokens: remote.max_tokens,
+        has_env_key,
+    }
+}
+
+fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
+    let mut remotes = HashMap::new();
+    remotes.insert("openrouter".to_string(), build_remote_dto(&cfg.llm.openrouter));
+    remotes.insert("agnes".to_string(), build_remote_dto(&cfg.llm.agnes));
+    remotes.insert("openai".to_string(), build_remote_dto(&cfg.llm.openai));
     LlmSettingsDto {
         provider: cfg.llm.provider.clone(),
         profile: cfg.profile.clone(),
         active_model_filename: cfg.llm.model_filename.clone(),
-        openai_base_url: cfg.llm.openai.base_url.clone(),
-        openai_model: cfg.llm.openai.model.clone(),
-        openai_api_key_env: cfg.llm.openai.api_key_env.clone(),
-        openai_api_key: cfg.llm.openai.api_key.clone(),
-        openai_has_env_key: has_env_key,
+        remotes,
     }
 }
 
@@ -470,14 +487,17 @@ fn get_llm_settings(state: State<'_, AppState>) -> Result<LlmSettingsDto, String
 fn save_llm_settings(
     state: State<'_, AppState>,
     provider: String,
-    openai_base_url: String,
-    openai_model: String,
-    openai_api_key: String,
+    base_url: String,
+    model: String,
+    api_key: String,
 ) -> Result<LlmSettingsDto, String> {
     let clean_provider = provider.trim().to_ascii_lowercase();
-    if clean_provider != "local" && clean_provider != "openai" {
+    if !matches!(
+        clean_provider.as_str(),
+        "local" | "openrouter" | "agnes" | "openai"
+    ) {
         return Err(format!(
-            "Invalid llm.provider '{provider}' (expected 'local' or 'openai')"
+            "Invalid llm.provider '{provider}' (expected 'local', 'openrouter', 'agnes', or 'openai')"
         ));
     }
     let updated = {
@@ -485,14 +505,16 @@ fn save_llm_settings(
             .config
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
-        cfg.llm.provider = clean_provider;
-        if !openai_base_url.trim().is_empty() {
-            cfg.llm.openai.base_url = openai_base_url.trim().to_string();
+        cfg.llm.provider = clean_provider.clone();
+        if let Some(remote) = cfg.llm.remote_config_mut(&clean_provider) {
+            if !base_url.trim().is_empty() {
+                remote.base_url = base_url.trim().to_string();
+            }
+            if !model.trim().is_empty() {
+                remote.model = model.trim().to_string();
+            }
+            remote.api_key = api_key.trim().to_string();
         }
-        if !openai_model.trim().is_empty() {
-            cfg.llm.openai.model = openai_model.trim().to_string();
-        }
-        cfg.llm.openai.api_key = openai_api_key.trim().to_string();
         cfg.save()?;
         cfg.clone()
     };

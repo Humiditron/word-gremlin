@@ -76,6 +76,10 @@ fn default_openai_api_key_env() -> String {
     "OPENAI_API_KEY".to_string()
 }
 
+fn default_remote_max_tokens() -> u32 {
+    1024
+}
+
 fn default_accept_hotkey() -> String {
     "CommandOrControl+Shift+A".to_string()
 }
@@ -90,6 +94,10 @@ pub struct OpenAiConfig {
     pub api_key_env: String,
     #[serde(default)]
     pub api_key: String,
+    #[serde(default = "default_remote_max_tokens")]
+    pub max_tokens: u32,
+    #[serde(default)]
+    pub extra_headers: HashMap<String, String>,
 }
 
 impl Default for OpenAiConfig {
@@ -99,7 +107,33 @@ impl Default for OpenAiConfig {
             model: default_openai_model(),
             api_key_env: default_openai_api_key_env(),
             api_key: String::new(),
+            max_tokens: default_remote_max_tokens(),
+            extra_headers: HashMap::new(),
         }
+    }
+}
+
+pub fn default_openrouter_config() -> OpenAiConfig {
+    let mut extra_headers = HashMap::new();
+    extra_headers.insert("X-Title".to_string(), "Word Gremlin".to_string());
+    OpenAiConfig {
+        base_url: "https://openrouter.ai/api/v1".to_string(),
+        model: "openrouter/free".to_string(),
+        api_key_env: "OPENROUTER_API_KEY".to_string(),
+        api_key: String::new(),
+        max_tokens: 2048,
+        extra_headers,
+    }
+}
+
+pub fn default_agnes_config() -> OpenAiConfig {
+    OpenAiConfig {
+        base_url: "https://apihub.agnes-ai.com/v1".to_string(),
+        model: "agnes-3.0-flash".to_string(),
+        api_key_env: "AGNES_API_KEY".to_string(),
+        api_key: String::new(),
+        max_tokens: 2048,
+        extra_headers: HashMap::new(),
     }
 }
 
@@ -119,8 +153,8 @@ impl OpenAiConfig {
             return Ok((inline.to_string(), "config".to_string()));
         }
         Err(format!(
-            "OpenAI API key missing: set environment variable '{}' or enter it in Settings -> LLM & Models",
-            if env_name.is_empty() { "OPENAI_API_KEY" } else { env_name }
+            "API key missing: set environment variable '{}' or enter it in Settings -> LLM & Models",
+            if env_name.is_empty() { "API_KEY" } else { env_name }
         ))
     }
 }
@@ -138,6 +172,10 @@ pub struct LlmConfig {
     pub models_dir: String,
     pub active_backend: String,
     pub backends: HashMap<String, ServerBackendConfig>,
+    #[serde(default = "default_openrouter_config")]
+    pub openrouter: OpenAiConfig,
+    #[serde(default = "default_agnes_config")]
+    pub agnes: OpenAiConfig,
     #[serde(default)]
     pub openai: OpenAiConfig,
 }
@@ -182,6 +220,24 @@ impl LlmConfig {
             }
         }
         Ok((PathBuf::from(&backend.server_exe), backend.n_gpu_layers))
+    }
+
+    pub fn active_remote_config(&self) -> Option<(&'static str, &OpenAiConfig)> {
+        match self.provider.trim().to_ascii_lowercase().as_str() {
+            "openrouter" => Some(("openrouter", &self.openrouter)),
+            "agnes" => Some(("agnes", &self.agnes)),
+            "openai" => Some(("openai", &self.openai)),
+            _ => None,
+        }
+    }
+
+    pub fn remote_config_mut(&mut self, provider: &str) -> Option<&mut OpenAiConfig> {
+        match provider.trim().to_ascii_lowercase().as_str() {
+            "openrouter" => Some(&mut self.openrouter),
+            "agnes" => Some(&mut self.agnes),
+            "openai" => Some(&mut self.openai),
+            _ => None,
+        }
     }
 }
 

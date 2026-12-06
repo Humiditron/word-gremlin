@@ -47,6 +47,8 @@ pub struct ChatReply {
     pub content: String,
     pub used_mcp_tools: bool,
     pub tool_calls: Vec<ToolCallRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,7 +91,7 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
     ModelProfile {
         num: 1,
         key: "1_cpu_4gb",
-        label: "4 GB RAM (CPU / Fast)",
+        label: "CPU Fast (1.5B, 4 GB RAM)",
         backend: "cpu",
         n_gpu_layers: 0,
         ctx_size: 1024,
@@ -99,80 +101,14 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
     },
     ModelProfile {
         num: 2,
-        key: "2_cpu_8gb",
-        label: "8 GB RAM (CPU Standard)",
-        backend: "cpu",
-        n_gpu_layers: 0,
-        ctx_size: 2048,
-        filename: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
-        size_hint: "~2.0 GB",
-        url: "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
-    },
-    ModelProfile {
-        num: 3,
-        key: "3_cpu_16gb",
-        label: "16+ GB RAM (CPU 7B)",
-        backend: "cpu",
-        n_gpu_layers: 0,
-        ctx_size: 4096,
-        filename: "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
-        size_hint: "~4.7 GB",
-        url: "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q4_k_m.gguf",
-    },
-    ModelProfile {
-        num: 4,
         key: "4_gpu_2gb",
-        label: "GPU 2-4 GB (Vulkan 1.5B)",
+        label: "GPU Fast (Vulkan 1.5B, 2-4 GB VRAM)",
         backend: "vulkan",
         n_gpu_layers: 99,
         ctx_size: 2048,
         filename: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
         size_hint: "~1.0 GB",
         url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
-    },
-    ModelProfile {
-        num: 5,
-        key: "5_gpu_4gb",
-        label: "GPU 4-6 GB (Vulkan 3B)",
-        backend: "vulkan",
-        n_gpu_layers: 99,
-        ctx_size: 4096,
-        filename: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
-        size_hint: "~2.0 GB",
-        url: "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
-    },
-    ModelProfile {
-        num: 6,
-        key: "6_gpu_8gb",
-        label: "GPU 8 GB (Vulkan 7B)",
-        backend: "vulkan",
-        n_gpu_layers: 99,
-        ctx_size: 8192,
-        filename: "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
-        size_hint: "~4.7 GB",
-        url: "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q4_k_m.gguf",
-    },
-    ModelProfile {
-        num: 7,
-        key: "7_gpu_12gb",
-        label: "GPU 12 GB (Vulkan 7B Q6_K)",
-        backend: "vulkan",
-        n_gpu_layers: 99,
-        ctx_size: 8192,
-        filename: "Qwen2.5-7B-Instruct-Q6_K.gguf",
-        size_hint: "~6.2 GB",
-        url: "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q6_k.gguf",
-    },
-    ModelProfile {
-        num: 8,
-        key: "8_gpu_16gb",
-        label: "GPU 16+ GB (Vulkan 14B)",
-        backend: "vulkan",
-        n_gpu_layers: 99,
-        ctx_size: 8192,
-        filename: "Qwen2.5-14B-Instruct-Q4_K_M.gguf",
-        size_hint: "~9.0 GB",
-        url: "https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-GGUF/resolve/main/qwen2.5-14b-instruct-q4_k_m.gguf",
     },
 ];
 
@@ -432,8 +368,8 @@ impl SidecarSupervisor {
             Ok(c) => c,
             Err(_) => return "http://127.0.0.1:18080".to_string(),
         };
-        if cfg.llm.provider.eq_ignore_ascii_case("openai") {
-            cfg.llm.openai.base_url.trim_end_matches('/').to_string()
+        if let Some((_, remote)) = cfg.llm.active_remote_config() {
+            remote.base_url.trim_end_matches('/').to_string()
         } else {
             format!("http://{}:{}", cfg.llm.host, cfg.llm.port)
         }
@@ -464,39 +400,40 @@ impl SidecarSupervisor {
         let cfg = self.config_snapshot()?;
         let mcp_config_path = self.materialize_mcp_if_enabled(&cfg)?;
 
-        match cfg.llm.provider.trim().to_ascii_lowercase().as_str() {
-            "local" => {
-                let (server_exe, n_gpu_layers, models_dir) = resolve_server_from_app_config(&cfg)?;
-                let model_path = resolve_exact_model_path(&models_dir, &cfg.llm.model_filename)?;
-                Ok(SidecarPreflight {
-                    server_exe,
-                    n_gpu_layers,
-                    model_path,
-                    mcp_config_path,
-                })
+        if let Some((prov_name, remote)) = cfg.llm.active_remote_config() {
+            let _ = remote.resolve_api_key()?;
+            let base = remote.base_url.trim();
+            if !(base.starts_with("http://") || base.starts_with("https://")) {
+                return Err(format!(
+                    "Invalid llm.{prov_name}.base_url '{base}': must start with http:// or https://"
+                ));
             }
-            "openai" => {
-                let _ = cfg.llm.openai.resolve_api_key()?;
-                let base = cfg.llm.openai.base_url.trim();
-                if !(base.starts_with("http://") || base.starts_with("https://")) {
-                    return Err(format!(
-                        "Invalid llm.openai.base_url '{base}': must start with http:// or https://"
-                    ));
-                }
-                if cfg.llm.openai.model.trim().is_empty() {
-                    return Err("llm.openai.model must not be empty".to_string());
-                }
-                Ok(SidecarPreflight {
-                    server_exe: PathBuf::new(),
-                    n_gpu_layers: 0,
-                    model_path: PathBuf::from(&cfg.llm.openai.model),
-                    mcp_config_path,
-                })
+            if remote.model.trim().is_empty() {
+                return Err(format!("llm.{prov_name}.model must not be empty"));
             }
-            other => Err(format!(
-                "Unknown llm.provider '{other}' (expected 'local' or 'openai')"
-            )),
+            return Ok(SidecarPreflight {
+                server_exe: PathBuf::new(),
+                n_gpu_layers: 0,
+                model_path: PathBuf::from(&remote.model),
+                mcp_config_path,
+            });
         }
+
+        if cfg.llm.provider.trim().eq_ignore_ascii_case("local") {
+            let (server_exe, n_gpu_layers, models_dir) = resolve_server_from_app_config(&cfg)?;
+            let model_path = resolve_exact_model_path(&models_dir, &cfg.llm.model_filename)?;
+            return Ok(SidecarPreflight {
+                server_exe,
+                n_gpu_layers,
+                model_path,
+                mcp_config_path,
+            });
+        }
+
+        Err(format!(
+            "Unknown llm.provider '{}' (expected 'local', 'openrouter', 'agnes', or 'openai')",
+            cfg.llm.provider.trim().to_ascii_lowercase()
+        ))
     }
 
     pub fn list_model_profiles(&self) -> Result<Vec<ModelProfileStatus>, String> {
@@ -668,13 +605,13 @@ impl SidecarSupervisor {
             }
         };
         let preflight = self.preflight_check();
-        if cfg.llm.provider.eq_ignore_ascii_case("openai") {
+        if let Some((prov_name, remote)) = cfg.llm.active_remote_config() {
             let ok = preflight.is_ok();
             return SidecarStatus {
                 running: ok,
                 healthy: ok,
-                model_name: format!("openai:{}", cfg.llm.openai.model),
-                endpoint: self.endpoint_base(),
+                model_name: format!("{prov_name}:{}", remote.model),
+                endpoint: remote.base_url.trim_end_matches('/').to_string(),
                 idle_seconds: None,
                 preflight_ok: ok,
                 preflight_error: preflight.err(),
@@ -735,7 +672,7 @@ impl SidecarSupervisor {
         if !cfg.llm.enabled {
             return Err("LLM inference is disabled in config".to_string());
         }
-        if cfg.llm.provider.eq_ignore_ascii_case("openai") {
+        if cfg.llm.active_remote_config().is_some() {
             let _ = self.preflight_check()?;
             return Ok(());
         }
@@ -905,6 +842,7 @@ impl SidecarSupervisor {
                     content: out,
                     used_mcp_tools: true,
                     tool_calls: vec![rec],
+                    resolved_model: None,
                 });
             }
         }
@@ -912,19 +850,21 @@ impl SidecarSupervisor {
         self.ensure_started().await?;
         self.touch_activity();
 
-        let is_openai = cfg.llm.provider.eq_ignore_ascii_case("openai");
-        let openai_auth = if is_openai {
-            Some(cfg.llm.openai.resolve_api_key()?.0)
-        } else {
-            None
+        let remote_cfg = cfg.llm.active_remote_config();
+        let remote_auth = match remote_cfg {
+            Some((_, remote)) => Some(remote.resolve_api_key()?.0),
+            None => None,
         };
-        let url = if is_openai {
-            format!(
+        let url = match remote_cfg {
+            Some((_, remote)) => format!(
                 "{}/chat/completions",
-                cfg.llm.openai.base_url.trim_end_matches('/')
-            )
-        } else {
-            format!("{}/v1/chat/completions", self.endpoint_base())
+                remote.base_url.trim_end_matches('/')
+            ),
+            None => format!("{}/v1/chat/completions", self.endpoint_base()),
+        };
+        let max_tokens = match remote_cfg {
+            Some((_, remote)) => remote.max_tokens.clamp(128, 8192),
+            None => 384,
         };
 
         let mut messages = vec![
@@ -946,10 +886,10 @@ impl SidecarSupervisor {
             let mut body = json!({
                 "messages": messages,
                 "temperature": if allow_tools { 0.3 } else { 0.1 },
-                "max_tokens": 384
+                "max_tokens": max_tokens
             });
-            if is_openai {
-                body["model"] = json!(cfg.llm.openai.model);
+            if let Some((_, remote)) = remote_cfg {
+                body["model"] = json!(remote.model);
             }
             if turn == 0 {
                 if let Some(ref tools) = tools_schema {
@@ -961,8 +901,15 @@ impl SidecarSupervisor {
             }
 
             let mut req = self.http.post(&url).json(&body);
-            if let Some(ref key) = openai_auth {
+            if let Some(ref key) = remote_auth {
                 req = req.bearer_auth(key);
+            }
+            if let Some((_, remote)) = remote_cfg {
+                for (hdr_name, hdr_val) in &remote.extra_headers {
+                    if !hdr_name.trim().is_empty() && !hdr_val.trim().is_empty() {
+                        req = req.header(hdr_name.trim(), hdr_val.trim());
+                    }
+                }
             }
             let resp = req
                 .send()
@@ -971,7 +918,29 @@ impl SidecarSupervisor {
 
             if !resp.status().is_success() {
                 let status = resp.status();
+                let retry_after = resp
+                    .headers()
+                    .get("retry-after")
+                    .or_else(|| resp.headers().get("x-ratelimit-reset-requests"))
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
                 let txt = resp.text().await.unwrap_or_default();
+                if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    let wait_hint = retry_after
+                        .map(|r| format!(" (retry after: {r})"))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "Rate limit reached (HTTP 429){wait_hint}: {txt}"
+                    ));
+                }
+                if status == reqwest::StatusCode::NOT_FOUND
+                    && remote_cfg.map(|(p, _)| p == "openrouter").unwrap_or(false)
+                    && txt.to_ascii_lowercase().contains("data policy")
+                {
+                    return Err(format!(
+                        "OpenRouter 404 data-policy error: {txt}. Enable free-model prompt policy at https://openrouter.ai/settings/privacy"
+                    ));
+                }
                 return Err(format!("LLM endpoint returned {status}: {txt}"));
             }
 
@@ -981,15 +950,24 @@ impl SidecarSupervisor {
                 .map_err(|e| format!("Invalid JSON from LLM endpoint: {e}"))?;
             self.touch_activity();
 
+            let resolved_model = val["model"].as_str().map(String::from);
             let msg = &val["choices"][0]["message"];
             let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
 
             if tool_calls.is_empty() {
-                let content = msg["content"].as_str().unwrap_or("").trim().to_string();
+                let content = extract_message_content(msg);
+                if content.is_empty()
+                    && val["choices"][0]["finish_reason"].as_str() == Some("length")
+                {
+                    return Err(format!(
+                        "Model exhausted max_tokens ({max_tokens}) before producing visible output (likely during reasoning). Increase max_tokens in config.default.json."
+                    ));
+                }
                 return Ok(ChatReply {
                     content,
                     used_mcp_tools,
                     tool_calls: recorded_calls,
+                    resolved_model,
                 });
             }
 
@@ -999,10 +977,25 @@ impl SidecarSupervisor {
             for tc in tool_calls {
                 let call_id = tc["id"].as_str().unwrap_or("call_1").to_string();
                 let fn_name = tc["function"]["name"].as_str().unwrap_or("");
-                let raw_args = tc["function"]["arguments"].as_str().unwrap_or("{}");
-                let parsed_args: Value = serde_json::from_str(raw_args).map_err(|e| {
-                    format!("LLM emitted invalid JSON arguments for tool '{fn_name}': {e}")
-                })?;
+                let parsed_args: Value = match &tc["function"]["arguments"] {
+                    Value::String(raw_args) => {
+                        let trimmed = raw_args.trim();
+                        if trimmed.is_empty() {
+                            json!({})
+                        } else {
+                            serde_json::from_str(trimmed).map_err(|e| {
+                                format!("LLM emitted invalid JSON arguments for tool '{fn_name}': {e}")
+                            })?
+                        }
+                    }
+                    Value::Object(_) => tc["function"]["arguments"].clone(),
+                    Value::Null => json!({}),
+                    other => {
+                        return Err(format!(
+                            "LLM emitted unexpected arguments type for tool '{fn_name}': {other}"
+                        ));
+                    }
+                };
                 validate_tool_call_args(fn_name, &parsed_args)?;
 
                 let (cmd, args) = tool_routes.get(fn_name).ok_or_else(|| {
@@ -1029,6 +1022,20 @@ impl SidecarSupervisor {
         }
 
         Err("Exceeded maximum MCP tool call turns".to_string())
+    }
+}
+
+fn extract_message_content(msg: &Value) -> String {
+    match &msg["content"] {
+        Value::String(s) => s.trim().to_string(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("")
+            .trim()
+            .to_string(),
+        _ => String::new(),
     }
 }
 
@@ -1460,5 +1467,58 @@ mod tests {
         let sup = SidecarSupervisor::new(cfg);
         let err = sup.preflight_check().expect_err("unknown provider must fail");
         assert!(err.contains("Unknown llm.provider"));
+    }
+
+    #[test]
+    fn condensed_local_profiles_has_two_baselines() {
+        assert_eq!(MODEL_PROFILES.len(), 2);
+        assert_eq!(MODEL_PROFILES[0].key, "1_cpu_4gb");
+        assert_eq!(MODEL_PROFILES[1].key, "4_gpu_2gb");
+    }
+
+    #[test]
+    fn openrouter_provider_missing_key_fails_loudly() {
+        let mut cfg = AppConfig::load(None).expect("default config should load");
+        cfg.llm.provider = "openrouter".to_string();
+        cfg.llm.openrouter.api_key_env = "WORD_GREMLIN_NONEXISTENT_OR_KEY".to_string();
+        cfg.llm.openrouter.api_key = String::new();
+        let sup = SidecarSupervisor::new(cfg);
+        let err = sup.preflight_check().expect_err("missing key must fail");
+        assert!(err.contains("WORD_GREMLIN_NONEXISTENT_OR_KEY"));
+    }
+
+    #[test]
+    fn openrouter_provider_with_key_passes_preflight() {
+        let mut cfg = AppConfig::load(None).expect("default config should load");
+        cfg.llm.provider = "openrouter".to_string();
+        cfg.llm.openrouter.api_key_env = "WORD_GREMLIN_NONEXISTENT_OR_KEY".to_string();
+        cfg.llm.openrouter.api_key = "sk-or-test-123".to_string();
+        let sup = SidecarSupervisor::new(cfg);
+        let pf = sup.preflight_check().expect("inline key should pass");
+        assert_eq!(pf.model_path, PathBuf::from("openrouter/free"));
+        assert_eq!(sup.endpoint_base(), "https://openrouter.ai/api/v1");
+    }
+
+    #[test]
+    fn agnes_provider_missing_key_fails_loudly() {
+        let mut cfg = AppConfig::load(None).expect("default config should load");
+        cfg.llm.provider = "agnes".to_string();
+        cfg.llm.agnes.api_key_env = "WORD_GREMLIN_NONEXISTENT_AGNES_KEY".to_string();
+        cfg.llm.agnes.api_key = String::new();
+        let sup = SidecarSupervisor::new(cfg);
+        let err = sup.preflight_check().expect_err("missing key must fail");
+        assert!(err.contains("WORD_GREMLIN_NONEXISTENT_AGNES_KEY"));
+    }
+
+    #[test]
+    fn agnes_provider_with_key_passes_preflight() {
+        let mut cfg = AppConfig::load(None).expect("default config should load");
+        cfg.llm.provider = "agnes".to_string();
+        cfg.llm.agnes.api_key_env = "WORD_GREMLIN_NONEXISTENT_AGNES_KEY".to_string();
+        cfg.llm.agnes.api_key = "agnes-test-123".to_string();
+        let sup = SidecarSupervisor::new(cfg);
+        let pf = sup.preflight_check().expect("inline key should pass");
+        assert_eq!(pf.model_path, PathBuf::from("agnes-3.0-flash"));
+        assert_eq!(sup.endpoint_base(), "https://apihub.agnes-ai.com/v1");
     }
 }

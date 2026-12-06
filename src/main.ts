@@ -288,15 +288,15 @@ async function bootstrap(): Promise<void> {
     },
     onSaveLlmSettings: async (
       provider: string,
-      openaiBaseUrl: string,
-      openaiModel: string,
-      openaiApiKey: string,
+      baseUrl: string,
+      model: string,
+      apiKey: string,
     ) => {
       const updated = await invoke<LlmSettings>("save_llm_settings", {
         provider,
-        openaiBaseUrl,
-        openaiModel,
-        openaiApiKey,
+        baseUrl,
+        model,
+        apiKey,
       });
       await chat.refreshStatus();
       return updated;
