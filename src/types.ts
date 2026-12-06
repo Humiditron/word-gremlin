@@ -30,6 +30,24 @@ export interface LoadedSkin {
   sprites_data_urls: Record<string, string>;
 }
 
+export interface SkinPreview {
+  id: string;
+  name: string;
+  frame_width: number;
+  frame_height: number;
+  idle_frames: number;
+  idle_sheet_data_url: string;
+}
+
+export interface ThemeColorSettings {
+  hue_cycle: boolean;
+  custom_enabled: boolean;
+  hue: number;
+  saturation: number;
+  value: number;
+  cycle_seconds: number;
+}
+
 export interface DictEntry {
   word: string;
   pos: string;

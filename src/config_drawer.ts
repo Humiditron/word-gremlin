@@ -1,14 +1,23 @@
-import type { LlmSettings, ModelDownloadProgress, ModelProfileStatus } from "./types";
+import { hsvToHex } from "./theme_color";
+import type {
+  LlmSettings,
+  ModelDownloadProgress,
+  ModelProfileStatus,
+  SkinPreview,
+  ThemeColorSettings,
+} from "./types";
 
 export interface ConfigDrawerHandlers {
   onListSkins: () => Promise<string[]>;
   onSelectSkin: (skinId: string) => Promise<void>;
+  onGetSkinPreview: (skinId: string) => Promise<SkinPreview>;
   onSetSkinScale: (skinId: string, scale: number, persist: boolean) => Promise<void>;
   onSetClipboardWatch: (enabled: boolean) => Promise<void>;
   onSetAutoPaste: (enabled: boolean) => Promise<void>;
   onSetBubbleAutoHide: (seconds: number) => Promise<void>;
   onSetAllowWeb: (allow: boolean) => Promise<void>;
   onSetStateFps: (stateName: string, fps: number) => Promise<void>;
+  onSaveThemeColor: (settings: ThemeColorSettings, persist: boolean) => Promise<void>;
   onSaveLlmSettings: (
     provider: string,
     openaiBaseUrl: string,
@@ -22,6 +31,7 @@ export interface ConfigDrawerHandlers {
   onStopSidecar: () => Promise<void>;
   onQuitApp: () => Promise<void>;
   onLayoutChange?: () => void;
+  onPositionCommit?: (x: number, y: number) => void;
 }
 
 const ACTION_STATES = ["idle", "blink", "sniff", "smug", "thinking", "casting", "fixed", "drag"];
@@ -29,7 +39,17 @@ const ACTION_STATES = ["idle", "blink", "sniff", "smug", "thinking", "casting", 
 export class ConfigDrawer {
   private el: HTMLElement;
   private handlers: ConfigDrawerHandlers;
-  private skinSelectEl!: HTMLSelectElement;
+  private skinPickerBtnEl!: HTMLButtonElement;
+  private skinPickerMenuEl!: HTMLDivElement;
+  private skinPreviewEl!: HTMLDivElement;
+  private skinPreviewCanvasEl!: HTMLCanvasElement;
+  private skinPreviewNameEl!: HTMLElement;
+  private skinPreviewDimsEl!: HTMLElement;
+  private skinList: string[] = [];
+  private highlightedSkinIdx = -1;
+  private previewCache: Map<string, SkinPreview> = new Map();
+  private previewImageCache: Map<string, HTMLImageElement> = new Map();
+  private previewReqSeq = 0;
   private sizeSliderEl!: HTMLInputElement;
   private sizeMetricEl!: HTMLElement;
   private hideSliderEl!: HTMLInputElement;
@@ -37,6 +57,26 @@ export class ConfigDrawer {
   private clipWatchInput!: HTMLInputElement;
   private autoPasteInput!: HTMLInputElement;
   private allowWebInput!: HTMLInputElement;
+  private hueCycleInput!: HTMLInputElement;
+  private customColorInput!: HTMLInputElement;
+  private hueSliderEl!: HTMLInputElement;
+  private satSliderEl!: HTMLInputElement;
+  private valSliderEl!: HTMLInputElement;
+  private cycleSliderEl!: HTMLInputElement;
+  private hueValEl!: HTMLElement;
+  private satValEl!: HTMLElement;
+  private valValEl!: HTMLElement;
+  private cycleValEl!: HTMLElement;
+  private colorSwatchEl!: HTMLElement;
+  private colorHexEl!: HTMLElement;
+  private themeColorState: ThemeColorSettings = {
+    hue_cycle: false,
+    custom_enabled: false,
+    hue: 199,
+    saturation: 78,
+    value: 90,
+    cycle_seconds: 360,
+  };
   private providerSelectEl!: HTMLSelectElement;
   private localPanelEl!: HTMLElement;
   private openaiPanelEl!: HTMLElement;
@@ -72,6 +112,7 @@ export class ConfigDrawer {
 
   public async toggle(): Promise<void> {
     if (this.isVisible()) {
+      this.closeSkinPicker(false);
       this.el.classList.add("hidden");
     } else {
       this.el.classList.remove("hidden");
@@ -88,16 +129,36 @@ export class ConfigDrawer {
     }
   }
 
+  public setPosition(x: number, y: number): void {
+    const maxLeft = Math.max(8, window.innerWidth - 80);
+    const maxTop = Math.max(8, window.innerHeight - 60);
+    const clampedLeft = Math.max(8, Math.min(Math.round(x), maxLeft));
+    const clampedTop = Math.max(8, Math.min(Math.round(y), maxTop));
+    this.pinnedPos = [clampedLeft, clampedTop];
+    this.el.style.left = `${clampedLeft}px`;
+    this.el.style.top = `${clampedTop}px`;
+  }
+
   public anchorTo(mascotX: number, mascotY: number, chatRect?: DOMRect | null): void {
+    if (this.pinnedPos) {
+      const maxLeft = Math.max(8, window.innerWidth - 80);
+      const maxTop = Math.max(8, window.innerHeight - 60);
+      const clampedLeft = Math.max(8, Math.min(this.pinnedPos[0], maxLeft));
+      const clampedTop = Math.max(8, Math.min(this.pinnedPos[1], maxTop));
+      this.el.style.left = `${clampedLeft}px`;
+      this.el.style.top = `${clampedTop}px`;
+      return;
+    }
+    if (!this.isVisible()) {
+      return;
+    }
+
     const w = this.el.offsetWidth || 280;
     const h = this.el.offsetHeight || 360;
     let left: number;
     let top: number;
 
-    if (this.pinnedPos) {
-      [left, top] = this.pinnedPos;
-    } else if (chatRect && chatRect.width > 0 && chatRect.height > 0) {
-      // Dock cleanly to the right side of the Chat Drawer (or left if near right screen edge)
+    if (chatRect && chatRect.width > 0 && chatRect.height > 0) {
       left = chatRect.right + 8;
       if (left + w > window.innerWidth - 8) {
         left = chatRect.left - w - 8;
@@ -113,16 +174,33 @@ export class ConfigDrawer {
 
     const maxLeft = Math.max(8, window.innerWidth - w - 8);
     const maxTop = Math.max(8, window.innerHeight - h - 8);
-    this.el.style.left = `${Math.max(8, Math.min(left, maxLeft))}px`;
-    this.el.style.top = `${Math.max(8, Math.min(top, maxTop))}px`;
+    const clampedLeft = Math.max(8, Math.min(left, maxLeft));
+    const clampedTop = Math.max(8, Math.min(top, maxTop));
+    this.pinnedPos = [clampedLeft, clampedTop];
+    this.el.style.left = `${clampedLeft}px`;
+    this.el.style.top = `${clampedTop}px`;
   }
 
   public setActiveSkin(skinId: string): void {
     this.activeSkinId = skinId;
-    if (this.skinSelectEl) {
-      this.skinSelectEl.value = skinId;
+    if (this.skinPickerBtnEl) {
+      this.skinPickerBtnEl.textContent = skinId || "(none)";
     }
+    this.renderSkinMenuOptions();
     this.syncSizeControls();
+  }
+
+  public getExtraHitRects(): { x: number; y: number; width: number; height: number }[] {
+    const rects: { x: number; y: number; width: number; height: number }[] = [];
+    for (const el of [this.skinPickerMenuEl, this.skinPreviewEl]) {
+      if (el && !el.classList.contains("hidden")) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
+        }
+      }
+    }
+    return rects;
   }
 
   public setSkinScalesMap(map: Record<string, number>): void {
@@ -195,6 +273,39 @@ export class ConfigDrawer {
     this.syncProviderPanels();
   }
 
+  public setThemeColor(settings: ThemeColorSettings): void {
+    this.themeColorState = { ...settings };
+    if (this.hueCycleInput) this.hueCycleInput.checked = settings.hue_cycle;
+    if (this.customColorInput) this.customColorInput.checked = settings.custom_enabled;
+    if (this.hueSliderEl) this.hueSliderEl.value = String(settings.hue);
+    if (this.hueValEl) this.hueValEl.textContent = `${settings.hue}°`;
+    if (this.satSliderEl) this.satSliderEl.value = String(settings.saturation);
+    if (this.satValEl) this.satValEl.textContent = `${settings.saturation}%`;
+    if (this.valSliderEl) this.valSliderEl.value = String(settings.value);
+    if (this.valValEl) this.valValEl.textContent = `${settings.value}%`;
+    if (this.cycleSliderEl) this.cycleSliderEl.value = String(settings.cycle_seconds);
+    if (this.cycleValEl) this.cycleValEl.textContent = `${settings.cycle_seconds}s`;
+    this.syncThemeSwatch();
+  }
+
+  public syncLiveHue(hue: number): void {
+    const h = ((Math.round(hue) % 360) + 360) % 360;
+    this.themeColorState.hue = h;
+    if (this.hueSliderEl) this.hueSliderEl.value = String(h);
+    if (this.hueValEl) this.hueValEl.textContent = `${h}°`;
+    this.syncThemeSwatch();
+  }
+
+  private syncThemeSwatch(): void {
+    const hex = hsvToHex(
+      this.themeColorState.hue,
+      this.themeColorState.saturation,
+      this.themeColorState.value,
+    );
+    if (this.colorSwatchEl) this.colorSwatchEl.style.backgroundColor = hex;
+    if (this.colorHexEl) this.colorHexEl.textContent = hex;
+  }
+
   public setModelProfiles(profiles: ModelProfileStatus[]): void {
     if (!this.modelSelectEl) return;
     this.modelSelectEl.innerHTML = "";
@@ -237,20 +348,159 @@ export class ConfigDrawer {
   public async refreshSkins(): Promise<void> {
     try {
       const skins = await this.handlers.onListSkins();
-      const current = this.skinSelectEl.value;
-      this.skinSelectEl.innerHTML = "";
-      for (const id of skins) {
-        const opt = document.createElement("option");
-        opt.value = id;
-        opt.textContent = id;
-        this.skinSelectEl.appendChild(opt);
+      this.skinList = skins;
+      if (this.skinPickerBtnEl && this.activeSkinId) {
+        this.skinPickerBtnEl.textContent = this.activeSkinId;
+      } else if (this.skinPickerBtnEl && skins.length > 0) {
+        this.skinPickerBtnEl.textContent = skins[0];
       }
-      if (current && skins.includes(current)) {
-        this.skinSelectEl.value = current;
-      }
+      this.renderSkinMenuOptions();
     } catch {
       // Ignore if offline
     }
+  }
+
+  private renderSkinMenuOptions(): void {
+    if (!this.skinPickerMenuEl) return;
+    this.skinPickerMenuEl.innerHTML = "";
+    this.skinList.forEach((id, idx) => {
+      const opt = document.createElement("button");
+      opt.type = "button";
+      opt.className = "skin-picker-option";
+      opt.setAttribute("role", "option");
+      const isSelected = id === this.activeSkinId;
+      opt.setAttribute("aria-selected", String(isSelected));
+      if (isSelected) opt.classList.add("selected");
+      if (idx === this.highlightedSkinIdx) opt.classList.add("highlighted");
+      opt.textContent = id;
+      opt.onmouseenter = () => {
+        void this.highlightSkinIndex(idx);
+      };
+      opt.onclick = () => {
+        void this.selectSkinFromPicker(id);
+      };
+      this.skinPickerMenuEl.appendChild(opt);
+    });
+  }
+
+  private isSkinMenuOpen(): boolean {
+    return Boolean(this.skinPickerMenuEl && !this.skinPickerMenuEl.classList.contains("hidden"));
+  }
+
+  private openSkinPicker(): void {
+    if (!this.skinPickerMenuEl || !this.skinPickerBtnEl) return;
+    this.highlightedSkinIdx = Math.max(0, this.skinList.indexOf(this.activeSkinId));
+    this.renderSkinMenuOptions();
+    this.skinPickerMenuEl.classList.remove("hidden");
+    this.skinPickerBtnEl.setAttribute("aria-expanded", "true");
+    this.positionSkinMenu();
+    if (this.skinList.length > 0) {
+      void this.highlightSkinIndex(this.highlightedSkinIdx);
+    }
+    this.handlers.onLayoutChange?.();
+  }
+
+  private closeSkinPicker(notify = true): void {
+    if (this.skinPickerMenuEl) {
+      this.skinPickerMenuEl.classList.add("hidden");
+    }
+    if (this.skinPreviewEl) {
+      this.skinPreviewEl.classList.add("hidden");
+    }
+    if (this.skinPickerBtnEl) {
+      this.skinPickerBtnEl.setAttribute("aria-expanded", "false");
+    }
+    this.highlightedSkinIdx = -1;
+    if (notify) {
+      this.handlers.onLayoutChange?.();
+    }
+  }
+
+  private positionSkinMenu(): void {
+    if (!this.skinPickerBtnEl || !this.skinPickerMenuEl) return;
+    const btnRect = this.skinPickerBtnEl.getBoundingClientRect();
+    const menuW = Math.max(160, btnRect.width);
+    const menuH = this.skinPickerMenuEl.offsetHeight || Math.min(200, this.skinList.length * 28 + 8);
+    let left = Math.max(8, Math.min(btnRect.left, window.innerWidth - menuW - 8));
+    let top = btnRect.bottom + 4;
+    if (top + menuH > window.innerHeight - 8) {
+      top = Math.max(8, btnRect.top - menuH - 4);
+    }
+    this.skinPickerMenuEl.style.left = `${left}px`;
+    this.skinPickerMenuEl.style.top = `${top}px`;
+    this.skinPickerMenuEl.style.minWidth = `${menuW}px`;
+  }
+
+  private positionSkinPreview(): void {
+    if (!this.skinPickerMenuEl || !this.skinPreviewEl) return;
+    const menuRect = this.skinPickerMenuEl.getBoundingClientRect();
+    const prevW = this.skinPreviewEl.offsetWidth || 168;
+    const prevH = this.skinPreviewEl.offsetHeight || 220;
+    let left = menuRect.right + 8;
+    if (left + prevW > window.innerWidth - 8) {
+      left = Math.max(8, menuRect.left - prevW - 8);
+    }
+    const top = Math.max(8, Math.min(menuRect.top, window.innerHeight - prevH - 8));
+    this.skinPreviewEl.style.left = `${left}px`;
+    this.skinPreviewEl.style.top = `${top}px`;
+  }
+
+  private async highlightSkinIndex(idx: number): Promise<void> {
+    if (idx < 0 || idx >= this.skinList.length) return;
+    this.highlightedSkinIdx = idx;
+    const opts = this.skinPickerMenuEl.querySelectorAll(".skin-picker-option");
+    opts.forEach((el, i) => {
+      el.classList.toggle("highlighted", i === idx);
+    });
+    const skinId = this.skinList[idx];
+    const reqId = ++this.previewReqSeq;
+    let preview = this.previewCache.get(skinId);
+    if (!preview) {
+      try {
+        preview = await this.handlers.onGetSkinPreview(skinId);
+        this.previewCache.set(skinId, preview);
+      } catch {
+        return;
+      }
+    }
+    if (reqId !== this.previewReqSeq || !this.isSkinMenuOpen()) return;
+    let img = this.previewImageCache.get(skinId);
+    if (!img) {
+      try {
+        img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const decoded = new Image();
+          decoded.onload = () => resolve(decoded);
+          decoded.onerror = () => reject(new Error(`Failed to decode idle preview for ${skinId}`));
+          decoded.src = preview!.idle_sheet_data_url;
+        });
+        this.previewImageCache.set(skinId, img);
+      } catch {
+        return;
+      }
+    }
+    if (reqId !== this.previewReqSeq || !this.isSkinMenuOpen()) return;
+    const scale = Math.min(1.0, 148 / preview.frame_width, 168 / preview.frame_height);
+    const drawW = Math.max(16, Math.round(preview.frame_width * scale));
+    const drawH = Math.max(16, Math.round(preview.frame_height * scale));
+    this.skinPreviewCanvasEl.width = drawW;
+    this.skinPreviewCanvasEl.height = drawH;
+    const ctx = this.skinPreviewCanvasEl.getContext("2d");
+    if (ctx) {
+      ctx.clearRect(0, 0, drawW, drawH);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(img, 0, 0, preview.frame_width, preview.frame_height, 0, 0, drawW, drawH);
+    }
+    this.skinPreviewNameEl.textContent = preview.name;
+    this.skinPreviewDimsEl.textContent = `${preview.frame_width}×${preview.frame_height}px`;
+    this.skinPreviewEl.classList.remove("hidden");
+    this.positionSkinPreview();
+    this.handlers.onLayoutChange?.();
+  }
+
+  private async selectSkinFromPicker(skinId: string): Promise<void> {
+    this.closeSkinPicker(false);
+    this.setActiveSkin(skinId);
+    await this.handlers.onSelectSkin(skinId);
   }
 
   private render(): void {
@@ -265,6 +515,7 @@ export class ConfigDrawer {
     closeBtn.className = "gremlin-btn";
     closeBtn.textContent = "×";
     closeBtn.onclick = () => {
+      this.closeSkinPicker(false);
       this.el.classList.add("hidden");
       this.handlers.onLayoutChange?.();
     };
@@ -273,20 +524,88 @@ export class ConfigDrawer {
     this.bindDrag(header, closeBtn);
     this.el.appendChild(header);
 
-    // General & Toggles
-    const genSec = document.createElement("div");
-    genSec.className = "config-section";
+    const scrollBody = document.createElement("div");
+    scrollBody.className = "config-scroll";
+
+    // General & Skin
+    const { details: genAcc, body: genSec } = this.makeCollapsibleSection("General & Skin", true);
 
     const skinRow = document.createElement("div");
     skinRow.className = "config-row";
     const skinLbl = document.createElement("span");
     skinLbl.textContent = "Skin";
-    this.skinSelectEl = document.createElement("select");
-    this.skinSelectEl.className = "gremlin-select";
-    this.skinSelectEl.onchange = () => void this.handlers.onSelectSkin(this.skinSelectEl.value);
+    this.skinPickerBtnEl = document.createElement("button");
+    this.skinPickerBtnEl.type = "button";
+    this.skinPickerBtnEl.className = "gremlin-select skin-picker-btn";
+    this.skinPickerBtnEl.setAttribute("aria-haspopup", "listbox");
+    this.skinPickerBtnEl.setAttribute("aria-expanded", "false");
+    this.skinPickerBtnEl.textContent = this.activeSkinId || "Select skin...";
+    this.skinPickerBtnEl.onclick = (ev) => {
+      ev.stopPropagation();
+      if (this.isSkinMenuOpen()) {
+        this.closeSkinPicker();
+      } else {
+        this.openSkinPicker();
+      }
+    };
+    this.skinPickerBtnEl.onkeydown = (ev) => {
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        if (!this.isSkinMenuOpen()) {
+          this.openSkinPicker();
+          return;
+        }
+        if (this.skinList.length === 0) return;
+        const delta = ev.key === "ArrowDown" ? 1 : -1;
+        const next = (this.highlightedSkinIdx + delta + this.skinList.length) % this.skinList.length;
+        void this.highlightSkinIndex(next);
+      } else if (ev.key === "Enter" && this.isSkinMenuOpen() && this.highlightedSkinIdx >= 0) {
+        ev.preventDefault();
+        void this.selectSkinFromPicker(this.skinList[this.highlightedSkinIdx]);
+      } else if (ev.key === "Escape" && this.isSkinMenuOpen()) {
+        ev.preventDefault();
+        this.closeSkinPicker();
+      }
+    };
     skinRow.appendChild(skinLbl);
-    skinRow.appendChild(this.skinSelectEl);
+    skinRow.appendChild(this.skinPickerBtnEl);
     genSec.appendChild(skinRow);
+
+    const mountRoot = document.getElementById("overlay-root") ?? document.body;
+    this.skinPickerMenuEl = document.createElement("div");
+    this.skinPickerMenuEl.className = "skin-picker-menu hidden";
+    this.skinPickerMenuEl.setAttribute("role", "listbox");
+
+    this.skinPreviewEl = document.createElement("div");
+    this.skinPreviewEl.className = "skin-preview-popover hidden";
+    this.skinPreviewCanvasEl = document.createElement("canvas");
+    this.skinPreviewCanvasEl.className = "skin-preview-canvas";
+    const meta = document.createElement("div");
+    meta.className = "skin-preview-meta";
+    this.skinPreviewNameEl = document.createElement("div");
+    this.skinPreviewNameEl.className = "skin-preview-name";
+    this.skinPreviewDimsEl = document.createElement("div");
+    this.skinPreviewDimsEl.className = "skin-preview-dims";
+    meta.appendChild(this.skinPreviewNameEl);
+    meta.appendChild(this.skinPreviewDimsEl);
+    this.skinPreviewEl.appendChild(this.skinPreviewCanvasEl);
+    this.skinPreviewEl.appendChild(meta);
+    mountRoot.appendChild(this.skinPickerMenuEl);
+    mountRoot.appendChild(this.skinPreviewEl);
+
+    window.addEventListener("mousedown", (ev: MouseEvent) => {
+      if (!this.isSkinMenuOpen()) return;
+      const target = ev.target as Node | null;
+      if (
+        target &&
+        (this.skinPickerBtnEl.contains(target) ||
+          this.skinPickerMenuEl.contains(target) ||
+          this.skinPreviewEl.contains(target))
+      ) {
+        return;
+      }
+      this.closeSkinPicker();
+    });
 
     const sizeRow = document.createElement("div");
     sizeRow.className = "size-row";
@@ -359,16 +678,10 @@ export class ConfigDrawer {
     this.allowWebInput = this.makeToggle(genSec, "Web & Wikipedia Lookups", (v) =>
       this.handlers.onSetAllowWeb(v),
     );
-    this.el.appendChild(genSec);
+    scrollBody.appendChild(genAcc);
 
     // LLM & Models
-    const llmTitle = document.createElement("div");
-    llmTitle.className = "config-section-title";
-    llmTitle.textContent = "LLM & Models";
-    this.el.appendChild(llmTitle);
-
-    const llmSec = document.createElement("div");
-    llmSec.className = "config-section";
+    const { details: llmAcc, body: llmSec } = this.makeCollapsibleSection("LLM & Models", false);
 
     const provRow = document.createElement("div");
     provRow.className = "config-row";
@@ -454,19 +767,98 @@ export class ConfigDrawer {
     this.openaiPanelEl.appendChild(this.openaiUrlInput);
     this.openaiPanelEl.appendChild(saveOpenAiBtn);
     llmSec.appendChild(this.openaiPanelEl);
-    this.el.appendChild(llmSec);
+    scrollBody.appendChild(llmAcc);
+
+    // Theme & Colors (HSV Hue Cycle & Custom Override)
+    const { details: colorAcc, body: colorSec } = this.makeCollapsibleSection("Theme & Colors", false);
+
+    this.hueCycleInput = this.makeToggle(colorSec, "HSV Hue Cycle", async (v) => {
+      this.themeColorState = { ...this.themeColorState, hue_cycle: v };
+      await this.handlers.onSaveThemeColor({ ...this.themeColorState }, true);
+    });
+    this.customColorInput = this.makeToggle(colorSec, "Custom Color Override", async (v) => {
+      this.themeColorState = { ...this.themeColorState, custom_enabled: v };
+      await this.handlers.onSaveThemeColor({ ...this.themeColorState }, true);
+    });
+
+    const swatchRow = document.createElement("div");
+    swatchRow.className = "theme-color-row";
+    const swatchLbl = document.createElement("span");
+    swatchLbl.textContent = "Accent";
+    this.colorSwatchEl = document.createElement("span");
+    this.colorSwatchEl.className = "theme-swatch";
+    this.colorHexEl = document.createElement("span");
+    this.colorHexEl.className = "size-metric";
+    swatchRow.appendChild(swatchLbl);
+    swatchRow.appendChild(this.colorSwatchEl);
+    swatchRow.appendChild(this.colorHexEl);
+    colorSec.appendChild(swatchRow);
+
+    const makeHsvSlider = (
+      label: string,
+      min: number,
+      max: number,
+      step: number,
+      val: number,
+      unit: string,
+      onInputVal: (n: number) => void,
+    ): [HTMLInputElement, HTMLElement] => {
+      const row = document.createElement("div");
+      row.className = "theme-slider-row";
+      const lbl = document.createElement("span");
+      lbl.textContent = label;
+      const slider = document.createElement("input");
+      slider.type = "range";
+      slider.min = String(min);
+      slider.max = String(max);
+      slider.step = String(step);
+      slider.value = String(val);
+      const valEl = document.createElement("span");
+      valEl.textContent = `${val}${unit}`;
+      slider.oninput = () => {
+        const n = Number(slider.value);
+        valEl.textContent = `${n}${unit}`;
+        onInputVal(n);
+        this.syncThemeSwatch();
+        void this.handlers.onSaveThemeColor({ ...this.themeColorState }, false);
+      };
+      slider.onchange = () => {
+        const n = Number(slider.value);
+        onInputVal(n);
+        this.syncThemeSwatch();
+        void this.handlers.onSaveThemeColor({ ...this.themeColorState }, true);
+      };
+      row.appendChild(lbl);
+      row.appendChild(slider);
+      row.appendChild(valEl);
+      colorSec.appendChild(row);
+      return [slider, valEl];
+    };
+
+    [this.cycleSliderEl, this.cycleValEl] = makeHsvSlider("Cycle", 10, 600, 5, this.themeColorState.cycle_seconds, "s", (n) => {
+      this.themeColorState.cycle_seconds = n;
+    });
+    [this.hueSliderEl, this.hueValEl] = makeHsvSlider("Hue", 0, 359, 1, this.themeColorState.hue, "°", (n) => {
+      this.themeColorState.hue = n;
+    });
+    [this.satSliderEl, this.satValEl] = makeHsvSlider("Sat", 0, 100, 1, this.themeColorState.saturation, "%", (n) => {
+      this.themeColorState.saturation = n;
+    });
+    [this.valSliderEl, this.valValEl] = makeHsvSlider("Val", 20, 100, 1, this.themeColorState.value, "%", (n) => {
+      this.themeColorState.value = n;
+    });
+    this.syncThemeSwatch();
+    scrollBody.appendChild(colorAcc);
 
     // Action Speed Sliders
-    const speedTitle = document.createElement("div");
-    speedTitle.className = "config-section-title";
-    speedTitle.textContent = "Action Speeds (FPS)";
-    this.el.appendChild(speedTitle);
+    const { details: speedAcc, body: speedSec } = this.makeCollapsibleSection("Action Speeds (FPS)", false);
 
     this.speedsEl = document.createElement("div");
     this.speedsEl.className = "speed-sliders-panel";
-    this.speedsEl.style.maxHeight = "140px";
     this.renderSpeedSliders();
-    this.el.appendChild(this.speedsEl);
+    speedSec.appendChild(this.speedsEl);
+    scrollBody.appendChild(speedAcc);
+    this.el.appendChild(scrollBody);
 
     // Actions Footer
     const footer = document.createElement("div");
@@ -498,6 +890,26 @@ export class ConfigDrawer {
         this.modelStatusEl.textContent = `Error: ${String(err)}`;
       }
     }
+  }
+
+  private makeCollapsibleSection(
+    titleText: string,
+    defaultOpen: boolean,
+  ): { details: HTMLDetailsElement; body: HTMLDivElement } {
+    const details = document.createElement("details");
+    details.className = "config-accordion";
+    details.open = defaultOpen;
+    details.addEventListener("toggle", () => {
+      this.handlers.onLayoutChange?.();
+    });
+    const summary = document.createElement("summary");
+    summary.className = "config-accordion-summary";
+    summary.textContent = titleText;
+    const body = document.createElement("div");
+    body.className = "config-section config-accordion-body";
+    details.appendChild(summary);
+    details.appendChild(body);
+    return { details, body };
   }
 
   private makeToggle(
@@ -582,6 +994,9 @@ export class ConfigDrawer {
     window.addEventListener("mouseup", () => {
       if (!this.dragging) return;
       this.dragging = false;
+      if (this.pinnedPos) {
+        this.handlers.onPositionCommit?.(Math.round(this.pinnedPos[0]), Math.round(this.pinnedPos[1]));
+      }
       this.handlers.onLayoutChange?.();
     });
   }

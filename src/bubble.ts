@@ -6,6 +6,7 @@ export interface BubbleHandlers {
   onSmartFix?: (original: string) => Promise<string>;
   onDismiss: () => void;
   onLayoutChange?: () => void;
+  onPositionCommit?: (x: number, y: number) => void;
 }
 
 export class DiffBubble {
@@ -74,23 +75,39 @@ export class DiffBubble {
     this.pinnedPos = null;
   }
 
+  public setPosition(x: number, y: number): void {
+    const maxLeft = Math.max(8, window.innerWidth - 80);
+    const maxTop = Math.max(8, window.innerHeight - 60);
+    const clampedLeft = Math.max(8, Math.min(Math.round(x), maxLeft));
+    const clampedTop = Math.max(8, Math.min(Math.round(y), maxTop));
+    this.pinnedPos = [clampedLeft, clampedTop];
+    this.el.style.left = `${clampedLeft}px`;
+    this.el.style.top = `${clampedTop}px`;
+  }
+
   public anchorTo(mascotX: number, mascotY: number, stackAboveRect?: DOMRect | null): void {
+    if (this.pinnedPos) {
+      const maxLeft = Math.max(8, window.innerWidth - 80);
+      const maxTop = Math.max(8, window.innerHeight - 60);
+      const clampedLeft = Math.max(8, Math.min(this.pinnedPos[0], maxLeft));
+      const clampedTop = Math.max(8, Math.min(this.pinnedPos[1], maxTop));
+      this.el.style.left = `${clampedLeft}px`;
+      this.el.style.top = `${clampedTop}px`;
+      return;
+    }
+    if (!this.isVisible()) {
+      return;
+    }
+
     const w = this.el.offsetWidth || 340;
     const h = this.el.offsetHeight || 200;
     let left: number;
     let top: number;
 
-    if (this.pinnedPos) {
-      [left, top] = this.pinnedPos;
-    } else if (stackAboveRect && stackAboveRect.width > 0 && stackAboveRect.height > 0) {
-      // Flush window stack directly above the open Chat Drawer (or below if near top edge)
+    if (stackAboveRect && stackAboveRect.width > 0 && stackAboveRect.height > 0) {
       left = stackAboveRect.left;
       const aboveTop = stackAboveRect.top - h - 6;
-      if (aboveTop >= 8) {
-        top = aboveTop;
-      } else {
-        top = stackAboveRect.bottom + 6;
-      }
+      top = aboveTop >= 8 ? aboveTop : stackAboveRect.bottom + 6;
     } else {
       left = mascotX - w - 12;
       if (left < 8) {
@@ -104,8 +121,11 @@ export class DiffBubble {
 
     const maxLeft = Math.max(8, window.innerWidth - w - 8);
     const maxTop = Math.max(8, window.innerHeight - h - 8);
-    this.el.style.left = `${Math.max(8, Math.min(left, maxLeft))}px`;
-    this.el.style.top = `${Math.max(8, Math.min(top, maxTop))}px`;
+    const clampedLeft = Math.max(8, Math.min(left, maxLeft));
+    const clampedTop = Math.max(8, Math.min(top, maxTop));
+    this.pinnedPos = [clampedLeft, clampedTop];
+    this.el.style.left = `${clampedLeft}px`;
+    this.el.style.top = `${clampedTop}px`;
   }
 
   public isVisible(): boolean {
@@ -483,6 +503,9 @@ export class DiffBubble {
     const onUp = () => {
       if (!this.dragging) return;
       this.dragging = false;
+      if (this.pinnedPos) {
+        this.handlers.onPositionCommit?.(Math.round(this.pinnedPos[0]), Math.round(this.pinnedPos[1]));
+      }
       this.handlers.onLayoutChange?.();
     };
 

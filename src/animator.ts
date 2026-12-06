@@ -58,6 +58,16 @@ export class SpriteAnimator {
     return [this.originX, this.originY];
   }
 
+  public getBottomCenter(): [number, number] {
+    const [dw, dh] = this.getDisplaySize();
+    return [this.originX + dw / 2, this.originY + dh];
+  }
+
+  public setBottomCenter(anchorX: number, anchorY: number): void {
+    const [dw, dh] = this.getDisplaySize();
+    this.setOrigin(Math.round(anchorX - dw / 2), Math.round(anchorY - dh));
+  }
+
   public getDisplaySize(): [number, number] {
     return [
       Math.max(16, Math.round(this.canvas.width * this.scale)),
@@ -73,10 +83,11 @@ export class SpriteAnimator {
   }
 
   public setScale(scale: number): void {
+    const [ax, ay] = this.getBottomCenter();
     const clamped = Math.max(0.1, Math.min(3.0, Number.isFinite(scale) ? scale : 1.0));
     this.scale = Math.round(clamped * 100) / 100;
     this.applyCanvasScale();
-    this.setOrigin(this.originX, this.originY);
+    this.setBottomCenter(ax, ay);
   }
 
   public getBounds(): { x: number; y: number; width: number; height: number } {

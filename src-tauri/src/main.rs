@@ -9,7 +9,7 @@ mod skins;
 use clipboard::{spawn_clipboard_watcher, ClipboardSentinel};
 use config::{
     resolve_data_dir, resolve_dict_db_path, resolve_frequency_dict_path, resolve_skins_dirs,
-    AppConfig, MascotPosition,
+    AppConfig, MascotPosition, ThemeColorConfig,
 };
 use std::collections::HashMap;
 use lexical::{LexicalEngine, LexicalReport};
@@ -18,7 +18,7 @@ use sidecar::{
     spawn_idle_reaper, ChatReply, ModelProfileStatus, SidecarStatus, SidecarSupervisor,
     ToolCallRecord,
 };
-use skins::{LoadedSkin, SkinManager};
+use skins::{LoadedSkin, SkinManager, SkinPreview};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{
@@ -106,6 +106,15 @@ fn list_skins(state: State<'_, AppState>) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+fn get_skin_preview(state: State<'_, AppState>, skin_id: String) -> Result<SkinPreview, String> {
+    let mgr = state
+        .skins
+        .lock()
+        .map_err(|_| "SkinManager lock poisoned".to_string())?;
+    mgr.load_skin_preview(&skin_id)
+}
+
+#[tauri::command]
 fn reload_skin(state: State<'_, AppState>, skin_id: String) -> Result<LoadedSkin, String> {
     let mgr = state
         .skins
@@ -138,6 +147,69 @@ fn save_mascot_position(state: State<'_, AppState>, x: i32, y: i32) -> Result<()
         .map_err(|_| "Config lock poisoned".to_string())?;
     cfg.mascot_position = Some(MascotPosition { x, y });
     cfg.save()
+}
+
+#[tauri::command]
+fn get_panel_positions(state: State<'_, AppState>) -> Result<HashMap<String, MascotPosition>, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(cfg.panel_positions.clone())
+}
+
+#[tauri::command]
+fn save_panel_position(
+    state: State<'_, AppState>,
+    panel_id: String,
+    x: i32,
+    y: i32,
+) -> Result<(), String> {
+    if !matches!(panel_id.as_str(), "chat" | "bubble" | "config") {
+        return Err(format!("Unknown panel_id '{panel_id}'"));
+    }
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    cfg.panel_positions.insert(panel_id, MascotPosition { x, y });
+    cfg.save()
+}
+
+#[tauri::command]
+fn get_theme_color(state: State<'_, AppState>) -> Result<ThemeColorConfig, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(cfg.theme_color.clone())
+}
+
+#[tauri::command]
+fn save_theme_color(
+    state: State<'_, AppState>,
+    hue_cycle: bool,
+    custom_enabled: bool,
+    hue: u16,
+    saturation: u8,
+    value: u8,
+    cycle_seconds: u32,
+) -> Result<ThemeColorConfig, String> {
+    let next = ThemeColorConfig {
+        hue_cycle,
+        custom_enabled,
+        hue: hue % 360,
+        saturation: saturation.min(100),
+        value: value.clamp(20, 100),
+        cycle_seconds: cycle_seconds.clamp(10, 600),
+    };
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    cfg.theme_color = next.clone();
+    cfg.save()?;
+    Ok(next)
 }
 
 #[tauri::command]
@@ -563,9 +635,14 @@ fn main() {
             get_startup_alert,
             get_active_skin,
             list_skins,
+            get_skin_preview,
             reload_skin,
             get_mascot_position,
             save_mascot_position,
+            get_panel_positions,
+            save_panel_position,
+            get_theme_color,
+            save_theme_color,
             get_state_fps,
             save_state_fps,
             get_skin_scales,

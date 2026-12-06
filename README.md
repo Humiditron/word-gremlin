@@ -33,9 +33,10 @@ Ensure **Rust** (`cargo`, `rustc`), **Node.js** (`npm`), and **Python 3** are in
    ```powershell
    npm install
    ```
-2. **Generate pixel-art sprite strips** (if refreshing `skins/gremlin_default/sprites/`):
+2. **Generate pixel-art sprite strips & inspection GIFs** (when refreshing `skins/gremlin_default/sprites/` or `skins/preview_assets/`):
    ```powershell
    python scripts/generate_placeholder_sprites.py --out-dir skins/gremlin_default/sprites
+   python scripts/build_skin_previews.py
    ```
 3. **Build the local SQLite dictionary (`dict.db`) and SymSpell frequency corpus:**
    ```powershell
@@ -87,8 +88,8 @@ Then launch `.\release\WordGremlin-Portable\word-gremlin.exe` directly, or run `
   * **Accept Fix** — Writes the corrected text back to your clipboard.
   * **+ Dict** — Adds the flagged word to `user_dictionary` so it won't be flagged again.
   * **Dismiss** — Closes the bubble.
-* **Move the Mascot:** Click and drag the pixel-art gremlin anywhere on your screen. Transparent background pixels pass clicks through to underlying desktop windows.
-* **Open Chat & Scratchpad Drawer:** Press **`Ctrl+Shift+Space`** (or click / right-click the gremlin) to toggle the chat drawer. Sending a prompt lazy-starts `llama-server` with `gremlin-mcp-tools` attached.
+* **Move the Mascot & Popups Independently:** Click and drag the pixel-art gremlin anywhere on your screen (skins share a persistent bottom-center anchor across switches and scale changes). Each popup (`chat`, `bubble`, `config`) moves independently via its header, anchors by its top-left corner, and persists its `(x, y)` coordinates across reboots. Transparent background pixels pass clicks through to underlying desktop windows.
+* **Open Chat & Settings:** Press **`Ctrl+Shift+Space`** (or double-click / right-click the gremlin) to toggle the chat drawer, and click **⚙** to open collapsible Settings (**General & Skin** with `idle` frame #1 hover preview, **LLM & Models**, **Theme & Colors** with HSV Hue Cycle + Custom Color Override, and **Action Speeds (FPS)**). Sending a prompt lazy-starts `llama-server` with `gremlin-mcp-tools` attached.
 
 ---
 
@@ -103,8 +104,10 @@ Then launch `.\release\WordGremlin-Portable\word-gremlin.exe` directly, or run `
 ## Configuration
 
 Everything is configured in **one single file**, `config.default.json`:
-* `active_skin`: Active skin pack in `skins/` (e.g. `"gremlin_default"`, `"gremlin_purple"`). Switchable live from the Chat Drawer dropdown.
-* `mascot_position`: Saved `{ "x": ..., "y": ... }` coordinates (updated automatically whenever you drag the gremlin).
+* `active_skin`: Active skin pack in `skins/` (`"gremlin_default"`, `"lynx_cat"`, `"bad_seed_value"`, `"cyber_girl"`). Switchable live from the Settings skin dropdown (with `idle` frame #1 hover preview; full-animation inspection GIFs live in `skins/preview_assets/`).
+* `mascot_position` & `panel_positions`: Saved `{ "x": ..., "y": ... }` coordinates for the mascot and each independent popup (`chat`, `bubble`, `config`).
+* `skin_scales` & `state_fps`: Per-skin display scale and per-state animation FPS overrides.
+* `theme_color`: Persistent HSV Hue Cycle (`hue_cycle`, `cycle_seconds`) and Custom Color Override (`custom_enabled`, `hue`, `saturation`, `value`) settings.
 * `hotkey` & `clipboard_watch`: Global chat hotkey and passive clipboard monitoring toggle.
 * `llm`: Model filename (`model_filename`), `models_dir`, `ctx_size`, `port` (`18080`), `idle_unload_seconds`, and `active_backend` (`"cpu"` or `"vulkan"`) with `backends.<name>.server_exe`.
 * `mcp`: Enables `gremlin-mcp-tools` (`mcp_servers.default.json`).
@@ -118,3 +121,9 @@ cargo test --workspace
 npm run build
 python scripts/fetch_models.py --verify-only
 ```
+
+---
+
+## Contributors
+
+* **Antigravity (Google DeepMind)** — Cyber Girl skin pipeline, smart keyframe extraction, HSV theme controls, independent panel layout, and UI polish.

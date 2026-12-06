@@ -1,23 +1,47 @@
 {
   "profile": "4_gpu_2gb",
-  "active_skin": "bad_seed_value",
+  "active_skin": "lynx_cat",
   "mascot_position": {
-    "x": 20,
-    "y": 830
+    "x": 11,
+    "y": 881
+  },
+  "panel_positions": {
+    "config": {
+      "x": 503,
+      "y": 587
+    },
+    "chat": {
+      "x": 156,
+      "y": 690
+    },
+    "bubble": {
+      "x": 148,
+      "y": 145
+    }
+  },
+  "theme_color": {
+    "hue_cycle": false,
+    "custom_enabled": false,
+    "hue": 338,
+    "saturation": 70,
+    "value": 80,
+    "cycle_seconds": 60
   },
   "state_fps": {
-    "blink": 8,
-    "smug": 4,
     "sniff": 4,
-    "idle": 4,
-    "casting": 4,
     "thinking": 4,
+    "drag": 4,
+    "idle": 4,
     "fixed": 4,
-    "drag": 4
+    "smug": 4,
+    "blink": 8,
+    "casting": 4
   },
   "skin_scales": {
-    "lynx_cat": 0.45,
-    "bad_seed_value": 0.25
+    "bad_seed_value": 0.2,
+    "cyber_girl": 0.19,
+    "lynx_cat": 0.32,
+    "gremlin_default": 1.5
   },
   "hotkey": "CommandOrControl+Shift+Space",
   "accept_hotkey": "CommandOrControl+Shift+A",

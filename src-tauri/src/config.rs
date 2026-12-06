@@ -9,6 +9,51 @@ pub struct MascotPosition {
     pub y: i32,
 }
 
+fn default_theme_hue() -> u16 {
+    199
+}
+
+fn default_theme_saturation() -> u8 {
+    78
+}
+
+fn default_theme_value() -> u8 {
+    90
+}
+
+fn default_theme_cycle_seconds() -> u32 {
+    360
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemeColorConfig {
+    #[serde(default)]
+    pub hue_cycle: bool,
+    #[serde(default)]
+    pub custom_enabled: bool,
+    #[serde(default = "default_theme_hue")]
+    pub hue: u16,
+    #[serde(default = "default_theme_saturation")]
+    pub saturation: u8,
+    #[serde(default = "default_theme_value")]
+    pub value: u8,
+    #[serde(default = "default_theme_cycle_seconds")]
+    pub cycle_seconds: u32,
+}
+
+impl Default for ThemeColorConfig {
+    fn default() -> Self {
+        Self {
+            hue_cycle: false,
+            custom_enabled: false,
+            hue: default_theme_hue(),
+            saturation: default_theme_saturation(),
+            value: default_theme_value(),
+            cycle_seconds: default_theme_cycle_seconds(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerBackendConfig {
     pub server_exe: String,
@@ -153,6 +198,10 @@ pub struct AppConfig {
     pub profile: String,
     pub active_skin: String,
     pub mascot_position: Option<MascotPosition>,
+    #[serde(default)]
+    pub panel_positions: HashMap<String, MascotPosition>,
+    #[serde(default)]
+    pub theme_color: ThemeColorConfig,
     #[serde(default)]
     pub state_fps: HashMap<String, u32>,
     #[serde(default)]

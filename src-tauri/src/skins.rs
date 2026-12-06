@@ -49,6 +49,16 @@ pub struct LoadedSkin {
     pub sprites_data_urls: HashMap<String, String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkinPreview {
+    pub id: String,
+    pub name: String,
+    pub frame_width: u32,
+    pub frame_height: u32,
+    pub idle_frames: u32,
+    pub idle_sheet_data_url: String,
+}
+
 /// Inspect PNG IHDR header: returns `(width, height, color_type)`.
 /// `color_type == 6` is RGBA.
 fn parse_png_ihdr(bytes: &[u8]) -> Result<(u32, u32, u8), String> {
@@ -240,6 +250,89 @@ impl SkinManager {
         }
         Err(format!("Skin '{skin_id}' not found in search directories"))
     }
+
+    pub fn load_skin_preview(&self, skin_id: &str) -> Result<SkinPreview, String> {
+        if skin_id.contains("..") || skin_id.contains('/') || skin_id.contains('\\') {
+            return Err(format!("Invalid skin id: '{skin_id}'"));
+        }
+        for dir in &self.search_dirs {
+            let skin_dir = dir.join(skin_id);
+            let manifest_path = skin_dir.join("skin.json");
+            if !(skin_dir.is_dir() && manifest_path.is_file()) {
+                continue;
+            }
+            let raw_manifest = fs::read_to_string(&manifest_path)
+                .map_err(|e| format!("Failed to read {}: {e}", manifest_path.display()))?;
+            let manifest: SkinManifest = serde_json::from_str(&raw_manifest)
+                .map_err(|e| format!("Failed to parse {}: {e}", manifest_path.display()))?;
+
+            let idle_cfg = manifest
+                .states
+                .get("idle")
+                .ok_or_else(|| format!("Skin '{}' missing required state 'idle'", manifest.id))?;
+            if idle_cfg.frames == 0 || idle_cfg.frames > 32 {
+                return Err(format!(
+                    "State 'idle' has invalid frame count {} (must be 1..=32)",
+                    idle_cfg.frames
+                ));
+            }
+            if idle_cfg.sheet.contains("..")
+                || idle_cfg.sheet.starts_with('/')
+                || idle_cfg.sheet.contains(':')
+            {
+                return Err(format!(
+                    "State 'idle' sheet path '{}' contains invalid traversal",
+                    idle_cfg.sheet
+                ));
+            }
+
+            let canon_skin_dir = fs::canonicalize(&skin_dir)
+                .map_err(|e| format!("Failed to canonicalize {}: {e}", skin_dir.display()))?;
+            let sprite_path = canon_skin_dir.join(&idle_cfg.sheet);
+            let canon_sprite = fs::canonicalize(&sprite_path).map_err(|e| {
+                format!(
+                    "Missing idle sprite for skin '{}' at {}: {e}",
+                    manifest.id,
+                    sprite_path.display()
+                )
+            })?;
+            if !canon_sprite.starts_with(&canon_skin_dir) {
+                return Err("Sprite path for state 'idle' escapes skin directory".to_string());
+            }
+
+            let bytes = fs::read(&canon_sprite)
+                .map_err(|e| format!("Failed to read {}: {e}", canon_sprite.display()))?;
+            let (w, h, color_type) = parse_png_ihdr(&bytes)
+                .map_err(|e| format!("Invalid PNG in {}: {e}", canon_sprite.display()))?;
+            if color_type != 6 {
+                return Err(format!(
+                    "Sprite {} must use RGBA (color_type=6), got {color_type}",
+                    canon_sprite.display()
+                ));
+            }
+            let expected_w = manifest.frame_width * idle_cfg.frames;
+            if w != expected_w || h != manifest.frame_height {
+                return Err(format!(
+                    "Sprite {} dimensions {}x{} do not match expected {}x{}",
+                    canon_sprite.display(),
+                    w,
+                    h,
+                    expected_w,
+                    manifest.frame_height
+                ));
+            }
+
+            return Ok(SkinPreview {
+                id: manifest.id,
+                name: manifest.name,
+                frame_width: manifest.frame_width,
+                frame_height: manifest.frame_height,
+                idle_frames: idle_cfg.frames,
+                idle_sheet_data_url: format!("data:image/png;base64,{}", encode_base64(&bytes)),
+            });
+        }
+        Err(format!("Skin '{skin_id}' not found in search directories"))
+    }
 }
 
 #[cfg(test)]
@@ -292,6 +385,35 @@ mod tests {
         assert_eq!(bad_seed.manifest.frame_height, 988);
         assert_eq!(bad_seed.sprites_data_urls.len(), 8);
         assert!(bad_seed.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn loads_and_validates_cyber_girl_skin() {
+        let mgr = SkinManager::new(resolve_skins_dirs());
+        let skins = mgr.list_skins();
+        assert!(skins.contains(&"cyber_girl".to_string()));
+
+        let cyber = mgr
+            .load_skin("cyber_girl")
+            .expect("cyber_girl skin should validate cleanly");
+        assert_eq!(cyber.manifest.id, "cyber_girl");
+        assert_eq!(cyber.manifest.frame_width, 574);
+        assert_eq!(cyber.manifest.frame_height, 1024);
+        assert_eq!(cyber.sprites_data_urls.len(), 8);
+        assert!(cyber.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn loads_skin_preview_for_all_skins() {
+        let mgr = SkinManager::new(resolve_skins_dirs());
+        for skin_id in ["gremlin_default", "lynx_cat", "bad_seed_value", "cyber_girl"] {
+            let preview = mgr
+                .load_skin_preview(skin_id)
+                .unwrap_or_else(|e| panic!("preview for '{skin_id}' should load cleanly: {e}"));
+            assert_eq!(preview.id, skin_id);
+            assert!(preview.idle_frames >= 1);
+            assert!(preview.idle_sheet_data_url.starts_with("data:image/png;base64,"));
+        }
     }
 
     #[test]

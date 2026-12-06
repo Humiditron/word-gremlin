@@ -1,8 +1,9 @@
 :root {
-  --gremlin-bg: #161822;
-  --gremlin-fg: #f3f5f8;
-  --gremlin-accent: #a3e635;
-  --gremlin-border: #65a30d;
+  --gremlin-bg: #1d2116;
+  --gremlin-fg: #f5f7f2;
+  --gremlin-accent: #a1e632;
+  --gremlin-border: #71a321;
+  --gremlin-ok: #9fed21;
 }
 
 canvas.gremlin-canvas {

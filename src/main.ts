@@ -4,6 +4,7 @@ import { SpriteAnimator } from "./animator";
 import { DiffBubble } from "./bubble";
 import { ChatDrawer } from "./chat";
 import { ConfigDrawer } from "./config_drawer";
+import { applyThemeColorVars, clearThemeColorVars } from "./theme_color";
 import type {
   ChatReply,
   LexicalReport,
@@ -12,6 +13,8 @@ import type {
   ModelDownloadProgress,
   ModelProfileStatus,
   SidecarStatus,
+  SkinPreview,
+  ThemeColorSettings,
   ToolCallRecord,
 } from "./types";
 
@@ -37,13 +40,23 @@ async function bootstrap(): Promise<void> {
   let activeSystemPrompt = "";
   let skinScales: Record<string, number> = {};
   let currentSkinId = "";
+  let themeColor: ThemeColorSettings = {
+    hue_cycle: false,
+    custom_enabled: false,
+    hue: 199,
+    saturation: 78,
+    value: 90,
+    cycle_seconds: 360,
+  };
+  let liveCycleHue = 199;
+  let hueCycleTimer: number | null = null;
 
   const syncHitRegions = () => {
     if (mascotHidden) {
       void invoke("update_hit_region", { rects: [], dragging: false }).catch(() => {});
       return;
     }
-    const rects: HitRect[] = [animator.getBounds()];
+    const rects: HitRect[] = [animator.getBounds(), ...configDrawer.getExtraHitRects()];
     for (const el of [bubbleEl, chatEl, configEl]) {
       if (!el.classList.contains("hidden")) {
         const r = el.getBoundingClientRect();
@@ -55,6 +68,41 @@ async function bootstrap(): Promise<void> {
     void invoke("update_hit_region", {
       rects,
       dragging: anyDragging,
+    }).catch(() => {});
+  };
+
+  const stopHueCycle = () => {
+    if (hueCycleTimer !== null) {
+      window.clearInterval(hueCycleTimer);
+      hueCycleTimer = null;
+    }
+  };
+
+  const applyThemeColorMode = () => {
+    stopHueCycle();
+    if (themeColor.hue_cycle) {
+      const cycleSecs = Math.max(10, Math.min(600, themeColor.cycle_seconds || 360));
+      const stepMs = Math.max(25, Math.round((cycleSecs * 1000) / 360));
+      liveCycleHue = ((Math.round(themeColor.hue) % 360) + 360) % 360;
+      applyThemeColorVars(liveCycleHue, themeColor.saturation, themeColor.value);
+      configDrawer.syncLiveHue(liveCycleHue);
+      hueCycleTimer = window.setInterval(() => {
+        liveCycleHue = (liveCycleHue + 1) % 360;
+        applyThemeColorVars(liveCycleHue, themeColor.saturation, themeColor.value);
+        configDrawer.syncLiveHue(liveCycleHue);
+      }, stepMs);
+    } else if (themeColor.custom_enabled) {
+      applyThemeColorVars(themeColor.hue, themeColor.saturation, themeColor.value);
+    } else {
+      clearThemeColorVars();
+    }
+  };
+
+  const persistPanelPos = (panelId: "chat" | "bubble" | "config", x: number, y: number) => {
+    void invoke("save_panel_position", {
+      panelId,
+      x: Math.round(x),
+      y: Math.round(y),
     }).catch(() => {});
   };
 
@@ -97,11 +145,14 @@ async function bootstrap(): Promise<void> {
     onLayoutChange: () => {
       syncHitRegions();
     },
+    onPositionCommit: (x, y) => {
+      persistPanelPos("bubble", x, y);
+    },
   });
 
   let themeStyleEl: HTMLStyleElement | null = null;
   const applyLoadedSkin = async (skin: LoadedSkin, preservePos: boolean) => {
-    const prevOrigin = animator.getOrigin();
+    const prevAnchor = animator.getBottomCenter();
     currentSkinId = skin.manifest.id;
     activeSystemPrompt = skin.manifest.persona.system_prompt;
     bubble.setOffset(...skin.manifest.anchors.bubble_offset);
@@ -123,7 +174,7 @@ async function bootstrap(): Promise<void> {
     await animator.loadSkin(skin);
     animator.setScale(skinScales[skin.manifest.id] ?? 1.0);
     if (preservePos) {
-      animator.setOrigin(prevOrigin[0], prevOrigin[1]);
+      animator.setBottomCenter(prevAnchor[0], prevAnchor[1]);
     }
   };
 
@@ -156,15 +207,21 @@ async function bootstrap(): Promise<void> {
     onLayoutChange: () => {
       reanchorPanels();
     },
+    onPositionCommit: (x, y) => {
+      persistPanelPos("chat", x, y);
+    },
   });
 
   const configDrawer = new ConfigDrawer(configEl, {
     onListSkins: async () => invoke<string[]>("list_skins"),
+    onGetSkinPreview: async (skinId: string) => invoke<SkinPreview>("get_skin_preview", { skinId }),
     onSelectSkin: async (skinId: string) => {
       try {
         const skin = await invoke<LoadedSkin>("reload_skin", { skinId });
         await applyLoadedSkin(skin, true);
-        reanchorPanels();
+        const [ox, oy] = animator.getOrigin();
+        void invoke("save_mascot_position", { x: Math.round(ox), y: Math.round(oy) }).catch(() => {});
+        syncHitRegions();
       } catch (err) {
         bubble.showAlert("Skin Load Failed", String(err));
         if (currentSkinId) {
@@ -183,6 +240,8 @@ async function bootstrap(): Promise<void> {
             scale,
           });
           configDrawer.setSkinScalesMap(skinScales);
+          const [ox, oy] = animator.getOrigin();
+          void invoke("save_mascot_position", { x: Math.round(ox), y: Math.round(oy) }).catch(() => {});
         } catch (err) {
           bubble.showAlert("Save Skin Scale Failed", String(err));
           reanchorPanels();
@@ -206,6 +265,26 @@ async function bootstrap(): Promise<void> {
       animator.setSingleStateFps(stateName, fps);
       animator.setState(stateName as never);
       await invoke("save_state_fps", { stateName, fps });
+    },
+    onSaveThemeColor: async (settings: ThemeColorSettings, persist: boolean) => {
+      themeColor = { ...settings };
+      applyThemeColorMode();
+      if (persist) {
+        try {
+          themeColor = await invoke<ThemeColorSettings>("save_theme_color", {
+            hueCycle: themeColor.hue_cycle,
+            customEnabled: themeColor.custom_enabled,
+            hue: Math.round(themeColor.hue),
+            saturation: Math.round(themeColor.saturation),
+            value: Math.round(themeColor.value),
+            cycleSeconds: Math.round(themeColor.cycle_seconds),
+          });
+          configDrawer.setThemeColor(themeColor);
+        } catch (err) {
+          bubble.showAlert("Save Theme Color Failed", String(err));
+          reanchorPanels();
+        }
+      }
     },
     onSaveLlmSettings: async (
       provider: string,
@@ -270,6 +349,9 @@ async function bootstrap(): Promise<void> {
     onLayoutChange: () => {
       reanchorPanels();
     },
+    onPositionCommit: (x, y) => {
+      persistPanelPos("config", x, y);
+    },
   });
 
   canvas.addEventListener("contextmenu", (ev: MouseEvent) => {
@@ -279,7 +361,7 @@ async function bootstrap(): Promise<void> {
 
   animator.setCallbacks(
     () => {
-      reanchorPanels();
+      syncHitRegions();
     },
     () => {
       void chat.toggle().then(reanchorPanels);
@@ -319,8 +401,19 @@ async function bootstrap(): Promise<void> {
     const savedPos = await invoke<{ x: number; y: number } | null>("get_mascot_position");
     if (savedPos) {
       animator.setOrigin(savedPos.x, savedPos.y);
-    } else if (window.innerWidth > 900 && window.innerHeight > 700) {
-      animator.setOrigin(window.innerWidth - 180, window.innerHeight - 180);
+    } else {
+      animator.setBottomCenter(Math.round(window.innerWidth / 2), window.innerHeight - 16);
+    }
+
+    const savedPanels = await invoke<Record<string, { x: number; y: number }>>("get_panel_positions");
+    if (savedPanels.chat) {
+      chat.setPosition(savedPanels.chat.x, savedPanels.chat.y);
+    }
+    if (savedPanels.bubble) {
+      bubble.setPosition(savedPanels.bubble.x, savedPanels.bubble.y);
+    }
+    if (savedPanels.config) {
+      configDrawer.setPosition(savedPanels.config.x, savedPanels.config.y);
     }
 
     const savedFps = await invoke<Record<string, number>>("get_state_fps");
@@ -335,6 +428,10 @@ async function bootstrap(): Promise<void> {
     configDrawer.setAllowWeb(await invoke<boolean>("get_allow_web"));
     configDrawer.setLlmSettings(await invoke<LlmSettings>("get_llm_settings"));
     configDrawer.setModelProfiles(await invoke<ModelProfileStatus[]>("list_model_profiles"));
+
+    themeColor = await invoke<ThemeColorSettings>("get_theme_color");
+    configDrawer.setThemeColor(themeColor);
+    applyThemeColorMode();
 
     reanchorPanels();
   } catch (err) {
