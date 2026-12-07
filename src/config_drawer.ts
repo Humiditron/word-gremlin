@@ -304,15 +304,19 @@ export class ConfigDrawer {
       this.ttsVoiceSelectEl.innerHTML = "";
       const defaultOpt = document.createElement("option");
       defaultOpt.value = "";
-      defaultOpt.textContent = "(default voice)";
+      defaultOpt.textContent = status.skin_default_voice
+        ? `(Skin default: ${status.skin_default_voice})`
+        : "(Default voice)";
       this.ttsVoiceSelectEl.appendChild(defaultOpt);
       for (const v of status.voices) {
         const opt = document.createElement("option");
-        opt.value = v;
-        opt.textContent = v;
+        opt.value = v.name;
+        const suffix = v.description ? ` — ${v.description}` : v.language ? ` (${v.language})` : "";
+        opt.textContent = `${v.name}${suffix}`;
+        if (v.description) opt.title = v.description;
         this.ttsVoiceSelectEl.appendChild(opt);
       }
-      if (status.voice && !status.voices.includes(status.voice)) {
+      if (status.voice && !status.voices.some((v) => v.name === status.voice)) {
         const customOpt = document.createElement("option");
         customOpt.value = status.voice;
         customOpt.textContent = status.voice;
@@ -324,9 +328,11 @@ export class ConfigDrawer {
       if (status.error) {
         this.ttsStatusEl.textContent = `Error: ${status.error}`;
       } else if (status.loaded) {
-        this.ttsStatusEl.textContent = `Loaded • ${status.model} (${status.quant}) • ${status.voices.length} voices`;
+        const activeLabel = status.effective_voice || "default";
+        this.ttsStatusEl.textContent = `Loaded • ${status.voices.length} voices • Active: ${activeLabel}`;
       } else {
-        this.ttsStatusEl.textContent = `Not loaded • ${status.model} (~65 MB)`;
+        const activeLabel = status.effective_voice || "default";
+        this.ttsStatusEl.textContent = `Not loaded • ${status.model} • Voice: ${activeLabel}`;
       }
     }
   }
@@ -878,8 +884,7 @@ export class ConfigDrawer {
     modelRow.appendChild(this.modelSelectEl);
     modelRow.appendChild(this.modelBtnEl);
     this.modelStatusEl = document.createElement("div");
-    this.modelStatusEl.className = "size-metric";
-    this.modelStatusEl.style.fontSize = "10px";
+    this.modelStatusEl.className = "config-status-text";
     this.modelStatusEl.textContent = "Edit config.default.json for custom GGUFs.";
     this.localPanelEl.appendChild(modelRow);
     this.localPanelEl.appendChild(this.modelStatusEl);
@@ -932,8 +937,7 @@ export class ConfigDrawer {
     this.chatOnlyRowEl.appendChild(chatOnlySpan);
 
     this.remoteModelStatusEl = document.createElement("div");
-    this.remoteModelStatusEl.className = "size-metric";
-    this.remoteModelStatusEl.style.fontSize = "10px";
+    this.remoteModelStatusEl.className = "config-status-text";
 
     this.openaiKeyInput = document.createElement("input");
     this.openaiKeyInput.type = "password";
@@ -1005,7 +1009,7 @@ export class ConfigDrawer {
     ttsBtnRow.className = "config-row";
     this.ttsLoadBtnEl = document.createElement("button");
     this.ttsLoadBtnEl.className = "gremlin-btn";
-    this.ttsLoadBtnEl.textContent = "Load / Download (~65 MB)";
+    this.ttsLoadBtnEl.textContent = "Load Phonon (~65 MB)";
     this.ttsLoadBtnEl.onclick = async () => {
       this.ttsLoadBtnEl.disabled = true;
       if (this.ttsStatusEl) {
@@ -1042,8 +1046,7 @@ export class ConfigDrawer {
     ttsSec.appendChild(ttsBtnRow);
 
     this.ttsStatusEl = document.createElement("div");
-    this.ttsStatusEl.className = "size-metric";
-    this.ttsStatusEl.style.fontSize = "10px";
+    this.ttsStatusEl.className = "config-status-text";
     this.ttsStatusEl.textContent = "Not loaded • hf://gradium/phonon-31m-en (~65 MB)";
     ttsSec.appendChild(this.ttsStatusEl);
     scrollBody.appendChild(ttsAcc);

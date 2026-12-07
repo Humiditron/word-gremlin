@@ -172,7 +172,7 @@ export class ChatDrawer {
     row.className = "chat-input-row";
     this.inputEl = document.createElement("input");
     this.inputEl.type = "text";
-    this.inputEl.placeholder = "Ask Gremlin (local LLM + MCP)...";
+    this.inputEl.placeholder = "Ask Gremlin...";
     const sendBtn = document.createElement("button");
     sendBtn.className = "gremlin-btn primary";
     sendBtn.type = "submit";

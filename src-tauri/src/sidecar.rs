@@ -1625,6 +1625,7 @@ mod tests {
     fn openai_provider_missing_key_fails_loudly() {
         let mut cfg = AppConfig::load(None).expect("default config should load");
         cfg.llm.provider = "openai".to_string();
+        cfg.llm.openai.model = "gpt-4o-mini".to_string();
         cfg.llm.openai.api_key_env = "WORD_GREMLIN_NONEXISTENT_TEST_KEY".to_string();
         cfg.llm.openai.api_key = String::new();
         let sup = SidecarSupervisor::new(cfg);
@@ -1636,6 +1637,7 @@ mod tests {
     fn openai_provider_with_key_passes_preflight() {
         let mut cfg = AppConfig::load(None).expect("default config should load");
         cfg.llm.provider = "openai".to_string();
+        cfg.llm.openai.model = "gpt-4o-mini".to_string();
         cfg.llm.openai.api_key_env = "WORD_GREMLIN_NONEXISTENT_TEST_KEY".to_string();
         cfg.llm.openai.api_key = "sk-test-12345".to_string();
         let sup = SidecarSupervisor::new(cfg);
@@ -1688,6 +1690,7 @@ mod tests {
     fn agnes_provider_missing_key_fails_loudly() {
         let mut cfg = AppConfig::load(None).expect("default config should load");
         cfg.llm.provider = "agnes".to_string();
+        cfg.llm.agnes.model = "agnes-3.0-flash".to_string();
         cfg.llm.agnes.api_key_env = "WORD_GREMLIN_NONEXISTENT_AGNES_KEY".to_string();
         cfg.llm.agnes.api_key = String::new();
         let sup = SidecarSupervisor::new(cfg);
@@ -1699,6 +1702,7 @@ mod tests {
     fn agnes_provider_with_key_passes_preflight() {
         let mut cfg = AppConfig::load(None).expect("default config should load");
         cfg.llm.provider = "agnes".to_string();
+        cfg.llm.agnes.model = "agnes-3.0-flash".to_string();
         cfg.llm.agnes.api_key_env = "WORD_GREMLIN_NONEXISTENT_AGNES_KEY".to_string();
         cfg.llm.agnes.api_key = "agnes-test-123".to_string();
         let sup = SidecarSupervisor::new(cfg);

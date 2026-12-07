@@ -21,6 +21,7 @@ export interface SkinManifest {
   };
   persona: {
     system_prompt: string;
+    voice?: string | null;
   };
 }
 
@@ -145,13 +146,22 @@ export interface ChatReply {
   resolved_model?: string;
 }
 
+export interface TtsVoiceOption {
+  name: string;
+  language: string;
+  description: string;
+}
+
 export interface TtsStatus {
   enabled: boolean;
   auto_speak: boolean;
   loaded: boolean;
   model: string;
   quant: string;
+  active_skin: string;
+  skin_default_voice: string | null;
   voice: string;
-  voices: string[];
+  effective_voice: string;
+  voices: TtsVoiceOption[];
   error: string | null;
 }

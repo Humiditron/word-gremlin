@@ -273,6 +273,8 @@ pub struct TtsConfig {
     pub quant: String,
     #[serde(default)]
     pub voice: String,
+    #[serde(default)]
+    pub skin_voices: HashMap<String, String>,
     #[serde(default = "default_tts_lang")]
     pub lang: String,
 }
@@ -285,8 +287,33 @@ impl Default for TtsConfig {
             model: default_tts_model(),
             quant: default_tts_quant(),
             voice: String::new(),
+            skin_voices: HashMap::new(),
             lang: default_tts_lang(),
         }
+    }
+}
+
+impl TtsConfig {
+    /// Precedence: per-skin user override (`skin_voices[active_skin]`) ->
+    /// skin manifest default (`persona.voice`) -> global `tts.voice` -> model default (`""`).
+    pub fn resolve_voice(&self, active_skin: &str, skin_default_voice: Option<&str>) -> String {
+        if let Some(override_v) = self.skin_voices.get(active_skin) {
+            let trimmed = override_v.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        if let Some(skin_v) = skin_default_voice {
+            let trimmed = skin_v.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        let global = self.voice.trim();
+        if !global.is_empty() {
+            return global.to_string();
+        }
+        String::new()
     }
 }
 

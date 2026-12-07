@@ -277,6 +277,10 @@ button.gremlin-btn.primary {
   font-size: 11px;
   font-family: inherit;
   cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 select.gremlin-select option {
@@ -343,6 +347,14 @@ select.gremlin-select option {
   white-space: nowrap;
 }
 
+.config-status-text {
+  font-size: 10px;
+  color: var(--gremlin-accent);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
 input[type="checkbox"],
 input[type="range"] {
   accent-color: var(--gremlin-accent);
@@ -378,9 +390,11 @@ input[type="range"]:hover::-webkit-slider-thumb {
 }
 
 .web-toggle-label {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
+  box-sizing: border-box;
   font-size: 11px;
   padding: 4px 8px;
   border-radius: 4px;
@@ -395,7 +409,7 @@ input[type="range"]:hover::-webkit-slider-thumb {
 }
 
 #config-drawer {
-  width: 300px;
+  width: 332px;
   height: 465px;
   display: flex;
   flex-direction: column;
@@ -407,6 +421,7 @@ input[type="range"]:hover::-webkit-slider-thumb {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding-right: 4px;
   display: flex;
   flex-direction: column;
@@ -416,6 +431,9 @@ input[type="range"]:hover::-webkit-slider-thumb {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .config-input {
@@ -437,6 +455,9 @@ input[type="range"]:hover::-webkit-slider-thumb {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .config-section-title {
@@ -453,6 +474,9 @@ input[type="range"]:hover::-webkit-slider-thumb {
   align-items: center;
   gap: 8px;
   font-size: 11px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .config-actions {
@@ -722,6 +746,9 @@ input[type="range"]:hover::-webkit-slider-thumb {
   border-radius: 6px;
   margin-bottom: 6px;
   background: rgba(0, 0, 0, 0.16);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .config-accordion-summary {
@@ -757,4 +784,7 @@ input[type="range"]:hover::-webkit-slider-thumb {
 
 .config-accordion-body {
   padding: 6px 8px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }

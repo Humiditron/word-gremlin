@@ -82,8 +82,11 @@ All three remote providers share the same OpenAI-compatible `/chat/completions` 
 | `tts.auto_speak` | `bool` | `false` | Automatically speaks incoming Gremlin chat replies aloud. |
 | `tts.model` | `string` | `"hf://gradium/phonon-31m-en"` | Hugging Face repo or local directory path for the Phonon TTS checkpoint. |
 | `tts.quant` | `string` | `"q8_0"` | Quantization variant (`q8_0`, `f32`, etc.). Phonon 31M Q8 is ~64.5 MB. |
-| `tts.voice` | `string` | `""` | Registered voice name (empty string uses the model default voice). |
+| `tts.voice` | `string` | `""` | Global fallback voice name (if neither `skin_voices` nor skin `persona.voice` is set). |
+| `tts.skin_voices` | `Record<string, string>` | `{}` | Optional per-skin user voice overrides (e.g. `{ "cyber_girl": "Kelly" }`), taking precedence over `persona.voice` in `skins/<id>/skin.json`. |
 | `tts.lang` | `string` | `"en"` | Text normalization language (`en`, `fr`, `de`, `es`, `pt`). |
+
+> **Per-Skin Voice Precedence:** `tts.skin_voices[active_skin]` → `skins/<active_skin>/skin.json` `persona.voice` → `tts.voice` → Phonon model default. Voices from Gradium's catalog are fetched on demand when first spoken.
 
 ---
 

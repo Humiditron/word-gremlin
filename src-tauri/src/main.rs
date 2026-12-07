@@ -602,13 +602,34 @@ fn sidecar_stop(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+fn active_skin_voice_info(
+    state: &AppState,
+) -> Result<(String, Option<String>, config::TtsConfig), String> {
+    let (active_skin, tts_cfg) = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        (cfg.active_skin.clone(), cfg.tts.clone())
+    };
+    let skin_default_voice = {
+        let mgr = state
+            .skins
+            .lock()
+            .map_err(|_| "SkinManager lock poisoned".to_string())?;
+        mgr.load_skin(&active_skin)
+            .ok()
+            .and_then(|s| s.manifest.persona.voice)
+    };
+    Ok((active_skin, skin_default_voice, tts_cfg))
+}
+
 #[tauri::command]
 fn get_tts_status(state: State<'_, AppState>) -> Result<tts::TtsStatus, String> {
-    let cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?;
-    Ok(state.tts.status(&cfg.tts))
+    let (active_skin, skin_default_voice, tts_cfg) = active_skin_voice_info(&state)?;
+    Ok(state
+        .tts
+        .status(&tts_cfg, &active_skin, skin_default_voice.as_deref()))
 }
 
 #[tauri::command]
@@ -618,46 +639,57 @@ fn save_tts_settings(
     auto_speak: bool,
     voice: String,
 ) -> Result<tts::TtsStatus, String> {
-    let tts_cfg = {
+    let (active_skin, tts_cfg) = {
         let mut cfg = state
             .config
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
         cfg.tts.enabled = enabled;
         cfg.tts.auto_speak = auto_speak;
-        cfg.tts.voice = voice.trim().to_string();
+        let active_skin = cfg.active_skin.clone();
+        let trimmed_voice = voice.trim().to_string();
+        if trimmed_voice.is_empty() {
+            cfg.tts.skin_voices.remove(&active_skin);
+        } else {
+            cfg.tts.skin_voices.insert(active_skin.clone(), trimmed_voice);
+        }
         cfg.save()?;
-        cfg.tts.clone()
+        (active_skin, cfg.tts.clone())
     };
-    Ok(state.tts.status(&tts_cfg))
+    let skin_default_voice = {
+        let mgr = state
+            .skins
+            .lock()
+            .map_err(|_| "SkinManager lock poisoned".to_string())?;
+        mgr.load_skin(&active_skin)
+            .ok()
+            .and_then(|s| s.manifest.persona.voice)
+    };
+    Ok(state
+        .tts
+        .status(&tts_cfg, &active_skin, skin_default_voice.as_deref()))
 }
 
 #[tauri::command]
 async fn tts_warmup(state: State<'_, AppState>) -> Result<tts::TtsStatus, String> {
-    let tts_cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?
-        .tts
-        .clone();
+    let (active_skin, skin_default_voice, tts_cfg) = active_skin_voice_info(&state)?;
     let supervisor = state.tts.clone();
-    tokio::task::spawn_blocking(move || supervisor.warmup(&tts_cfg))
-        .await
-        .map_err(|e| format!("TTS warmup task failed: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        supervisor.warmup(&tts_cfg, &active_skin, skin_default_voice.as_deref())
+    })
+    .await
+    .map_err(|e| format!("TTS warmup task failed: {e}"))?
 }
 
 #[tauri::command]
 async fn tts_speak(state: State<'_, AppState>, text: String) -> Result<String, String> {
-    let tts_cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?
-        .tts
-        .clone();
+    let (active_skin, skin_default_voice, tts_cfg) = active_skin_voice_info(&state)?;
     let supervisor = state.tts.clone();
-    tokio::task::spawn_blocking(move || supervisor.speak_wav_base64(&text, &tts_cfg))
-        .await
-        .map_err(|e| format!("TTS synthesis task failed: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        supervisor.speak_wav_base64(&text, &tts_cfg, &active_skin, skin_default_voice.as_deref())
+    })
+    .await
+    .map_err(|e| format!("TTS synthesis task failed: {e}"))?
 }
 
 #[tauri::command]

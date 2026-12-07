@@ -26,6 +26,8 @@ pub struct SkinAnchors {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkinPersona {
     pub system_prompt: String,
+    #[serde(default)]
+    pub voice: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

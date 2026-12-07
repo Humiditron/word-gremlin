@@ -3,8 +3,17 @@ use base64::Engine as _;
 use ptts::checkpoint::{Checkpoint, ResolveOptions};
 use ptts::preprocess::Lang;
 use ptts::synth::{DeviceKind, Quant, SpeechOptions, Synth};
+use ptts::voice_catalog::{VoiceCatalog, DEFAULT_VOICE_CATALOG};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::Mutex;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TtsVoiceOption {
+    pub name: String,
+    pub language: String,
+    pub description: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtsStatus {
@@ -13,15 +22,19 @@ pub struct TtsStatus {
     pub loaded: bool,
     pub model: String,
     pub quant: String,
+    pub active_skin: String,
+    pub skin_default_voice: Option<String>,
     pub voice: String,
-    pub voices: Vec<String>,
+    pub effective_voice: String,
+    pub voices: Vec<TtsVoiceOption>,
     pub error: Option<String>,
 }
 
 struct LoadedTts {
     cache_key: (String, String, String),
     synth: Synth,
-    voices: Vec<String>,
+    catalog: Option<VoiceCatalog>,
+    voices: Vec<TtsVoiceOption>,
 }
 
 pub struct TtsSupervisor {
@@ -35,7 +48,23 @@ impl TtsSupervisor {
         }
     }
 
-    pub fn status(&self, cfg: &TtsConfig) -> TtsStatus {
+    pub fn status(
+        &self,
+        cfg: &TtsConfig,
+        active_skin: &str,
+        skin_default_voice: Option<&str>,
+    ) -> TtsStatus {
+        let override_voice = cfg
+            .skin_voices
+            .get(active_skin)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let effective_voice = cfg.resolve_voice(active_skin, skin_default_voice);
+        let skin_default = skin_default_voice
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
         let Ok(guard) = self.state.lock() else {
             return TtsStatus {
                 enabled: cfg.enabled,
@@ -43,7 +72,10 @@ impl TtsSupervisor {
                 loaded: false,
                 model: cfg.model.clone(),
                 quant: cfg.quant.clone(),
-                voice: cfg.voice.clone(),
+                active_skin: active_skin.to_string(),
+                skin_default_voice: skin_default,
+                voice: override_voice,
+                effective_voice,
                 voices: Vec::new(),
                 error: Some("TTS state lock poisoned".to_string()),
             };
@@ -58,13 +90,21 @@ impl TtsSupervisor {
             loaded,
             model: cfg.model.clone(),
             quant: cfg.quant.clone(),
-            voice: cfg.voice.clone(),
+            active_skin: active_skin.to_string(),
+            skin_default_voice: skin_default,
+            voice: override_voice,
+            effective_voice,
             voices,
             error: None,
         }
     }
 
-    pub fn warmup(&self, cfg: &TtsConfig) -> Result<TtsStatus, String> {
+    pub fn warmup(
+        &self,
+        cfg: &TtsConfig,
+        active_skin: &str,
+        skin_default_voice: Option<&str>,
+    ) -> Result<TtsStatus, String> {
         let mut guard = self
             .state
             .lock()
@@ -74,19 +114,38 @@ impl TtsSupervisor {
             .as_ref()
             .map(|l| l.voices.clone())
             .unwrap_or_default();
+        let override_voice = cfg
+            .skin_voices
+            .get(active_skin)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let effective_voice = cfg.resolve_voice(active_skin, skin_default_voice);
+        let skin_default = skin_default_voice
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         Ok(TtsStatus {
             enabled: cfg.enabled,
             auto_speak: cfg.auto_speak,
             loaded: true,
             model: cfg.model.clone(),
             quant: cfg.quant.clone(),
-            voice: cfg.voice.clone(),
+            active_skin: active_skin.to_string(),
+            skin_default_voice: skin_default,
+            voice: override_voice,
+            effective_voice,
             voices,
             error: None,
         })
     }
 
-    pub fn speak_wav_base64(&self, text: &str, cfg: &TtsConfig) -> Result<String, String> {
+    pub fn speak_wav_base64(
+        &self,
+        text: &str,
+        cfg: &TtsConfig,
+        active_skin: &str,
+        skin_default_voice: Option<&str>,
+    ) -> Result<String, String> {
         if !cfg.enabled {
             return Err("TTS is disabled in Settings -> Voice & TTS".to_string());
         }
@@ -102,13 +161,20 @@ impl TtsSupervisor {
         ensure_loaded(&mut guard, cfg)?;
 
         let loaded = guard
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| "TTS engine failed to remain loaded".to_string())?;
 
+        let target_voice = cfg.resolve_voice(active_skin, skin_default_voice);
         let t0 = std::time::Instant::now();
-        let voice = cfg.voice.trim();
-        let pcm = if !voice.is_empty() {
-            let opts = SpeechOptions::default().voice(voice);
+        let pcm = if !target_voice.is_empty() {
+            let resolved_voice = if let Some(ref catalog) = loaded.catalog {
+                catalog
+                    .register(&mut loaded.synth, &target_voice)
+                    .map_err(|e| format!("Failed to register voice '{target_voice}': {e}"))?
+            } else {
+                target_voice
+            };
+            let opts = SpeechOptions::default().voice(&resolved_voice);
             loaded
                 .synth
                 .say_with(clean, &opts)
@@ -169,6 +235,43 @@ fn parse_lang(raw: &str) -> Lang {
     }
 }
 
+fn build_voice_options(synth: &Synth, catalog: Option<&VoiceCatalog>) -> Vec<TtsVoiceOption> {
+    let mut options = Vec::new();
+    let mut seen = HashSet::new();
+
+    if let Some(cat) = catalog {
+        if let Ok(entries) = cat.voices() {
+            for v in entries {
+                if seen.insert(v.name.to_ascii_lowercase()) {
+                    options.push(TtsVoiceOption {
+                        name: v.name.clone(),
+                        language: v.language.clone().unwrap_or_default(),
+                        description: v.description.clone().unwrap_or_default(),
+                    });
+                }
+            }
+        }
+    }
+
+    for local_name in synth.voices() {
+        if seen.insert(local_name.to_ascii_lowercase()) {
+            options.push(TtsVoiceOption {
+                name: local_name,
+                language: String::new(),
+                description: "Checkpoint voice".to_string(),
+            });
+        }
+    }
+
+    options.sort_by(|a, b| {
+        let a_en = a.language.eq_ignore_ascii_case("en");
+        let b_en = b.language.eq_ignore_ascii_case("en");
+        b_en.cmp(&a_en)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+    options
+}
+
 fn ensure_loaded(slot: &mut Option<LoadedTts>, cfg: &TtsConfig) -> Result<(), String> {
     let key = cache_key_for(cfg);
     if slot.as_ref().map(|l| l.cache_key == key).unwrap_or(false) {
@@ -198,12 +301,13 @@ fn ensure_loaded(slot: &mut Option<LoadedTts>, cfg: &TtsConfig) -> Result<(), St
         .map_err(|e| format!("Failed to load Phonon TTS model '{model}': {e}"))?;
     checkpoint.register_voices(&mut synth);
 
-    let mut voices = synth.voices();
-    voices.sort();
+    let catalog = VoiceCatalog::new(DEFAULT_VOICE_CATALOG).ok();
+    let voices = build_voice_options(&synth, catalog.as_ref());
 
     *slot = Some(LoadedTts {
         cache_key: key,
         synth,
+        catalog,
         voices,
     });
     Ok(())
@@ -238,8 +342,30 @@ mod tests {
         let sup = TtsSupervisor::new();
         let cfg = TtsConfig::default();
         let err = sup
-            .speak_wav_base64("Hello world", &cfg)
+            .speak_wav_base64("Hello world", &cfg, "cyber_girl", None)
             .expect_err("disabled TTS must fail loudly");
         assert!(err.contains("disabled"));
+    }
+
+    #[test]
+    fn tts_voice_resolution_prefers_skin_override_then_skin_default() {
+        let mut cfg = TtsConfig::default();
+        cfg.voice = "GlobalVoice".to_string();
+        assert_eq!(
+            cfg.resolve_voice("cyber_girl", Some("SkinVoice")),
+            "SkinVoice"
+        );
+        assert_eq!(cfg.resolve_voice("cyber_girl", None), "GlobalVoice");
+
+        cfg.skin_voices
+            .insert("cyber_girl".to_string(), "OverrideVoice".to_string());
+        assert_eq!(
+            cfg.resolve_voice("cyber_girl", Some("SkinVoice")),
+            "OverrideVoice"
+        );
+        assert_eq!(
+            cfg.resolve_voice("lynx_cat", Some("LynxVoice")),
+            "LynxVoice"
+        );
     }
 }

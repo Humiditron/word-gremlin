@@ -246,6 +246,9 @@ async function bootstrap(): Promise<void> {
         await applyLoadedSkin(skin, true);
         const [ox, oy] = animator.getOrigin();
         void invoke("save_mascot_position", { x: Math.round(ox), y: Math.round(oy) }).catch(() => {});
+        const ttsStatus = await invoke<TtsStatus>("get_tts_status");
+        ttsAutoSpeak = ttsStatus.auto_speak;
+        configDrawer.setTtsStatus(ttsStatus);
         syncHitRegions();
       } catch (err) {
         bubble.showAlert("Skin Load Failed", String(err));
