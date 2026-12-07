@@ -977,9 +977,9 @@ export class ConfigDrawer {
     llmSec.appendChild(this.openaiPanelEl);
     scrollBody.appendChild(llmAcc);
 
-    // Voice & TTS (Phonon 31M)
-    const { details: ttsAcc, body: ttsSec } = this.makeCollapsibleSection("Voice & TTS (Phonon 31M)", false);
-    this.ttsEnabledInput = this.makeToggle(ttsSec, "Enable Local TTS (Phonon 31M)", async (v) => {
+    // Voice & TTS (Pocket TTS 18M)
+    const { details: ttsAcc, body: ttsSec } = this.makeCollapsibleSection("Voice & TTS (Pocket TTS 18M)", false);
+    this.ttsEnabledInput = this.makeToggle(ttsSec, "Enable Local TTS (Pocket TTS 18M)", async (v) => {
       const next = await this.handlers.onSaveTtsSettings(
         v,
         Boolean(this.ttsAutoSpeakInput?.checked),
@@ -1024,11 +1024,11 @@ export class ConfigDrawer {
     ttsBtnRow.className = "config-row";
     this.ttsLoadBtnEl = document.createElement("button");
     this.ttsLoadBtnEl.className = "gremlin-btn";
-    this.ttsLoadBtnEl.textContent = "Load Phonon (~65 MB)";
+    this.ttsLoadBtnEl.textContent = "Load Pocket TTS (18M)";
     this.ttsLoadBtnEl.onclick = async () => {
       this.ttsLoadBtnEl.disabled = true;
       if (this.ttsStatusEl) {
-        this.ttsStatusEl.textContent = "Loading / downloading Phonon 31M...";
+        this.ttsStatusEl.textContent = "Loading / downloading Pocket TTS (18M)...";
       }
       try {
         const next = await this.handlers.onWarmupTts();
@@ -1062,7 +1062,7 @@ export class ConfigDrawer {
 
     this.ttsStatusEl = document.createElement("div");
     this.ttsStatusEl.className = "config-status-text";
-    this.ttsStatusEl.textContent = "Not loaded • hf://gradium/phonon-31m-en (~65 MB)";
+    this.ttsStatusEl.textContent = "Not loaded • english_18m_refl_2026-10";
     ttsSec.appendChild(this.ttsStatusEl);
     scrollBody.appendChild(ttsAcc);
 

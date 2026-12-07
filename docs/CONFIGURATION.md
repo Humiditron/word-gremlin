@@ -74,24 +74,24 @@ All three remote providers share the same OpenAI-compatible `/chat/completions` 
 | `mcp.allow_web` | `bool` | `true` | Passes `--allow-web` to `gremlin-mcp-tools`, gating `web_dict_lookup` and `wiki_lookup`. |
 | `mcp.config_path` | `string` | `"mcp_servers.default.json"` | Path (relative to repo root) to the MCP server template JSON. |
 
-### `tts` Section (Offline Phonon 31M Neural TTS)
+### `tts` Section (Offline Kyutai Pocket TTS v4.0 — 18M)
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `tts.enabled` | `bool` | `false` | Enables offline CPU neural TTS via `gradium-ai/xn-ptts` (`ptts`). |
+| `tts.enabled` | `bool` | `false` | Enables offline CPU neural TTS via in-process Kyutai Pocket TTS v4.0 (`english_18m_refl_2026-10`). |
 | `tts.auto_speak` | `bool` | `false` | Automatically speaks incoming Gremlin chat replies aloud. |
-| `tts.model` | `string` | `"hf://gradium/phonon-31m-en"` | Hugging Face repo or local directory path for the Phonon TTS checkpoint. |
-| `tts.quant` | `string` | `"q8_0"` | Quantization variant (`q8_0`, `f32`, etc.). Phonon 31M Q8 is ~64.5 MB. |
+| `tts.model` | `string` | `"english_18m_refl_2026-10"` | Pocket TTS v4.0 checkpoint name (`english_18m_refl_2026-10`, `english_7m_2026-10`, `english_2m_2026-10`). |
+| `tts.quant` | `string` | `"q8_0"` | Quantization (`"q8_0"` for fast int8 CPU inference, or `"f32"`). |
 | `tts.voice` | `string` | `""` | Global fallback voice name (if neither `skin_voices` nor skin `persona.voice` is set). |
-| `tts.skin_voices` | `Record<string, string>` | `{}` | Optional per-skin user voice overrides (e.g. `{ "cyber_girl": "Kelly" }`), taking precedence over `persona.voice` in `skins/<id>/skin.json`. |
-| `tts.lang` | `string` | `"en"` | Text normalization language (`en`, `fr`, `de`, `es`, `pt`). |
+| `tts.skin_voices` | `Record<string, string>` | `{}` | Optional per-skin user voice overrides (e.g. `{ "cyber_girl": "cyber_girl" }`), taking precedence over `persona.voice` in `skins/<id>/skin.json`. |
+| `tts.lang` | `string` | `"en"` | Language tag. |
 
-> **Per-Skin Voice Precedence:** `tts.skin_voices[active_skin]` → `skins/<active_skin>/skin.json` `persona.voice` → `tts.voice` → Phonon model default. Voices from Gradium's catalog are fetched on demand when first spoken.
+> **Per-Skin Voice Precedence:** `tts.skin_voices[active_skin]` → `skins/<active_skin>/skin.json` `persona.voice` → `tts.voice` → Pocket TTS default (`alba`).
 
 #### Custom Voices (Optional)
-- Drop any Phonon-compatible `.safetensors` voice embedding into `skins/<skin_id>/voice/<name>.safetensors` (e.g., `skins/cyber_girl/voice/cyber_girl.safetensors`) or `.word-gremlin/voices/<name>.safetensors`.
+- Drop any Pocket TTS v4.0 `.safetensors` voice embedding into `skins/<skin_id>/voice/<name>.safetensors` (e.g., `skins/cyber_girl/voice/cyber_girl.safetensors`) or `.word-gremlin/voices/<name>.safetensors`.
 - Skin-bundled voices appear automatically in the Voice dropdown (`★ <name> (custom)`) and become that skin's default voice if `persona.voice` is unset.
-- To generate a new `.safetensors` voice embedding from a ~10s audio clip (`.wav`, `.mp3`, `.flac`), run:
+- To export a new `.safetensors` voice embedding locally from a 5–10s audio clip (`.wav`, `.mp3`, `.flac`), accept the gated terms at `https://huggingface.co/kyutai/pocket-tts`, run `uvx hf auth login` (or set `HF_TOKEN`), and run:
   ```powershell
   python work/scripts/create_voice.py --input my_voice.wav --skin cyber_girl
   ```

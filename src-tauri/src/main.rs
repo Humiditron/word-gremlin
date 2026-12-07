@@ -3,6 +3,7 @@
 mod clipboard;
 mod config;
 mod lexical;
+mod pocket_tts;
 mod sidecar;
 mod skins;
 mod tts;

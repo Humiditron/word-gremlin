@@ -422,7 +422,7 @@ export class DiffBubble {
       const speakBtn = document.createElement("button");
       speakBtn.className = "gremlin-btn";
       speakBtn.textContent = "🔊";
-      speakBtn.title = "Speak aloud via local Phonon 31M TTS";
+      speakBtn.title = "Speak aloud via local Pocket TTS (18M)";
       speakBtn.onclick = async () => {
         const spokenText = report.dict_entry
           ? `${report.dict_entry.word}. ${this.splitDefinitions(report.dict_entry.definition)[0] ?? ""}`

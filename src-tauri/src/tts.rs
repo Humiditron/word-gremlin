@@ -1,13 +1,13 @@
 use crate::config::{resolve_data_dir, TtsConfig};
+use crate::pocket_tts::config::Config as PocketConfig;
+use crate::pocket_tts::defaults;
+use crate::pocket_tts::model::{LoadOptions, TtsModel, VoiceState};
 use base64::Engine as _;
-use ptts::checkpoint::{Checkpoint, ResolveOptions};
-use ptts::preprocess::Lang;
-use ptts::synth::{DeviceKind, Quant, SpeechOptions, Synth};
-use ptts::voice_catalog::{VoiceCatalog, DEFAULT_VOICE_CATALOG};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,11 +32,82 @@ pub struct TtsStatus {
     pub error: Option<String>,
 }
 
+enum PocketBackend {
+    Q8(TtsModel<xn::quantized::Q80F32>, HashMap<String, VoiceState<xn::quantized::Q80F32>>),
+    F32(
+        TtsModel<xn::Unquantized<f32, xn::CpuDevice>>,
+        HashMap<String, VoiceState<xn::Unquantized<f32, xn::CpuDevice>>>,
+    ),
+}
+
+impl PocketBackend {
+    fn sample_rate(&self) -> u32 {
+        match self {
+            Self::Q8(m, _) => m.sample_rate() as u32,
+            Self::F32(m, _) => m.sample_rate() as u32,
+        }
+    }
+
+    fn synthesize(&mut self, voice_key: &str, voice_source: &str, text: &str) -> Result<Vec<f32>, String> {
+        let stop = AtomicBool::new(false);
+        let mut pcm = Vec::new();
+        match self {
+            Self::Q8(model, cache) => {
+                if !cache.contains_key(voice_key) {
+                    let state = model
+                        .get_state_for_audio_prompt(voice_source, false)
+                        .map_err(|e| format!("Failed to load Pocket TTS voice '{voice_source}': {e:#}"))?;
+                    cache.insert(voice_key.to_string(), state);
+                }
+                let voice_state = cache
+                    .get(voice_key)
+                    .ok_or_else(|| "Voice state missing after load".to_string())?;
+                model
+                    .generate_audio_stream(
+                        voice_state,
+                        text,
+                        defaults::MAX_TOKEN_PER_CHUNK,
+                        None,
+                        &stop,
+                        &mut |chunk| {
+                            pcm.extend_from_slice(chunk);
+                            Ok(())
+                        },
+                    )
+                    .map_err(|e| format!("Pocket TTS synthesis failed: {e:#}"))?;
+            }
+            Self::F32(model, cache) => {
+                if !cache.contains_key(voice_key) {
+                    let state = model
+                        .get_state_for_audio_prompt(voice_source, false)
+                        .map_err(|e| format!("Failed to load Pocket TTS voice '{voice_source}': {e:#}"))?;
+                    cache.insert(voice_key.to_string(), state);
+                }
+                let voice_state = cache
+                    .get(voice_key)
+                    .ok_or_else(|| "Voice state missing after load".to_string())?;
+                model
+                    .generate_audio_stream(
+                        voice_state,
+                        text,
+                        defaults::MAX_TOKEN_PER_CHUNK,
+                        None,
+                        &stop,
+                        &mut |chunk| {
+                            pcm.extend_from_slice(chunk);
+                            Ok(())
+                        },
+                    )
+                    .map_err(|e| format!("Pocket TTS synthesis failed: {e:#}"))?;
+            }
+        }
+        Ok(pcm)
+    }
+}
+
 struct LoadedTts {
-    cache_key: (String, String, String),
-    synth: Synth,
-    catalog: Option<VoiceCatalog>,
-    voices: Vec<TtsVoiceOption>,
+    cache_key: (String, String),
+    backend: PocketBackend,
 }
 
 pub struct TtsSupervisor {
@@ -80,6 +151,35 @@ pub fn discover_custom_voices(extra_voices: &[(String, PathBuf)]) -> Vec<(String
     merged
 }
 
+fn build_voice_options(custom: &[(String, PathBuf)]) -> Vec<TtsVoiceOption> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for (name, _) in custom {
+        if seen.insert(name.to_ascii_lowercase()) {
+            out.push(TtsVoiceOption {
+                name: name.clone(),
+                language: "custom".to_string(),
+                description: "Custom voice (.safetensors)".to_string(),
+            });
+        }
+    }
+
+    let mut builtin: Vec<&str> = defaults::predefined_voice_names();
+    builtin.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+    for name in builtin {
+        if seen.insert(name.to_ascii_lowercase()) {
+            out.push(TtsVoiceOption {
+                name: name.to_string(),
+                language: "builtin".to_string(),
+                description: "Kyutai Pocket TTS built-in voice".to_string(),
+            });
+        }
+    }
+
+    out
+}
+
 impl TtsSupervisor {
     pub fn new() -> Self {
         Self {
@@ -105,6 +205,7 @@ impl TtsSupervisor {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         let custom = discover_custom_voices(custom_voices);
+        let voices = build_voice_options(&custom);
 
         let Ok(guard) = self.state.lock() else {
             return TtsStatus {
@@ -117,26 +218,14 @@ impl TtsSupervisor {
                 skin_default_voice: skin_default,
                 voice: override_voice,
                 effective_voice,
-                voices: Vec::new(),
+                voices,
                 error: Some("TTS state lock poisoned".to_string()),
             };
         };
-        let (loaded, voices) = match guard.as_ref() {
-            Some(l) if l.cache_key == cache_key_for(cfg) => {
-                (true, merge_custom_into_options(&l.voices, &custom))
-            }
-            _ => (
-                false,
-                custom
-                    .iter()
-                    .map(|(name, _)| TtsVoiceOption {
-                        name: name.clone(),
-                        language: "custom".to_string(),
-                        description: "Custom voice (.safetensors)".to_string(),
-                    })
-                    .collect(),
-            ),
-        };
+        let loaded = guard
+            .as_ref()
+            .map(|l| l.cache_key == cache_key_for(cfg))
+            .unwrap_or(false);
         TtsStatus {
             enabled: cfg.enabled,
             auto_speak: cfg.auto_speak,
@@ -164,11 +253,8 @@ impl TtsSupervisor {
             .state
             .lock()
             .map_err(|_| "TTS state lock poisoned".to_string())?;
-        ensure_loaded(&mut guard, cfg, &custom)?;
-        let voices = guard
-            .as_ref()
-            .map(|l| merge_custom_into_options(&l.voices, &custom))
-            .unwrap_or_default();
+        ensure_loaded(&mut guard, cfg)?;
+        let voices = build_voice_options(&custom);
         let override_voice = cfg
             .skin_voices
             .get(active_skin)
@@ -215,192 +301,63 @@ impl TtsSupervisor {
             .state
             .lock()
             .map_err(|_| "TTS state lock poisoned".to_string())?;
-        ensure_loaded(&mut guard, cfg, &custom)?;
+        ensure_loaded(&mut guard, cfg)?;
 
         let loaded = guard
             .as_mut()
             .ok_or_else(|| "TTS engine failed to remain loaded".to_string())?;
 
-        register_custom_voices(&mut loaded.synth, &custom);
-
         let target_voice = cfg.resolve_voice(active_skin, skin_default_voice);
-        let t0 = std::time::Instant::now();
-        let pcm = if !target_voice.is_empty() {
-            let resolved_voice = if let Some((custom_name, custom_path)) = custom
+        let (voice_key, voice_source) = if !target_voice.is_empty() {
+            if let Some((_custom_name, custom_path)) = custom
                 .iter()
                 .find(|(n, _)| n.eq_ignore_ascii_case(&target_voice))
             {
-                if !loaded
-                    .synth
-                    .voices()
-                    .iter()
-                    .any(|v| v.eq_ignore_ascii_case(custom_name))
-                {
-                    loaded
-                        .synth
-                        .add_voice_file(custom_name, custom_path)
-                        .map_err(|e| {
-                            format!(
-                                "Failed to load custom voice '{}' from {}: {e}",
-                                custom_name,
-                                custom_path.display()
-                            )
-                        })?;
-                }
-                custom_name.clone()
-            } else if let Some(ref catalog) = loaded.catalog {
-                catalog
-                    .register(&mut loaded.synth, &target_voice)
-                    .map_err(|e| format!("Failed to register voice '{target_voice}': {e}"))?
+                (
+                    format!("custom:{}", custom_path.display()),
+                    custom_path.to_string_lossy().into_owned(),
+                )
             } else {
-                target_voice
-            };
-            let opts = SpeechOptions::default().voice(&resolved_voice);
-            loaded
-                .synth
-                .say_with(clean, &opts)
-                .map_err(|e| format!("Phonon TTS synthesis failed: {e}"))?
+                (format!("voice:{target_voice}"), target_voice)
+            }
         } else {
-            loaded
-                .synth
-                .say(clean)
-                .map_err(|e| format!("Phonon TTS synthesis failed: {e}"))?
+            let def = defaults::get_default_voice_for_language(Some(cfg.model.trim()), false);
+            (format!("voice:{def}"), def)
         };
 
-        let sample_rate = loaded.synth.sample_rate();
+        let t0 = std::time::Instant::now();
+        let pcm = loaded.backend.synthesize(&voice_key, &voice_source, clean)?;
+        let sample_rate = loaded.backend.sample_rate();
         let audio_secs = pcm.len() as f32 / sample_rate.max(1) as f32;
         eprintln!(
-            "[TTS] synthesized {:.2}s audio in {}ms",
+            "[TTS] synthesized {:.2}s audio in {}ms (voice={})",
             audio_secs,
-            t0.elapsed().as_millis()
+            t0.elapsed().as_millis(),
+            voice_key
         );
         let wav = encode_pcm_f32_to_wav(&pcm, sample_rate)?;
         Ok(base64::engine::general_purpose::STANDARD.encode(wav))
     }
 }
 
-fn cache_key_for(cfg: &TtsConfig) -> (String, String, String) {
+fn cache_key_for(cfg: &TtsConfig) -> (String, String) {
     (
         cfg.model.trim().to_string(),
         cfg.quant.trim().to_ascii_lowercase(),
-        cfg.lang.trim().to_ascii_lowercase(),
     )
 }
 
-fn parse_quant(raw: &str) -> Result<Quant, String> {
+fn use_q8_quant(raw: &str) -> Result<bool, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "q8" | "q8_0" => Ok(Quant::Q80),
-        "f32" => Ok(Quant::F32),
-        "q8_1" => Ok(Quant::Q81),
-        "q8k" => Ok(Quant::Q8k),
-        "q6k" => Ok(Quant::Q6k),
-        "q5" | "q5_0" => Ok(Quant::Q50),
-        "q5_1" => Ok(Quant::Q51),
-        "q5k" => Ok(Quant::Q5k),
-        "q4" | "q4_0" => Ok(Quant::Q40),
-        "q4_1" => Ok(Quant::Q41),
-        "q4k" => Ok(Quant::Q4k),
+        "" | "q8" | "q8_0" | "int8" => Ok(true),
+        "f32" | "float32" => Ok(false),
         other => Err(format!(
-            "Invalid tts.quant '{other}' (expected f32, q8_0, q8_1, q8k, q6k, q5_0, q5_1, q5k, q4_0, q4_1, q4k)"
+            "Unsupported tts.quant '{other}' for Pocket TTS v4.0 (expected 'q8_0' or 'f32')"
         )),
     }
 }
 
-fn parse_lang(raw: &str) -> Lang {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "fr" => Lang::Fr,
-        "de" => Lang::De,
-        "es" => Lang::Es,
-        "pt" => Lang::Pt,
-        _ => Lang::En,
-    }
-}
-
-fn register_custom_voices(synth: &mut Synth, custom: &[(String, PathBuf)]) {
-    let existing: HashSet<String> = synth
-        .voices()
-        .into_iter()
-        .map(|v| v.to_ascii_lowercase())
-        .collect();
-    for (name, path) in custom {
-        if existing.contains(&name.to_ascii_lowercase()) {
-            continue;
-        }
-        if let Err(e) = synth.add_voice_file(name, path) {
-            eprintln!(
-                "[TTS] warning: failed to register custom voice '{}' ({}): {e}",
-                name,
-                path.display()
-            );
-        }
-    }
-}
-
-fn merge_custom_into_options(
-    base: &[TtsVoiceOption],
-    custom: &[(String, PathBuf)],
-) -> Vec<TtsVoiceOption> {
-    let mut out = Vec::with_capacity(custom.len() + base.len());
-    let mut seen = HashSet::new();
-    for (name, _) in custom {
-        if seen.insert(name.to_ascii_lowercase()) {
-            out.push(TtsVoiceOption {
-                name: name.clone(),
-                language: "custom".to_string(),
-                description: "Custom voice (.safetensors)".to_string(),
-            });
-        }
-    }
-    for v in base {
-        if seen.insert(v.name.to_ascii_lowercase()) {
-            out.push(v.clone());
-        }
-    }
-    out
-}
-
-fn build_voice_options(synth: &Synth, catalog: Option<&VoiceCatalog>) -> Vec<TtsVoiceOption> {
-    let mut options = Vec::new();
-    let mut seen = HashSet::new();
-
-    if let Some(cat) = catalog {
-        if let Ok(entries) = cat.voices() {
-            for v in entries {
-                if seen.insert(v.name.to_ascii_lowercase()) {
-                    options.push(TtsVoiceOption {
-                        name: v.name.clone(),
-                        language: v.language.clone().unwrap_or_default(),
-                        description: v.description.clone().unwrap_or_default(),
-                    });
-                }
-            }
-        }
-    }
-
-    for local_name in synth.voices() {
-        if seen.insert(local_name.to_ascii_lowercase()) {
-            options.push(TtsVoiceOption {
-                name: local_name,
-                language: String::new(),
-                description: "Checkpoint voice".to_string(),
-            });
-        }
-    }
-
-    options.sort_by(|a, b| {
-        let a_en = a.language.eq_ignore_ascii_case("en");
-        let b_en = b.language.eq_ignore_ascii_case("en");
-        b_en.cmp(&a_en)
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
-    });
-    options
-}
-
-fn ensure_loaded(
-    slot: &mut Option<LoadedTts>,
-    cfg: &TtsConfig,
-    custom_voices: &[(String, PathBuf)],
-) -> Result<(), String> {
+fn ensure_loaded(slot: &mut Option<LoadedTts>, cfg: &TtsConfig) -> Result<(), String> {
     let key = cache_key_for(cfg);
     if slot.as_ref().map(|l| l.cache_key == key).unwrap_or(false) {
         return Ok(());
@@ -410,42 +367,57 @@ fn ensure_loaded(
     if model.is_empty() {
         return Err("tts.model must not be empty".to_string());
     }
-    let quant = parse_quant(&key.1)?;
-    let lang = parse_lang(&key.2);
+    if model.starts_with("hf://gradium/phonon") {
+        return Err(format!(
+            "Legacy Phonon model '{model}' is no longer supported; set tts.model to 'english_18m_refl_2026-10' in config.default.json"
+        ));
+    }
+    let quantize = use_q8_quant(&key.1)?;
 
-    let checkpoint = Checkpoint::locate(
-        model,
-        ResolveOptions {
-            quant,
-            weights: None,
-        },
-    )
-    .map_err(|e| format!("Failed to locate Phonon TTS checkpoint '{model}': {e}"))?;
+    let (config, origin) = PocketConfig::load(Some(model), None)
+        .map_err(|e| format!("Failed to load Pocket TTS config '{model}': {e:#}"))?;
+    let opts = LoadOptions::default();
 
-    let mut synth = checkpoint
-        .builder(lang)
-        .device(DeviceKind::Cpu)
-        .build()
-        .map_err(|e| format!("Failed to load Phonon TTS model '{model}': {e}"))?;
-    checkpoint.register_voices(&mut synth);
-    register_custom_voices(&mut synth, custom_voices);
-
-    let catalog = VoiceCatalog::new(DEFAULT_VOICE_CATALOG).ok();
-    let voices = build_voice_options(&synth, catalog.as_ref());
+    let backend = if quantize {
+        let m = TtsModel::<xn::quantized::Q80F32>::load(config, origin, &opts)
+            .map_err(|e| format!("Failed to load Pocket TTS model '{model}' (q8_0): {e:#}"))?;
+        PocketBackend::Q8(m, HashMap::new())
+    } else {
+        let m = TtsModel::<xn::Unquantized<f32, xn::CpuDevice>>::load(config, origin, &opts)
+            .map_err(|e| format!("Failed to load Pocket TTS model '{model}' (f32): {e:#}"))?;
+        PocketBackend::F32(m, HashMap::new())
+    };
 
     *slot = Some(LoadedTts {
         cache_key: key,
-        synth,
-        catalog,
-        voices,
+        backend,
     });
     Ok(())
 }
 
 pub fn encode_pcm_f32_to_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> {
+    let data_len = (samples.len() * 2) as u32;
+    let riff_len = 36u32.saturating_add(data_len);
     let mut wav = Vec::with_capacity(44 + samples.len() * 2);
-    ptts::wav::write_pcm_as_wav(&mut wav, samples, sample_rate, 1)
-        .map_err(|e| format!("Failed to encode WAV audio: {e}"))?;
+
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_len.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+
+    for &s in samples {
+        let i16_sample = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+        wav.extend_from_slice(&i16_sample.to_le_bytes());
+    }
     Ok(wav)
 }
 

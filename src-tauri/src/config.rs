@@ -250,7 +250,7 @@ pub struct McpConfig {
 }
 
 fn default_tts_model() -> String {
-    "hf://gradium/phonon-31m-en".to_string()
+    "english_18m_refl_2026-10".to_string()
 }
 
 fn default_tts_quant() -> String {

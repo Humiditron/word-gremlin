@@ -271,7 +271,7 @@ export class ChatDrawer {
       speakBtn.style.padding = "1px 6px";
       speakBtn.style.fontSize = "10px";
       speakBtn.textContent = "🔊 Speak";
-      speakBtn.title = "Speak aloud via local Phonon 31M TTS";
+      speakBtn.title = "Speak aloud via local Pocket TTS (18M)";
       speakBtn.onclick = async () => {
         speakBtn.disabled = true;
         speakBtn.textContent = "Speaking...";

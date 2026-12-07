@@ -1,0 +1,14 @@
+//! Vendored MIT-licensed inference modules from Kyutai Labs `pocket-tts` v4.0.1
+//! (https://github.com/kyutai-labs/pocket-tts).
+
+#![allow(dead_code)]
+
+pub mod audio;
+pub mod config;
+pub mod defaults;
+pub mod download;
+pub mod model;
+pub mod rng;
+pub mod text;
+pub mod tokenizer;
+pub mod weights;
