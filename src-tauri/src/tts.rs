@@ -1,4 +1,4 @@
-use crate::config::TtsConfig;
+use crate::config::{resolve_data_dir, TtsConfig};
 use base64::Engine as _;
 use ptts::checkpoint::{Checkpoint, ResolveOptions};
 use ptts::preprocess::Lang;
@@ -6,6 +6,8 @@ use ptts::synth::{DeviceKind, Quant, SpeechOptions, Synth};
 use ptts::voice_catalog::{VoiceCatalog, DEFAULT_VOICE_CATALOG};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +43,43 @@ pub struct TtsSupervisor {
     state: Mutex<Option<LoadedTts>>,
 }
 
+pub fn discover_custom_voices(extra_voices: &[(String, PathBuf)]) -> Vec<(String, PathBuf)> {
+    let mut merged = Vec::new();
+    let mut seen = HashSet::new();
+
+    for (name, path) in extra_voices {
+        let clean = name.trim();
+        if !clean.is_empty() && path.is_file() && seen.insert(clean.to_ascii_lowercase()) {
+            merged.push((clean.to_string(), path.clone()));
+        }
+    }
+
+    let global_dir = resolve_data_dir().join("voices");
+    if global_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&global_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("safetensors"))
+                        .unwrap_or(false)
+                {
+                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                        let clean = stem.trim();
+                        if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
+                            merged.push((clean.to_string(), p));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    merged.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    merged
+}
+
 impl TtsSupervisor {
     pub fn new() -> Self {
         Self {
@@ -53,6 +92,7 @@ impl TtsSupervisor {
         cfg: &TtsConfig,
         active_skin: &str,
         skin_default_voice: Option<&str>,
+        custom_voices: &[(String, PathBuf)],
     ) -> TtsStatus {
         let override_voice = cfg
             .skin_voices
@@ -64,6 +104,7 @@ impl TtsSupervisor {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let custom = discover_custom_voices(custom_voices);
 
         let Ok(guard) = self.state.lock() else {
             return TtsStatus {
@@ -81,8 +122,20 @@ impl TtsSupervisor {
             };
         };
         let (loaded, voices) = match guard.as_ref() {
-            Some(l) if l.cache_key == cache_key_for(cfg) => (true, l.voices.clone()),
-            _ => (false, Vec::new()),
+            Some(l) if l.cache_key == cache_key_for(cfg) => {
+                (true, merge_custom_into_options(&l.voices, &custom))
+            }
+            _ => (
+                false,
+                custom
+                    .iter()
+                    .map(|(name, _)| TtsVoiceOption {
+                        name: name.clone(),
+                        language: "custom".to_string(),
+                        description: "Custom voice (.safetensors)".to_string(),
+                    })
+                    .collect(),
+            ),
         };
         TtsStatus {
             enabled: cfg.enabled,
@@ -104,15 +157,17 @@ impl TtsSupervisor {
         cfg: &TtsConfig,
         active_skin: &str,
         skin_default_voice: Option<&str>,
+        custom_voices: &[(String, PathBuf)],
     ) -> Result<TtsStatus, String> {
+        let custom = discover_custom_voices(custom_voices);
         let mut guard = self
             .state
             .lock()
             .map_err(|_| "TTS state lock poisoned".to_string())?;
-        ensure_loaded(&mut guard, cfg)?;
+        ensure_loaded(&mut guard, cfg, &custom)?;
         let voices = guard
             .as_ref()
-            .map(|l| l.voices.clone())
+            .map(|l| merge_custom_into_options(&l.voices, &custom))
             .unwrap_or_default();
         let override_voice = cfg
             .skin_voices
@@ -145,6 +200,7 @@ impl TtsSupervisor {
         cfg: &TtsConfig,
         active_skin: &str,
         skin_default_voice: Option<&str>,
+        custom_voices: &[(String, PathBuf)],
     ) -> Result<String, String> {
         if !cfg.enabled {
             return Err("TTS is disabled in Settings -> Voice & TTS".to_string());
@@ -154,20 +210,45 @@ impl TtsSupervisor {
             return Err("Nothing to speak".to_string());
         }
 
+        let custom = discover_custom_voices(custom_voices);
         let mut guard = self
             .state
             .lock()
             .map_err(|_| "TTS state lock poisoned".to_string())?;
-        ensure_loaded(&mut guard, cfg)?;
+        ensure_loaded(&mut guard, cfg, &custom)?;
 
         let loaded = guard
             .as_mut()
             .ok_or_else(|| "TTS engine failed to remain loaded".to_string())?;
 
+        register_custom_voices(&mut loaded.synth, &custom);
+
         let target_voice = cfg.resolve_voice(active_skin, skin_default_voice);
         let t0 = std::time::Instant::now();
         let pcm = if !target_voice.is_empty() {
-            let resolved_voice = if let Some(ref catalog) = loaded.catalog {
+            let resolved_voice = if let Some((custom_name, custom_path)) = custom
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(&target_voice))
+            {
+                if !loaded
+                    .synth
+                    .voices()
+                    .iter()
+                    .any(|v| v.eq_ignore_ascii_case(custom_name))
+                {
+                    loaded
+                        .synth
+                        .add_voice_file(custom_name, custom_path)
+                        .map_err(|e| {
+                            format!(
+                                "Failed to load custom voice '{}' from {}: {e}",
+                                custom_name,
+                                custom_path.display()
+                            )
+                        })?;
+                }
+                custom_name.clone()
+            } else if let Some(ref catalog) = loaded.catalog {
                 catalog
                     .register(&mut loaded.synth, &target_voice)
                     .map_err(|e| format!("Failed to register voice '{target_voice}': {e}"))?
@@ -235,6 +316,49 @@ fn parse_lang(raw: &str) -> Lang {
     }
 }
 
+fn register_custom_voices(synth: &mut Synth, custom: &[(String, PathBuf)]) {
+    let existing: HashSet<String> = synth
+        .voices()
+        .into_iter()
+        .map(|v| v.to_ascii_lowercase())
+        .collect();
+    for (name, path) in custom {
+        if existing.contains(&name.to_ascii_lowercase()) {
+            continue;
+        }
+        if let Err(e) = synth.add_voice_file(name, path) {
+            eprintln!(
+                "[TTS] warning: failed to register custom voice '{}' ({}): {e}",
+                name,
+                path.display()
+            );
+        }
+    }
+}
+
+fn merge_custom_into_options(
+    base: &[TtsVoiceOption],
+    custom: &[(String, PathBuf)],
+) -> Vec<TtsVoiceOption> {
+    let mut out = Vec::with_capacity(custom.len() + base.len());
+    let mut seen = HashSet::new();
+    for (name, _) in custom {
+        if seen.insert(name.to_ascii_lowercase()) {
+            out.push(TtsVoiceOption {
+                name: name.clone(),
+                language: "custom".to_string(),
+                description: "Custom voice (.safetensors)".to_string(),
+            });
+        }
+    }
+    for v in base {
+        if seen.insert(v.name.to_ascii_lowercase()) {
+            out.push(v.clone());
+        }
+    }
+    out
+}
+
 fn build_voice_options(synth: &Synth, catalog: Option<&VoiceCatalog>) -> Vec<TtsVoiceOption> {
     let mut options = Vec::new();
     let mut seen = HashSet::new();
@@ -272,7 +396,11 @@ fn build_voice_options(synth: &Synth, catalog: Option<&VoiceCatalog>) -> Vec<Tts
     options
 }
 
-fn ensure_loaded(slot: &mut Option<LoadedTts>, cfg: &TtsConfig) -> Result<(), String> {
+fn ensure_loaded(
+    slot: &mut Option<LoadedTts>,
+    cfg: &TtsConfig,
+    custom_voices: &[(String, PathBuf)],
+) -> Result<(), String> {
     let key = cache_key_for(cfg);
     if slot.as_ref().map(|l| l.cache_key == key).unwrap_or(false) {
         return Ok(());
@@ -300,6 +428,7 @@ fn ensure_loaded(slot: &mut Option<LoadedTts>, cfg: &TtsConfig) -> Result<(), St
         .build()
         .map_err(|e| format!("Failed to load Phonon TTS model '{model}': {e}"))?;
     checkpoint.register_voices(&mut synth);
+    register_custom_voices(&mut synth, custom_voices);
 
     let catalog = VoiceCatalog::new(DEFAULT_VOICE_CATALOG).ok();
     let voices = build_voice_options(&synth, catalog.as_ref());
@@ -342,7 +471,7 @@ mod tests {
         let sup = TtsSupervisor::new();
         let cfg = TtsConfig::default();
         let err = sup
-            .speak_wav_base64("Hello world", &cfg, "cyber_girl", None)
+            .speak_wav_base64("Hello world", &cfg, "cyber_girl", None, &[])
             .expect_err("disabled TTS must fail loudly");
         assert!(err.contains("disabled"));
     }

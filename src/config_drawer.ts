@@ -109,6 +109,7 @@ export class ConfigDrawer {
   private ttsEnabledInput!: HTMLInputElement;
   private ttsAutoSpeakInput!: HTMLInputElement;
   private ttsVoiceSelectEl!: HTMLSelectElement;
+  private ttsVoiceDescEl!: HTMLElement;
   private ttsLoadBtnEl!: HTMLButtonElement;
   private ttsTestBtnEl!: HTMLButtonElement;
   private ttsStatusEl!: HTMLElement;
@@ -311,8 +312,11 @@ export class ConfigDrawer {
       for (const v of status.voices) {
         const opt = document.createElement("option");
         opt.value = v.name;
-        const suffix = v.description ? ` — ${v.description}` : v.language ? ` (${v.language})` : "";
-        opt.textContent = `${v.name}${suffix}`;
+        if (v.language === "custom") {
+          opt.textContent = `★ ${v.name} (custom)`;
+        } else {
+          opt.textContent = v.language ? `${v.name} (${v.language})` : v.name;
+        }
         if (v.description) opt.title = v.description;
         this.ttsVoiceSelectEl.appendChild(opt);
       }
@@ -323,6 +327,13 @@ export class ConfigDrawer {
         this.ttsVoiceSelectEl.appendChild(customOpt);
       }
       this.ttsVoiceSelectEl.value = status.voice || "";
+    }
+    if (this.ttsVoiceDescEl) {
+      const lookupName = status.effective_voice || status.voice || "";
+      const match = status.voices.find((v) => v.name.toLowerCase() === lookupName.toLowerCase());
+      const desc = match?.description?.trim() ?? "";
+      this.ttsVoiceDescEl.textContent = desc;
+      this.ttsVoiceDescEl.classList.toggle("hidden", desc.length === 0);
     }
     if (this.ttsStatusEl) {
       if (status.error) {
@@ -1004,6 +1015,10 @@ export class ConfigDrawer {
     ttsVoiceRow.appendChild(ttsVoiceLbl);
     ttsVoiceRow.appendChild(this.ttsVoiceSelectEl);
     ttsSec.appendChild(ttsVoiceRow);
+
+    this.ttsVoiceDescEl = document.createElement("div");
+    this.ttsVoiceDescEl.className = "config-status-text hidden";
+    ttsSec.appendChild(this.ttsVoiceDescEl);
 
     const ttsBtnRow = document.createElement("div");
     ttsBtnRow.className = "config-row";

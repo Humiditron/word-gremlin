@@ -117,7 +117,7 @@ pub fn load_and_validate_skin(skin_dir: &Path) -> Result<LoadedSkin, String> {
     let manifest_path = skin_dir.join("skin.json");
     let raw_manifest = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("Failed to read {}: {e}", manifest_path.display()))?;
-    let manifest: SkinManifest = serde_json::from_str(&raw_manifest)
+    let mut manifest: SkinManifest = serde_json::from_str(&raw_manifest)
         .map_err(|e| format!("Failed to parse {}: {e}", manifest_path.display()))?;
 
     if !(32..=2048).contains(&manifest.frame_width) || !(32..=2048).contains(&manifest.frame_height) {
@@ -204,11 +204,58 @@ pub fn load_and_validate_skin(skin_dir: &Path) -> Result<LoadedSkin, String> {
         sprites_data_urls.insert(state_name.clone(), data_url);
     }
 
+    if manifest.persona.voice.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        let local_voices = discover_voice_files_in_dir(skin_dir);
+        if let Some((preferred, _)) = local_voices
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&manifest.id))
+            .or_else(|| local_voices.first())
+        {
+            manifest.persona.voice = Some(preferred.clone());
+        }
+    }
+
     Ok(LoadedSkin {
         manifest,
         theme_css,
         sprites_data_urls,
     })
+}
+
+fn discover_voice_files_in_dir(skin_dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut found = Vec::new();
+    let voice_dir = skin_dir.join("voice");
+    if voice_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&voice_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("safetensors"))
+                        .unwrap_or(false)
+                {
+                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                        let name = stem.trim().to_string();
+                        if !name.is_empty() {
+                            found.push((name, p));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let single = skin_dir.join("voice.safetensors");
+    if single.is_file() {
+        if let Some(stem) = skin_dir.file_name().and_then(|s| s.to_str()) {
+            let name = stem.trim().to_string();
+            if !name.is_empty() && !found.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+                found.push((name, single));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    found
 }
 
 pub struct SkinManager {
@@ -251,6 +298,32 @@ impl SkinManager {
             }
         }
         Err(format!("Skin '{skin_id}' not found in search directories"))
+    }
+
+    pub fn discover_skin_voice_files(&self, skin_id: &str) -> Vec<(String, PathBuf)> {
+        if skin_id.contains("..") || skin_id.contains('/') || skin_id.contains('\\') {
+            return Vec::new();
+        }
+        for dir in &self.search_dirs {
+            let candidate = dir.join(skin_id);
+            if candidate.is_dir() && candidate.join("skin.json").is_file() {
+                return discover_voice_files_in_dir(&candidate);
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn discover_all_skin_voices(&self) -> Vec<(String, PathBuf)> {
+        let mut all = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for skin_id in self.list_skins() {
+            for (name, path) in self.discover_skin_voice_files(&skin_id) {
+                if seen.insert(name.to_ascii_lowercase()) {
+                    all.push((name, path));
+                }
+            }
+        }
+        all
     }
 
     pub fn load_skin_preview(&self, skin_id: &str) -> Result<SkinPreview, String> {
@@ -422,5 +495,21 @@ mod tests {
     fn rejects_external_url_in_theme_css() {
         let res = validate_theme_css("body { background: url(https://evil.example/bg.png); }");
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn optional_skin_voices_load_cleanly() {
+        let mgr = SkinManager::new(resolve_skins_dirs());
+        let gremlin = mgr
+            .load_skin("gremlin_default")
+            .expect("gremlin_default should load without voice/");
+        assert!(gremlin.manifest.persona.voice.is_none());
+
+        let cyber = mgr
+            .load_skin("cyber_girl")
+            .expect("cyber_girl should load");
+        if Path::new("skins/cyber_girl/voice/cyber_girl.safetensors").is_file() {
+            assert_eq!(cyber.manifest.persona.voice.as_deref(), Some("cyber_girl"));
+        }
     }
 }

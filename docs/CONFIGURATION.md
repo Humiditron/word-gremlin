@@ -88,6 +88,14 @@ All three remote providers share the same OpenAI-compatible `/chat/completions` 
 
 > **Per-Skin Voice Precedence:** `tts.skin_voices[active_skin]` → `skins/<active_skin>/skin.json` `persona.voice` → `tts.voice` → Phonon model default. Voices from Gradium's catalog are fetched on demand when first spoken.
 
+#### Custom Voices (Optional)
+- Drop any Phonon-compatible `.safetensors` voice embedding into `skins/<skin_id>/voice/<name>.safetensors` (e.g., `skins/cyber_girl/voice/cyber_girl.safetensors`) or `.word-gremlin/voices/<name>.safetensors`.
+- Skin-bundled voices appear automatically in the Voice dropdown (`★ <name> (custom)`) and become that skin's default voice if `persona.voice` is unset.
+- To generate a new `.safetensors` voice embedding from a ~10s audio clip (`.wav`, `.mp3`, `.flac`), run:
+  ```powershell
+  python work/scripts/create_voice.py --input my_voice.wav --skin cyber_girl
+  ```
+
 ---
 
 ## 3. `mcp_servers.default.json` Schema Reference
