@@ -1663,6 +1663,7 @@ mod tests {
     fn openrouter_provider_missing_key_fails_loudly() {
         let mut cfg = AppConfig::load(None).expect("default config should load");
         cfg.llm.provider = "openrouter".to_string();
+        cfg.llm.openrouter.model = "openrouter/free".to_string();
         cfg.llm.openrouter.api_key_env = "WORD_GREMLIN_NONEXISTENT_OR_KEY".to_string();
         cfg.llm.openrouter.api_key = String::new();
         let sup = SidecarSupervisor::new(cfg);
@@ -1674,6 +1675,7 @@ mod tests {
     fn openrouter_provider_with_key_passes_preflight() {
         let mut cfg = AppConfig::load(None).expect("default config should load");
         cfg.llm.provider = "openrouter".to_string();
+        cfg.llm.openrouter.model = "openrouter/free".to_string();
         cfg.llm.openrouter.api_key_env = "WORD_GREMLIN_NONEXISTENT_OR_KEY".to_string();
         cfg.llm.openrouter.api_key = "sk-or-test-123".to_string();
         let sup = SidecarSupervisor::new(cfg);

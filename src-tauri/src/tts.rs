@@ -105,6 +105,7 @@ impl TtsSupervisor {
             .as_ref()
             .ok_or_else(|| "TTS engine failed to remain loaded".to_string())?;
 
+        let t0 = std::time::Instant::now();
         let voice = cfg.voice.trim();
         let pcm = if !voice.is_empty() {
             let opts = SpeechOptions::default().voice(voice);
@@ -120,6 +121,12 @@ impl TtsSupervisor {
         };
 
         let sample_rate = loaded.synth.sample_rate();
+        let audio_secs = pcm.len() as f32 / sample_rate.max(1) as f32;
+        eprintln!(
+            "[TTS] synthesized {:.2}s audio in {}ms",
+            audio_secs,
+            t0.elapsed().as_millis()
+        );
         let wav = encode_pcm_f32_to_wav(&pcm, sample_rate)?;
         Ok(base64::engine::general_purpose::STANDARD.encode(wav))
     }

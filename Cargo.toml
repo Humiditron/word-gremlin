@@ -15,5 +15,32 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.ptts]
-opt-level = 2
+opt-level = 3
+
+[profile.dev.package.xn]
+opt-level = 3
+
+[profile.dev.package.xn-gemm]
+opt-level = 3
+
+[profile.dev.package.xn-gemm-common]
+opt-level = 3
+
+[profile.dev.package.xn-gemm-f32]
+opt-level = 3
+
+[profile.dev.package.xn-gemm-f16]
+opt-level = 3
+
+[profile.dev.package.xn-gemm-f64]
+opt-level = 3
+
+[profile.dev.package.pulp]
+opt-level = 3
+
+[profile.dev.package.ebur128]
+opt-level = 3
+
+[profile.dev.package.rayon]
+opt-level = 3
 
