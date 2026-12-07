@@ -17,6 +17,7 @@ import type {
   SkinPreview,
   ThemeColorSettings,
   ToolCallRecord,
+  TtsStatus,
 } from "./types";
 
 interface HitRect {
@@ -51,6 +52,26 @@ async function bootstrap(): Promise<void> {
   };
   let liveCycleHue = 199;
   let hueCycleTimer: number | null = null;
+  let ttsAutoSpeak = false;
+  let activeAudio: HTMLAudioElement | null = null;
+
+  const speakText = async (text: string): Promise<void> => {
+    const clean = text.trim();
+    if (!clean) return;
+    try {
+      const wavB64 = await invoke<string>("tts_speak", { text: clean });
+      if (activeAudio) {
+        activeAudio.pause();
+        activeAudio = null;
+      }
+      const audio = new Audio(`data:audio/wav;base64,${wavB64}`);
+      activeAudio = audio;
+      await audio.play();
+    } catch (err) {
+      bubble.showAlert("TTS Speak Failed", String(err));
+      reanchorPanels();
+    }
+  };
 
   const syncHitRegions = () => {
     if (mascotHidden) {
@@ -138,6 +159,7 @@ async function bootstrap(): Promise<void> {
         throw err;
       }
     },
+    onSpeak: speakText,
     onDismiss: () => {
       bubble.hide();
       animator.setState("idle");
@@ -205,6 +227,8 @@ async function bootstrap(): Promise<void> {
       await configDrawer.toggle();
       reanchorPanels();
     },
+    onSpeak: speakText,
+    shouldAutoSpeak: () => ttsAutoSpeak,
     onLayoutChange: () => {
       reanchorPanels();
     },
@@ -326,6 +350,17 @@ async function bootstrap(): Promise<void> {
     onListModelProfiles: async () => {
       return invoke<ModelProfileStatus[]>("list_model_profiles");
     },
+    onSaveTtsSettings: async (enabled: boolean, autoSpeak: boolean, voice: string) => {
+      const next = await invoke<TtsStatus>("save_tts_settings", {
+        enabled,
+        autoSpeak,
+        voice,
+      });
+      ttsAutoSpeak = next.auto_speak;
+      return next;
+    },
+    onWarmupTts: async () => invoke<TtsStatus>("tts_warmup"),
+    onTestSpeak: speakText,
     onQuickInspect: async () => {
       const report = await invoke<LexicalReport>("inspect_text", {
         text: "I recieve teh message.",
@@ -443,6 +478,9 @@ async function bootstrap(): Promise<void> {
     configDrawer.setAllowWeb(await invoke<boolean>("get_allow_web"));
     configDrawer.setLlmSettings(await invoke<LlmSettings>("get_llm_settings"));
     configDrawer.setModelProfiles(await invoke<ModelProfileStatus[]>("list_model_profiles"));
+    const ttsStatus = await invoke<TtsStatus>("get_tts_status");
+    ttsAutoSpeak = ttsStatus.auto_speak;
+    configDrawer.setTtsStatus(ttsStatus);
 
     themeColor = await invoke<ThemeColorSettings>("get_theme_color");
     configDrawer.setThemeColor(themeColor);

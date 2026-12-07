@@ -14,3 +14,6 @@ opt-level = 2
 [profile.dev.package.harper-pos-utils]
 opt-level = 2
 
+[profile.dev.package.ptts]
+opt-level = 2
+

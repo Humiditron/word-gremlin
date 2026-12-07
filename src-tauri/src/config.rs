@@ -249,6 +249,47 @@ pub struct McpConfig {
     pub config_path: String,
 }
 
+fn default_tts_model() -> String {
+    "hf://gradium/phonon-31m-en".to_string()
+}
+
+fn default_tts_quant() -> String {
+    "q8_0".to_string()
+}
+
+fn default_tts_lang() -> String {
+    "en".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TtsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub auto_speak: bool,
+    #[serde(default = "default_tts_model")]
+    pub model: String,
+    #[serde(default = "default_tts_quant")]
+    pub quant: String,
+    #[serde(default)]
+    pub voice: String,
+    #[serde(default = "default_tts_lang")]
+    pub lang: String,
+}
+
+impl Default for TtsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_speak: false,
+            model: default_tts_model(),
+            quant: default_tts_quant(),
+            voice: String::new(),
+            lang: default_tts_lang(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub profile: String,
@@ -271,6 +312,8 @@ pub struct AppConfig {
     pub bubble_auto_hide_seconds: u32,
     pub llm: LlmConfig,
     pub mcp: McpConfig,
+    #[serde(default)]
+    pub tts: TtsConfig,
 }
 
 impl AppConfig {

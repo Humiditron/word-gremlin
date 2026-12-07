@@ -74,6 +74,17 @@ All three remote providers share the same OpenAI-compatible `/chat/completions` 
 | `mcp.allow_web` | `bool` | `true` | Passes `--allow-web` to `gremlin-mcp-tools`, gating `web_dict_lookup` and `wiki_lookup`. |
 | `mcp.config_path` | `string` | `"mcp_servers.default.json"` | Path (relative to repo root) to the MCP server template JSON. |
 
+### `tts` Section (Offline Phonon 31M Neural TTS)
+
+| Key | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `tts.enabled` | `bool` | `false` | Enables offline CPU neural TTS via `gradium-ai/xn-ptts` (`ptts`). |
+| `tts.auto_speak` | `bool` | `false` | Automatically speaks incoming Gremlin chat replies aloud. |
+| `tts.model` | `string` | `"hf://gradium/phonon-31m-en"` | Hugging Face repo or local directory path for the Phonon TTS checkpoint. |
+| `tts.quant` | `string` | `"q8_0"` | Quantization variant (`q8_0`, `f32`, etc.). Phonon 31M Q8 is ~64.5 MB. |
+| `tts.voice` | `string` | `""` | Registered voice name (empty string uses the model default voice). |
+| `tts.lang` | `string` | `"en"` | Text normalization language (`en`, `fr`, `de`, `es`, `pt`). |
+
 ---
 
 ## 3. `mcp_servers.default.json` Schema Reference

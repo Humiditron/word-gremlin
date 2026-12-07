@@ -5,6 +5,7 @@ mod config;
 mod lexical;
 mod sidecar;
 mod skins;
+mod tts;
 
 use clipboard::{spawn_clipboard_watcher, ClipboardSentinel};
 use config::{
@@ -71,6 +72,7 @@ struct AppState {
     skins: Mutex<SkinManager>,
     clipboard: Arc<ClipboardSentinel>,
     sidecar: Arc<SidecarSupervisor>,
+    tts: Arc<tts::TtsSupervisor>,
     startup_alert: Option<String>,
     hit_rects: Arc<Mutex<Vec<HitRect>>>,
     is_dragging: Arc<Mutex<bool>>,
@@ -601,6 +603,64 @@ fn sidecar_stop(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_tts_status(state: State<'_, AppState>) -> Result<tts::TtsStatus, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(state.tts.status(&cfg.tts))
+}
+
+#[tauri::command]
+fn save_tts_settings(
+    state: State<'_, AppState>,
+    enabled: bool,
+    auto_speak: bool,
+    voice: String,
+) -> Result<tts::TtsStatus, String> {
+    let tts_cfg = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.tts.enabled = enabled;
+        cfg.tts.auto_speak = auto_speak;
+        cfg.tts.voice = voice.trim().to_string();
+        cfg.save()?;
+        cfg.tts.clone()
+    };
+    Ok(state.tts.status(&tts_cfg))
+}
+
+#[tauri::command]
+async fn tts_warmup(state: State<'_, AppState>) -> Result<tts::TtsStatus, String> {
+    let tts_cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .tts
+        .clone();
+    let supervisor = state.tts.clone();
+    tokio::task::spawn_blocking(move || supervisor.warmup(&tts_cfg))
+        .await
+        .map_err(|e| format!("TTS warmup task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn tts_speak(state: State<'_, AppState>, text: String) -> Result<String, String> {
+    let tts_cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .tts
+        .clone();
+    let supervisor = state.tts.clone();
+    tokio::task::spawn_blocking(move || supervisor.speak_wav_base64(&text, &tts_cfg))
+        .await
+        .map_err(|e| format!("TTS synthesis task failed: {e}"))?
+}
+
+#[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.sidecar.stop();
     if let Some(win) = app.get_webview_window("main") {
@@ -630,6 +690,7 @@ fn main() {
 
     let clipboard = Arc::new(ClipboardSentinel::new(cfg.clipboard_watch));
     let sidecar = Arc::new(SidecarSupervisor::new(cfg.clone()));
+    let tts = Arc::new(tts::TtsSupervisor::new());
     let startup_alert = match sidecar.preflight_check() {
         Ok(_) => None,
         Err(e) => {
@@ -654,6 +715,7 @@ fn main() {
         skins,
         clipboard: clipboard.clone(),
         sidecar: sidecar.clone(),
+        tts,
         startup_alert: startup_alert.clone(),
         hit_rects: hit_rects.clone(),
         is_dragging: is_dragging.clone(),
@@ -713,6 +775,10 @@ fn main() {
             select_or_download_model,
             get_tool_call_logs,
             sidecar_stop,
+            get_tts_status,
+            save_tts_settings,
+            tts_warmup,
+            tts_speak,
             quit_app,
         ])
         .setup(move |app| {

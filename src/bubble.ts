@@ -4,6 +4,7 @@ export interface BubbleHandlers {
   onAcceptFix: (corrected: string) => Promise<void>;
   onAddWord: (word: string) => Promise<void>;
   onSmartFix?: (original: string) => Promise<string>;
+  onSpeak?: (text: string) => Promise<void>;
   onDismiss: () => void;
   onLayoutChange?: () => void;
   onPositionCommit?: (x: number, y: number) => void;
@@ -415,6 +416,26 @@ export class DiffBubble {
           actions.appendChild(dictBtn);
         }
       }
+    }
+
+    if (this.handlers.onSpeak) {
+      const speakBtn = document.createElement("button");
+      speakBtn.className = "gremlin-btn";
+      speakBtn.textContent = "🔊";
+      speakBtn.title = "Speak aloud via local Phonon 31M TTS";
+      speakBtn.onclick = async () => {
+        const spokenText = report.dict_entry
+          ? `${report.dict_entry.word}. ${this.splitDefinitions(report.dict_entry.definition)[0] ?? ""}`
+          : buildSelectedText();
+        if (!spokenText.trim()) return;
+        speakBtn.disabled = true;
+        try {
+          await this.handlers.onSpeak!(spokenText);
+        } finally {
+          speakBtn.disabled = false;
+        }
+      };
+      actions.appendChild(speakBtn);
     }
 
     if (this.handlers.onSmartFix && !report.dict_entry) {

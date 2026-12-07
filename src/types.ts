@@ -144,3 +144,14 @@ export interface ChatReply {
   tool_calls: ToolCallRecord[];
   resolved_model?: string;
 }
+
+export interface TtsStatus {
+  enabled: boolean;
+  auto_speak: boolean;
+  loaded: boolean;
+  model: string;
+  quant: string;
+  voice: string;
+  voices: string[];
+  error: string | null;
+}

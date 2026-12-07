@@ -4,6 +4,8 @@ export interface ChatHandlers {
   onSend: (prompt: string) => Promise<ChatReply>;
   onRefreshStatus: () => Promise<SidecarStatus>;
   onToggleConfig: () => Promise<void>;
+  onSpeak?: (text: string) => Promise<void>;
+  shouldAutoSpeak?: () => boolean;
   onLayoutChange?: () => void;
   onPositionCommit?: (x: number, y: number) => void;
 }
@@ -186,7 +188,11 @@ export class ChatDrawer {
       this.appendMessage("user", text);
       try {
         const reply = await this.handlers.onSend(text);
-        this.appendMessage("gremlin", reply.content || "(empty response)", reply.tool_calls);
+        const replyText = reply.content || "(empty response)";
+        this.appendMessage("gremlin", replyText, reply.tool_calls);
+        if (reply.content && this.handlers.shouldAutoSpeak?.()) {
+          void this.handlers.onSpeak?.(reply.content);
+        }
       } catch (err) {
         this.appendMessage("gremlin", `Error: ${String(err)}`);
       }
@@ -258,6 +264,26 @@ export class ChatDrawer {
     const body = document.createElement("div");
     body.textContent = text;
     div.appendChild(body);
+    if (role === "gremlin" && this.handlers.onSpeak && text.trim()) {
+      const speakBtn = document.createElement("button");
+      speakBtn.className = "gremlin-btn";
+      speakBtn.style.marginTop = "4px";
+      speakBtn.style.padding = "1px 6px";
+      speakBtn.style.fontSize = "10px";
+      speakBtn.textContent = "🔊 Speak";
+      speakBtn.title = "Speak aloud via local Phonon 31M TTS";
+      speakBtn.onclick = async () => {
+        speakBtn.disabled = true;
+        speakBtn.textContent = "Speaking...";
+        try {
+          await this.handlers.onSpeak!(text);
+        } finally {
+          speakBtn.disabled = false;
+          speakBtn.textContent = "🔊 Speak";
+        }
+      };
+      div.appendChild(speakBtn);
+    }
     this.logEl.appendChild(div);
     this.logEl.scrollTop = this.logEl.scrollHeight;
   }

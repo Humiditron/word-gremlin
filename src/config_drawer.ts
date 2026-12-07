@@ -6,6 +6,7 @@ import type {
   RemoteModelInfo,
   SkinPreview,
   ThemeColorSettings,
+  TtsStatus,
 } from "./types";
 
 export interface ConfigDrawerHandlers {
@@ -34,6 +35,9 @@ export interface ConfigDrawerHandlers {
   ) => Promise<RemoteModelInfo[]>;
   onSelectOrDownloadModel: (profileKey: string) => Promise<LlmSettings>;
   onListModelProfiles: () => Promise<ModelProfileStatus[]>;
+  onSaveTtsSettings: (enabled: boolean, autoSpeak: boolean, voice: string) => Promise<TtsStatus>;
+  onWarmupTts: () => Promise<TtsStatus>;
+  onTestSpeak: (text: string) => Promise<void>;
   onQuickInspect: () => Promise<void>;
   onShowLogs: () => Promise<void>;
   onStopSidecar: () => Promise<void>;
@@ -102,6 +106,12 @@ export class ConfigDrawer {
   private chatOnlyInput!: HTMLInputElement;
   private remoteModelStatusEl!: HTMLElement;
   private remoteModelReqSeq = 0;
+  private ttsEnabledInput!: HTMLInputElement;
+  private ttsAutoSpeakInput!: HTMLInputElement;
+  private ttsVoiceSelectEl!: HTMLSelectElement;
+  private ttsLoadBtnEl!: HTMLButtonElement;
+  private ttsTestBtnEl!: HTMLButtonElement;
+  private ttsStatusEl!: HTMLElement;
   private speedsEl!: HTMLElement;
   private stateFpsMap: Record<string, number> = {};
   private skinScales: Record<string, number> = {};
@@ -280,6 +290,44 @@ export class ConfigDrawer {
     this.syncProviderPanels();
     if (activeProvider !== "local") {
       void this.refreshRemoteModels();
+    }
+  }
+
+  public setTtsStatus(status: TtsStatus): void {
+    if (this.ttsEnabledInput) {
+      this.ttsEnabledInput.checked = status.enabled;
+    }
+    if (this.ttsAutoSpeakInput) {
+      this.ttsAutoSpeakInput.checked = status.auto_speak;
+    }
+    if (this.ttsVoiceSelectEl) {
+      this.ttsVoiceSelectEl.innerHTML = "";
+      const defaultOpt = document.createElement("option");
+      defaultOpt.value = "";
+      defaultOpt.textContent = "(default voice)";
+      this.ttsVoiceSelectEl.appendChild(defaultOpt);
+      for (const v of status.voices) {
+        const opt = document.createElement("option");
+        opt.value = v;
+        opt.textContent = v;
+        this.ttsVoiceSelectEl.appendChild(opt);
+      }
+      if (status.voice && !status.voices.includes(status.voice)) {
+        const customOpt = document.createElement("option");
+        customOpt.value = status.voice;
+        customOpt.textContent = status.voice;
+        this.ttsVoiceSelectEl.appendChild(customOpt);
+      }
+      this.ttsVoiceSelectEl.value = status.voice || "";
+    }
+    if (this.ttsStatusEl) {
+      if (status.error) {
+        this.ttsStatusEl.textContent = `Error: ${status.error}`;
+      } else if (status.loaded) {
+        this.ttsStatusEl.textContent = `Loaded • ${status.model} (${status.quant}) • ${status.voices.length} voices`;
+      } else {
+        this.ttsStatusEl.textContent = `Not loaded • ${status.model} (~65 MB)`;
+      }
     }
   }
 
@@ -913,6 +961,92 @@ export class ConfigDrawer {
     this.openaiPanelEl.appendChild(saveOpenAiBtn);
     llmSec.appendChild(this.openaiPanelEl);
     scrollBody.appendChild(llmAcc);
+
+    // Voice & TTS (Phonon 31M)
+    const { details: ttsAcc, body: ttsSec } = this.makeCollapsibleSection("Voice & TTS (Phonon 31M)", false);
+    this.ttsEnabledInput = this.makeToggle(ttsSec, "Enable Local TTS (Phonon 31M)", async (v) => {
+      const next = await this.handlers.onSaveTtsSettings(
+        v,
+        Boolean(this.ttsAutoSpeakInput?.checked),
+        this.ttsVoiceSelectEl?.value ?? "",
+      );
+      this.setTtsStatus(next);
+    });
+    this.ttsAutoSpeakInput = this.makeToggle(ttsSec, "Auto-speak chat replies", async (v) => {
+      const next = await this.handlers.onSaveTtsSettings(
+        Boolean(this.ttsEnabledInput?.checked),
+        v,
+        this.ttsVoiceSelectEl?.value ?? "",
+      );
+      this.setTtsStatus(next);
+    });
+
+    const ttsVoiceRow = document.createElement("div");
+    ttsVoiceRow.className = "config-row";
+    const ttsVoiceLbl = document.createElement("span");
+    ttsVoiceLbl.textContent = "Voice";
+    this.ttsVoiceSelectEl = document.createElement("select");
+    this.ttsVoiceSelectEl.className = "gremlin-select";
+    this.ttsVoiceSelectEl.style.flex = "1";
+    this.ttsVoiceSelectEl.style.minWidth = "0";
+    this.ttsVoiceSelectEl.onchange = async () => {
+      const next = await this.handlers.onSaveTtsSettings(
+        Boolean(this.ttsEnabledInput?.checked),
+        Boolean(this.ttsAutoSpeakInput?.checked),
+        this.ttsVoiceSelectEl.value,
+      );
+      this.setTtsStatus(next);
+    };
+    ttsVoiceRow.appendChild(ttsVoiceLbl);
+    ttsVoiceRow.appendChild(this.ttsVoiceSelectEl);
+    ttsSec.appendChild(ttsVoiceRow);
+
+    const ttsBtnRow = document.createElement("div");
+    ttsBtnRow.className = "config-row";
+    this.ttsLoadBtnEl = document.createElement("button");
+    this.ttsLoadBtnEl.className = "gremlin-btn";
+    this.ttsLoadBtnEl.textContent = "Load / Download (~65 MB)";
+    this.ttsLoadBtnEl.onclick = async () => {
+      this.ttsLoadBtnEl.disabled = true;
+      if (this.ttsStatusEl) {
+        this.ttsStatusEl.textContent = "Loading / downloading Phonon 31M...";
+      }
+      try {
+        const next = await this.handlers.onWarmupTts();
+        this.setTtsStatus(next);
+      } catch (err) {
+        if (this.ttsStatusEl) {
+          this.ttsStatusEl.textContent = `Error: ${String(err)}`;
+        }
+      } finally {
+        this.ttsLoadBtnEl.disabled = false;
+      }
+    };
+    this.ttsTestBtnEl = document.createElement("button");
+    this.ttsTestBtnEl.className = "gremlin-btn";
+    this.ttsTestBtnEl.textContent = "Test";
+    this.ttsTestBtnEl.onclick = async () => {
+      this.ttsTestBtnEl.disabled = true;
+      try {
+        await this.handlers.onTestSpeak("Hello! Word Gremlin is ready to speak.");
+      } catch (err) {
+        if (this.ttsStatusEl) {
+          this.ttsStatusEl.textContent = `Error: ${String(err)}`;
+        }
+      } finally {
+        this.ttsTestBtnEl.disabled = false;
+      }
+    };
+    ttsBtnRow.appendChild(this.ttsLoadBtnEl);
+    ttsBtnRow.appendChild(this.ttsTestBtnEl);
+    ttsSec.appendChild(ttsBtnRow);
+
+    this.ttsStatusEl = document.createElement("div");
+    this.ttsStatusEl.className = "size-metric";
+    this.ttsStatusEl.style.fontSize = "10px";
+    this.ttsStatusEl.textContent = "Not loaded • hf://gradium/phonon-31m-en (~65 MB)";
+    ttsSec.appendChild(this.ttsStatusEl);
+    scrollBody.appendChild(ttsAcc);
 
     // Theme & Colors (HSV Hue Cycle & Custom Override)
     const { details: colorAcc, body: colorSec } = this.makeCollapsibleSection("Theme & Colors", false);

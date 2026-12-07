@@ -14,6 +14,8 @@ harper-core = { version = "3.2", features = ["concurrent"] }
 arboard = "3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["full"] }
+base64 = "0.22"
+ptts = { git = "https://github.com/gradium-ai/xn-ptts.git", package = "ptts", features = ["hf", "hub"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
