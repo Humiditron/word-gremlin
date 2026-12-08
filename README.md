@@ -149,5 +149,5 @@ python scripts/app_scripts/fetch_models.py --verify-only
 ---
 
 ## Contributors
-
-* **Antigravity (Google DeepMind)** — Cyber Girl skin pipeline, smart keyframe extraction, HSV theme controls, independent panel layout, and UI polish.
+- **Humiditron**
+- **Antigravity (Google DeepMind)**
