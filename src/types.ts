@@ -165,3 +165,11 @@ export interface TtsStatus {
   voices: TtsVoiceOption[];
   error: string | null;
 }
+
+export interface TtsDownloadProgress {
+  filename: string;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  percent: number | null;
+  done: boolean;
+}

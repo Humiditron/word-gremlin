@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { SpriteAnimator } from "./animator";
 import { DiffBubble } from "./bubble";
@@ -17,6 +17,7 @@ import type {
   SkinPreview,
   ThemeColorSettings,
   ToolCallRecord,
+  TtsDownloadProgress,
   TtsStatus,
 } from "./types";
 
@@ -53,23 +54,143 @@ async function bootstrap(): Promise<void> {
   let liveCycleHue = 199;
   let hueCycleTimer: number | null = null;
   let ttsAutoSpeak = false;
-  let activeAudio: HTMLAudioElement | null = null;
+  let ttsWarming = false;
+  let audioCtx: AudioContext | null = null;
+  let speakGeneration = 0;
+  let nextStartTime = 0;
+  let activeSpeakId: string | null = null;
+  const activeSources = new Set<AudioBufferSourceNode>();
+  const speakStateListeners = new Set<(id: string | null) => void>();
 
-  const speakText = async (text: string): Promise<void> => {
+  const setActiveSpeakId = (id: string | null): void => {
+    activeSpeakId = id;
+    for (const cb of speakStateListeners) {
+      cb(id);
+    }
+  };
+
+  type TtsStreamEvent =
+    | { event: "chunk"; seq: number; sample_rate: number; wav_base64: string }
+    | {
+        event: "done";
+        total_chunks: number;
+        total_audio_secs: number;
+        elapsed_ms: number;
+        cancelled: boolean;
+      };
+
+  const ensureAudioContext = async (): Promise<AudioContext> => {
+    if (!audioCtx) {
+      audioCtx = new AudioContext();
+    }
+    if (audioCtx.state === "suspended") {
+      await audioCtx.resume();
+    }
+    return audioCtx;
+  };
+
+  const decodeBase64ToArrayBuffer = (b64: string): ArrayBuffer => {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes.buffer;
+  };
+
+  const stopStreamingAudio = (): void => {
+    speakGeneration += 1;
+    for (const src of activeSources) {
+      try {
+        src.stop();
+      } catch {
+        // already stopped
+      }
+      src.disconnect();
+    }
+    activeSources.clear();
+    nextStartTime = 0;
+    setActiveSpeakId(null);
+    void invoke("tts_stop").catch(() => {});
+  };
+
+  const warmupTtsInBackground = async (currentStatus: TtsStatus): Promise<void> => {
+    if (ttsWarming) return;
+    ttsWarming = true;
+    configDrawer.setTtsLoading(true, "Loading Pocket TTS (18M)...");
+    try {
+      const warmed = await invoke<TtsStatus>("tts_warmup");
+      configDrawer.setTtsStatus(warmed);
+    } catch (err) {
+      configDrawer.setTtsStatus({
+        ...currentStatus,
+        loaded: false,
+        error: String(err),
+      });
+    } finally {
+      ttsWarming = false;
+      configDrawer.setTtsLoading(false);
+    }
+  };
+
+  const speakText = async (text: string, sourceId?: string): Promise<void> => {
     const clean = text.trim();
     if (!clean) return;
+    if (sourceId && activeSpeakId === sourceId) {
+      stopStreamingAudio();
+      return;
+    }
+    stopStreamingAudio();
+    const gen = speakGeneration;
+    setActiveSpeakId(sourceId ?? "__generic__");
+    let streamFinished = false;
     try {
-      const wavB64 = await invoke<string>("tts_speak", { text: clean });
-      if (activeAudio) {
-        activeAudio.pause();
-        activeAudio = null;
+      const ctx = await ensureAudioContext();
+      let decodeChain = Promise.resolve();
+      const onEvent = new Channel<TtsStreamEvent>();
+      onEvent.onmessage = (msg) => {
+        if (msg.event !== "chunk" || gen !== speakGeneration) {
+          return;
+        }
+        const wavB64 = msg.wav_base64;
+        decodeChain = decodeChain.then(async () => {
+          if (gen !== speakGeneration) return;
+          const buf = decodeBase64ToArrayBuffer(wavB64);
+          const audioBuffer = await ctx.decodeAudioData(buf);
+          if (gen !== speakGeneration) return;
+          const source = ctx.createBufferSource();
+          source.buffer = audioBuffer;
+          source.connect(ctx.destination);
+          const startAt = Math.max(ctx.currentTime + 0.015, nextStartTime);
+          nextStartTime = startAt + audioBuffer.duration;
+          activeSources.add(source);
+          source.onended = () => {
+            activeSources.delete(source);
+            source.disconnect();
+            if (gen === speakGeneration && streamFinished && activeSources.size === 0) {
+              setActiveSpeakId(null);
+            }
+          };
+          source.start(startAt);
+        });
+      };
+
+      await invoke("tts_speak_stream", { text: clean, onEvent });
+      await decodeChain;
+      streamFinished = true;
+      if (gen === speakGeneration) {
+        if (activeSources.size === 0) {
+          setActiveSpeakId(null);
+        }
+        const refreshed = await invoke<TtsStatus>("get_tts_status");
+        configDrawer.setTtsStatus(refreshed);
       }
-      const audio = new Audio(`data:audio/wav;base64,${wavB64}`);
-      activeAudio = audio;
-      await audio.play();
     } catch (err) {
-      bubble.showAlert("TTS Speak Failed", String(err));
-      reanchorPanels();
+      if (gen === speakGeneration) {
+        setActiveSpeakId(null);
+        bubble.showAlert("TTS Speak Failed", String(err));
+        reanchorPanels();
+      }
     }
   };
 
@@ -360,6 +481,9 @@ async function bootstrap(): Promise<void> {
         voice,
       });
       ttsAutoSpeak = next.auto_speak;
+      if (next.enabled && !next.loaded) {
+        void warmupTtsInBackground(next);
+      }
       return next;
     },
     onWarmupTts: async () => invoke<TtsStatus>("tts_warmup"),
@@ -484,6 +608,9 @@ async function bootstrap(): Promise<void> {
     const ttsStatus = await invoke<TtsStatus>("get_tts_status");
     ttsAutoSpeak = ttsStatus.auto_speak;
     configDrawer.setTtsStatus(ttsStatus);
+    if (ttsStatus.enabled && !ttsStatus.loaded) {
+      void warmupTtsInBackground(ttsStatus);
+    }
 
     themeColor = await invoke<ThemeColorSettings>("get_theme_color");
     configDrawer.setThemeColor(themeColor);
@@ -539,6 +666,16 @@ async function bootstrap(): Promise<void> {
 
   await listen<ModelDownloadProgress>("gremlin://model-download-progress", (ev) => {
     configDrawer.updateDownloadProgress(ev.payload);
+  });
+
+  await listen<TtsDownloadProgress>("gremlin://tts-download-progress", (ev) => {
+    configDrawer.updateTtsDownloadProgress(ev.payload);
+  });
+
+  speakStateListeners.add((id) => {
+    chat.setActiveSpeakId(id);
+    bubble.setActiveSpeakId(id);
+    configDrawer.setActiveSpeakId(id);
   });
 
   await listen<void>("gremlin://toggle-hide", () => {

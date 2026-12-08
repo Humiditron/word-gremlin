@@ -6,3 +6,5 @@ dist/
 mcp_servers.runtime.json
 release/
 /work/
+__pycache__/
+*.pyc

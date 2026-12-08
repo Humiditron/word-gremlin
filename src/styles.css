@@ -126,6 +126,7 @@ canvas.gremlin-canvas:active {
   border-radius: 4px;
   padding: 8px 10px;
   margin-bottom: 8px;
+  white-space: pre-wrap;
   word-break: break-word;
   user-select: text;
   flex: 1;
@@ -569,6 +570,64 @@ input[type="range"]:hover::-webkit-slider-thumb {
   border: 1px solid color-mix(in srgb, var(--gremlin-accent) 35%, transparent);
 }
 
+.chat-msg-body {
+  white-space: normal;
+  line-height: 1.42;
+}
+
+.chat-md-p {
+  margin: 0 0 6px;
+}
+
+.chat-md-p:last-child {
+  margin-bottom: 0;
+}
+
+.chat-md-h {
+  margin: 4px 0;
+  font-weight: 700;
+  color: var(--gremlin-accent);
+}
+
+.chat-md-list {
+  margin: 4px 0 6px;
+  padding-left: 16px;
+}
+
+.chat-md-list:last-child {
+  margin-bottom: 0;
+}
+
+.chat-md-code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--gremlin-bg) 72%, #000);
+  border: 1px solid color-mix(in srgb, var(--gremlin-border) 45%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.chat-md-pre {
+  margin: 4px 0 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--gremlin-bg) 76%, #000);
+  border: 1px solid color-mix(in srgb, var(--gremlin-border) 50%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.chat-md-pre:last-child {
+  margin-bottom: 0;
+}
+
+.chat-md-link {
+  color: var(--gremlin-accent);
+  text-decoration: underline;
+}
+
 .chat-tool-trace {
   margin-bottom: 6px;
   padding: 4px 6px;
@@ -787,4 +846,35 @@ input[type="range"]:hover::-webkit-slider-thumb {
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+.download-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--gremlin-bg) 75%, #000);
+  border: 1px solid color-mix(in srgb, var(--gremlin-border) 55%, transparent);
+}
+
+.download-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--gremlin-accent);
+  transition: width 120ms ease-out;
+}
+
+.download-progress-fill.indeterminate {
+  width: 40%;
+  animation: download-progress-slide 1.1s ease-in-out infinite;
+}
+
+@keyframes download-progress-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
 }

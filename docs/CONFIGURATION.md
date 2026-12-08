@@ -24,13 +24,13 @@ All Word Gremlin runtime settings live in a single unified JSON file ([`config.d
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `profile` | `string` | `"4_gpu_2gb"` | Active baseline local profile key (`"1_cpu_4gb"` or `"4_gpu_2gb"`). |
-| `active_skin` | `string` | `"bad_seed_value"` | Folder ID under `skins/` for the active desktop mascot skin. |
-| `mascot_position` | `{ x, y } \| null` | `{ "x": 9, "y": 717 }` | Saved screen coordinates of the mascot sprite. |
-| `panel_positions` | `Record<string, { x, y }>` | `{}` | Saved screen coordinates for `"config"`, `"bubble"`, and `"chat"` panels. |
-| `theme_color` | `object` | `{ hue_cycle: false, ... }` | HSV theme override (`hue_cycle`, `custom_enabled`, `hue`, `saturation`, `value`, `cycle_seconds`). |
+| `active_skin` | `string` | `"kitty"` (Rust default: `"sourCherry"`) | Folder ID under `skins/` for the active desktop mascot skin. |
+| `mascot_position` | `{ x, y } \| null` | `{ "x": 20, "y": 884 }` | Saved screen coordinates of the mascot sprite. |
+| `panel_positions` | `Record<string, { x, y }>` | `{ chat, config, bubble }` | Saved screen coordinates for `"config"`, `"bubble"`, and `"chat"` panels. |
+| `theme_color` | `object` | `{ hue_cycle: true, ... }` | HSV theme override (`hue_cycle`, `custom_enabled`, `hue`, `saturation`, `value`, `cycle_seconds`). |
 | `state_fps` | `Record<string, number>` | `{ idle: 4, blink: 8, ... }` | Per-animation-state frame rate (`1`–`24` fps). |
 | `skin_scales` | `Record<string, number>` | `{}` | Per-skin display scale multiplier (`0.1`–`3.0`). |
-| `hotkey` | `string` | `"CommandOrControl+Shift+Space"` | Global hotkey to trigger clipboard/selection inspection. |
+| `hotkey` | `string` | `"CommandOrControl+Shift+Space"` | Global hotkey to toggle the Chat / HUD drawer (`gremlin://toggle-chat`). |
 | `accept_hotkey` | `string` | `"CommandOrControl+Shift+A"` | Global hotkey to accept the active diff-bubble suggestion. |
 | `clipboard_watch` | `bool` | `true` | Enables deterministic local clipboard watching (SymSpell + Harper). |
 | `auto_paste_on_accept` | `bool` | `false` | Automatically synthesizes `Ctrl+V` into the source window after accepting a fix. |
@@ -41,9 +41,9 @@ All Word Gremlin runtime settings live in a single unified JSON file ([`config.d
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `llm.enabled` | `bool` | `true` | Master toggle for LLM chat and `smart_fix` inference. |
-| `llm.provider` | `string` | `"local"` | Active inference provider: `"local"`, `"openrouter"`, `"agnes"`, or `"openai"`. |
+| `llm.provider` | `string` | `"openrouter"` (Rust default: `"local"`) | Active inference provider: `"local"`, `"openrouter"`, `"agnes"`, or `"openai"`. |
 | `llm.host` | `string` | `"127.0.0.1"` | Bind host for the local `llama-server` sidecar. |
-| `llm.port` | `number` | `18080` | Bind port for the local `llama-server` sidecar. |
+| `llm.port` | `number` | `8088` | Bind port for the local `llama-server` sidecar. |
 | `llm.ctx_size` | `number` | `2048` | Context window size passed to `llama-server`. |
 | `llm.idle_unload_seconds` | `number` | `300` | Idle TTL (seconds) before the local `llama-server` process is reaped. |
 | `llm.model_filename` | `string` | `"Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"` | Exact `.gguf` filename inside `llm.models_dir` (no glob guessing). |
@@ -58,10 +58,10 @@ All three remote providers share the same OpenAI-compatible `/chat/completions` 
 | Field | `llm.openrouter` Default | `llm.agnes` Default | `llm.openai` Default |
 | :--- | :--- | :--- | :--- |
 | `base_url` | `"https://openrouter.ai/api/v1"` | `"https://apihub.agnes-ai.com/v1"` | `"https://api.openai.com/v1"` |
-| `model` | `"openrouter/free"` | `"agnes-3.0-flash"` | `"gpt-4o-mini"` |
+| `model` | `"openrouter/free"` | `"agnes-3.0-flash"` | `"gpt-5.5"` (Rust default: `"gpt-4o-mini"`) |
 | `api_key_env` | `"OPENROUTER_API_KEY"` | `"AGNES_API_KEY"` | `"OPENAI_API_KEY"` |
 | `api_key` | `""` | `""` | `""` |
-| `max_tokens` | `2048` | `2048` | `1024` |
+| `max_tokens` | `8192` (Rust default: `2048`) | `2048` | `1024` |
 | `extra_headers` | `{ "X-Title": "Word Gremlin" }` | `{}` | `{}` |
 
 > **API Key Resolution:** Word Gremlin checks the environment variable named in `api_key_env` first; if unset/empty, it reads the inline `api_key` field. If both are empty, preflight fails loudly.
@@ -78,22 +78,22 @@ All three remote providers share the same OpenAI-compatible `/chat/completions` 
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `tts.enabled` | `bool` | `false` | Enables offline CPU neural TTS via in-process Kyutai Pocket TTS v4.0 (`english_18m_refl_2026-10`). |
-| `tts.auto_speak` | `bool` | `false` | Automatically speaks incoming Gremlin chat replies aloud. |
+| `tts.enabled` | `bool` | `true` (Rust default: `false`) | Enables offline CPU neural TTS via in-process Kyutai Pocket TTS v4.0 (`english_18m_refl_2026-10`). |
+| `tts.auto_speak` | `bool` | `true` (Rust default: `false`) | Automatically speaks incoming Gremlin chat replies aloud. |
 | `tts.model` | `string` | `"english_18m_refl_2026-10"` | Pocket TTS v4.0 checkpoint name (`english_18m_refl_2026-10`, `english_7m_2026-10`, `english_2m_2026-10`). |
 | `tts.quant` | `string` | `"q8_0"` | Quantization (`"q8_0"` for fast int8 CPU inference, or `"f32"`). |
 | `tts.voice` | `string` | `""` | Global fallback voice name (if neither `skin_voices` nor skin `persona.voice` is set). |
-| `tts.skin_voices` | `Record<string, string>` | `{}` | Optional per-skin user voice overrides (e.g. `{ "cyber_girl": "cyber_girl" }`), taking precedence over `persona.voice` in `skins/<id>/skin.json`. |
+| `tts.skin_voices` | `Record<string, string>` | `{}` | Optional per-skin user voice overrides (e.g. `{ "cybernetic": "cybernetic" }`), taking precedence over `persona.voice` in `skins/<id>/skin.json`. |
 | `tts.lang` | `string` | `"en"` | Language tag. |
 
 > **Per-Skin Voice Precedence:** `tts.skin_voices[active_skin]` → `skins/<active_skin>/skin.json` `persona.voice` → `tts.voice` → Pocket TTS default (`alba`).
 
 #### Custom Voices (Optional)
-- Drop any Pocket TTS v4.0 `.safetensors` voice embedding into `skins/<skin_id>/voice/<name>.safetensors` (e.g., `skins/cyber_girl/voice/cyber_girl.safetensors`) or `.word-gremlin/voices/<name>.safetensors`.
+- Drop any Pocket TTS v4.0 `.safetensors` voice embedding into `skins/<skin_id>/voice/<name>.safetensors` (e.g., `skins/cybernetic/voice/cybernetic.safetensors`) or `.word-gremlin/voices/<name>.safetensors`.
 - Skin-bundled voices appear automatically in the Voice dropdown (`★ <name> (custom)`) and become that skin's default voice if `persona.voice` is unset.
 - To export a new `.safetensors` voice embedding locally from a 5–10s audio clip (`.wav`, `.mp3`, `.flac`), accept the gated terms at `https://huggingface.co/kyutai/pocket-tts`, run `uvx hf auth login` (or set `HF_TOKEN`), and run:
   ```powershell
-  python work/scripts/create_voice.py --input my_voice.wav --skin cyber_girl
+  python scripts/skin_tools/scripts/create_voice.py --input my_voice.wav --skin cybernetic
   ```
 
 ---
@@ -130,6 +130,8 @@ Word Gremlin uses standard stdio MCP server definitions:
 | `OPENAI_API_KEY` | API key for `llm.provider = "openai"`. |
 | `WORD_GREMLIN_MODELS_DIR` | Overrides `llm.models_dir` for local `.gguf` files. |
 | `WORD_GREMLIN_LLAMA_SERVER` | Overrides `llm.backends.<active_backend>.server_exe` for `llama-server`. |
+| `RAYON_NUM_THREADS` | Overrides the startup physical-core cap (`phys - 1`) for the global Rayon thread pool. |
+| `HF_TOKEN` | Hugging Face access token for gated Pocket TTS voice-cloning checkpoints (`uvx hf auth login` also works). |
 
 ---
 

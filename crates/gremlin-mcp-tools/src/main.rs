@@ -378,6 +378,61 @@ fn parse_free_dict_json(val: &Value) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
+fn clean_wiki_extract(raw: &str) -> String {
+    let mut lines = Vec::new();
+    for line in raw.lines() {
+        let cleaned_parens = line.replace(" () ", " ").replace("()", "");
+        let collapsed = cleaned_parens.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !collapsed.is_empty() {
+            lines.push(collapsed);
+        }
+    }
+    lines.join("\n")
+}
+
+fn truncate_logically(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let byte_limit = trimmed
+        .char_indices()
+        .nth(max_chars)
+        .map(|(idx, _)| idx)
+        .unwrap_or(trimmed.len());
+    let prefix = &trimmed[..byte_limit];
+
+    let mut last_sentence_end = None;
+    let bytes = prefix.as_bytes();
+    for (i, ch) in prefix.char_indices() {
+        if matches!(ch, '.' | '!' | '?') {
+            let next_idx = i + ch.len_utf8();
+            if next_idx == prefix.len()
+                || bytes
+                    .get(next_idx)
+                    .map(|b| b.is_ascii_whitespace())
+                    .unwrap_or(false)
+            {
+                last_sentence_end = Some(next_idx);
+            }
+        }
+    }
+
+    if let Some(end_idx) = last_sentence_end {
+        if end_idx >= (prefix.len() * 2) / 5 {
+            return prefix[..end_idx].trim_end().to_string();
+        }
+    }
+
+    if let Some(ws_idx) = prefix.rfind(char::is_whitespace) {
+        let head = prefix[..ws_idx].trim_end();
+        if !head.is_empty() {
+            return format!("{head}…");
+        }
+    }
+    format!("{prefix}…")
+}
+
 fn parse_wiki_query_json(val: &Value) -> Result<Option<(String, String)>, String> {
     if let Some(err) = val.get("error") {
         let info = err["info"].as_str().unwrap_or("MediaWiki API error");
@@ -397,7 +452,7 @@ fn parse_wiki_query_json(val: &Value) -> Result<Option<(String, String)>, String
     if extract.is_empty() {
         return Ok(None);
     }
-    let clipped: String = extract.chars().take(700).collect();
+    let clipped = truncate_logically(&clean_wiki_extract(&extract), 700);
     Ok(Some((title, clipped)))
 }
 
@@ -622,9 +677,7 @@ pub async fn handle_json_rpc_request(ctx: &ToolContext, raw: &str) -> Option<Val
     let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
 
     // Notifications (no id) do not receive responses
-    let Some(req_id) = id else {
-        return None;
-    };
+    let req_id = id?;
 
     let response = match method {
         "initialize" => json!({
@@ -871,5 +924,18 @@ mod tests {
             .contains("Test note line"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_and_truncate_wiki_extract_logically() {
+        let raw = "The potato () is a starchy tuberous vegetable native to the Americas that is consumed as a staple food in many parts of the world. Potatoes are underground stem tubers of the plant Solanum tuberosum, a perennial in the nightshade family Solanaceae.\nWild potato species can be found from the southern United States to southern Chile. Genetic studies show that the cultivated potato has a single origin, in the area of present-day southern Peru and extreme northwestern Bolivia. Potatoes were domesticated there about 7,000–10,000 years ago from a species in the S. brevicaule complex. Many varieties of the potato are cultivated in the Andes region of South America, where the species is indigenous.\nThe potato was introduced to Europe by Spanish conquistadors in the second half of the 16th century.";
+        let cleaned = clean_wiki_extract(raw);
+        assert!(!cleaned.contains("()"));
+        assert!(cleaned.contains("The potato is a starchy"));
+
+        let clipped = truncate_logically(&cleaned, 700);
+        assert!(clipped.len() <= 700);
+        assert!(clipped.ends_with("indigenous."));
+        assert!(!clipped.ends_with("\nT"));
     }
 }

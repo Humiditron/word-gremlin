@@ -213,6 +213,7 @@ impl ClipboardSentinel {
 }
 
 #[cfg(windows)]
+#[allow(clippy::upper_case_acronyms)]
 mod win_input {
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -374,10 +375,10 @@ pub fn spawn_clipboard_watcher(
     sentinel: Arc<ClipboardSentinel>,
     engine: Arc<Mutex<LexicalEngine>>,
 ) {
-    tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(250));
-        loop {
-            interval.tick().await;
+    let _ = std::thread::Builder::new()
+        .name("gremlin-clipboard".to_string())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(250));
             let report_opt = {
                 let Ok(eng) = engine.lock() else {
                     continue;
@@ -387,8 +388,7 @@ pub fn spawn_clipboard_watcher(
             if let Some(report) = report_opt {
                 let _ = app.emit("gremlin://lexical-finding", ClipboardFindingEvent { report });
             }
-        }
-    });
+        });
 }
 
 #[cfg(all(test, windows, target_pointer_width = "64"))]

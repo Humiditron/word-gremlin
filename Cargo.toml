@@ -44,3 +44,49 @@ opt-level = 3
 [profile.dev.package.rayon]
 opt-level = 3
 
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.release.package.harper-core]
+opt-level = 3
+
+[profile.release.package.harper-brill]
+opt-level = 3
+
+[profile.release.package.harper-pos-utils]
+opt-level = 3
+
+[profile.release.package.ptts]
+opt-level = 3
+
+[profile.release.package.xn]
+opt-level = 3
+
+[profile.release.package.xn-gemm]
+opt-level = 3
+
+[profile.release.package.xn-gemm-common]
+opt-level = 3
+
+[profile.release.package.xn-gemm-f32]
+opt-level = 3
+
+[profile.release.package.xn-gemm-f16]
+opt-level = 3
+
+[profile.release.package.xn-gemm-f64]
+opt-level = 3
+
+[profile.release.package.pulp]
+opt-level = 3
+
+[profile.release.package.ebur128]
+opt-level = 3
+
+[profile.release.package.rayon]
+opt-level = 3
+

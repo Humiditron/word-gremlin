@@ -4,7 +4,7 @@ export interface BubbleHandlers {
   onAcceptFix: (corrected: string) => Promise<void>;
   onAddWord: (word: string) => Promise<void>;
   onSmartFix?: (original: string) => Promise<string>;
-  onSpeak?: (text: string) => Promise<void>;
+  onSpeak?: (text: string, sourceId?: string) => Promise<void>;
   onDismiss: () => void;
   onLayoutChange?: () => void;
   onPositionCommit?: (x: number, y: number) => void;
@@ -21,6 +21,8 @@ export class DiffBubble {
   private autoHideSeconds = 0;
   private autoHideTimer: number | null = null;
   private hovered = false;
+  private speakBtnEl: HTMLButtonElement | null = null;
+  private activeSpeakId: string | null = null;
 
   constructor(el: HTMLElement, handlers: BubbleHandlers) {
     this.el = el;
@@ -33,6 +35,16 @@ export class DiffBubble {
       this.hovered = false;
       this.scheduleAutoHide();
     });
+  }
+
+  public setActiveSpeakId(id: string | null): void {
+    this.activeSpeakId = id;
+    if (!this.speakBtnEl) return;
+    const isPlaying = id === "bubble";
+    this.speakBtnEl.textContent = isPlaying ? "⏹" : "🔊";
+    this.speakBtnEl.title = isPlaying
+      ? "Click to stop speaking"
+      : "Speak aloud via local Pocket TTS (18M)";
   }
 
   public setAutoHideSeconds(seconds: number): void {
@@ -268,7 +280,7 @@ export class DiffBubble {
         cleanDiv.textContent = "No spelling or grammar issues found ✓";
         const snippet = document.createElement("div");
         snippet.className = "diff-issue-msg";
-        snippet.textContent = report.original.slice(0, 140);
+        snippet.textContent = report.original;
         preview.appendChild(cleanDiv);
         preview.appendChild(snippet);
         return;
@@ -418,23 +430,23 @@ export class DiffBubble {
       }
     }
 
+    this.speakBtnEl = null;
     if (this.handlers.onSpeak) {
       const speakBtn = document.createElement("button");
       speakBtn.className = "gremlin-btn";
-      speakBtn.textContent = "🔊";
-      speakBtn.title = "Speak aloud via local Pocket TTS (18M)";
-      speakBtn.onclick = async () => {
+      const isPlaying = this.activeSpeakId === "bubble";
+      speakBtn.textContent = isPlaying ? "⏹" : "🔊";
+      speakBtn.title = isPlaying
+        ? "Click to stop speaking"
+        : "Speak aloud via local Pocket TTS (18M)";
+      speakBtn.onclick = () => {
         const spokenText = report.dict_entry
           ? `${report.dict_entry.word}. ${this.splitDefinitions(report.dict_entry.definition)[0] ?? ""}`
           : buildSelectedText();
         if (!spokenText.trim()) return;
-        speakBtn.disabled = true;
-        try {
-          await this.handlers.onSpeak!(spokenText);
-        } finally {
-          speakBtn.disabled = false;
-        }
+        void this.handlers.onSpeak!(spokenText, "bubble");
       };
+      this.speakBtnEl = speakBtn;
       actions.appendChild(speakBtn);
     }
 

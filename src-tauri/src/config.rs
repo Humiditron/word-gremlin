@@ -440,7 +440,7 @@ mod tests {
     fn loads_unified_config() {
         let cfg = AppConfig::load(None).expect("config.default.json should load");
         assert_eq!(cfg.llm.host, "127.0.0.1");
-        assert_eq!(cfg.llm.port, 18080);
+        assert_eq!(cfg.llm.port, 8088);
         assert!(cfg.llm.active_backend_config().is_ok());
     }
 

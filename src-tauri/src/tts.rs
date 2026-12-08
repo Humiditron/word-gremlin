@@ -1,14 +1,15 @@
 use crate::config::{resolve_data_dir, TtsConfig};
 use crate::pocket_tts::config::Config as PocketConfig;
 use crate::pocket_tts::defaults;
-use crate::pocket_tts::model::{LoadOptions, TtsModel, VoiceState};
+use crate::pocket_tts::model::{GenerationParams, LoadOptions, TtsModel, VoiceState};
+use crate::skins::SkinVoiceParams;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtsVoiceOption {
@@ -32,6 +33,24 @@ pub struct TtsStatus {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "event", rename_all = "camelCase")]
+pub enum TtsStreamEvent {
+    Chunk {
+        seq: usize,
+        sample_rate: u32,
+        wav_base64: String,
+    },
+    Done {
+        total_chunks: usize,
+        total_audio_secs: f32,
+        elapsed_ms: u64,
+        cancelled: bool,
+    },
+}
+
+type PcmChunkHandler<'a> = &'a mut (dyn FnMut(&[f32], u32) -> Result<(), String> + Send);
+
 enum PocketBackend {
     Q8(TtsModel<xn::quantized::Q80F32>, HashMap<String, VoiceState<xn::quantized::Q80F32>>),
     F32(
@@ -48,9 +67,38 @@ impl PocketBackend {
         }
     }
 
-    fn synthesize(&mut self, voice_key: &str, voice_source: &str, text: &str) -> Result<Vec<f32>, String> {
+    fn synthesize(
+        &mut self,
+        voice_key: &str,
+        voice_source: &str,
+        text: &str,
+        params: &GenerationParams,
+    ) -> Result<Vec<f32>, String> {
         let stop = AtomicBool::new(false);
         let mut pcm = Vec::new();
+        self.synthesize_stream(
+            voice_key,
+            voice_source,
+            text,
+            params,
+            &stop,
+            &mut |chunk, _sr| {
+                pcm.extend_from_slice(chunk);
+                Ok(())
+            },
+        )?;
+        Ok(pcm)
+    }
+
+    fn synthesize_stream(
+        &mut self,
+        voice_key: &str,
+        voice_source: &str,
+        text: &str,
+        params: &GenerationParams,
+        stop: &AtomicBool,
+        on_chunk: PcmChunkHandler<'_>,
+    ) -> Result<(), String> {
         match self {
             Self::Q8(model, cache) => {
                 if !cache.contains_key(voice_key) {
@@ -62,17 +110,15 @@ impl PocketBackend {
                 let voice_state = cache
                     .get(voice_key)
                     .ok_or_else(|| "Voice state missing after load".to_string())?;
+                let sr = model.sample_rate() as u32;
                 model
-                    .generate_audio_stream(
+                    .generate_audio_stream_with_params(
                         voice_state,
                         text,
                         defaults::MAX_TOKEN_PER_CHUNK,
-                        None,
-                        &stop,
-                        &mut |chunk| {
-                            pcm.extend_from_slice(chunk);
-                            Ok(())
-                        },
+                        params,
+                        stop,
+                        &mut |chunk| on_chunk(chunk, sr).map_err(anyhow::Error::msg),
                     )
                     .map_err(|e| format!("Pocket TTS synthesis failed: {e:#}"))?;
             }
@@ -86,32 +132,38 @@ impl PocketBackend {
                 let voice_state = cache
                     .get(voice_key)
                     .ok_or_else(|| "Voice state missing after load".to_string())?;
+                let sr = model.sample_rate() as u32;
                 model
-                    .generate_audio_stream(
+                    .generate_audio_stream_with_params(
                         voice_state,
                         text,
                         defaults::MAX_TOKEN_PER_CHUNK,
-                        None,
-                        &stop,
-                        &mut |chunk| {
-                            pcm.extend_from_slice(chunk);
-                            Ok(())
-                        },
+                        params,
+                        stop,
+                        &mut |chunk| on_chunk(chunk, sr).map_err(anyhow::Error::msg),
                     )
                     .map_err(|e| format!("Pocket TTS synthesis failed: {e:#}"))?;
             }
         }
-        Ok(pcm)
+        Ok(())
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TtsCacheKey {
+    model: String,
+    quant: String,
+    sampler_decode_steps: Option<usize>,
+}
+
 struct LoadedTts {
-    cache_key: (String, String),
+    cache_key: TtsCacheKey,
     backend: PocketBackend,
 }
 
 pub struct TtsSupervisor {
     state: Mutex<Option<LoadedTts>>,
+    active_stop: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 pub fn discover_custom_voices(extra_voices: &[(String, PathBuf)]) -> Vec<(String, PathBuf)> {
@@ -147,7 +199,7 @@ pub fn discover_custom_voices(extra_voices: &[(String, PathBuf)]) -> Vec<(String
         }
     }
 
-    merged.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    merged.sort_by_key(|a| a.0.to_ascii_lowercase());
     merged
 }
 
@@ -166,7 +218,7 @@ fn build_voice_options(custom: &[(String, PathBuf)]) -> Vec<TtsVoiceOption> {
     }
 
     let mut builtin: Vec<&str> = defaults::predefined_voice_names();
-    builtin.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+    builtin.sort_by_key(|a| a.to_ascii_lowercase());
     for name in builtin {
         if seen.insert(name.to_ascii_lowercase()) {
             out.push(TtsVoiceOption {
@@ -184,6 +236,15 @@ impl TtsSupervisor {
     pub fn new() -> Self {
         Self {
             state: Mutex::new(None),
+            active_stop: Mutex::new(None),
+        }
+    }
+
+    pub fn stop_active(&self) {
+        if let Ok(guard) = self.active_stop.lock() {
+            if let Some(flag) = guard.as_ref() {
+                flag.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -192,6 +253,7 @@ impl TtsSupervisor {
         cfg: &TtsConfig,
         active_skin: &str,
         skin_default_voice: Option<&str>,
+        voice_params: Option<&SkinVoiceParams>,
         custom_voices: &[(String, PathBuf)],
     ) -> TtsStatus {
         let override_voice = cfg
@@ -224,7 +286,7 @@ impl TtsSupervisor {
         };
         let loaded = guard
             .as_ref()
-            .map(|l| l.cache_key == cache_key_for(cfg))
+            .map(|l| l.cache_key == cache_key_for(cfg, voice_params))
             .unwrap_or(false);
         TtsStatus {
             enabled: cfg.enabled,
@@ -246,6 +308,7 @@ impl TtsSupervisor {
         cfg: &TtsConfig,
         active_skin: &str,
         skin_default_voice: Option<&str>,
+        voice_params: Option<&SkinVoiceParams>,
         custom_voices: &[(String, PathBuf)],
     ) -> Result<TtsStatus, String> {
         let custom = discover_custom_voices(custom_voices);
@@ -253,7 +316,7 @@ impl TtsSupervisor {
             .state
             .lock()
             .map_err(|_| "TTS state lock poisoned".to_string())?;
-        ensure_loaded(&mut guard, cfg)?;
+        ensure_loaded(&mut guard, cfg, voice_params)?;
         let voices = build_voice_options(&custom);
         let override_voice = cfg
             .skin_voices
@@ -286,6 +349,7 @@ impl TtsSupervisor {
         cfg: &TtsConfig,
         active_skin: &str,
         skin_default_voice: Option<&str>,
+        voice_params: Option<&SkinVoiceParams>,
         custom_voices: &[(String, PathBuf)],
     ) -> Result<String, String> {
         if !cfg.enabled {
@@ -296,12 +360,17 @@ impl TtsSupervisor {
             return Err("Nothing to speak".to_string());
         }
 
+        let normalized = normalize_tts_text(clean);
+        if normalized.is_empty() {
+            return Err("Nothing to speak".to_string());
+        }
+
         let custom = discover_custom_voices(custom_voices);
         let mut guard = self
             .state
             .lock()
             .map_err(|_| "TTS state lock poisoned".to_string())?;
-        ensure_loaded(&mut guard, cfg)?;
+        ensure_loaded(&mut guard, cfg, voice_params)?;
 
         let loaded = guard
             .as_mut()
@@ -325,8 +394,11 @@ impl TtsSupervisor {
             (format!("voice:{def}"), def)
         };
 
+        let gen_params = generation_params_for(voice_params);
         let t0 = std::time::Instant::now();
-        let pcm = loaded.backend.synthesize(&voice_key, &voice_source, clean)?;
+        let pcm = loaded
+            .backend
+            .synthesize(&voice_key, &voice_source, &normalized, &gen_params)?;
         let sample_rate = loaded.backend.sample_rate();
         let audio_secs = pcm.len() as f32 / sample_rate.max(1) as f32;
         eprintln!(
@@ -338,13 +410,144 @@ impl TtsSupervisor {
         let wav = encode_pcm_f32_to_wav(&pcm, sample_rate)?;
         Ok(base64::engine::general_purpose::STANDARD.encode(wav))
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn speak_stream(
+        &self,
+        text: &str,
+        cfg: &TtsConfig,
+        active_skin: &str,
+        skin_default_voice: Option<&str>,
+        voice_params: Option<&SkinVoiceParams>,
+        custom_voices: &[(String, PathBuf)],
+        mut on_event: impl FnMut(TtsStreamEvent) -> Result<(), String> + Send,
+    ) -> Result<(), String> {
+        if !cfg.enabled {
+            return Err("TTS is disabled in Settings -> Voice & TTS".to_string());
+        }
+        let clean = text.trim();
+        if clean.is_empty() {
+            return Err("Nothing to speak".to_string());
+        }
+
+        let normalized = normalize_tts_text(clean);
+        if normalized.is_empty() {
+            return Err("Nothing to speak".to_string());
+        }
+
+        self.stop_active();
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Ok(mut active) = self.active_stop.lock() {
+            *active = Some(stop.clone());
+        }
+
+        let custom = discover_custom_voices(custom_voices);
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "TTS state lock poisoned".to_string())?;
+        ensure_loaded(&mut guard, cfg, voice_params)?;
+
+        let loaded = guard
+            .as_mut()
+            .ok_or_else(|| "TTS engine failed to remain loaded".to_string())?;
+
+        let target_voice = cfg.resolve_voice(active_skin, skin_default_voice);
+        let (voice_key, voice_source) = if !target_voice.is_empty() {
+            if let Some((_custom_name, custom_path)) = custom
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(&target_voice))
+            {
+                (
+                    format!("custom:{}", custom_path.display()),
+                    custom_path.to_string_lossy().into_owned(),
+                )
+            } else {
+                (format!("voice:{target_voice}"), target_voice)
+            }
+        } else {
+            let def = defaults::get_default_voice_for_language(Some(cfg.model.trim()), false);
+            (format!("voice:{def}"), def)
+        };
+
+        let gen_params = generation_params_for(voice_params);
+        let t0 = std::time::Instant::now();
+        let mut seq = 0usize;
+        let mut total_samples = 0usize;
+        let mut first_chunk_ms: Option<u128> = None;
+
+        let synth_res = loaded.backend.synthesize_stream(
+            &voice_key,
+            &voice_source,
+            &normalized,
+            &gen_params,
+            &stop,
+            &mut |chunk_pcm, sample_rate| {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                if first_chunk_ms.is_none() {
+                    first_chunk_ms = Some(t0.elapsed().as_millis());
+                }
+                total_samples += chunk_pcm.len();
+                let wav = encode_pcm_f32_to_wav(chunk_pcm, sample_rate)?;
+                let wav_base64 = base64::engine::general_purpose::STANDARD.encode(wav);
+                on_event(TtsStreamEvent::Chunk {
+                    seq,
+                    sample_rate,
+                    wav_base64,
+                })?;
+                seq += 1;
+                Ok(())
+            },
+        );
+
+        let cancelled = stop.load(Ordering::Relaxed);
+        if let Ok(mut active) = self.active_stop.lock() {
+            if active.as_ref().is_some_and(|a| Arc::ptr_eq(a, &stop)) {
+                *active = None;
+            }
+        }
+
+        synth_res?;
+
+        let sample_rate = loaded.backend.sample_rate().max(1);
+        let total_audio_secs = total_samples as f32 / sample_rate as f32;
+        let elapsed_ms = t0.elapsed().as_millis() as u64;
+        eprintln!(
+            "[TTS] streamed {:.2}s audio across {} chunk(s) in {}ms (ttfa={}ms, cancelled={}, voice={})",
+            total_audio_secs,
+            seq,
+            elapsed_ms,
+            first_chunk_ms.unwrap_or(elapsed_ms as u128),
+            cancelled,
+            voice_key
+        );
+
+        on_event(TtsStreamEvent::Done {
+            total_chunks: seq,
+            total_audio_secs,
+            elapsed_ms,
+            cancelled,
+        })
+    }
 }
 
-fn cache_key_for(cfg: &TtsConfig) -> (String, String) {
-    (
-        cfg.model.trim().to_string(),
-        cfg.quant.trim().to_ascii_lowercase(),
-    )
+fn generation_params_for(voice_params: Option<&SkinVoiceParams>) -> GenerationParams {
+    GenerationParams {
+        temperature: voice_params.and_then(|p| p.temperature),
+        noise_clamp: voice_params.and_then(|p| p.noise_clamp),
+        eos_threshold: voice_params.and_then(|p| p.eos_threshold),
+        frames_after_eos: voice_params.and_then(|p| p.frames_after_eos),
+    }
+}
+
+fn cache_key_for(cfg: &TtsConfig, voice_params: Option<&SkinVoiceParams>) -> TtsCacheKey {
+    TtsCacheKey {
+        model: cfg.model.trim().to_string(),
+        quant: cfg.quant.trim().to_ascii_lowercase(),
+        sampler_decode_steps: voice_params.and_then(|p| p.sampler_decode_steps),
+    }
 }
 
 fn use_q8_quant(raw: &str) -> Result<bool, String> {
@@ -357,13 +560,17 @@ fn use_q8_quant(raw: &str) -> Result<bool, String> {
     }
 }
 
-fn ensure_loaded(slot: &mut Option<LoadedTts>, cfg: &TtsConfig) -> Result<(), String> {
-    let key = cache_key_for(cfg);
+fn ensure_loaded(
+    slot: &mut Option<LoadedTts>,
+    cfg: &TtsConfig,
+    voice_params: Option<&SkinVoiceParams>,
+) -> Result<(), String> {
+    let key = cache_key_for(cfg, voice_params);
     if slot.as_ref().map(|l| l.cache_key == key).unwrap_or(false) {
         return Ok(());
     }
 
-    let model = key.0.as_str();
+    let model = key.model.as_str();
     if model.is_empty() {
         return Err("tts.model must not be empty".to_string());
     }
@@ -372,11 +579,14 @@ fn ensure_loaded(slot: &mut Option<LoadedTts>, cfg: &TtsConfig) -> Result<(), St
             "Legacy Phonon model '{model}' is no longer supported; set tts.model to 'english_18m_refl_2026-10' in config.default.json"
         ));
     }
-    let quantize = use_q8_quant(&key.1)?;
+    let quantize = use_q8_quant(&key.quant)?;
 
     let (config, origin) = PocketConfig::load(Some(model), None)
         .map_err(|e| format!("Failed to load Pocket TTS config '{model}': {e:#}"))?;
-    let opts = LoadOptions::default();
+    let mut opts = LoadOptions::default();
+    if let Some(steps) = voice_params.and_then(|p| p.sampler_decode_steps) {
+        opts.sampler_decode_steps = steps;
+    }
 
     let backend = if quantize {
         let m = TtsModel::<xn::quantized::Q80F32>::load(config, origin, &opts)
@@ -393,6 +603,30 @@ fn ensure_loaded(slot: &mut Option<LoadedTts>, cfg: &TtsConfig) -> Result<(), St
         backend,
     });
     Ok(())
+}
+
+fn normalize_tts_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let cleaned = line
+            .replace(" () ", " ")
+            .replace("()", "")
+            .replace("**", "")
+            .replace("__", "")
+            .replace('`', "");
+        let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            if !out.ends_with(['.', '!', '?', ':', ';']) {
+                out.push('.');
+            }
+            out.push(' ');
+        }
+        out.push_str(&collapsed);
+    }
+    out
 }
 
 pub fn encode_pcm_f32_to_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> {
@@ -443,30 +677,66 @@ mod tests {
         let sup = TtsSupervisor::new();
         let cfg = TtsConfig::default();
         let err = sup
-            .speak_wav_base64("Hello world", &cfg, "cyber_girl", None, &[])
+            .speak_wav_base64("Hello world", &cfg, "cybernetic", None, None, &[])
             .expect_err("disabled TTS must fail loudly");
         assert!(err.contains("disabled"));
     }
 
     #[test]
-    fn tts_voice_resolution_prefers_skin_override_then_skin_default() {
+    fn cache_key_tracks_voice_params() {
         let mut cfg = TtsConfig::default();
-        cfg.voice = "GlobalVoice".to_string();
+        let k_none = cache_key_for(&cfg, None);
+        let params = SkinVoiceParams {
+            temperature: Some(0.25),
+            sampler_decode_steps: Some(4),
+            noise_clamp: Some(1.0),
+            eos_threshold: Some(-5.5),
+            frames_after_eos: Some(6),
+        };
+        let k_set = cache_key_for(&cfg, Some(&params));
+
+        let mut params_diff_skin = params.clone();
+        params_diff_skin.temperature = Some(0.45);
+        params_diff_skin.noise_clamp = Some(0.8);
+        params_diff_skin.eos_threshold = None;
+        params_diff_skin.frames_after_eos = None;
+        assert_eq!(k_set, cache_key_for(&cfg, Some(&params_diff_skin)));
+
+        cfg.quant = "f32".to_string();
+        assert_ne!(k_none, cache_key_for(&cfg, None));
+    }
+
+    #[test]
+    fn normalize_tts_text_strips_empty_parens_and_breaks_lines_cleanly() {
+        let raw = "Wikipedia — Potato:\nThe potato () is a **starchy** vegetable\nNext line.";
+        let norm = normalize_tts_text(raw);
         assert_eq!(
-            cfg.resolve_voice("cyber_girl", Some("SkinVoice")),
+            norm,
+            "Wikipedia — Potato: The potato is a starchy vegetable. Next line."
+        );
+    }
+
+    #[test]
+    fn tts_voice_resolution_prefers_skin_override_then_skin_default() {
+        let mut cfg = TtsConfig {
+            voice: "GlobalVoice".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg.resolve_voice("cybernetic", Some("SkinVoice")),
             "SkinVoice"
         );
-        assert_eq!(cfg.resolve_voice("cyber_girl", None), "GlobalVoice");
+        assert_eq!(cfg.resolve_voice("cybernetic", None), "GlobalVoice");
 
         cfg.skin_voices
-            .insert("cyber_girl".to_string(), "OverrideVoice".to_string());
+            .insert("cybernetic".to_string(), "OverrideVoice".to_string());
         assert_eq!(
-            cfg.resolve_voice("cyber_girl", Some("SkinVoice")),
+            cfg.resolve_voice("cybernetic", Some("SkinVoice")),
             "OverrideVoice"
         );
         assert_eq!(
-            cfg.resolve_voice("lynx_cat", Some("LynxVoice")),
-            "LynxVoice"
+            cfg.resolve_voice("kitty", Some("KittyVoice")),
+            "KittyVoice"
         );
     }
 }

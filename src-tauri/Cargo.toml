@@ -2,6 +2,7 @@
 name = "word-gremlin"
 version = "0.1.0"
 edition = "2021"
+default-run = "word-gremlin"
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
@@ -27,8 +28,11 @@ safetensors = "0.7"
 sentencepiece = { version = "0.14", features = ["static"] }
 serde_yaml = "0.9"
 sha2 = "0.10"
-symphonia = { version = "0.5.3", features = ["all"] }
+symphonia = { version = "0.5.3", default-features = false, features = ["wav", "pcm", "mp3", "flac", "ogg", "vorbis"] }
 tokenizers = { version = "0.23.1", default-features = false, features = ["fancy-regex"] }
+mimalloc = "0.1"
+rayon = "1"
+num_cpus = "1"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

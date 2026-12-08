@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod clipboard;
 mod config;
 mod lexical;
@@ -603,9 +606,15 @@ fn sidecar_stop(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-fn active_skin_voice_info(
-    state: &AppState,
-) -> Result<(String, Option<String>, Vec<(String, std::path::PathBuf)>, config::TtsConfig), String> {
+type ActiveSkinVoiceInfo = (
+    String,
+    Option<String>,
+    Option<skins::SkinVoiceParams>,
+    Vec<(String, std::path::PathBuf)>,
+    config::TtsConfig,
+);
+
+fn active_skin_voice_info(state: &AppState) -> Result<ActiveSkinVoiceInfo, String> {
     let (active_skin, tts_cfg) = {
         let cfg = state
             .config
@@ -613,29 +622,35 @@ fn active_skin_voice_info(
             .map_err(|_| "Config lock poisoned".to_string())?;
         (cfg.active_skin.clone(), cfg.tts.clone())
     };
-    let (skin_default_voice, custom_voices) = {
+    let (skin_default_voice, voice_params, custom_voices) = {
         let mgr = state
             .skins
             .lock()
             .map_err(|_| "SkinManager lock poisoned".to_string())?;
-        let def = mgr
-            .load_skin(&active_skin)
-            .ok()
-            .and_then(|s| s.manifest.persona.voice);
+        let persona = mgr.load_skin(&active_skin).ok().map(|s| s.manifest.persona);
+        let def = persona.as_ref().and_then(|p| p.voice.clone());
+        let params = persona.and_then(|p| p.voice_params);
         let custom = mgr.discover_all_skin_voices();
-        (def, custom)
+        (def, params, custom)
     };
-    Ok((active_skin, skin_default_voice, custom_voices, tts_cfg))
+    Ok((
+        active_skin,
+        skin_default_voice,
+        voice_params,
+        custom_voices,
+        tts_cfg,
+    ))
 }
 
 #[tauri::command]
 fn get_tts_status(state: State<'_, AppState>) -> Result<tts::TtsStatus, String> {
-    let (active_skin, skin_default_voice, custom_voices, tts_cfg) =
+    let (active_skin, skin_default_voice, voice_params, custom_voices, tts_cfg) =
         active_skin_voice_info(&state)?;
     Ok(state.tts.status(
         &tts_cfg,
         &active_skin,
         skin_default_voice.as_deref(),
+        voice_params.as_ref(),
         &custom_voices,
     ))
 }
@@ -664,29 +679,29 @@ fn save_tts_settings(
         cfg.save()?;
         (active_skin, cfg.tts.clone())
     };
-    let (skin_default_voice, custom_voices) = {
+    let (skin_default_voice, voice_params, custom_voices) = {
         let mgr = state
             .skins
             .lock()
             .map_err(|_| "SkinManager lock poisoned".to_string())?;
-        let def = mgr
-            .load_skin(&active_skin)
-            .ok()
-            .and_then(|s| s.manifest.persona.voice);
+        let persona = mgr.load_skin(&active_skin).ok().map(|s| s.manifest.persona);
+        let def = persona.as_ref().and_then(|p| p.voice.clone());
+        let params = persona.and_then(|p| p.voice_params);
         let custom = mgr.discover_all_skin_voices();
-        (def, custom)
+        (def, params, custom)
     };
     Ok(state.tts.status(
         &tts_cfg,
         &active_skin,
         skin_default_voice.as_deref(),
+        voice_params.as_ref(),
         &custom_voices,
     ))
 }
 
 #[tauri::command]
 async fn tts_warmup(state: State<'_, AppState>) -> Result<tts::TtsStatus, String> {
-    let (active_skin, skin_default_voice, custom_voices, tts_cfg) =
+    let (active_skin, skin_default_voice, voice_params, custom_voices, tts_cfg) =
         active_skin_voice_info(&state)?;
     let supervisor = state.tts.clone();
     tokio::task::spawn_blocking(move || {
@@ -694,6 +709,7 @@ async fn tts_warmup(state: State<'_, AppState>) -> Result<tts::TtsStatus, String
             &tts_cfg,
             &active_skin,
             skin_default_voice.as_deref(),
+            voice_params.as_ref(),
             &custom_voices,
         )
     })
@@ -703,7 +719,7 @@ async fn tts_warmup(state: State<'_, AppState>) -> Result<tts::TtsStatus, String
 
 #[tauri::command]
 async fn tts_speak(state: State<'_, AppState>, text: String) -> Result<String, String> {
-    let (active_skin, skin_default_voice, custom_voices, tts_cfg) =
+    let (active_skin, skin_default_voice, voice_params, custom_voices, tts_cfg) =
         active_skin_voice_info(&state)?;
     let supervisor = state.tts.clone();
     tokio::task::spawn_blocking(move || {
@@ -712,11 +728,46 @@ async fn tts_speak(state: State<'_, AppState>, text: String) -> Result<String, S
             &tts_cfg,
             &active_skin,
             skin_default_voice.as_deref(),
+            voice_params.as_ref(),
             &custom_voices,
         )
     })
     .await
     .map_err(|e| format!("TTS synthesis task failed: {e}"))?
+}
+
+#[tauri::command]
+fn tts_stop(state: State<'_, AppState>) -> Result<(), String> {
+    state.tts.stop_active();
+    Ok(())
+}
+
+#[tauri::command]
+async fn tts_speak_stream(
+    state: State<'_, AppState>,
+    text: String,
+    on_event: tauri::ipc::Channel<tts::TtsStreamEvent>,
+) -> Result<(), String> {
+    let (active_skin, skin_default_voice, voice_params, custom_voices, tts_cfg) =
+        active_skin_voice_info(&state)?;
+    let supervisor = state.tts.clone();
+    tokio::task::spawn_blocking(move || {
+        supervisor.speak_stream(
+            &text,
+            &tts_cfg,
+            &active_skin,
+            skin_default_voice.as_deref(),
+            voice_params.as_ref(),
+            &custom_voices,
+            move |ev| {
+                on_event
+                    .send(ev)
+                    .map_err(|e| format!("Failed to send TTS stream event: {e}"))
+            },
+        )
+    })
+    .await
+    .map_err(|e| format!("TTS streaming task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -731,6 +782,18 @@ fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), Str
 }
 
 fn main() {
+    if std::env::var_os("RAYON_NUM_THREADS").is_none() {
+        let phys = num_cpus::get_physical();
+        let threads = if phys <= 2 { phys.max(1) } else { phys - 1 };
+        if rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build_global()
+            .is_ok()
+        {
+            eprintln!("[INIT] Rayon thread pool capped to {threads} threads (physical cores: {phys})");
+        }
+    }
+
     let cfg = match AppConfig::load(None) {
         Ok(c) => c,
         Err(e) => {
@@ -838,10 +901,16 @@ fn main() {
             save_tts_settings,
             tts_warmup,
             tts_speak,
+            tts_speak_stream,
+            tts_stop,
             quit_app,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            let tts_dl_handle = app.handle().clone();
+            pocket_tts::download::set_progress_listener(move |prog| {
+                let _ = tts_dl_handle.emit("gremlin://tts-download-progress", prog);
+            });
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.set_shadow(false);
                 if let Some((vx, vy, vw, vh)) = virtual_screen_bounds() {
@@ -853,44 +922,45 @@ fn main() {
                 }
                 let rects_ref = hit_rects.clone();
                 let drag_ref = is_dragging.clone();
-                tauri::async_runtime::spawn(async move {
-                    let mut last_ignore: Option<bool> = None;
-                    let mut interval = tokio::time::interval(Duration::from_millis(40));
-                    loop {
-                        interval.tick().await;
-                        let dragging = drag_ref.lock().map(|g| *g).unwrap_or(false);
-                        let should_ignore = if dragging {
-                            false
-                        } else if let (Ok(cursor), Ok(win_pos), Ok(scale)) = (
-                            main_win.cursor_position(),
-                            main_win.inner_position(),
-                            main_win.scale_factor(),
-                        ) {
-                            let lx = (cursor.x - win_pos.x as f64) / scale;
-                            let ly = (cursor.y - win_pos.y as f64) / scale;
-                            let inside = rects_ref
-                                .lock()
-                                .map(|rects| {
-                                    rects.iter().any(|r| {
-                                        let pad = 6.0;
-                                        lx >= (r.x - pad)
-                                            && lx <= (r.x + r.width + pad)
-                                            && ly >= (r.y - pad)
-                                            && ly <= (r.y + r.height + pad)
+                let _ = std::thread::Builder::new()
+                    .name("gremlin-hittest".to_string())
+                    .spawn(move || {
+                        let mut last_ignore: Option<bool> = None;
+                        loop {
+                            std::thread::sleep(Duration::from_millis(40));
+                            let dragging = drag_ref.lock().map(|g| *g).unwrap_or(false);
+                            let should_ignore = if dragging {
+                                false
+                            } else if let (Ok(cursor), Ok(win_pos), Ok(scale)) = (
+                                main_win.cursor_position(),
+                                main_win.inner_position(),
+                                main_win.scale_factor(),
+                            ) {
+                                let lx = (cursor.x - win_pos.x as f64) / scale;
+                                let ly = (cursor.y - win_pos.y as f64) / scale;
+                                let inside = rects_ref
+                                    .lock()
+                                    .map(|rects| {
+                                        rects.iter().any(|r| {
+                                            let pad = 6.0;
+                                            lx >= (r.x - pad)
+                                                && lx <= (r.x + r.width + pad)
+                                                && ly >= (r.y - pad)
+                                                && ly <= (r.y + r.height + pad)
+                                        })
                                     })
-                                })
-                                .unwrap_or(false);
-                            !inside
-                        } else {
-                            false
-                        };
+                                    .unwrap_or(false);
+                                !inside
+                            } else {
+                                false
+                            };
 
-                        if last_ignore != Some(should_ignore) {
-                            last_ignore = Some(should_ignore);
-                            let _ = main_win.set_ignore_cursor_events(should_ignore);
+                            if last_ignore != Some(should_ignore) {
+                                last_ignore = Some(should_ignore);
+                                let _ = main_win.set_ignore_cursor_events(should_ignore);
+                            }
                         }
-                    }
-                });
+                    });
             }
             if let Some(ref alert) = startup_alert {
                 let _ = handle.emit("gremlin://startup-alert", alert.clone());

@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use symspell::{AsciiStringStrategy, SymSpell, SymSpellBuilder, Verbosity};
 
+type PhoneticIndexResult = (HashMap<String, i64>, HashMap<String, Vec<(String, i64)>>);
+
 fn build_harper_state(user_words: &HashSet<String>) -> (Arc<MergedDictionary>, LintGroup) {
     let mut merged = MergedDictionary::new();
     merged.add_dictionary(FstDictionary::curated());
@@ -80,7 +82,7 @@ impl LexicalEngine {
     pub fn new(db_path: PathBuf, freq_path: &Path) -> Result<Self, String> {
         if !db_path.is_file() {
             return Err(format!(
-                "Required dictionary database missing at {}. Run: python scripts/build_dict_db.py --out-dir .word-gremlin",
+                "Required dictionary database missing at {}. Run: python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin",
                 db_path.display()
             ));
         }
@@ -91,14 +93,14 @@ impl LexicalEngine {
             .map_err(|e| format!("Dictionary database {} failed integrity check: {e}", db_path.display()))?;
         if count <= 0 {
             return Err(format!(
-                "Dictionary database {} has 0 entries. Rebuild with scripts/build_dict_db.py",
+                "Dictionary database {} has 0 entries. Rebuild with scripts/app_scripts/build_dict_db.py",
                 db_path.display()
             ));
         }
 
         if !freq_path.is_file() {
             return Err(format!(
-                "Required SymSpell frequency dictionary missing at {}. Run: python scripts/build_dict_db.py --out-dir .word-gremlin",
+                "Required SymSpell frequency dictionary missing at {}. Run: python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin",
                 freq_path.display()
             ));
         }
@@ -150,9 +152,7 @@ impl LexicalEngine {
         })
     }
 
-    fn build_phonetic_index(
-        freq_path: &Path,
-    ) -> Result<(HashMap<String, i64>, HashMap<String, Vec<(String, i64)>>), String> {
+    fn build_phonetic_index(freq_path: &Path) -> Result<PhoneticIndexResult, String> {
         let raw = fs::read_to_string(freq_path)
             .map_err(|e| format!("Failed to read {}: {e}", freq_path.display()))?;
         let mut word_freqs = HashMap::new();
@@ -175,7 +175,7 @@ impl LexicalEngine {
         }
 
         for entries in phonetic_index.values_mut() {
-            entries.sort_by(|a, b| b.1.cmp(&a.1));
+            entries.sort_by_key(|a| std::cmp::Reverse(a.1));
             entries.truncate(12);
         }
 
@@ -218,11 +218,7 @@ impl LexicalEngine {
             .chars()
             .filter(|c| matches!(c, '{' | '}' | '[' | ']' | '<' | '>' | ';' | '=' | '|' | '\\' | '/' | '$' | '@'))
             .count();
-        if total_chars > 0 && (symbol_chars * 100 / total_chars) > 15 {
-            return true;
-        }
-
-        false
+        total_chars > 0 && (symbol_chars * 100 / total_chars) > 15
     }
 
     /// Deterministic SQLite dictionary lookup (`entries` + `user_dictionary`).
@@ -327,7 +323,7 @@ impl LexicalEngine {
             let entry = self.phonetic_index.entry(skel).or_default();
             entry.retain(|(w, _)| w != &clean);
             entry.push((clean, 50_000));
-            entry.sort_by(|a, b| b.1.cmp(&a.1));
+            entry.sort_by_key(|a| std::cmp::Reverse(a.1));
             entry.truncate(12);
         }
         Ok(())
@@ -721,7 +717,7 @@ fn phonetic_skeleton(word: &str) -> String {
             }
             other => other,
         };
-        if mapped.chars().last() != Some(mapped_ch) {
+        if !mapped.ends_with(mapped_ch) {
             mapped.push(mapped_ch);
         }
     }
@@ -753,11 +749,11 @@ fn damerau_levenshtein(a: &str, b: &str) -> usize {
         return n;
     }
     let mut dp = vec![vec![0usize; m + 1]; n + 1];
-    for i in 0..=n {
-        dp[i][0] = i;
+    for (i, row) in dp.iter_mut().enumerate().take(n + 1) {
+        row[0] = i;
     }
-    for j in 0..=m {
-        dp[0][j] = j;
+    for (j, cell) in dp[0].iter_mut().enumerate().take(m + 1) {
+        *cell = j;
     }
     for i in 1..=n {
         for j in 1..=m {

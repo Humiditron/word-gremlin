@@ -23,11 +23,27 @@ pub struct SkinAnchors {
     pub chat_offset: [i32; 2],
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SkinVoiceParams {
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub sampler_decode_steps: Option<usize>,
+    #[serde(default)]
+    pub noise_clamp: Option<f32>,
+    #[serde(default)]
+    pub eos_threshold: Option<f32>,
+    #[serde(default)]
+    pub frames_after_eos: Option<usize>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkinPersona {
     pub system_prompt: String,
     #[serde(default)]
     pub voice: Option<String>,
+    #[serde(default)]
+    pub voice_params: Option<SkinVoiceParams>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,7 +270,7 @@ fn discover_voice_files_in_dir(skin_dir: &Path) -> Vec<(String, PathBuf)> {
             }
         }
     }
-    found.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    found.sort_by_key(|a| a.0.to_ascii_lowercase());
     found
 }
 
@@ -416,62 +432,63 @@ mod tests {
     use crate::config::resolve_skins_dirs;
 
     #[test]
-    fn loads_and_validates_gremlin_default_skin() {
+    fn loads_and_validates_gremlin_skin() {
         let mgr = SkinManager::new(resolve_skins_dirs());
         let skins = mgr.list_skins();
-        assert!(skins.contains(&"gremlin_default".to_string()));
+        assert!(skins.contains(&"gremlin".to_string()));
 
         let loaded = mgr
-            .load_skin("gremlin_default")
-            .expect("gremlin_default skin should validate cleanly");
-        assert_eq!(loaded.manifest.id, "gremlin_default");
-        assert_eq!(loaded.manifest.frame_width, 128);
+            .load_skin("gremlin")
+            .expect("gremlin skin should validate cleanly");
+        assert_eq!(loaded.manifest.id, "gremlin");
+        assert_eq!(loaded.manifest.frame_width, 736);
+        assert_eq!(loaded.manifest.frame_height, 1080);
         assert_eq!(loaded.sprites_data_urls.len(), 8);
         assert!(loaded.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
     }
 
     #[test]
-    fn loads_and_validates_lynx_cat_skin() {
+    fn loads_and_validates_kitty_skin() {
         let mgr = SkinManager::new(resolve_skins_dirs());
         let skins = mgr.list_skins();
-        assert!(skins.contains(&"lynx_cat".to_string()));
+        assert!(skins.contains(&"kitty".to_string()));
 
-        let lynx = mgr
-            .load_skin("lynx_cat")
-            .expect("lynx_cat skin should validate cleanly");
-        assert_eq!(lynx.manifest.id, "lynx_cat");
-        assert_eq!(lynx.manifest.frame_width, 512);
-        assert_eq!(lynx.manifest.frame_height, 600);
-        assert_eq!(lynx.sprites_data_urls.len(), 8);
-        assert!(lynx.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
+        let kitty = mgr
+            .load_skin("kitty")
+            .expect("kitty skin should validate cleanly");
+        assert_eq!(kitty.manifest.id, "kitty");
+        assert_eq!(kitty.manifest.frame_width, 512);
+        assert_eq!(kitty.manifest.frame_height, 600);
+        assert_eq!(kitty.sprites_data_urls.len(), 8);
+        assert!(kitty.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
     }
 
     #[test]
-    fn loads_and_validates_bad_seed_value_skin() {
+    fn loads_and_validates_sour_cherry_skin() {
         let mgr = SkinManager::new(resolve_skins_dirs());
         let skins = mgr.list_skins();
-        assert!(skins.contains(&"bad_seed_value".to_string()));
+        assert!(skins.contains(&"sourCherry".to_string()));
 
-        let bad_seed = mgr
-            .load_skin("bad_seed_value")
-            .expect("bad_seed_value skin should validate cleanly");
-        assert_eq!(bad_seed.manifest.id, "bad_seed_value");
-        assert_eq!(bad_seed.manifest.frame_width, 574);
-        assert_eq!(bad_seed.manifest.frame_height, 1024);
-        assert_eq!(bad_seed.sprites_data_urls.len(), 8);
-        assert!(bad_seed.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
+        let sour_cherry = mgr
+            .load_skin("sourCherry")
+            .expect("sourCherry skin should validate cleanly");
+        assert_eq!(sour_cherry.manifest.id, "sourCherry");
+        assert_eq!(sour_cherry.manifest.frame_width, 574);
+        assert_eq!(sour_cherry.manifest.frame_height, 1024);
+        assert_eq!(sour_cherry.sprites_data_urls.len(), 8);
+        assert!(sour_cherry.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
     }
 
     #[test]
-    fn loads_and_validates_cyber_girl_skin() {
+    fn loads_and_validates_cybernetic_skin() {
         let mgr = SkinManager::new(resolve_skins_dirs());
         let skins = mgr.list_skins();
-        assert!(skins.contains(&"cyber_girl".to_string()));
+        assert!(skins.contains(&"cybernetic".to_string()));
 
         let cyber = mgr
-            .load_skin("cyber_girl")
-            .expect("cyber_girl skin should validate cleanly");
-        assert_eq!(cyber.manifest.id, "cyber_girl");
+            .load_skin("cybernetic")
+            .expect("cybernetic skin should validate cleanly");
+        assert_eq!(cyber.manifest.id, "cybernetic");
         assert_eq!(cyber.manifest.frame_width, 574);
         assert_eq!(cyber.manifest.frame_height, 1024);
         assert_eq!(cyber.sprites_data_urls.len(), 8);
@@ -481,7 +498,7 @@ mod tests {
     #[test]
     fn loads_skin_preview_for_all_skins() {
         let mgr = SkinManager::new(resolve_skins_dirs());
-        for skin_id in ["gremlin_default", "lynx_cat", "bad_seed_value", "cyber_girl"] {
+        for skin_id in ["gremlin", "kitty", "sourCherry", "cybernetic"] {
             let preview = mgr
                 .load_skin_preview(skin_id)
                 .unwrap_or_else(|e| panic!("preview for '{skin_id}' should load cleanly: {e}"));
@@ -500,16 +517,24 @@ mod tests {
     #[test]
     fn optional_skin_voices_load_cleanly() {
         let mgr = SkinManager::new(resolve_skins_dirs());
+        let discovered = mgr.discover_all_skin_voices();
         let gremlin = mgr
-            .load_skin("gremlin_default")
-            .expect("gremlin_default should load without voice/");
-        assert!(gremlin.manifest.persona.voice.is_none());
+            .load_skin("gremlin")
+            .expect("gremlin should load");
+        if discovered.iter().any(|(name, _)| name == "gremlin") {
+            assert_eq!(
+                gremlin.manifest.persona.voice.as_deref(),
+                Some("gremlin")
+            );
+        } else {
+            assert!(gremlin.manifest.persona.voice.is_none());
+        }
 
         let cyber = mgr
-            .load_skin("cyber_girl")
-            .expect("cyber_girl should load");
-        if Path::new("skins/cyber_girl/voice/cyber_girl.safetensors").is_file() {
-            assert_eq!(cyber.manifest.persona.voice.as_deref(), Some("cyber_girl"));
+            .load_skin("cybernetic")
+            .expect("cybernetic should load");
+        if discovered.iter().any(|(name, _)| name == "cybernetic") {
+            assert_eq!(cyber.manifest.persona.voice.as_deref(), Some("cybernetic"));
         }
     }
 }

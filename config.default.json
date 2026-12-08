@@ -1,47 +1,47 @@
 {
   "profile": "4_gpu_2gb",
-  "active_skin": "bad_seed_value",
+  "active_skin": "sourCherry",
   "mascot_position": {
-    "x": 9,
-    "y": 717
+    "x": 23,
+    "y": 769
   },
   "panel_positions": {
     "config": {
-      "x": 544,
-      "y": 601
-    },
-    "bubble": {
-      "x": 195,
-      "y": 272
+      "x": 545,
+      "y": 598
     },
     "chat": {
-      "x": 205,
-      "y": 703
+      "x": 195,
+      "y": 707
+    },
+    "bubble": {
+      "x": 199,
+      "y": 636
     }
   },
   "theme_color": {
-    "hue_cycle": false,
+    "hue_cycle": true,
     "custom_enabled": false,
-    "hue": 134,
+    "hue": 157,
     "saturation": 70,
     "value": 80,
-    "cycle_seconds": 60
+    "cycle_seconds": 20
   },
   "state_fps": {
-    "sniff": 4,
-    "drag": 4,
-    "casting": 4,
-    "thinking": 4,
     "fixed": 4,
-    "smug": 4,
+    "thinking": 4,
+    "drag": 4,
+    "idle": 4,
     "blink": 8,
-    "idle": 4
+    "casting": 4,
+    "smug": 4,
+    "sniff": 4
   },
   "skin_scales": {
-    "bad_seed_value": 0.35,
-    "gremlin_default": 1.5,
-    "lynx_cat": 0.32,
-    "cyber_girl": 0.25
+    "gremlin": 0.2,
+    "sourCherry": 0.3,
+    "kitty": 0.32,
+    "cybernetic": 0.35
   },
   "hotkey": "CommandOrControl+Shift+Space",
   "accept_hotkey": "CommandOrControl+Shift+A",
@@ -50,22 +50,22 @@
   "bubble_auto_hide_seconds": 0,
   "llm": {
     "enabled": true,
-    "provider": "local",
+    "provider": "openrouter",
     "host": "127.0.0.1",
-    "port": 18080,
+    "port": 8088,
     "ctx_size": 2048,
     "idle_unload_seconds": 300,
     "model_filename": "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
     "models_dir": ".word-gremlin/models",
     "active_backend": "vulkan",
     "backends": {
-      "cpu": {
-        "server_exe": "C:\\llama-b12633-bin-win-cpu-x64\\llama-server.exe",
-        "n_gpu_layers": 0
-      },
       "vulkan": {
         "server_exe": "C:\\llama-b12633-bin-win-vulkan-x64\\llama-server.exe",
         "n_gpu_layers": 99
+      },
+      "cpu": {
+        "server_exe": "C:\\llama-b12633-bin-win-cpu-x64\\llama-server.exe",
+        "n_gpu_layers": 0
       }
     },
     "openrouter": {
@@ -73,7 +73,7 @@
       "model": "openrouter/free",
       "api_key_env": "OPENROUTER_API_KEY",
       "api_key": "",
-      "max_tokens": 2048,
+      "max_tokens": 8192,
       "extra_headers": {
         "X-Title": "Word Gremlin"
       }
@@ -83,19 +83,30 @@
       "model": "agnes-3.0-flash",
       "api_key_env": "AGNES_API_KEY",
       "api_key": "",
-      "max_tokens": 2048
+      "max_tokens": 2048,
+      "extra_headers": {}
     },
     "openai": {
       "base_url": "https://api.openai.com/v1",
-      "model": "gpt-4o-mini",
+      "model": "gpt-5.5",
       "api_key_env": "OPENAI_API_KEY",
       "api_key": "",
-      "max_tokens": 1024
+      "max_tokens": 1024,
+      "extra_headers": {}
     }
   },
   "mcp": {
     "enabled": true,
     "allow_web": true,
     "config_path": "mcp_servers.default.json"
+  },
+  "tts": {
+    "enabled": true,
+    "auto_speak": true,
+    "model": "english_18m_refl_2026-10",
+    "quant": "q8_0",
+    "voice": "",
+    "skin_voices": {},
+    "lang": "en"
   }
 }

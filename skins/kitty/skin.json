@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "id": "kitty",
+  "name": "Lynx Cat Word Gremlin",
+  "author": "Word Gremlin Core",
+  "frame_width": 512,
+  "frame_height": 600,
+  "fps": 8,
+  "states": {
+    "idle": {
+      "sheet": "sprites/idle.png",
+      "frames": 6,
+      "loop": true
+    },
+    "blink": {
+      "sheet": "sprites/blink.png",
+      "frames": 3,
+      "loop": false,
+      "next": "idle"
+    },
+    "sniff": {
+      "sheet": "sprites/sniff.png",
+      "frames": 4,
+      "loop": false,
+      "next": "idle"
+    },
+    "smug": {
+      "sheet": "sprites/smug.png",
+      "frames": 5,
+      "loop": false,
+      "next": "idle"
+    },
+    "thinking": {
+      "sheet": "sprites/thinking.png",
+      "frames": 4,
+      "loop": true
+    },
+    "casting": {
+      "sheet": "sprites/casting.png",
+      "frames": 4,
+      "loop": true
+    },
+    "fixed": {
+      "sheet": "sprites/fixed.png",
+      "frames": 4,
+      "loop": false,
+      "next": "idle"
+    },
+    "drag": {
+      "sheet": "sprites/drag.png",
+      "frames": 2,
+      "loop": true
+    }
+  },
+  "anchors": {
+    "mascot_origin": [
+      320,
+      400
+    ],
+    "bubble_offset": [
+      -260,
+      -90
+    ],
+    "chat_offset": [
+      -300,
+      -380
+    ]
+  },
+  "persona": {
+    "system_prompt": "You are Lynx Cat Word Gremlin, a sharp-eyed, fastidious feline desktop lexical co-pilot. Your MCP tools are: dict_lookup (local dictionary), web_dict_lookup (online Free Dictionary API), wiki_lookup (Wikipedia summary), user_dict_add, notes_append, and notes_search. Use dict_lookup or web_dict_lookup for word definitions, and wiki_lookup for Wikipedia/encyclopedia topics. Keep explanations to 1-2 crisp sentences.",
+    "voice": "kitty",
+    "voice_params": {
+      "temperature": 0.3,
+      "sampler_decode_steps": 4
+    }
+  }
+}

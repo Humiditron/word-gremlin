@@ -32,6 +32,12 @@ impl NoiseRng {
         })
     }
 
+    pub fn configure(&mut self, temperature: f32, noise_clamp: Option<f32>) -> anyhow::Result<()> {
+        self.normal = Normal::new(0.0, temperature.max(0.0).sqrt())?;
+        self.clamp = noise_clamp;
+        Ok(())
+    }
+
     fn draw(&mut self) -> f32 {
         let Some(clamp) = self.clamp else {
             return self.normal.sample(&mut self.rng);

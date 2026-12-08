@@ -58,6 +58,15 @@ impl Default for LoadOptions {
     }
 }
 
+/// Per-utterance sampling overrides so skin voice switches do not reload model weights.
+#[derive(Debug, Clone, Default)]
+pub struct GenerationParams {
+    pub temperature: Option<f32>,
+    pub noise_clamp: Option<f32>,
+    pub eos_threshold: Option<f32>,
+    pub frames_after_eos: Option<usize>,
+}
+
 /// The flow LM state after a voice prompt, which every generation starts from.
 pub struct VoiceState<Q: CpuBackend> {
     transformer_state: StreamingTransformerState<Q::T, Q::B>,
@@ -381,7 +390,46 @@ impl<Q: CpuBackend> TtsModel<Q> {
         stop: &AtomicBool,
         on_chunk: &mut (dyn FnMut(&[f32]) -> Result<()> + Send),
     ) -> Result<()> {
-        let frames_after_eos = frames_after_eos.or(self.config.model_recommended_frames_after_eos);
+        let params = GenerationParams {
+            frames_after_eos,
+            ..Default::default()
+        };
+        self.generate_audio_stream_with_params(
+            voice,
+            text_to_generate,
+            max_tokens,
+            &params,
+            stop,
+            on_chunk,
+        )
+    }
+
+    /// Streaming synthesis with per-utterance temperature, noise_clamp, eos_threshold, and
+    /// frames_after_eos overrides.
+    pub fn generate_audio_stream_with_params(
+        &self,
+        voice: &VoiceState<Q>,
+        text_to_generate: &str,
+        max_tokens: usize,
+        params: &GenerationParams,
+        stop: &AtomicBool,
+        on_chunk: &mut (dyn FnMut(&[f32]) -> Result<()> + Send),
+    ) -> Result<()> {
+        let temperature = params
+            .temperature
+            .unwrap_or(self.config.default_temperature);
+        {
+            let mut rng = self.rng.lock().unwrap_or_else(|e| e.into_inner());
+            rng.configure(temperature, params.noise_clamp)?;
+        }
+        let eos_threshold = params
+            .eos_threshold
+            .unwrap_or(self.config.default_eos_threshold);
+        let frames_after_eos = params
+            .frames_after_eos
+            .or(self.config.model_recommended_frames_after_eos);
+        let sample_rate = self.sample_rate().max(1);
+        let gap = vec![0.0f32; (sample_rate * 160) / 1000];
         // This is a very simplistic way of handling long texts, as in the Python package.
         let chunks = split_into_best_sentences(
             self.tokenizer.as_ref(),
@@ -389,13 +437,27 @@ impl<Q: CpuBackend> TtsModel<Q> {
             max_tokens,
             &self.text_options,
         )?;
-        for chunk in chunks {
+        for (idx, chunk) in chunks.into_iter().enumerate() {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
             let (text, frames_after_eos_guess) = prepare_text_prompt(&chunk, &self.text_options)?;
-            let frames = frames_after_eos.unwrap_or(frames_after_eos_guess + 2);
-            self.generate_short_text(voice, &text, frames, stop, on_chunk)?;
+            let frames = frames_after_eos.unwrap_or(frames_after_eos_guess + 1);
+            let mut chunk_pcm = if idx > 0 && !gap.is_empty() {
+                gap.clone()
+            } else {
+                Vec::new()
+            };
+            let gap_len = chunk_pcm.len();
+            self.generate_short_text(voice, &text, frames, eos_threshold, stop, &mut |pcm| {
+                chunk_pcm.extend_from_slice(pcm);
+                Ok(())
+            })?;
+            if chunk_pcm.len() == gap_len {
+                continue;
+            }
+            apply_edge_fades(&mut chunk_pcm[gap_len..], sample_rate);
+            on_chunk(&chunk_pcm)?;
         }
         Ok(())
     }
@@ -405,6 +467,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
         voice: &VoiceState<Q>,
         text: &str,
         frames_after_eos: usize,
+        eos_threshold: f32,
         stop: &AtomicBool,
         on_chunk: &mut (dyn FnMut(&[f32]) -> Result<()> + Send),
     ) -> Result<()> {
@@ -432,6 +495,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
                 &mut state,
                 max_gen_len,
                 frames_after_eos,
+                eos_threshold,
                 &latent_tx,
                 stop,
             );
@@ -459,6 +523,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
         state: &mut TTSState<Q>,
         max_gen_len: usize,
         frames_after_eos: usize,
+        eos_threshold: f32,
         latent_tx: &std::sync::mpsc::Sender<Option<Tensor<Q::T, Q::B>>>,
         stop: &AtomicBool,
     ) -> Result<()> {
@@ -478,7 +543,13 @@ impl<Q: CpuBackend> TtsModel<Q> {
             };
             let (latent, is_eos) = {
                 let mut rng = self.rng.lock().unwrap_or_else(|e| e.into_inner());
-                self.model.generate_step(state, input, &mut *rng)?
+                let (latent, eos_logit) =
+                    self.model.generate_step_parts(state, input, &mut *rng)?;
+                let is_eos = ptts::flow_lm::FlowLM::<Q>::eos_from_logit(
+                    &eos_logit.to_vec()?,
+                    eos_threshold,
+                );
+                (latent, is_eos)
             };
             if is_eos && eos_step.is_none() && generation_step >= MIN_FRAMES_BEFORE_EOS {
                 eos_step = Some(generation_step);
@@ -558,6 +629,22 @@ impl<Q: CpuBackend> TtsModel<Q> {
             }
         }
         Ok(total)
+    }
+}
+
+fn apply_edge_fades(samples: &mut [f32], sample_rate: usize) {
+    let len = samples.len();
+    if len == 0 {
+        return;
+    }
+    let fade_in = (sample_rate / 100).min(len / 2);
+    for (i, s) in samples.iter_mut().take(fade_in).enumerate() {
+        *s *= (i + 1) as f32 / (fade_in + 1) as f32;
+    }
+    let fade_out = ((sample_rate * 15) / 1000).min(len / 2);
+    for i in 0..fade_out {
+        let idx = len - 1 - i;
+        samples[idx] *= (i + 1) as f32 / (fade_out + 1) as f32;
     }
 }
 

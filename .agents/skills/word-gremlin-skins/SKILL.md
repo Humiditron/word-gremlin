@@ -10,7 +10,7 @@ description: >-
 
 # Word Gremlin Skins Pipeline (`word-gremlin-skins`)
 
-This skill governs the creation and processing of **Word Gremlin** desktop pet skins (`docs/SPEC-SKIN-PIXEL-AI-004.md`, `skins/<skin_id>/`) using the **Turnkey Hybrid `720p` Video + `1K` Agnes B&W** pipeline.
+This skill governs the creation and processing of **Word Gremlin** desktop pet skins (`docs/SKIN_PIPELINE.md`, `skins/<skin_id>/`) using the **Turnkey Hybrid `720p` Video + `1K` Agnes B&W** pipeline.
 
 ---
 
@@ -42,11 +42,10 @@ graph TD;
 
 ## 2. Canonical Working Directory & States
 
-All working skin files live under gitignored `work/skins/<skin_id>/`:
+All tracked worker scripts and GIMP plug-ins live under `scripts/skin_tools/`, while generated skin workspaces live under gitignored `work/skins/<skin_id>/`:
 
 ```text
-work/
-├── .env                                  # GEMINI_API_KEY & AGNES_API_KEY (gitignored, never print)
+scripts/skin_tools/
 ├── scripts/
 │   ├── init_skin.py                      # Scaffold work/skins/<skin_id>/
 │   ├── gemini_master.py                  # Stage 1: Master (#FFFFFF + local #00FF00)
@@ -54,13 +53,17 @@ work/
 │   ├── agnes_bw_matte.py                 # Stage 2B/3: Agnes 1K B&W + extract.py + GIF/strip
 │   ├── extract.py                        # Two-pass B/W -> straight RGBA PNG
 │   ├── scene_pipeline.py                 # Post-handoff: normalize & stitch <action>.png
-│   └── stitch.py                         # Post-handoff: horizontal strip stitcher
-├── gimp_plugins/
-│   ├── install_gimp_plugins.py           # Installs all 4 GIMP 3.2 plug-ins
-│   ├── wg-alpha-level-clamp/             # Alpha Level Clamp...
-│   ├── pixellator-x9/                    # Pixellator-X9...
-│   ├── wg-autocrop-center-groups/        # Autocrop & Center Group Layers...
-│   └── wg-export-layers-by-group/        # Export Layers by Group...
+│   ├── stitch.py                         # Post-handoff: horizontal strip stitcher
+│   └── create_voice.py                   # Pocket TTS .safetensors voice exporter
+└── gimp_plugins/
+    ├── install_gimp_plugins.py           # Installs all 4 GIMP 3.2 plug-ins
+    ├── wg-alpha-level-clamp/             # Alpha Level Clamp...
+    ├── pixellator-x9/                    # Pixellator-X9...
+    ├── wg-autocrop-center-groups/        # Autocrop & Center Group Layers...
+    └── wg-export-layers-by-group/        # Export Layers by Group...
+
+work/
+├── .env                                  # GEMINI_API_KEY & AGNES_API_KEY (gitignored, never print)
 └── skins/<skin_id>/
     ├── ref/<source>.(png|jpg)
     ├── master_img/{master_white.png, master_green.png, master_meta.json}
@@ -96,25 +99,25 @@ Each state uses its own short loop (`first_frame = last_frame = master_green.png
 
 1. **Stage 0 — Scaffold:**
    ```bash
-   python work/scripts/init_skin.py <skin_id>
+   python scripts/skin_tools/scripts/init_skin.py <skin_id>
    ```
 2. **Stage 1 — Cel-Shaded Master (`gemini-nano-banana-2.1`):**
    - Art style: **Clean HD 2D Cel-Shaded Game Asset** (crisp dark ink outlines, 2–3 tone flat cel-shading, zero glow/bloom/drop shadows) so frames survive video compression and quantize cleanly in **Pixellator-X9**.
    ```bash
-   python work/scripts/gemini_master.py <skin_id> --dry-run
-   python work/scripts/gemini_master.py <skin_id>
+   python scripts/skin_tools/scripts/gemini_master.py <skin_id> --dry-run
+   python scripts/skin_tools/scripts/gemini_master.py <skin_id>
    ```
    - Inspect `master_white.png` & `master_green.png` via `read_file` and get user approval.
 3. **Stage 2A — `720p` Green-Screen State Video + Frame Extraction (`gemini-omni-1.2-flash` on `v1beta`):**
    ```bash
-   python work/scripts/gemini_video_state.py <skin_id> --state idle --resolution 720p --dry-run
-   python work/scripts/gemini_video_state.py <skin_id> --state idle --resolution 720p
+   python scripts/skin_tools/scripts/gemini_video_state.py <skin_id> --state idle --resolution 720p --dry-run
+   python scripts/skin_tools/scripts/gemini_video_state.py <skin_id> --state idle --resolution 720p
    ```
    - Use `--all-states` when generating the full 8-state skin (~27s total, ~\$1.89).
 4. **Stage 2B / 3 — Agnes `1K` B&W Conversion + `extract.py` + GIF (`agnes-image-2.5-flash`):**
    ```bash
-   python work/scripts/agnes_bw_matte.py <skin_id> --state idle --dry-run
-   python work/scripts/agnes_bw_matte.py <skin_id> --state idle
+   python scripts/skin_tools/scripts/agnes_bw_matte.py <skin_id> --state idle --dry-run
+   python scripts/skin_tools/scripts/agnes_bw_matte.py <skin_id> --state idle
    ```
    - Outputs `assets/alphas/<state>/f1..fN.png` and `assets/previews/<state>.gif` (plus `assets/previews/<state>_strip.png` unless `--no-strip`).
 5. **Stage 4 — Mandatory Hard Stop & Handoff.**
@@ -123,7 +126,7 @@ Each state uses its own short loop (`first_frame = last_frame = master_green.png
 
 ## 4. Post-Handoff Manual GIMP 3 Workflow (User-Owned)
 
-1. Install/update all 4 plug-ins anytime: `python work/gimp_plugins/install_gimp_plugins.py` (restart GIMP 3.2).
+1. Install/update all 4 plug-ins anytime: `python scripts/skin_tools/gimp_plugins/install_gimp_plugins.py` (restart GIMP 3.2).
 2. Open `assets/alphas/<state>/f1..fN.png` as layers inside named action folders (`1`..`N`).
 3. **Word Gremlin → Alpha Level Clamp...** (`wg-alpha-level-clamp`): Default `low=38`, `high=204`, `gamma=1.0`, `zero-rgb-when-transparent=True` — eliminates `extract.py` background haze and snaps semi-opaque interior regions to solid `255`.
 4. **Word Gremlin → Pixellator-X9...** (`pixellator-x9`): Quantize and pixelate against saved `.json`/`.gpl` palettes (`work/palettes/`).
@@ -131,5 +134,5 @@ Each state uses its own short loop (`first_frame = last_frame = master_green.png
 6. **Word Gremlin → Export Layers by Group...** (`wg-export-layers-by-group`): Export numbered PNGs to `assets/exports/<action>/1.png .. N.png`.
 7. **Stitch final sheets:**
    ```bash
-   python work/scripts/scene_pipeline.py "work/skins/<skin_id>/assets/exports" --out-dir "work/skins/<skin_id>/assets/v1" --direction rtl
+   python scripts/skin_tools/scripts/scene_pipeline.py "work/skins/<skin_id>/assets/exports" --out-dir "work/skins/<skin_id>/assets/v1" --direction rtl
    ```

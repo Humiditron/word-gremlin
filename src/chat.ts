@@ -4,7 +4,7 @@ export interface ChatHandlers {
   onSend: (prompt: string) => Promise<ChatReply>;
   onRefreshStatus: () => Promise<SidecarStatus>;
   onToggleConfig: () => Promise<void>;
-  onSpeak?: (text: string) => Promise<void>;
+  onSpeak?: (text: string, sourceId?: string) => Promise<void>;
   shouldAutoSpeak?: () => boolean;
   onLayoutChange?: () => void;
   onPositionCommit?: (x: number, y: number) => void;
@@ -20,11 +20,25 @@ export class ChatDrawer {
   private offsetY = -380;
   private pinnedPos: [number, number] | null = null;
   private dragging = false;
+  private msgSeq = 0;
+  private activeSpeakId: string | null = null;
+  private speakButtons = new Map<string, HTMLButtonElement>();
 
   constructor(el: HTMLElement, handlers: ChatHandlers) {
     this.el = el;
     this.handlers = handlers;
     this.renderShell();
+  }
+
+  public setActiveSpeakId(id: string | null): void {
+    this.activeSpeakId = id;
+    for (const [msgId, btn] of this.speakButtons.entries()) {
+      const isPlaying = id === msgId;
+      btn.textContent = isPlaying ? "⏹ Stop" : "🔊 Speak";
+      btn.title = isPlaying
+        ? "Click to stop speaking"
+        : "Speak aloud via local Pocket TTS (18M)";
+    }
   }
 
   public setOffset(dx: number, dy: number): void {
@@ -189,9 +203,9 @@ export class ChatDrawer {
       try {
         const reply = await this.handlers.onSend(text);
         const replyText = reply.content || "(empty response)";
-        this.appendMessage("gremlin", replyText, reply.tool_calls);
-        if (reply.content && this.handlers.shouldAutoSpeak?.()) {
-          void this.handlers.onSpeak?.(reply.content);
+        const msgId = this.appendMessage("gremlin", replyText, reply.tool_calls);
+        if (this.shouldAutoSpeakReply(reply)) {
+          void this.handlers.onSpeak?.(reply.content, msgId);
         }
       } catch (err) {
         this.appendMessage("gremlin", `Error: ${String(err)}`);
@@ -245,7 +259,8 @@ export class ChatDrawer {
     role: "user" | "gremlin",
     text: string,
     toolCalls?: ToolCallRecord[],
-  ): void {
+  ): string {
+    const msgId = `chat-${++this.msgSeq}`;
     const div = document.createElement("div");
     div.className = `chat-msg ${role}`;
     if (toolCalls && toolCalls.length > 0) {
@@ -262,7 +277,12 @@ export class ChatDrawer {
       }
     }
     const body = document.createElement("div");
-    body.textContent = text;
+    body.className = "chat-msg-body";
+    if (role === "gremlin") {
+      body.appendChild(renderMarkdown(text));
+    } else {
+      body.textContent = text;
+    }
     div.appendChild(body);
     if (role === "gremlin" && this.handlers.onSpeak && text.trim()) {
       const speakBtn = document.createElement("button");
@@ -270,21 +290,142 @@ export class ChatDrawer {
       speakBtn.style.marginTop = "4px";
       speakBtn.style.padding = "1px 6px";
       speakBtn.style.fontSize = "10px";
-      speakBtn.textContent = "🔊 Speak";
-      speakBtn.title = "Speak aloud via local Pocket TTS (18M)";
-      speakBtn.onclick = async () => {
-        speakBtn.disabled = true;
-        speakBtn.textContent = "Speaking...";
-        try {
-          await this.handlers.onSpeak!(text);
-        } finally {
-          speakBtn.disabled = false;
-          speakBtn.textContent = "🔊 Speak";
-        }
+      const isPlaying = this.activeSpeakId === msgId;
+      speakBtn.textContent = isPlaying ? "⏹ Stop" : "🔊 Speak";
+      speakBtn.title = isPlaying
+        ? "Click to stop speaking"
+        : "Speak aloud via local Pocket TTS (18M)";
+      speakBtn.onclick = () => {
+        void this.handlers.onSpeak!(text, msgId);
       };
+      this.speakButtons.set(msgId, speakBtn);
       div.appendChild(speakBtn);
     }
     this.logEl.appendChild(div);
     this.logEl.scrollTop = this.logEl.scrollHeight;
+    return msgId;
   }
+
+  private shouldAutoSpeakReply(reply: ChatReply): boolean {
+    if (!this.handlers.shouldAutoSpeak?.()) return false;
+    const trimmed = reply.content?.trim() ?? "";
+    if (!trimmed) return false;
+    if (/^(error|alert|failed|warning)\b\s*[:!]/i.test(trimmed)) return false;
+    return true;
+  }
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function renderInlineMarkdown(raw: string): string {
+  const escaped = escapeHtml(raw);
+  const codeSpans: string[] = [];
+  let withCode = escaped.replace(/`([^`\n]+)`/g, (_m, code: string) => {
+    const idx = codeSpans.length;
+    codeSpans.push(`<code class="chat-md-code">${code}</code>`);
+    return `\u0000CODE${idx}\u0000`;
+  });
+
+  withCode = withCode.replace(
+    /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    (_m, label: string, url: string) =>
+      `<a class="chat-md-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`,
+  );
+  withCode = withCode.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  withCode = withCode.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+  withCode = withCode.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+
+  return withCode.replace(/\u0000CODE(\d+)\u0000/g, (_m, idx: string) => codeSpans[Number(idx)] ?? "");
+}
+
+function renderMarkdown(text: string): DocumentFragment {
+  const frag = document.createDocumentFragment();
+  const segments = text.split(/```/);
+
+  for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+    const seg = segments[segIdx];
+    if (segIdx % 2 === 1) {
+      const firstNl = seg.indexOf("\n");
+      const codeBody = firstNl >= 0 ? seg.slice(firstNl + 1) : seg;
+      const pre = document.createElement("pre");
+      pre.className = "chat-md-pre";
+      const code = document.createElement("code");
+      code.textContent = codeBody.replace(/\n$/, "");
+      pre.appendChild(code);
+      frag.appendChild(pre);
+      continue;
+    }
+
+    const lines = seg.split(/\r?\n/);
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+
+      const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
+      if (heading) {
+        const h = document.createElement("div");
+        h.className = "chat-md-h";
+        h.innerHTML = renderInlineMarkdown(heading[2]);
+        frag.appendChild(h);
+        i++;
+        continue;
+      }
+
+      if (/^[-*]\s+/.test(trimmed)) {
+        const ul = document.createElement("ul");
+        ul.className = "chat-md-list";
+        while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+          const li = document.createElement("li");
+          li.innerHTML = renderInlineMarkdown(lines[i].trim().replace(/^[-*]\s+/, ""));
+          ul.appendChild(li);
+          i++;
+        }
+        frag.appendChild(ul);
+        continue;
+      }
+
+      if (/^\d+\.\s+/.test(trimmed)) {
+        const ol = document.createElement("ol");
+        ol.className = "chat-md-list";
+        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+          const li = document.createElement("li");
+          li.innerHTML = renderInlineMarkdown(lines[i].trim().replace(/^\d+\.\s+/, ""));
+          ol.appendChild(li);
+          i++;
+        }
+        frag.appendChild(ol);
+        continue;
+      }
+
+      const paraLines: string[] = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() !== "" &&
+        !/^(#{1,3})\s+/.test(lines[i].trim()) &&
+        !/^[-*]\s+/.test(lines[i].trim()) &&
+        !/^\d+\.\s+/.test(lines[i].trim())
+      ) {
+        paraLines.push(lines[i].trim());
+        i++;
+      }
+      const p = document.createElement("p");
+      p.className = "chat-md-p";
+      p.innerHTML = paraLines.map((l) => renderInlineMarkdown(l)).join("<br>");
+      frag.appendChild(p);
+    }
+  }
+
+  return frag;
 }

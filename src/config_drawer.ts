@@ -6,6 +6,7 @@ import type {
   RemoteModelInfo,
   SkinPreview,
   ThemeColorSettings,
+  TtsDownloadProgress,
   TtsStatus,
 } from "./types";
 
@@ -37,7 +38,7 @@ export interface ConfigDrawerHandlers {
   onListModelProfiles: () => Promise<ModelProfileStatus[]>;
   onSaveTtsSettings: (enabled: boolean, autoSpeak: boolean, voice: string) => Promise<TtsStatus>;
   onWarmupTts: () => Promise<TtsStatus>;
-  onTestSpeak: (text: string) => Promise<void>;
+  onTestSpeak: (text: string, sourceId?: string) => Promise<void>;
   onQuickInspect: () => Promise<void>;
   onShowLogs: () => Promise<void>;
   onStopSidecar: () => Promise<void>;
@@ -95,6 +96,8 @@ export class ConfigDrawer {
   private modelSelectEl!: HTMLSelectElement;
   private modelBtnEl!: HTMLButtonElement;
   private modelStatusEl!: HTMLElement;
+  private modelProgressTrackEl!: HTMLDivElement;
+  private modelProgressFillEl!: HTMLDivElement;
   private openaiKeyInput!: HTMLInputElement;
   private openaiModelInput!: HTMLInputElement;
   private openaiUrlInput!: HTMLInputElement;
@@ -113,6 +116,8 @@ export class ConfigDrawer {
   private ttsLoadBtnEl!: HTMLButtonElement;
   private ttsTestBtnEl!: HTMLButtonElement;
   private ttsStatusEl!: HTMLElement;
+  private ttsProgressTrackEl!: HTMLDivElement;
+  private ttsProgressFillEl!: HTMLDivElement;
   private speedsEl!: HTMLElement;
   private stateFpsMap: Record<string, number> = {};
   private skinScales: Record<string, number> = {};
@@ -294,7 +299,29 @@ export class ConfigDrawer {
     }
   }
 
+  public setTtsLoading(loading: boolean, message?: string): void {
+    if (this.ttsLoadBtnEl) {
+      this.ttsLoadBtnEl.disabled = loading;
+    }
+    if (loading && message && this.ttsStatusEl) {
+      this.ttsStatusEl.textContent = message;
+    }
+    if (!loading) {
+      this.hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
+    }
+  }
+
+  public setActiveSpeakId(id: string | null): void {
+    if (!this.ttsTestBtnEl) return;
+    const active = id === "settings-test";
+    this.ttsTestBtnEl.textContent = active ? "⏹ Stop" : "Test";
+    this.ttsTestBtnEl.title = active ? "Click to stop test audio" : "Speak a test phrase";
+  }
+
   public setTtsStatus(status: TtsStatus): void {
+    if (this.ttsLoadBtnEl) {
+      this.ttsLoadBtnEl.disabled = false;
+    }
     if (this.ttsEnabledInput) {
       this.ttsEnabledInput.checked = status.enabled;
     }
@@ -338,9 +365,11 @@ export class ConfigDrawer {
     if (this.ttsStatusEl) {
       if (status.error) {
         this.ttsStatusEl.textContent = `Error: ${status.error}`;
+        this.hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
       } else if (status.loaded) {
         const activeLabel = status.effective_voice || "default";
         this.ttsStatusEl.textContent = `Loaded • ${status.voices.length} voices • Active: ${activeLabel}`;
+        this.hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
       } else {
         const activeLabel = status.effective_voice || "default";
         this.ttsStatusEl.textContent = `Not loaded • ${status.model} • Voice: ${activeLabel}`;
@@ -413,15 +442,65 @@ export class ConfigDrawer {
     }
   }
 
+  private makeProgressBar(): { trackEl: HTMLDivElement; fillEl: HTMLDivElement } {
+    const trackEl = document.createElement("div");
+    trackEl.className = "download-progress-track hidden";
+    const fillEl = document.createElement("div");
+    fillEl.className = "download-progress-fill";
+    trackEl.appendChild(fillEl);
+    return { trackEl, fillEl };
+  }
+
+  private setProgressBar(
+    trackEl: HTMLDivElement | undefined,
+    fillEl: HTMLDivElement | undefined,
+    percent: number | null,
+  ): void {
+    if (!trackEl || !fillEl) return;
+    trackEl.classList.remove("hidden");
+    if (percent !== null) {
+      fillEl.classList.remove("indeterminate");
+      fillEl.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+    } else {
+      fillEl.classList.add("indeterminate");
+      fillEl.style.width = "40%";
+    }
+  }
+
+  private hideProgressBar(
+    trackEl: HTMLDivElement | undefined,
+    fillEl: HTMLDivElement | undefined,
+  ): void {
+    if (!trackEl || !fillEl) return;
+    trackEl.classList.add("hidden");
+    fillEl.classList.remove("indeterminate");
+    fillEl.style.width = "0%";
+  }
+
   public updateDownloadProgress(prog: ModelDownloadProgress): void {
     if (!this.modelStatusEl) return;
     if (prog.done) {
       this.modelStatusEl.textContent = `Ready: ${prog.filename}`;
+      this.hideProgressBar(this.modelProgressTrackEl, this.modelProgressFillEl);
       if (this.modelBtnEl) this.modelBtnEl.disabled = false;
     } else {
       const mb = (prog.downloaded_bytes / (1024 * 1024)).toFixed(0);
       const pct = prog.percent !== null ? ` (${prog.percent}%)` : "";
       this.modelStatusEl.textContent = `Downloading ${prog.filename}: ${mb} MB${pct}`;
+      this.setProgressBar(this.modelProgressTrackEl, this.modelProgressFillEl, prog.percent);
+    }
+  }
+
+  public updateTtsDownloadProgress(prog: TtsDownloadProgress): void {
+    if (!this.ttsStatusEl) return;
+    if (prog.done) {
+      this.ttsStatusEl.textContent = "Loading Pocket TTS (18M)...";
+      this.hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
+    } else {
+      const mb = (prog.downloaded_bytes / (1024 * 1024)).toFixed(1);
+      const pct = prog.percent !== null ? ` (${prog.percent}%)` : "";
+      this.ttsStatusEl.textContent = `Downloading ${prog.filename}: ${mb} MB${pct}`;
+      this.setProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl, prog.percent);
     }
   }
 
@@ -888,6 +967,7 @@ export class ConfigDrawer {
         this.modelStatusEl.textContent = `Active: ${updated.active_model_filename}`;
       } catch (err) {
         this.modelStatusEl.textContent = `Error: ${String(err)}`;
+        this.hideProgressBar(this.modelProgressTrackEl, this.modelProgressFillEl);
       } finally {
         this.modelBtnEl.disabled = false;
       }
@@ -897,8 +977,12 @@ export class ConfigDrawer {
     this.modelStatusEl = document.createElement("div");
     this.modelStatusEl.className = "config-status-text";
     this.modelStatusEl.textContent = "Edit config.default.json for custom GGUFs.";
+    const modelBar = this.makeProgressBar();
+    this.modelProgressTrackEl = modelBar.trackEl;
+    this.modelProgressFillEl = modelBar.fillEl;
     this.localPanelEl.appendChild(modelRow);
     this.localPanelEl.appendChild(this.modelStatusEl);
+    this.localPanelEl.appendChild(this.modelProgressTrackEl);
     llmSec.appendChild(this.localPanelEl);
 
     this.openaiPanelEl = document.createElement("div");
@@ -1039,21 +1123,20 @@ export class ConfigDrawer {
         }
       } finally {
         this.ttsLoadBtnEl.disabled = false;
+        this.hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
       }
     };
     this.ttsTestBtnEl = document.createElement("button");
     this.ttsTestBtnEl.className = "gremlin-btn";
     this.ttsTestBtnEl.textContent = "Test";
+    this.ttsTestBtnEl.title = "Speak a test phrase";
     this.ttsTestBtnEl.onclick = async () => {
-      this.ttsTestBtnEl.disabled = true;
       try {
-        await this.handlers.onTestSpeak("Hello! Word Gremlin is ready to speak.");
+        await this.handlers.onTestSpeak("Hello! Word Gremlin is ready to speak.", "settings-test");
       } catch (err) {
         if (this.ttsStatusEl) {
           this.ttsStatusEl.textContent = `Error: ${String(err)}`;
         }
-      } finally {
-        this.ttsTestBtnEl.disabled = false;
       }
     };
     ttsBtnRow.appendChild(this.ttsLoadBtnEl);
@@ -1063,7 +1146,11 @@ export class ConfigDrawer {
     this.ttsStatusEl = document.createElement("div");
     this.ttsStatusEl.className = "config-status-text";
     this.ttsStatusEl.textContent = "Not loaded • english_18m_refl_2026-10";
+    const ttsBar = this.makeProgressBar();
+    this.ttsProgressTrackEl = ttsBar.trackEl;
+    this.ttsProgressFillEl = ttsBar.fillEl;
     ttsSec.appendChild(this.ttsStatusEl);
+    ttsSec.appendChild(this.ttsProgressTrackEl);
     scrollBody.appendChild(ttsAcc);
 
     // Theme & Colors (HSV Hue Cycle & Custom Override)

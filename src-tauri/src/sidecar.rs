@@ -136,6 +136,49 @@ fn log_tool_call(record: &ToolCallRecord) {
     }
 }
 
+fn truncate_logically(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let byte_limit = trimmed
+        .char_indices()
+        .nth(max_chars)
+        .map(|(idx, _)| idx)
+        .unwrap_or(trimmed.len());
+    let prefix = &trimmed[..byte_limit];
+
+    let mut last_sentence_end = None;
+    let bytes = prefix.as_bytes();
+    for (i, ch) in prefix.char_indices() {
+        if matches!(ch, '.' | '!' | '?') {
+            let next_idx = i + ch.len_utf8();
+            if next_idx == prefix.len()
+                || bytes
+                    .get(next_idx)
+                    .map(|b| b.is_ascii_whitespace())
+                    .unwrap_or(false)
+            {
+                last_sentence_end = Some(next_idx);
+            }
+        }
+    }
+
+    if let Some(end_idx) = last_sentence_end {
+        if end_idx >= (prefix.len() * 2) / 5 {
+            return prefix[..end_idx].trim_end().to_string();
+        }
+    }
+
+    if let Some(ws_idx) = prefix.rfind(char::is_whitespace) {
+        let head = prefix[..ws_idx].trim_end();
+        if !head.is_empty() {
+            return format!("{head}…");
+        }
+    }
+    format!("{prefix}…")
+}
+
 fn make_tool_record(
     source: &str,
     tool_name: &str,
@@ -155,7 +198,7 @@ fn make_tool_record(
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let output_preview: String = single_line.chars().take(180).collect();
+    let output_preview = truncate_logically(&single_line, 180);
     ToolCallRecord {
         timestamp_ms,
         source: source.to_string(),
@@ -217,7 +260,7 @@ pub fn resolve_exact_model_path(models_dir: &Path, configured_filename: &str) ->
     let model_path = models_dir.join(configured_filename);
     if !model_path.is_file() {
         return Err(format!(
-            "Configured model '{}' missing at {}. Run: python scripts/fetch_models.py",
+            "Configured model '{}' missing at {}. Run: python scripts/app_scripts/fetch_models.py",
             configured_filename,
             model_path.display()
         ));
@@ -291,12 +334,7 @@ fn resolve_mcp_tools_binary() -> Option<PathBuf> {
         repo_root.join("target").join("release").join(bin_name),
         repo_root.join("target").join("debug").join(bin_name),
     ];
-    for c in candidates {
-        if c.is_file() {
-            return Some(c);
-        }
-    }
-    None
+    candidates.into_iter().find(|c| c.is_file())
 }
 
 fn silent_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
@@ -372,7 +410,7 @@ impl SidecarSupervisor {
     pub fn endpoint_base(&self) -> String {
         let cfg = match self.config_snapshot() {
             Ok(c) => c,
-            Err(_) => return "http://127.0.0.1:18080".to_string(),
+            Err(_) => return "http://127.0.0.1:8088".to_string(),
         };
         if let Some((_, remote)) = cfg.llm.active_remote_config() {
             remote.base_url.trim_end_matches('/').to_string()
@@ -960,10 +998,28 @@ impl SidecarSupervisor {
                 return Err(format!("LLM endpoint returned {status}: {txt}"));
             }
 
-            let val: Value = resp
-                .json()
-                .await
-                .map_err(|e| format!("Invalid JSON from LLM endpoint: {e}"))?;
+            let status = resp.status();
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("unknown")
+                .to_string();
+            let raw_body = resp.text().await.map_err(|e| {
+                format!("Failed reading LLM response body (HTTP {status}, content-type={content_type}): {e}")
+            })?;
+            if raw_body.trim().is_empty() {
+                return Err(format!(
+                    "LLM endpoint returned empty response body (HTTP {status}, content-type={content_type})"
+                ));
+            }
+            let val: Value = serde_json::from_str(&raw_body).map_err(|e| {
+                let preview: String = raw_body.trim().chars().take(240).collect();
+                format!(
+                    "Invalid JSON from LLM endpoint (HTTP {status}, content-type={content_type}, {} bytes): {e}. Preview: {preview}",
+                    raw_body.len()
+                )
+            })?;
             self.touch_activity();
 
             let resolved_model = val["model"].as_str().map(String::from);
@@ -1189,7 +1245,7 @@ fn parse_remote_models_json(
         });
     }
 
-    models.sort_by(|a, b| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()));
+    models.sort_by_key(|a| a.id.to_ascii_lowercase());
 
     if provider.eq_ignore_ascii_case("openrouter") {
         models.retain(|m| m.id != "openrouter/free");
@@ -1619,6 +1675,18 @@ mod tests {
         assert!(validate_tool_call_args("web_dict_lookup", &json!({ "word": "word" })).is_err());
         assert!(validate_tool_call_args("wiki_lookup", &json!({ "query": "" })).is_err());
         assert!(validate_tool_call_args("web_dict_lookup", &json!({ "word": "giving" })).is_ok());
+    }
+
+    #[test]
+    fn truncate_logically_respects_sentence_and_word_boundaries() {
+        let sample = "Wikipedia — Potato: The potato is a starchy tuberous vegetable native to the Americas that is consumed as a staple food in many parts of the world. Potatoes are underground stem tubers of Solanum tuberosum.";
+        let clipped = truncate_logically(sample, 180);
+        assert!(clipped.ends_with("world."));
+
+        let single_sentence = "Word Gremlin inspects clipboard text deterministically without breaking words in the middle of a long explanation";
+        let word_clipped = truncate_logically(single_sentence, 65);
+        assert!(word_clipped.ends_with('…'));
+        assert!(!word_clipped.contains("determ…"));
     }
 
     #[test]
