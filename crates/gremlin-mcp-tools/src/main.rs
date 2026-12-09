@@ -468,7 +468,7 @@ async fn tool_web_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String,
         .ok_or_else(|| "Missing required string parameter 'word'".to_string())?;
 
     let client = reqwest::Client::builder()
-        .user_agent("WordGremlin/0.1.0 (https://github.com/word-gremlin; local-desktop-agent)")
+        .user_agent(concat!("WordGremlin/", env!("CARGO_PKG_VERSION"), " (https://github.com/word-gremlin; local-desktop-agent)"))
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -506,7 +506,7 @@ async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, Str
         .ok_or_else(|| "Missing required string parameter 'query'".to_string())?;
 
     let client = reqwest::Client::builder()
-        .user_agent("WordGremlin/0.1.0 (https://github.com/word-gremlin; local-desktop-agent) reqwest/0.12")
+        .user_agent(concat!("WordGremlin/", env!("CARGO_PKG_VERSION"), " (https://github.com/word-gremlin; local-desktop-agent) reqwest/0.12"))
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
