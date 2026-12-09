@@ -512,10 +512,63 @@ input[type="range"]:hover::-webkit-slider-thumb {
   cursor: grabbing;
 }
 
+.chat-exit-btn {
+  flex-shrink: 0;
+  padding: 3px 6px;
+}
+
+.chat-exit-btn:hover {
+  background: var(--gremlin-danger);
+  border-color: var(--gremlin-danger);
+  color: #fff;
+}
+
 .chat-title {
   font-weight: 700;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.chat-badge-marquee {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  cursor: pointer;
+  mask-image: linear-gradient(to right, transparent, #000 10px, #000 calc(100% - 10px), transparent);
+}
+
+.chat-badge-track {
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-badge-track {
+    animation: chat-badge-marquee 14s linear infinite;
+  }
+}
+
+.chat-badge-marquee:hover .chat-badge-track,
+.chat-badge-marquee.paused .chat-badge-track {
+  animation-play-state: paused;
+}
+
+.chat-badge-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 18px;
+}
+
+@keyframes chat-badge-marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
 }
 
 .chat-status {
@@ -526,9 +579,6 @@ input[type="range"]:hover::-webkit-slider-thumb {
   border-radius: 999px;
   padding: 2px 8px;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 170px;
 }
 
 .chat-docked-diff {

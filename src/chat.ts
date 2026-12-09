@@ -1,10 +1,12 @@
-import type { ChatReply, SidecarStatus, ToolCallRecord } from "./types";
+import type { ChatReply, SidecarStatus, ToolCallRecord, TtsStatus } from "./types";
 
 export interface ChatHandlers {
   onSend: (prompt: string) => Promise<ChatReply>;
   onRefreshStatus: () => Promise<SidecarStatus>;
   onToggleConfig: () => Promise<void>;
+  onQuitApp?: () => Promise<void>;
   onSpeak?: (text: string, sourceId?: string) => Promise<void>;
+  onStopSpeak?: () => void;
   shouldAutoSpeak?: () => boolean;
   onLayoutChange?: () => void;
   onPositionCommit?: (x: number, y: number) => void;
@@ -13,9 +15,15 @@ export interface ChatHandlers {
 export class ChatDrawer {
   private el: HTMLElement;
   private handlers: ChatHandlers;
-  private statusEl!: HTMLElement;
+  private marqueeEl!: HTMLElement;
+  private marqueeTrackEl!: HTMLElement;
+  private llmBadgeText = "Idle";
+  private llmBadgeTitle = "";
+  private ttsStatus: TtsStatus | null = null;
+  private ttsLoading = false;
   private logEl!: HTMLElement;
   private inputEl!: HTMLInputElement;
+  private headerStopBtn!: HTMLButtonElement;
   private offsetX = -350;
   private offsetY = -380;
   private pinnedPos: [number, number] | null = null;
@@ -32,6 +40,7 @@ export class ChatDrawer {
 
   public setActiveSpeakId(id: string | null): void {
     this.activeSpeakId = id;
+    this.headerStopBtn.classList.toggle("hidden", id === null);
     for (const [msgId, btn] of this.speakButtons.entries()) {
       const isPlaying = id === msgId;
       btn.textContent = isPlaying ? "⏹ Stop" : "🔊 Speak";
@@ -116,23 +125,78 @@ export class ChatDrawer {
     this.appendMessage("gremlin", text);
   }
 
+  public setTtsStatus(status: TtsStatus): void {
+    this.ttsStatus = status;
+    this.renderHeaderBadges();
+  }
+
+  public setTtsLoading(loading: boolean): void {
+    this.ttsLoading = loading;
+    this.renderHeaderBadges();
+  }
+
+  private renderHeaderBadges(): void {
+    const badges: Array<{ text: string; title: string }> = [
+      { text: this.llmBadgeText, title: this.llmBadgeTitle || this.llmBadgeText },
+    ];
+    if (this.ttsLoading) {
+      badges.push({ text: "⏳ Loading TTS...", title: "Loading Pocket TTS (18M)" });
+    } else if (this.ttsStatus?.enabled) {
+      if (this.ttsStatus.error) {
+        badges.push({ text: "⚠ TTS Error", title: this.ttsStatus.error });
+      } else {
+        const voiceName = this.ttsStatus.effective_voice || this.ttsStatus.voice || "default";
+        const rawModel = this.ttsStatus.model?.trim() ?? "";
+        const shortModel = rawModel
+          ? rawModel.split(/[\\/]/).pop()?.replace(/^kyutai[-_]?/i, "") || "TTS"
+          : "TTS";
+        badges.push({
+          text: `🔊 ${voiceName} • ${shortModel}`,
+          title: `Voice: ${voiceName} (${rawModel || "Pocket TTS"})`,
+        });
+      }
+    }
+
+    this.marqueeTrackEl.innerHTML = "";
+    const createGroup = (hidden: boolean): HTMLElement => {
+      const group = document.createElement("div");
+      group.className = "chat-badge-group";
+      if (hidden) {
+        group.setAttribute("aria-hidden", "true");
+      }
+      for (const b of badges) {
+        const pill = document.createElement("span");
+        pill.className = "chat-status";
+        pill.textContent = b.text;
+        pill.title = b.title;
+        group.appendChild(pill);
+      }
+      return group;
+    };
+
+    this.marqueeTrackEl.appendChild(createGroup(false));
+    this.marqueeTrackEl.appendChild(createGroup(true));
+  }
+
   public async refreshStatus(): Promise<void> {
     try {
       const status = await this.handlers.onRefreshStatus();
-      this.statusEl.title = status.model_name;
+      this.llmBadgeTitle = status.model_name;
       const shortModel = status.model_name
         .replace(/-Instruct.*$/i, "")
         .replace(/\.gguf$/i, "");
       if (status.running && status.healthy) {
-        this.statusEl.textContent = `● ${shortModel}`;
+        this.llmBadgeText = `● ${shortModel}`;
       } else if (status.preflight_ok) {
-        this.statusEl.textContent = `Idle • ${shortModel}`;
+        this.llmBadgeText = `Idle • ${shortModel}`;
       } else {
-        this.statusEl.textContent = "Deterministic";
+        this.llmBadgeText = "Deterministic";
       }
     } catch {
-      this.statusEl.textContent = "Offline";
+      this.llmBadgeText = "Offline";
+      this.llmBadgeTitle = "Offline";
     }
+    this.renderHeaderBadges();
   }
 
   private renderShell(): void {
@@ -140,37 +204,67 @@ export class ChatDrawer {
 
     const header = document.createElement("div");
     header.className = "chat-header";
+
+    const exitBtn = document.createElement("button");
+    exitBtn.className = "gremlin-btn chat-exit-btn";
+    exitBtn.type = "button";
+    exitBtn.textContent = "⏻";
+    exitBtn.title = "Exit Word Gremlin";
+    exitBtn.setAttribute("aria-label", "Exit Word Gremlin");
+    exitBtn.onclick = () => void this.handlers.onQuitApp?.();
+
     const title = document.createElement("span");
     title.className = "chat-title";
     title.textContent = "Word Gremlin";
-    this.statusEl = document.createElement("span");
-    this.statusEl.className = "chat-status";
-    this.statusEl.textContent = "Idle";
+
+    this.marqueeEl = document.createElement("div");
+    this.marqueeEl.className = "chat-badge-marquee";
+    this.marqueeEl.title = "Active models (click to pause/resume)";
+    this.marqueeEl.onclick = () => this.marqueeEl.classList.toggle("paused");
+
+    this.marqueeTrackEl = document.createElement("div");
+    this.marqueeTrackEl.className = "chat-badge-track";
+    this.marqueeEl.appendChild(this.marqueeTrackEl);
 
     const headerBtns = document.createElement("div");
     headerBtns.style.display = "flex";
     headerBtns.style.gap = "4px";
+    headerBtns.style.flexShrink = "0";
+
+    this.headerStopBtn = document.createElement("button");
+    this.headerStopBtn.className = "gremlin-btn hidden";
+    this.headerStopBtn.type = "button";
+    this.headerStopBtn.textContent = "⏹ Stop";
+    this.headerStopBtn.title = "Stop speaking";
+    this.headerStopBtn.onclick = () => this.handlers.onStopSpeak?.();
 
     const cfgBtn = document.createElement("button");
     cfgBtn.className = "gremlin-btn";
+    cfgBtn.type = "button";
     cfgBtn.textContent = "⚙";
     cfgBtn.title = "Open Settings & Action Speeds";
     cfgBtn.onclick = () => void this.handlers.onToggleConfig();
 
-    const closeBtn = document.createElement("button");
-    closeBtn.className = "gremlin-btn";
-    closeBtn.textContent = "×";
-    closeBtn.onclick = () => {
+    const hideBtn = document.createElement("button");
+    hideBtn.className = "gremlin-btn";
+    hideBtn.type = "button";
+    hideBtn.textContent = "👁";
+    hideBtn.title = "Hide Chat Window";
+    hideBtn.setAttribute("aria-label", "Hide Chat Window");
+    hideBtn.onclick = () => {
       this.el.classList.add("hidden");
       this.handlers.onLayoutChange?.();
     };
 
+    headerBtns.appendChild(this.headerStopBtn);
     headerBtns.appendChild(cfgBtn);
-    headerBtns.appendChild(closeBtn);
+    headerBtns.appendChild(hideBtn);
 
+    header.appendChild(exitBtn);
     header.appendChild(title);
-    header.appendChild(this.statusEl);
+    header.appendChild(this.marqueeEl);
     header.appendChild(headerBtns);
+    this.renderHeaderBadges();
     this.bindDrag(header, headerBtns);
     this.el.appendChild(header);
 
@@ -222,7 +316,10 @@ export class ChatDrawer {
     let origTop = 0;
 
     handle.addEventListener("mousedown", (ev: MouseEvent) => {
-      if (skipEl.contains(ev.target as Node) || ev.button !== 0) return;
+      const targetEl = ev.target as HTMLElement | null;
+      if (skipEl.contains(ev.target as Node) || targetEl?.closest("button, .chat-badge-marquee") || ev.button !== 0) {
+        return;
+      }
       ev.preventDefault();
       this.dragging = true;
       const rect = this.el.getBoundingClientRect();

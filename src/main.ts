@@ -59,6 +59,7 @@ async function bootstrap(): Promise<void> {
   let speakGeneration = 0;
   let nextStartTime = 0;
   let activeSpeakId: string | null = null;
+  let cancelPendingStreamWait: (() => void) | null = null;
   const activeSources = new Set<AudioBufferSourceNode>();
   const speakStateListeners = new Set<(id: string | null) => void>();
 
@@ -100,6 +101,8 @@ async function bootstrap(): Promise<void> {
 
   const stopStreamingAudio = (): void => {
     speakGeneration += 1;
+    cancelPendingStreamWait?.();
+    cancelPendingStreamWait = null;
     for (const src of activeSources) {
       try {
         src.stop();
@@ -118,18 +121,23 @@ async function bootstrap(): Promise<void> {
     if (ttsWarming) return;
     ttsWarming = true;
     configDrawer.setTtsLoading(true, "Loading Pocket TTS (18M)...");
+    chat.setTtsLoading(true);
     try {
       const warmed = await invoke<TtsStatus>("tts_warmup");
       configDrawer.setTtsStatus(warmed);
+      chat.setTtsStatus(warmed);
     } catch (err) {
-      configDrawer.setTtsStatus({
+      const errStatus = {
         ...currentStatus,
         loaded: false,
         error: String(err),
-      });
+      };
+      configDrawer.setTtsStatus(errStatus);
+      chat.setTtsStatus(errStatus);
     } finally {
       ttsWarming = false;
       configDrawer.setTtsLoading(false);
+      chat.setTtsLoading(false);
     }
   };
 
@@ -144,12 +152,25 @@ async function bootstrap(): Promise<void> {
     const gen = speakGeneration;
     setActiveSpeakId(sourceId ?? "__generic__");
     let streamFinished = false;
+    let finishDoneWait: () => void = () => {};
+    const doneReceived = new Promise<void>((resolve) => {
+      finishDoneWait = resolve;
+    });
+    cancelPendingStreamWait = finishDoneWait;
     try {
       const ctx = await ensureAudioContext();
       let decodeChain = Promise.resolve();
       const onEvent = new Channel<TtsStreamEvent>();
       onEvent.onmessage = (msg) => {
-        if (msg.event !== "chunk" || gen !== speakGeneration) {
+        if (gen !== speakGeneration) {
+          finishDoneWait();
+          return;
+        }
+        if (msg.event === "done") {
+          finishDoneWait();
+          return;
+        }
+        if (msg.event !== "chunk") {
           return;
         }
         const wavB64 = msg.wav_base64;
@@ -176,6 +197,25 @@ async function bootstrap(): Promise<void> {
       };
 
       await invoke("tts_speak_stream", { text: clean, onEvent });
+      if (gen === speakGeneration) {
+        // Wait for the final "done" Channel message so queued chunk callbacks flush before checking activeSources.
+        let doneTimeoutId: number | null = null;
+        try {
+          await Promise.race([
+            doneReceived,
+            new Promise<void>((resolve) => {
+              doneTimeoutId = window.setTimeout(resolve, 1500);
+            }),
+          ]);
+        } finally {
+          if (doneTimeoutId !== null) {
+            window.clearTimeout(doneTimeoutId);
+          }
+          if (cancelPendingStreamWait === finishDoneWait) {
+            cancelPendingStreamWait = null;
+          }
+        }
+      }
       await decodeChain;
       streamFinished = true;
       if (gen === speakGeneration) {
@@ -184,6 +224,7 @@ async function bootstrap(): Promise<void> {
         }
         const refreshed = await invoke<TtsStatus>("get_tts_status");
         configDrawer.setTtsStatus(refreshed);
+        chat.setTtsStatus(refreshed);
       }
     } catch (err) {
       if (gen === speakGeneration) {
@@ -348,7 +389,11 @@ async function bootstrap(): Promise<void> {
       await configDrawer.toggle();
       reanchorPanels();
     },
+    onQuitApp: async () => {
+      await invoke("quit_app");
+    },
     onSpeak: speakText,
+    onStopSpeak: stopStreamingAudio,
     shouldAutoSpeak: () => ttsAutoSpeak,
     onLayoutChange: () => {
       reanchorPanels();
@@ -370,6 +415,7 @@ async function bootstrap(): Promise<void> {
         const ttsStatus = await invoke<TtsStatus>("get_tts_status");
         ttsAutoSpeak = ttsStatus.auto_speak;
         configDrawer.setTtsStatus(ttsStatus);
+        chat.setTtsStatus(ttsStatus);
         syncHitRegions();
       } catch (err) {
         bubble.showAlert("Skin Load Failed", String(err));
@@ -481,6 +527,7 @@ async function bootstrap(): Promise<void> {
         voice,
       });
       ttsAutoSpeak = next.auto_speak;
+      chat.setTtsStatus(next);
       if (next.enabled && !next.loaded) {
         void warmupTtsInBackground(next);
       }
@@ -529,6 +576,12 @@ async function bootstrap(): Promise<void> {
     onPositionCommit: (x, y) => {
       persistPanelPos("config", x, y);
     },
+  });
+
+  speakStateListeners.add((id) => {
+    chat.setActiveSpeakId(id);
+    bubble.setActiveSpeakId(id);
+    configDrawer.setActiveSpeakId(id);
   });
 
   canvas.addEventListener("contextmenu", (ev: MouseEvent) => {
@@ -608,6 +661,7 @@ async function bootstrap(): Promise<void> {
     const ttsStatus = await invoke<TtsStatus>("get_tts_status");
     ttsAutoSpeak = ttsStatus.auto_speak;
     configDrawer.setTtsStatus(ttsStatus);
+    chat.setTtsStatus(ttsStatus);
     if (ttsStatus.enabled && !ttsStatus.loaded) {
       void warmupTtsInBackground(ttsStatus);
     }
@@ -670,12 +724,6 @@ async function bootstrap(): Promise<void> {
 
   await listen<TtsDownloadProgress>("gremlin://tts-download-progress", (ev) => {
     configDrawer.updateTtsDownloadProgress(ev.payload);
-  });
-
-  speakStateListeners.add((id) => {
-    chat.setActiveSpeakId(id);
-    bubble.setActiveSpeakId(id);
-    configDrawer.setActiveSpeakId(id);
   });
 
   await listen<void>("gremlin://toggle-hide", () => {
