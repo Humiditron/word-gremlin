@@ -51,7 +51,7 @@ word-gremlin/
 ├── scripts/
 │   ├── app_scripts/
 │   │   ├── build_dict_db.py
-│   │   ├── fetch_models.py
+│   │   ├── bump_version.py
 │   │   ├── gremlin.py
 │   │   └── package_release.py
 │   └── skin_tools/

@@ -419,7 +419,7 @@ pub fn resolve_exact_model_path(models_dir: &Path, configured_filename: &str) ->
     let model_path = models_dir.join(configured_filename);
     if !model_path.is_file() {
         return Err(format!(
-            "Configured model '{}' missing at {}. Run: python scripts/app_scripts/fetch_models.py",
+            "Configured model '{}' missing at {}. Download or select a model in Settings -> LLM & Models.",
             configured_filename,
             model_path.display()
         ));

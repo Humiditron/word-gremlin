@@ -18,9 +18,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Word Gremlin unified developer & release CLI.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_setup = sub.add_parser("setup", help="Build dictionary DB (if missing) and run model wizard.")
+    p_setup = sub.add_parser("setup", help="Build dictionary DB (if missing).")
     p_setup.add_argument("--rebuild-dict", action="store_true", help="Force rebuild dict.db.")
-    p_setup.add_argument("extra", nargs=argparse.REMAINDER, help="Extra args passed to fetch_models.py.")
 
     sub.add_parser("dev", help="Launch Word Gremlin in Tauri dev mode.")
     sub.add_parser("test", help="Run Rust workspace tests and frontend TypeScript/Vite build.")
@@ -40,7 +39,8 @@ def main() -> int:
             rc = run([sys.executable, "scripts/app_scripts/build_dict_db.py", "--out-dir", ".word-gremlin"], repo_root)
             if rc != 0:
                 return rc
-        return run([sys.executable, "scripts/app_scripts/fetch_models.py", *args.extra], repo_root)
+        print("Dictionary ready. Install local llama-server backends and GGUF models in-app via Settings -> LLM & Models.")
+        return 0
 
     if args.command == "dev":
         return run(["npm", "run", "tauri", "dev"], repo_root)

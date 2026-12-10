@@ -123,7 +123,15 @@ def main() -> int:
         provider = str(app_cfg.get("llm", {}).get("provider", "local")).lower()
         include_model = args.include_model and not args.skip_model_copy and provider == "local"
         if include_model:
-            run_step([sys.executable, "scripts/app_scripts/fetch_models.py", "--verify-only"], repo_root)
+            model_filename = app_cfg["llm"]["model_filename"]
+            raw_models_dir = Path(app_cfg["llm"].get("models_dir", ".word-gremlin/models"))
+            src_models_dir = raw_models_dir if raw_models_dir.is_absolute() else (repo_root / raw_models_dir)
+            src_model = src_models_dir / model_filename
+            if not src_model.is_file():
+                raise RuntimeError(f"Configured model missing for --include-model: {src_model}")
+            with src_model.open("rb") as mf:
+                if mf.read(4) != b"GGUF":
+                    raise RuntimeError(f"Configured model failed GGUF magic check: {src_model}")
 
         # Build frontend & release Rust binaries
         run_step(["npm", "run", "build"], repo_root)
@@ -152,7 +160,7 @@ def main() -> int:
         shutil.copytree(repo_root / "skins", out_dir / "skins")
         out_scripts = out_dir / "scripts" / "app_scripts"
         out_scripts.mkdir(parents=True, exist_ok=True)
-        for script_name in ("gremlin.py", "fetch_models.py", "build_dict_db.py"):
+        for script_name in ("gremlin.py", "build_dict_db.py"):
             s = repo_root / "scripts" / "app_scripts" / script_name
             if s.is_file():
                 shutil.copy2(s, out_scripts / script_name)
@@ -186,7 +194,7 @@ def main() -> int:
             except OSError:
                 shutil.copy2(src_model, dst_model)
         else:
-            print("Skipping .gguf model copy (compact release; fetch via Settings -> LLM & Models or scripts/app_scripts/gremlin.py setup).")
+            print("Skipping .gguf model copy (compact release; fetch via Settings -> LLM & Models).")
 
         verify_staged_release(out_dir, ext)
         print(f"\nPortable release ready at: {out_dir}")

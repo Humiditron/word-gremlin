@@ -64,19 +64,8 @@ Ensure **Rust** (`cargo`, `rustc`), **Node.js** (`npm`), and **Python 3** are in
    python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin
    ```
    *(Fetches and caches Webster's Unabridged JSON and SymSpell's 82,765-word frequency list into `.word-gremlin/cache/`.)*
-3. **Configure `llama-server.exe` & Download a Hardware-Matched Model (1–8 Wizard):**
-   Run the interactive setup wizard to point Word Gremlin to your `llama-server.exe` binary and choose a profile (`1`–`8`) matching your RAM / GPU VRAM:
-   ```powershell
-   python scripts/app_scripts/fetch_models.py
-   ```
-   * **Options 1–3 (CPU-Only):** `4 GB` (`Qwen2.5-1.5B`), `8 GB` (`Llama-3.2-3B`), `16+ GB` (`Qwen2.5-7B`)
-   * **Options 4–8 (Vulkan GPU):** `2–4 GB`, `4–6 GB`, `8 GB`, `12 GB` (`Q6_K`), `16+ GB` (`14B`)
-   * **Non-interactive / CLI flags:**
-     ```powershell
-     python scripts/app_scripts/fetch_models.py --list
-     python scripts/app_scripts/fetch_models.py --choice 1 --server-exe "C:\llama-b12633-bin-win-cpu-x64\llama-server.exe"
-     python scripts/app_scripts/fetch_models.py --verify-only
-     ```
+3. **Configure Local LLM Backends & GGUF Models (In-App):**
+   Open **Settings → LLM & Models**, choose **Local (llama.cpp)**, click **Install** on a backend (`vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, `openvino`) to fetch the latest `ggml-org/llama.cpp` release, and click **Download** on any of the 4 baked-in GGUF models (`gemma-4-E2B-it-Q4_K_M.gguf`, `granite-4.2-3b-Q4_K_M.gguf`, `LFM3-1.7B-QAD-Q4_0.gguf`, `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`) or drop custom `.gguf` files into `.word-gremlin/models/`.
 4. **Build the Rust workspace** (including `gremlin-mcp-tools`):
    ```powershell
    cargo build --workspace
@@ -143,7 +132,6 @@ Everything is configured in **one single file**, `config.default.json`:
 ```powershell
 cargo test --workspace
 npm run build
-python scripts/app_scripts/fetch_models.py --verify-only
 ```
 
 ---
