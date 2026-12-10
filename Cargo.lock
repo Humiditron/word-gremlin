@@ -3368,7 +3368,7 @@ dependencies = [
 
 [[package]]
 name = "gremlin-mcp-tools"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "reqwest 0.12.28",
  "rusqlite",
@@ -9594,7 +9594,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "word-gremlin"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "anyhow",
  "arboard",
