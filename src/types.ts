@@ -81,9 +81,20 @@ export interface RemoteProviderSettings {
   has_env_key: boolean;
 }
 
+export interface LocalBackendInfo {
+  name: string;
+  server_exe: string;
+  n_gpu_layers: number;
+  available: boolean;
+  installable?: boolean;
+  configured?: boolean;
+}
+
 export interface LlmSettings {
   provider: string;
   profile: string;
+  active_backend: string;
+  backends: LocalBackendInfo[];
   active_model_filename: string;
   remotes: Record<string, RemoteProviderSettings>;
 }
@@ -98,6 +109,7 @@ export interface ModelProfileStatus {
   size_hint: string;
   downloaded: boolean;
   active: boolean;
+  source?: string;
 }
 
 export interface ModelDownloadProgress {

@@ -26,6 +26,7 @@ export interface ConfigDrawerHandlers {
     openaiBaseUrl: string,
     openaiModel: string,
     openaiApiKey: string,
+    activeBackend?: string,
   ) => Promise<LlmSettings>;
   onListRemoteModels: (
     provider: string,
@@ -35,6 +36,7 @@ export interface ConfigDrawerHandlers {
     chatOnly: boolean,
   ) => Promise<RemoteModelInfo[]>;
   onSelectOrDownloadModel: (profileKey: string) => Promise<LlmSettings>;
+  onInstallBackend: (backendName: string) => Promise<LlmSettings>;
   onListModelProfiles: () => Promise<ModelProfileStatus[]>;
   onSaveTtsSettings: (enabled: boolean, autoSpeak: boolean, voice: string) => Promise<TtsStatus>;
   onWarmupTts: () => Promise<TtsStatus>;
@@ -91,11 +93,14 @@ export class ConfigDrawer {
     cycle_seconds: 360,
   };
   private providerSelectEl!: HTMLSelectElement;
+  private backendSelectEl!: HTMLSelectElement;
+  private backendInstallBtnEl!: HTMLButtonElement;
   private localPanelEl!: HTMLElement;
   private openaiPanelEl!: HTMLElement;
   private modelSelectEl!: HTMLSelectElement;
   private modelBtnEl!: HTMLButtonElement;
   private modelStatusEl!: HTMLElement;
+  private localModels: ModelProfileStatus[] = [];
   private modelProgressTrackEl!: HTMLDivElement;
   private modelProgressFillEl!: HTMLDivElement;
   private openaiKeyInput!: HTMLInputElement;
@@ -292,6 +297,24 @@ export class ConfigDrawer {
     if (this.providerSelectEl) {
       this.providerSelectEl.value = activeProvider;
     }
+    if (this.backendSelectEl) {
+      this.backendSelectEl.innerHTML = "";
+      for (const b of settings.backends ?? []) {
+        const opt = document.createElement("option");
+        opt.value = b.name;
+        const kind = b.n_gpu_layers > 0 ? "GPU" : "CPU";
+        const icon = b.available ? "✓ " : b.installable ? "↓ " : "⚠ ";
+        opt.textContent = `${icon}${b.name} (${kind})`;
+        opt.title = b.server_exe
+          ? `${b.server_exe} (n_gpu_layers=${b.n_gpu_layers})`
+          : `Not installed — click Install to fetch latest llama.cpp ${b.name} release`;
+        this.backendSelectEl.appendChild(opt);
+      }
+      if (settings.active_backend) {
+        this.backendSelectEl.value = settings.active_backend;
+      }
+      this.syncLocalBackendAction();
+    }
     this.populateRemoteInputs(activeProvider);
     this.syncProviderPanels();
     if (activeProvider !== "local") {
@@ -428,17 +451,55 @@ export class ConfigDrawer {
   }
 
   public setModelProfiles(profiles: ModelProfileStatus[]): void {
+    this.localModels = profiles;
     if (!this.modelSelectEl) return;
     this.modelSelectEl.innerHTML = "";
     for (const p of profiles) {
       const opt = document.createElement("option");
       opt.value = p.key;
       opt.textContent = `${p.downloaded ? "✓ " : "↓ "}${p.label} (${p.size_hint})`;
+      opt.title = p.filename;
       this.modelSelectEl.appendChild(opt);
     }
     const active = profiles.find((p) => p.active);
     if (active) {
       this.modelSelectEl.value = active.key;
+    }
+    this.syncLocalModelAction();
+  }
+
+  private syncLocalBackendAction(): void {
+    if (!this.backendSelectEl || !this.backendInstallBtnEl) return;
+    const selected = this.llmSettings?.backends?.find(
+      (b) => b.name === this.backendSelectEl.value,
+    );
+    if (!selected || !selected.installable) {
+      this.backendInstallBtnEl.classList.add("hidden");
+      return;
+    }
+    this.backendInstallBtnEl.classList.remove("hidden");
+    this.backendInstallBtnEl.textContent = selected.available ? "Update" : "Install";
+    this.backendInstallBtnEl.title = selected.available
+      ? `Re-download latest llama.cpp ${selected.name} release`
+      : `Download latest llama.cpp ${selected.name} release from GitHub`;
+  }
+
+  private syncLocalModelAction(): void {
+    if (!this.modelSelectEl || !this.modelBtnEl) return;
+    const selected = this.localModels.find((m) => m.key === this.modelSelectEl.value);
+    if (!selected) {
+      this.modelBtnEl.textContent = "Use";
+      return;
+    }
+    this.modelBtnEl.textContent = selected.downloaded ? "Use" : "Download";
+    if (this.modelStatusEl) {
+      if (selected.active && selected.downloaded) {
+        this.modelStatusEl.textContent = `Active: ${selected.filename}`;
+      } else if (selected.downloaded) {
+        this.modelStatusEl.textContent = `Ready on disk: ${selected.filename}`;
+      } else {
+        this.modelStatusEl.textContent = `Not downloaded (${selected.size_hint}). Click Download to fetch.`;
+      }
     }
   }
 
@@ -944,12 +1005,61 @@ export class ConfigDrawer {
 
     this.localPanelEl = document.createElement("div");
     this.localPanelEl.className = "llm-subpanel";
+
+    const backendRow = document.createElement("div");
+    backendRow.className = "config-row";
+    const backendLbl = document.createElement("span");
+    backendLbl.textContent = "Backend";
+    this.backendSelectEl = document.createElement("select");
+    this.backendSelectEl.className = "gremlin-select";
+    this.backendSelectEl.style.flex = "1";
+    this.backendSelectEl.style.minWidth = "0";
+    this.backendSelectEl.onchange = () => {
+      this.syncLocalBackendAction();
+      const selected = this.llmSettings?.backends?.find(
+        (b) => b.name === this.backendSelectEl.value,
+      );
+      if (selected?.configured) {
+        void this.saveLlmConfig();
+      } else if (this.modelStatusEl && selected) {
+        this.modelStatusEl.textContent = `Backend '${selected.name}' not installed. Click Install.`;
+      }
+    };
+    this.backendInstallBtnEl = document.createElement("button");
+    this.backendInstallBtnEl.className = "gremlin-btn";
+    this.backendInstallBtnEl.textContent = "Install";
+    this.backendInstallBtnEl.onclick = async () => {
+      const name = this.backendSelectEl.value;
+      if (!name) return;
+      this.backendInstallBtnEl.disabled = true;
+      this.modelStatusEl.textContent = `Fetching latest llama.cpp ${name} release...`;
+      try {
+        const updated = await this.handlers.onInstallBackend(name);
+        this.setLlmSettings(updated);
+        this.modelStatusEl.textContent = `Ready: ${name}`;
+      } catch (err) {
+        this.modelStatusEl.textContent = `Error: ${String(err)}`;
+        this.hideProgressBar(this.modelProgressTrackEl, this.modelProgressFillEl);
+      } finally {
+        this.backendInstallBtnEl.disabled = false;
+      }
+    };
+    backendRow.appendChild(backendLbl);
+    backendRow.appendChild(this.backendSelectEl);
+    backendRow.appendChild(this.backendInstallBtnEl);
+    this.localPanelEl.appendChild(backendRow);
+
     const modelRow = document.createElement("div");
     modelRow.className = "config-row";
+    const modelLbl = document.createElement("span");
+    modelLbl.textContent = "Model";
     this.modelSelectEl = document.createElement("select");
     this.modelSelectEl.className = "gremlin-select";
     this.modelSelectEl.style.flex = "1";
     this.modelSelectEl.style.minWidth = "0";
+    this.modelSelectEl.onchange = () => {
+      this.syncLocalModelAction();
+    };
     this.modelBtnEl = document.createElement("button");
     this.modelBtnEl.className = "gremlin-btn";
     this.modelBtnEl.textContent = "Use";
@@ -972,6 +1082,7 @@ export class ConfigDrawer {
         this.modelBtnEl.disabled = false;
       }
     };
+    modelRow.appendChild(modelLbl);
     modelRow.appendChild(this.modelSelectEl);
     modelRow.appendChild(this.modelBtnEl);
     this.modelStatusEl = document.createElement("div");
@@ -1267,8 +1378,15 @@ export class ConfigDrawer {
     const baseUrl = this.openaiUrlInput?.value || remote?.base_url || "";
     const model = this.openaiModelInput?.value || remote?.model || "";
     const apiKey = this.openaiKeyInput?.value ?? "";
+    const activeBackend = this.backendSelectEl?.value || this.llmSettings?.active_backend || "";
     try {
-      const updated = await this.handlers.onSaveLlmSettings(provider, baseUrl, model, apiKey);
+      const updated = await this.handlers.onSaveLlmSettings(
+        provider,
+        baseUrl,
+        model,
+        apiKey,
+        activeBackend,
+      );
       this.setLlmSettings(updated);
     } catch (err) {
       if (this.modelStatusEl) {

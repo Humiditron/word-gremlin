@@ -81,7 +81,85 @@ pub struct ModelProfileStatus {
     pub size_hint: String,
     pub downloaded: bool,
     pub active: bool,
+    pub source: String,
 }
+
+#[derive(Debug, Clone)]
+pub struct BackendPreset {
+    pub name: &'static str,
+    pub n_gpu_layers: u32,
+    pub asset_prefix: &'static str,
+    pub asset_contains: &'static str,
+    pub asset_suffix: &'static str,
+    pub cudart_asset: Option<&'static str>,
+}
+
+impl BackendPreset {
+    pub fn matches_asset(&self, name: &str) -> bool {
+        name.starts_with(self.asset_prefix)
+            && name.contains(self.asset_contains)
+            && name.ends_with(self.asset_suffix)
+    }
+}
+
+pub const BACKEND_PRESETS: &[BackendPreset] = &[
+    BackendPreset {
+        name: "vulkan",
+        n_gpu_layers: 99,
+        asset_prefix: "llama-",
+        asset_contains: "-bin-win-vulkan-",
+        asset_suffix: "-x64.zip",
+        cudart_asset: None,
+    },
+    BackendPreset {
+        name: "cpu",
+        n_gpu_layers: 0,
+        asset_prefix: "llama-",
+        asset_contains: "-bin-win-cpu-",
+        asset_suffix: "-x64.zip",
+        cudart_asset: None,
+    },
+    BackendPreset {
+        name: "cuda-12.4",
+        n_gpu_layers: 99,
+        asset_prefix: "llama-",
+        asset_contains: "-bin-win-cuda-12.4-",
+        asset_suffix: "-x64.zip",
+        cudart_asset: Some("cudart-llama-bin-win-cuda-12.4-x64.zip"),
+    },
+    BackendPreset {
+        name: "cuda-13.5",
+        n_gpu_layers: 99,
+        asset_prefix: "llama-",
+        asset_contains: "-bin-win-cuda-13.5-",
+        asset_suffix: "-x64.zip",
+        cudart_asset: Some("cudart-llama-bin-win-cuda-13.5-x64.zip"),
+    },
+    BackendPreset {
+        name: "rocm",
+        n_gpu_layers: 99,
+        asset_prefix: "llama-",
+        asset_contains: "-bin-win-rocm-",
+        asset_suffix: "-x64.zip",
+        cudart_asset: None,
+    },
+    BackendPreset {
+        name: "sycl",
+        n_gpu_layers: 99,
+        asset_prefix: "llama-",
+        asset_contains: "-bin-win-sycl-",
+        asset_suffix: "-x64.zip",
+        cudart_asset: None,
+    },
+    BackendPreset {
+        name: "openvino",
+        n_gpu_layers: 99,
+        asset_prefix: "llama-",
+        asset_contains: "-bin-win-openvino-",
+        asset_suffix: "-x64.zip",
+        cudart_asset: None,
+    },
+];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelDownloadProgress {
@@ -96,27 +174,108 @@ pub struct ModelDownloadProgress {
 pub const MODEL_PROFILES: &[ModelProfile] = &[
     ModelProfile {
         num: 1,
-        key: "1_cpu_4gb",
-        label: "CPU Fast (1.5B, 4 GB RAM)",
-        backend: "cpu",
+        key: "gemma-4-E2B-it-Q4_K_M.gguf",
+        label: "Gemma 4 E2B IT (Q4_K_M)",
+        backend: "",
         n_gpu_layers: 0,
-        ctx_size: 1024,
-        filename: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
-        size_hint: "~1.0 GB",
-        url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        ctx_size: 4096,
+        filename: "gemma-4-E2B-it-Q4_K_M.gguf",
+        size_hint: "~2.9 GB",
+        url: "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf",
     },
     ModelProfile {
         num: 2,
-        key: "4_gpu_2gb",
-        label: "GPU Fast (Vulkan 1.5B, 2-4 GB VRAM)",
-        backend: "vulkan",
-        n_gpu_layers: 99,
+        key: "granite-4.2-3b-Q4_K_M.gguf",
+        label: "Granite 4.2 3B (Q4_K_M)",
+        backend: "",
+        n_gpu_layers: 0,
+        ctx_size: 4096,
+        filename: "granite-4.2-3b-Q4_K_M.gguf",
+        size_hint: "~2.1 GB",
+        url: "https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF/resolve/main/granite-4.2-3b-Q4_K_M.gguf",
+    },
+    ModelProfile {
+        num: 3,
+        key: "LFM3-1.7B-QAD-Q4_0.gguf",
+        label: "LFM3 1.7B QAD (Q4_0)",
+        backend: "",
+        n_gpu_layers: 0,
+        ctx_size: 4096,
+        filename: "LFM3-1.7B-QAD-Q4_0.gguf",
+        size_hint: "~1.0 GB",
+        url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf",
+    },
+    ModelProfile {
+        num: 4,
+        key: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+        label: "Qwen2.5 1.5B Instruct (Q4_K_M)",
+        backend: "",
+        n_gpu_layers: 0,
         ctx_size: 2048,
         filename: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
         size_hint: "~1.0 GB",
         url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
     },
 ];
+
+fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let file = File::open(zip_path)
+        .map_err(|e| format!("Failed to open archive {}: {e}", zip_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Invalid zip archive {}: {e}", zip_path.display()))?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Failed reading zip entry {i}: {e}"))?;
+        let Some(rel_path) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            return Err(format!(
+                "Unsafe path traversal entry '{}' in {}",
+                entry.name(),
+                zip_path.display()
+            ));
+        };
+        let out_path = dest_dir.join(&rel_path);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path)
+                .map_err(|e| format!("Failed to create dir {}: {e}", out_path.display()))?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
+            }
+            let mut out_file = File::create(&out_path)
+                .map_err(|e| format!("Failed to create {}: {e}", out_path.display()))?;
+            std::io::copy(&mut entry, &mut out_file)
+                .map_err(|e| format!("Failed extracting {}: {e}", out_path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn find_llama_server_exe(dest_dir: &Path) -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+    let direct = dest_dir.join(exe_name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    if let Ok(entries) = fs::read_dir(dest_dir) {
+        for entry in entries.flatten() {
+            let sub = entry.path();
+            if sub.is_dir() {
+                let candidate = sub.join(exe_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
 
 fn log_tool_call(record: &ToolCallRecord) {
     eprintln!(
@@ -483,39 +642,141 @@ impl SidecarSupervisor {
     pub fn list_model_profiles(&self) -> Result<Vec<ModelProfileStatus>, String> {
         let cfg = self.config_snapshot()?;
         let models_dir = cfg.llm.resolved_models_dir();
-        Ok(MODEL_PROFILES
+        let active_backend = cfg.llm.active_backend.clone();
+        let mut list: Vec<ModelProfileStatus> = MODEL_PROFILES
             .iter()
             .map(|p| {
                 let path = models_dir.join(p.filename);
                 let downloaded = validate_gguf_file(&path).is_ok();
-                let active = cfg.llm.model_filename == p.filename && cfg.profile == p.key;
+                let active = cfg.llm.model_filename == p.filename;
                 ModelProfileStatus {
                     key: p.key.to_string(),
                     label: p.label.to_string(),
-                    backend: p.backend.to_string(),
+                    backend: active_backend.clone(),
                     n_gpu_layers: p.n_gpu_layers,
                     ctx_size: p.ctx_size,
                     filename: p.filename.to_string(),
                     size_hint: p.size_hint.to_string(),
                     downloaded,
                     active,
+                    source: "baked_in".to_string(),
                 }
             })
-            .collect())
+            .collect();
+
+        if models_dir.is_dir() {
+            let mut disk_entries: Vec<(String, u64)> = Vec::new();
+            if let Ok(entries) = fs::read_dir(&models_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let Some(name_os) = path.file_name() else {
+                        continue;
+                    };
+                    let filename = name_os.to_string_lossy().to_string();
+                    let lower = filename.to_ascii_lowercase();
+                    if !lower.ends_with(".gguf") || lower.ends_with(".gguf.part") {
+                        continue;
+                    }
+                    if MODEL_PROFILES
+                        .iter()
+                        .any(|p| p.filename.eq_ignore_ascii_case(&filename))
+                    {
+                        continue;
+                    }
+                    if validate_gguf_file(&path).is_ok() {
+                        let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                        disk_entries.push((filename, size_bytes));
+                    }
+                }
+            }
+            disk_entries.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+            for (filename, size_bytes) in disk_entries {
+                let size_hint = if size_bytes >= 1_073_741_824 {
+                    format!("{:.1} GB", size_bytes as f64 / 1_073_741_824.0)
+                } else {
+                    format!("{} MB", (size_bytes / (1024 * 1024)).max(1))
+                };
+                let active = cfg.llm.model_filename == filename;
+                list.push(ModelProfileStatus {
+                    key: filename.clone(),
+                    label: filename.clone(),
+                    backend: active_backend.clone(),
+                    n_gpu_layers: 0,
+                    ctx_size: cfg.llm.ctx_size,
+                    filename,
+                    size_hint,
+                    downloaded: true,
+                    active,
+                    source: "disk".to_string(),
+                });
+            }
+        }
+
+        let configured = cfg.llm.model_filename.trim();
+        if !configured.is_empty() && !list.iter().any(|m| m.filename == configured) {
+            list.push(ModelProfileStatus {
+                key: configured.to_string(),
+                label: configured.to_string(),
+                backend: active_backend,
+                n_gpu_layers: 0,
+                ctx_size: cfg.llm.ctx_size,
+                filename: configured.to_string(),
+                size_hint: "config".to_string(),
+                downloaded: false,
+                active: true,
+                source: "config".to_string(),
+            });
+        }
+
+        Ok(list)
     }
 
     pub async fn download_model_profile(
         &self,
-        profile_key: &str,
+        model_key: &str,
         app: &AppHandle,
-    ) -> Result<&'static ModelProfile, String> {
-        let profile = MODEL_PROFILES
-            .iter()
-            .find(|p| p.key == profile_key)
-            .ok_or_else(|| format!("Unknown model profile '{profile_key}'"))?;
+    ) -> Result<String, String> {
+        let clean_key = model_key.trim();
+        if clean_key.is_empty()
+            || clean_key.contains('/')
+            || clean_key.contains('\\')
+            || clean_key.contains("..")
+        {
+            return Err(format!("Invalid model identifier '{model_key}'"));
+        }
 
         let cfg = self.config_snapshot()?;
         let models_dir = cfg.llm.resolved_models_dir();
+
+        let profile_opt = MODEL_PROFILES
+            .iter()
+            .find(|p| p.key == clean_key || p.filename == clean_key);
+
+        let Some(profile) = profile_opt else {
+            let disk_path = models_dir.join(clean_key);
+            if validate_gguf_file(&disk_path).is_ok() {
+                let _ = app.emit(
+                    "gremlin://model-download-progress",
+                    ModelDownloadProgress {
+                        key: clean_key.to_string(),
+                        filename: clean_key.to_string(),
+                        downloaded_bytes: fs::metadata(&disk_path).map(|m| m.len()).unwrap_or(0),
+                        total_bytes: None,
+                        percent: Some(100),
+                        done: true,
+                    },
+                );
+                return Ok(clean_key.to_string());
+            }
+            return Err(format!(
+                "Model '{clean_key}' is not a baked-in model and was not found in {}",
+                models_dir.display()
+            ));
+        };
+
         fs::create_dir_all(&models_dir)
             .map_err(|e| format!("Failed to create models dir {}: {e}", models_dir.display()))?;
 
@@ -532,7 +793,7 @@ impl SidecarSupervisor {
                     done: true,
                 },
             );
-            return Ok(profile);
+            return Ok(profile.filename.to_string());
         }
 
         let dl_client = reqwest::Client::builder()
@@ -614,7 +875,174 @@ impl SidecarSupervisor {
                 done: true,
             },
         );
-        Ok(profile)
+        Ok(profile.filename.to_string())
+    }
+
+    pub async fn install_llama_backend(
+        &self,
+        backend_name: &str,
+        app: &AppHandle,
+    ) -> Result<(String, u32, String), String> {
+        let clean_name = backend_name.trim();
+        let preset = BACKEND_PRESETS
+            .iter()
+            .find(|p| p.name == clean_name)
+            .ok_or_else(|| format!("Unknown installable backend '{backend_name}'"))?;
+
+        let api_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+
+        let mut req = api_client
+            .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+            .header("User-Agent", "word-gremlin/0.1")
+            .header("Accept", "application/vnd.github+json");
+        if let Ok(token) = std::env::var("GITHUB_TOKEN") {
+            let trimmed = token.trim();
+            if !trimmed.is_empty() {
+                req = req.bearer_auth(trimmed);
+            }
+        }
+
+        let release_resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Failed to query llama.cpp latest release: {e}"))?;
+        if !release_resp.status().is_success() {
+            return Err(format!(
+                "GitHub releases API returned HTTP {}",
+                release_resp.status()
+            ));
+        }
+
+        let release_json: Value = release_resp
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse GitHub release JSON: {e}"))?;
+        let tag_name = release_json
+            .get("tag_name")
+            .and_then(Value::as_str)
+            .unwrap_or("latest")
+            .to_string();
+        let assets = release_json
+            .get("assets")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "GitHub release JSON missing assets array".to_string())?;
+
+        let find_asset = |matcher: &dyn Fn(&str) -> bool| -> Option<(String, String)> {
+            assets.iter().find_map(|a| {
+                let name = a.get("name").and_then(Value::as_str)?;
+                let url = a.get("browser_download_url").and_then(Value::as_str)?;
+                if matcher(name) {
+                    Some((name.to_string(), url.to_string()))
+                } else {
+                    None
+                }
+            })
+        };
+
+        let main_asset = find_asset(&|n| preset.matches_asset(n)).ok_or_else(|| {
+            format!(
+                "No matching Windows x64 asset found for backend '{}' in llama.cpp release '{}'",
+                preset.name, tag_name
+            )
+        })?;
+
+        let mut downloads = vec![main_asset];
+        if let Some(cudart_name) = preset.cudart_asset {
+            let cudart = find_asset(&|n| n == cudart_name).ok_or_else(|| {
+                format!(
+                    "Missing required runtime asset '{}' for backend '{}' in release '{}'",
+                    cudart_name, preset.name, tag_name
+                )
+            })?;
+            downloads.push(cudart);
+        }
+
+        let dest_dir = resolve_data_dir().join("backends").join(preset.name);
+        fs::create_dir_all(&dest_dir)
+            .map_err(|e| format!("Failed to create backend dir {}: {e}", dest_dir.display()))?;
+
+        for (asset_name, asset_url) in downloads {
+            let part = dest_dir.join(format!("{asset_name}.part"));
+            let mut resp = api_client
+                .get(&asset_url)
+                .header("User-Agent", "word-gremlin/0.1")
+                .send()
+                .await
+                .map_err(|e| format!("Failed to download {asset_name}: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Backend download failed with HTTP {} for {asset_url}",
+                    resp.status()
+                ));
+            }
+            let total_bytes = resp.content_length();
+            let mut out = File::create(&part)
+                .map_err(|e| format!("Failed to create {}: {e}", part.display()))?;
+            let mut downloaded: u64 = 0;
+            let mut last_emit = Instant::now();
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|e| format!("Stream error downloading {asset_name}: {e}"))?
+            {
+                out.write_all(&chunk)
+                    .map_err(|e| format!("Disk write error on {}: {e}", part.display()))?;
+                downloaded += chunk.len() as u64;
+                if last_emit.elapsed() >= Duration::from_millis(250) {
+                    last_emit = Instant::now();
+                    let percent = total_bytes
+                        .filter(|&t| t > 0)
+                        .map(|t| ((downloaded.saturating_mul(100)) / t).min(99) as u8);
+                    let _ = app.emit(
+                        "gremlin://model-download-progress",
+                        ModelDownloadProgress {
+                            key: preset.name.to_string(),
+                            filename: asset_name.clone(),
+                            downloaded_bytes: downloaded,
+                            total_bytes,
+                            percent,
+                            done: false,
+                        },
+                    );
+                }
+            }
+            out.flush()
+                .map_err(|e| format!("Failed to flush {}: {e}", part.display()))?;
+            drop(out);
+
+            extract_zip_safely(&part, &dest_dir)?;
+            let _ = fs::remove_file(&part);
+        }
+
+        let server_exe = find_llama_server_exe(&dest_dir).ok_or_else(|| {
+            format!(
+                "Extracted backend '{}' into {} but llama-server.exe was not found",
+                preset.name,
+                dest_dir.display()
+            )
+        })?;
+
+        let repo_root = resolve_repo_root();
+        let server_exe_str = match server_exe.strip_prefix(&repo_root) {
+            Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
+            Err(_) => server_exe.to_string_lossy().to_string(),
+        };
+
+        let _ = app.emit(
+            "gremlin://model-download-progress",
+            ModelDownloadProgress {
+                key: preset.name.to_string(),
+                filename: format!("{} ({})", preset.name, tag_name),
+                downloaded_bytes: 0,
+                total_bytes: None,
+                percent: Some(100),
+                done: true,
+            },
+        );
+        Ok((server_exe_str, preset.n_gpu_layers, tag_name))
     }
 
     pub fn touch_activity(&self) {
@@ -1723,10 +2151,36 @@ mod tests {
     }
 
     #[test]
-    fn condensed_local_profiles_has_two_baselines() {
-        assert_eq!(MODEL_PROFILES.len(), 2);
-        assert_eq!(MODEL_PROFILES[0].key, "1_cpu_4gb");
-        assert_eq!(MODEL_PROFILES[1].key, "4_gpu_2gb");
+    fn baked_in_local_models_has_four_defaults() {
+        assert_eq!(MODEL_PROFILES.len(), 4);
+        assert_eq!(MODEL_PROFILES[0].filename, "gemma-4-E2B-it-Q4_K_M.gguf");
+        assert_eq!(MODEL_PROFILES[1].filename, "granite-4.2-3b-Q4_K_M.gguf");
+        assert_eq!(MODEL_PROFILES[2].filename, "LFM3-1.7B-QAD-Q4_0.gguf");
+        assert_eq!(MODEL_PROFILES[3].filename, "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf");
+    }
+
+    #[test]
+    fn backend_presets_match_release_assets() {
+        let samples = [
+            ("vulkan", "llama-b13132-bin-win-vulkan-x64.zip"),
+            ("cpu", "llama-b13132-bin-win-cpu-x64.zip"),
+            ("cuda-12.4", "llama-b13132-bin-win-cuda-12.4-x64.zip"),
+            ("cuda-13.5", "llama-b13132-bin-win-cuda-13.5-x64.zip"),
+            ("rocm", "llama-b13132-bin-win-rocm-10.0-x64.zip"),
+            ("sycl", "llama-b13132-bin-win-sycl-x64.zip"),
+            ("openvino", "llama-b13132-bin-win-openvino-2026.5-x64.zip"),
+        ];
+        assert_eq!(BACKEND_PRESETS.len(), samples.len());
+        for (name, asset) in samples {
+            let preset = BACKEND_PRESETS
+                .iter()
+                .find(|p| p.name == name)
+                .expect("preset should exist");
+            assert!(
+                preset.matches_asset(asset),
+                "preset '{name}' should match '{asset}'"
+            );
+        }
     }
 
     #[test]

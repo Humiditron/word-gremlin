@@ -43,6 +43,13 @@ def sanitize_release_config(src_cfg_path: Path, dst_cfg_path: Path) -> dict:
     cfg["mascot_position"] = None
     llm = cfg.setdefault("llm", {})
     llm["models_dir"] = ".word-gremlin/models"
+    backends = llm.get("backends", {})
+    if isinstance(backends, dict):
+        for name, entry in backends.items():
+            if isinstance(entry, dict):
+                exe = str(entry.get("server_exe", ""))
+                if exe and Path(exe).is_absolute():
+                    entry["server_exe"] = f".word-gremlin/backends/{name}/llama-server.exe"
     for remote_key in ("openai", "openrouter", "agnes"):
         remote = llm.setdefault(remote_key, {})
         remote["api_key"] = ""
@@ -58,6 +65,8 @@ def verify_staged_release(out_dir: Path, ext: str) -> None:
         out_dir / "mcp_servers.default.json",
         out_dir / ".word-gremlin" / "dict.db",
         out_dir / ".word-gremlin" / "frequency_dictionary_en.txt",
+        out_dir / ".word-gremlin" / "pocket_tts" / "LICENSE-POCKET-TTS.md",
+        out_dir / ".word-gremlin" / "pocket_tts" / "languages" / "english_18m_refl_2026-10" / "model.safetensors",
     ]
     for path in required_files:
         if not path.is_file():
@@ -153,6 +162,16 @@ def main() -> int:
         out_models.mkdir(parents=True, exist_ok=True)
         shutil.copy2(data_dir / "dict.db", out_data / "dict.db")
         shutil.copy2(data_dir / "frequency_dictionary_en.txt", out_data / "frequency_dictionary_en.txt")
+
+        src_pocket_tts = data_dir / "pocket_tts"
+        req_tts_model = src_pocket_tts / "languages" / "english_18m_refl_2026-10" / "model.safetensors"
+        req_tts_license = src_pocket_tts / "LICENSE-POCKET-TTS.md"
+        if not req_tts_model.is_file() or not req_tts_license.is_file():
+            raise RuntimeError(
+                f"Missing bundled Pocket TTS assets in {src_pocket_tts} "
+                "(expected model.safetensors and LICENSE-POCKET-TTS.md)"
+            )
+        shutil.copytree(src_pocket_tts, out_data / "pocket_tts")
 
         model_filename = app_cfg["llm"]["model_filename"]
         raw_models_dir = Path(app_cfg["llm"].get("models_dir", ".word-gremlin/models"))

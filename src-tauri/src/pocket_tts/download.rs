@@ -138,6 +138,12 @@ pub fn download_if_necessary(file_path: &str) -> Result<PathBuf> {
         download_url(file_path)
     } else if let Some(rest) = file_path.strip_prefix("hf://") {
         let (repo_id, filename, revision) = split_hf_path(rest)?;
+        let bundled = crate::config::resolve_data_dir()
+            .join("pocket_tts")
+            .join(&filename);
+        if bundled.is_file() {
+            return Ok(bundled);
+        }
         download_hf(repo_id, &filename, revision)
             .with_context(|| format!("cannot download {file_path}"))
     } else {

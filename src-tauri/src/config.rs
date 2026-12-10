@@ -219,7 +219,7 @@ impl LlmConfig {
                 return Ok((PathBuf::from(trimmed), backend.n_gpu_layers));
             }
         }
-        Ok((PathBuf::from(&backend.server_exe), backend.n_gpu_layers))
+        Ok((resolve_server_exe_path(&backend.server_exe), backend.n_gpu_layers))
     }
 
     pub fn active_remote_config(&self) -> Option<(&'static str, &OpenAiConfig)> {
@@ -373,6 +373,16 @@ impl AppConfig {
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
         fs::write(&target, format!("{json}\n"))
             .map_err(|e| format!("Failed to write {}: {e}", target.display()))
+    }
+}
+
+pub fn resolve_server_exe_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    let p = Path::new(trimmed);
+    if trimmed.is_empty() || p.is_absolute() {
+        PathBuf::from(trimmed)
+    } else {
+        resolve_repo_root().join(p)
     }
 }
 

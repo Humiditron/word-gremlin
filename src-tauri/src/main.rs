@@ -444,9 +444,21 @@ struct RemoteProviderDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct LocalBackendDto {
+    name: String,
+    server_exe: String,
+    n_gpu_layers: u32,
+    available: bool,
+    installable: bool,
+    configured: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct LlmSettingsDto {
     provider: String,
     profile: String,
+    active_backend: String,
+    backends: Vec<LocalBackendDto>,
     active_model_filename: String,
     remotes: HashMap<String, RemoteProviderDto>,
 }
@@ -472,9 +484,45 @@ fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
     remotes.insert("openrouter".to_string(), build_remote_dto(&cfg.llm.openrouter));
     remotes.insert("agnes".to_string(), build_remote_dto(&cfg.llm.agnes));
     remotes.insert("openai".to_string(), build_remote_dto(&cfg.llm.openai));
+    let mut backends: Vec<LocalBackendDto> = cfg
+        .llm
+        .backends
+        .iter()
+        .map(|(name, b)| {
+            let resolved = config::resolve_server_exe_path(&b.server_exe);
+            LocalBackendDto {
+                name: name.clone(),
+                server_exe: b.server_exe.clone(),
+                n_gpu_layers: b.n_gpu_layers,
+                available: !b.server_exe.trim().is_empty() && resolved.is_file(),
+                installable: sidecar::BACKEND_PRESETS.iter().any(|p| p.name == name),
+                configured: true,
+            }
+        })
+        .collect();
+    for preset in sidecar::BACKEND_PRESETS {
+        if !cfg.llm.backends.contains_key(preset.name) {
+            backends.push(LocalBackendDto {
+                name: preset.name.to_string(),
+                server_exe: String::new(),
+                n_gpu_layers: preset.n_gpu_layers,
+                available: false,
+                installable: true,
+                configured: false,
+            });
+        }
+    }
+    backends.sort_by(|a, b| {
+        b.available
+            .cmp(&a.available)
+            .then_with(|| b.configured.cmp(&a.configured))
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
     LlmSettingsDto {
         provider: cfg.llm.provider.clone(),
         profile: cfg.profile.clone(),
+        active_backend: cfg.llm.active_backend.clone(),
+        backends,
         active_model_filename: cfg.llm.model_filename.clone(),
         remotes,
     }
@@ -496,6 +544,7 @@ fn save_llm_settings(
     base_url: String,
     model: String,
     api_key: String,
+    active_backend: Option<String>,
 ) -> Result<LlmSettingsDto, String> {
     let clean_provider = provider.trim().to_ascii_lowercase();
     if !matches!(
@@ -512,6 +561,19 @@ fn save_llm_settings(
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
         cfg.llm.provider = clean_provider.clone();
+        if let Some(backend_name) = active_backend {
+            let clean_backend = backend_name.trim();
+            if !clean_backend.is_empty() {
+                if !cfg.llm.backends.contains_key(clean_backend) {
+                    let available: Vec<&str> =
+                        cfg.llm.backends.keys().map(String::as_str).collect();
+                    return Err(format!(
+                        "Invalid llm.active_backend '{clean_backend}' (available: {available:?})"
+                    ));
+                }
+                cfg.llm.active_backend = clean_backend.to_string();
+            }
+        }
         if let Some(remote) = cfg.llm.remote_config_mut(&clean_provider) {
             if !base_url.trim().is_empty() {
                 remote.base_url = base_url.trim().to_string();
@@ -560,7 +622,7 @@ async fn select_or_download_model(
     state: State<'_, AppState>,
     profile_key: String,
 ) -> Result<LlmSettingsDto, String> {
-    let profile = state
+    let filename = state
         .sidecar
         .download_model_profile(&profile_key, &app)
         .await?;
@@ -569,11 +631,40 @@ async fn select_or_download_model(
             .config
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
-        cfg.profile = profile.key.to_string();
         cfg.llm.provider = "local".to_string();
-        cfg.llm.model_filename = profile.filename.to_string();
-        cfg.llm.ctx_size = profile.ctx_size;
-        cfg.llm.active_backend = profile.backend.to_string();
+        cfg.llm.model_filename = filename;
+        cfg.save()?;
+        cfg.clone()
+    };
+    state.sidecar.update_config(updated.clone());
+    Ok(build_llm_settings_dto(&updated))
+}
+
+#[tauri::command]
+async fn install_llama_backend(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    backend_name: String,
+) -> Result<LlmSettingsDto, String> {
+    let clean_name = backend_name.trim().to_string();
+    let (server_exe, n_gpu_layers, _tag) = state
+        .sidecar
+        .install_llama_backend(&clean_name, &app)
+        .await?;
+    let updated = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.llm.backends.insert(
+            clean_name.clone(),
+            config::ServerBackendConfig {
+                server_exe,
+                n_gpu_layers,
+            },
+        );
+        cfg.llm.active_backend = clean_name;
+        cfg.llm.provider = "local".to_string();
         cfg.save()?;
         cfg.clone()
     };
@@ -895,6 +986,7 @@ fn main() {
             list_remote_models,
             list_model_profiles,
             select_or_download_model,
+            install_llama_backend,
             get_tool_call_logs,
             sidecar_stop,
             get_tts_status,

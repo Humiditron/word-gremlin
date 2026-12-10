@@ -486,12 +486,14 @@ async function bootstrap(): Promise<void> {
       baseUrl: string,
       model: string,
       apiKey: string,
+      activeBackend?: string,
     ) => {
       const updated = await invoke<LlmSettings>("save_llm_settings", {
         provider,
         baseUrl,
         model,
         apiKey,
+        activeBackend: activeBackend ?? null,
       });
       await chat.refreshStatus();
       return updated;
@@ -513,6 +515,13 @@ async function bootstrap(): Promise<void> {
     onSelectOrDownloadModel: async (profileKey: string) => {
       const updated = await invoke<LlmSettings>("select_or_download_model", {
         profileKey,
+      });
+      await chat.refreshStatus();
+      return updated;
+    },
+    onInstallBackend: async (backendName: string) => {
+      const updated = await invoke<LlmSettings>("install_llama_backend", {
+        backendName,
       });
       await chat.refreshStatus();
       return updated;

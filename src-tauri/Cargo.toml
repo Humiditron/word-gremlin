@@ -33,6 +33,7 @@ tokenizers = { version = "0.23.1", default-features = false, features = ["fancy-
 mimalloc = "0.1"
 rayon = "1"
 num_cpus = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
