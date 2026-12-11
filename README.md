@@ -73,6 +73,9 @@ Build optimized release binaries (`word-gremlin.exe` + `gremlin-mcp-tools.exe`) 
 python scripts/app_scripts/package_release.py
 ```
 Pass `--zip` to also generate `release/WordGremlin-Portable.zip`, or `--include-model` to bundle the configured `.gguf` model. Release packaging automatically resets window coordinates, strips API keys, and enables `hue_cycle`, `clipboard_watch`, `mcp.enabled`, and `tts.enabled` (with `hue_cycle`, `allow_web`, and `auto_speak` defaulting to `false`).
+> Note: when you're ready to ship this in a new portable zip, run,
+> `python scripts/app_scripts/bump_version.py patch --commit --tag --push` and,
+> `python scripts/app_scripts/package_release.py --out-dir release/WordGremlin-v0.0.0-Portable --zip`
 
 ## Using Word Gremlin
 
