@@ -415,18 +415,21 @@ input[type="range"]:hover::-webkit-slider-thumb {
   gap: 8px;
   overflow: hidden;
   background: var(--gremlin-bg);
-  transform: translateZ(0);
-  backface-visibility: hidden;
+}
+
+#config-drawer > .chat-header,
+#config-drawer > .config-actions {
+  flex-shrink: 0;
 }
 
 .config-scroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow-y: scroll;
   overflow-x: hidden;
-  scrollbar-gutter: stable;
   overflow-anchor: none;
   padding-right: 4px;
+  padding-bottom: 6px;
   display: block;
 }
 
@@ -1014,7 +1017,6 @@ input[type="range"]:hover::-webkit-slider-thumb {
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
-  overflow: hidden;
 }
 
 .config-accordion-summary {
