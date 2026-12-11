@@ -22,7 +22,7 @@ fn default_theme_value() -> u8 {
 }
 
 fn default_theme_cycle_seconds() -> u32 {
-    360
+    20
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +62,22 @@ pub struct ServerBackendConfig {
 
 fn default_llm_provider() -> String {
     "local".to_string()
+}
+
+fn default_llm_temperature() -> f32 {
+    0.3
+}
+
+fn default_llm_top_k() -> u32 {
+    40
+}
+
+fn default_llm_top_p() -> f32 {
+    0.9
+}
+
+fn default_llm_local_max_tokens() -> u32 {
+    512
 }
 
 fn default_openai_base_url() -> String {
@@ -168,6 +184,14 @@ pub struct LlmConfig {
     pub port: u16,
     pub ctx_size: u32,
     pub idle_unload_seconds: u64,
+    #[serde(default = "default_llm_temperature")]
+    pub temperature: f32,
+    #[serde(default = "default_llm_top_k")]
+    pub top_k: u32,
+    #[serde(default = "default_llm_top_p")]
+    pub top_p: f32,
+    #[serde(default = "default_llm_local_max_tokens")]
+    pub max_tokens: u32,
     pub model_filename: String,
     pub models_dir: String,
     pub active_backend: String,
@@ -247,6 +271,32 @@ pub struct McpConfig {
     #[serde(default)]
     pub allow_web: bool,
     pub config_path: String,
+    #[serde(default)]
+    pub disabled_servers: Vec<String>,
+    #[serde(default)]
+    pub disabled_tools: Vec<String>,
+}
+
+impl McpConfig {
+    pub fn is_server_enabled(&self, server_name: &str) -> bool {
+        !self
+            .disabled_servers
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(server_name))
+    }
+
+    pub fn is_tool_enabled(&self, tool_name: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if !self.allow_web && matches!(tool_name, "web_dict_lookup" | "wiki_lookup") {
+            return false;
+        }
+        !self
+            .disabled_tools
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(tool_name))
+    }
 }
 
 fn default_tts_model() -> String {
@@ -259,6 +309,10 @@ fn default_tts_quant() -> String {
 
 fn default_tts_lang() -> String {
     "en".to_string()
+}
+
+fn default_tts_speed() -> f32 {
+    1.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,6 +331,16 @@ pub struct TtsConfig {
     pub skin_voices: HashMap<String, String>,
     #[serde(default = "default_tts_lang")]
     pub lang: String,
+    #[serde(default = "default_tts_speed")]
+    pub speed: f32,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub sampler_decode_steps: Option<usize>,
+    #[serde(default)]
+    pub noise_clamp: Option<f32>,
+    #[serde(default)]
+    pub eos_threshold: Option<f32>,
 }
 
 impl Default for TtsConfig {
@@ -289,6 +353,11 @@ impl Default for TtsConfig {
             voice: String::new(),
             skin_voices: HashMap::new(),
             lang: default_tts_lang(),
+            speed: default_tts_speed(),
+            temperature: None,
+            sampler_decode_steps: None,
+            noise_clamp: None,
+            eos_threshold: None,
         }
     }
 }

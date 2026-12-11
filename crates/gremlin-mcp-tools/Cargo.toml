@@ -1,6 +1,6 @@
 [package]
 name = "gremlin-mcp-tools"
-version = "0.0.8"
+version = "0.0.7"
 edition = "2021"
 
 [dependencies]

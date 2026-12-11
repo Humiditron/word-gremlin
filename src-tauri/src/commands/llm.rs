@@ -1,0 +1,307 @@
+use crate::config::{self, AppConfig};
+use crate::sidecar::{
+    self, ChatReply, ModelProfileStatus, RemoteModelInfo, SidecarStatus,
+};
+use crate::AppState;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use tauri::State;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteProviderDto {
+    pub base_url: String,
+    pub model: String,
+    pub api_key_env: String,
+    pub api_key: String,
+    pub max_tokens: u32,
+    pub has_env_key: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalBackendDto {
+    pub name: String,
+    pub server_exe: String,
+    pub n_gpu_layers: u32,
+    pub available: bool,
+    pub installable: bool,
+    pub configured: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmSettingsDto {
+    pub provider: String,
+    pub profile: String,
+    pub active_backend: String,
+    pub backends: Vec<LocalBackendDto>,
+    pub active_model_filename: String,
+    pub temperature: f32,
+    pub top_k: u32,
+    pub top_p: f32,
+    pub max_tokens: u32,
+    pub remotes: HashMap<String, RemoteProviderDto>,
+}
+
+fn build_remote_dto(remote: &config::OpenAiConfig) -> RemoteProviderDto {
+    let env_name = remote.api_key_env.trim();
+    let has_env_key = !env_name.is_empty()
+        && std::env::var(env_name)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+    RemoteProviderDto {
+        base_url: remote.base_url.clone(),
+        model: remote.model.clone(),
+        api_key_env: remote.api_key_env.clone(),
+        api_key: remote.api_key.clone(),
+        max_tokens: remote.max_tokens,
+        has_env_key,
+    }
+}
+
+pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
+    let mut remotes = HashMap::new();
+    remotes.insert("openrouter".to_string(), build_remote_dto(&cfg.llm.openrouter));
+    remotes.insert("agnes".to_string(), build_remote_dto(&cfg.llm.agnes));
+    remotes.insert("openai".to_string(), build_remote_dto(&cfg.llm.openai));
+    let mut backends: Vec<LocalBackendDto> = cfg
+        .llm
+        .backends
+        .iter()
+        .map(|(name, b)| {
+            let resolved = config::resolve_server_exe_path(&b.server_exe);
+            LocalBackendDto {
+                name: name.clone(),
+                server_exe: b.server_exe.clone(),
+                n_gpu_layers: b.n_gpu_layers,
+                available: !b.server_exe.trim().is_empty() && resolved.is_file(),
+                installable: sidecar::BACKEND_PRESETS.iter().any(|p| p.name == name),
+                configured: true,
+            }
+        })
+        .collect();
+    for preset in sidecar::BACKEND_PRESETS {
+        if !cfg.llm.backends.contains_key(preset.name) {
+            backends.push(LocalBackendDto {
+                name: preset.name.to_string(),
+                server_exe: String::new(),
+                n_gpu_layers: preset.n_gpu_layers,
+                available: false,
+                installable: true,
+                configured: false,
+            });
+        }
+    }
+    backends.sort_by(|a, b| {
+        b.available
+            .cmp(&a.available)
+            .then_with(|| b.configured.cmp(&a.configured))
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+    LlmSettingsDto {
+        provider: cfg.llm.provider.clone(),
+        profile: cfg.profile.clone(),
+        active_backend: cfg.llm.active_backend.clone(),
+        backends,
+        active_model_filename: cfg.llm.model_filename.clone(),
+        temperature: cfg.llm.temperature,
+        top_k: cfg.llm.top_k,
+        top_p: cfg.llm.top_p,
+        max_tokens: cfg.llm.max_tokens,
+        remotes,
+    }
+}
+
+#[tauri::command]
+pub async fn chat_send(
+    state: State<'_, AppState>,
+    prompt: String,
+    system_prompt: Option<String>,
+) -> Result<ChatReply, String> {
+    let sys = system_prompt.unwrap_or_else(|| {
+        "You are Pixel Word Gremlin, a crisp, helpful desktop writing co-pilot.".to_string()
+    });
+    state.sidecar.chat_completion(&prompt, &sys).await
+}
+
+#[tauri::command]
+pub async fn sidecar_status(state: State<'_, AppState>) -> Result<SidecarStatus, String> {
+    Ok(state.sidecar.status().await)
+}
+
+#[tauri::command]
+pub async fn smart_fix_text(state: State<'_, AppState>, text: String) -> Result<String, String> {
+    state.sidecar.smart_fix(&text).await
+}
+
+#[tauri::command]
+pub fn get_llm_settings(state: State<'_, AppState>) -> Result<LlmSettingsDto, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(build_llm_settings_dto(&cfg))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn save_llm_settings(
+    state: State<'_, AppState>,
+    provider: String,
+    base_url: String,
+    model: String,
+    api_key: String,
+    active_backend: Option<String>,
+    temperature: Option<f32>,
+    top_k: Option<u32>,
+    top_p: Option<f32>,
+    max_tokens: Option<u32>,
+) -> Result<LlmSettingsDto, String> {
+    let clean_provider = provider.trim().to_ascii_lowercase();
+    if !matches!(
+        clean_provider.as_str(),
+        "local" | "openrouter" | "agnes" | "openai"
+    ) {
+        return Err(format!(
+            "Invalid llm.provider '{provider}' (expected 'local', 'openrouter', 'agnes', or 'openai')"
+        ));
+    }
+    let updated = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.llm.provider = clean_provider.clone();
+        if let Some(backend_name) = active_backend {
+            let clean_backend = backend_name.trim();
+            if !clean_backend.is_empty() {
+                if !cfg.llm.backends.contains_key(clean_backend) {
+                    let available: Vec<&str> =
+                        cfg.llm.backends.keys().map(String::as_str).collect();
+                    return Err(format!(
+                        "Invalid llm.active_backend '{clean_backend}' (available: {available:?})"
+                    ));
+                }
+                cfg.llm.active_backend = clean_backend.to_string();
+            }
+        }
+        if let Some(temp) = temperature {
+            if temp.is_finite() {
+                cfg.llm.temperature = temp.clamp(0.0, 2.0);
+            }
+        }
+        if let Some(k) = top_k {
+            cfg.llm.top_k = k.clamp(1, 200);
+        }
+        if let Some(p) = top_p {
+            if p.is_finite() {
+                cfg.llm.top_p = p.clamp(0.05, 1.0);
+            }
+        }
+        if let Some(mt) = max_tokens {
+            cfg.llm.max_tokens = mt.clamp(64, 8192);
+        }
+        if let Some(remote) = cfg.llm.remote_config_mut(&clean_provider) {
+            if !base_url.trim().is_empty() {
+                remote.base_url = base_url.trim().to_string();
+            }
+            if !model.trim().is_empty() {
+                remote.model = model.trim().to_string();
+            }
+            remote.api_key = api_key.trim().to_string();
+            if let Some(mt) = max_tokens {
+                remote.max_tokens = mt.clamp(64, 8192);
+            }
+        }
+        cfg.save()?;
+        cfg.clone()
+    };
+    state.sidecar.update_config(updated.clone());
+    Ok(build_llm_settings_dto(&updated))
+}
+
+#[tauri::command]
+pub async fn list_remote_models(
+    state: State<'_, AppState>,
+    provider: String,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    free_only: bool,
+    chat_only: Option<bool>,
+) -> Result<Vec<RemoteModelInfo>, String> {
+    state
+        .sidecar
+        .list_remote_models(
+            &provider,
+            base_url.as_deref(),
+            api_key.as_deref(),
+            free_only,
+            chat_only.unwrap_or(true),
+        )
+        .await
+}
+
+#[tauri::command]
+pub fn list_model_profiles(state: State<'_, AppState>) -> Result<Vec<ModelProfileStatus>, String> {
+    state.sidecar.list_model_profiles()
+}
+
+#[tauri::command]
+pub async fn select_or_download_model(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    profile_key: String,
+) -> Result<LlmSettingsDto, String> {
+    let filename = state
+        .sidecar
+        .download_model_profile(&profile_key, &app)
+        .await?;
+    let updated = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.llm.provider = "local".to_string();
+        cfg.llm.model_filename = filename;
+        cfg.save()?;
+        cfg.clone()
+    };
+    state.sidecar.update_config(updated.clone());
+    Ok(build_llm_settings_dto(&updated))
+}
+
+#[tauri::command]
+pub async fn install_llama_backend(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    backend_name: String,
+) -> Result<LlmSettingsDto, String> {
+    let clean_name = backend_name.trim().to_string();
+    let (server_exe, n_gpu_layers, _tag) = state
+        .sidecar
+        .install_llama_backend(&clean_name, &app)
+        .await?;
+    let updated = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.llm.backends.insert(
+            clean_name.clone(),
+            config::ServerBackendConfig {
+                server_exe,
+                n_gpu_layers,
+            },
+        );
+        cfg.llm.active_backend = clean_name;
+        cfg.llm.provider = "local".to_string();
+        cfg.save()?;
+        cfg.clone()
+    };
+    state.sidecar.update_config(updated.clone());
+    Ok(build_llm_settings_dto(&updated))
+}
+
+#[tauri::command]
+pub fn sidecar_stop(state: State<'_, AppState>) -> Result<(), String> {
+    state.sidecar.stop();
+    Ok(())
+}

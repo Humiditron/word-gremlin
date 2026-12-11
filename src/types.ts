@@ -96,7 +96,35 @@ export interface LlmSettings {
   active_backend: string;
   backends: LocalBackendInfo[];
   active_model_filename: string;
+  temperature: number;
+  top_k: number;
+  top_p: number;
+  max_tokens: number;
   remotes: Record<string, RemoteProviderSettings>;
+}
+
+export interface McpToolInfo {
+  name: string;
+  description: string;
+  enabled: boolean;
+  requires_web: boolean;
+}
+
+export interface McpServerInfo {
+  name: string;
+  builtin: boolean;
+  enabled: boolean;
+  command: string;
+  args: string[];
+  tools: McpToolInfo[];
+  error: string | null;
+}
+
+export interface McpOverview {
+  enabled: boolean;
+  allow_web: boolean;
+  builtin_servers: McpServerInfo[];
+  user_servers: McpServerInfo[];
 }
 
 export interface ModelProfileStatus {
@@ -174,6 +202,11 @@ export interface TtsStatus {
   skin_default_voice: string | null;
   voice: string;
   effective_voice: string;
+  speed: number;
+  temperature: number | null;
+  sampler_decode_steps: number | null;
+  noise_clamp: number | null;
+  eos_threshold: number | null;
   voices: TtsVoiceOption[];
   error: string | null;
 }

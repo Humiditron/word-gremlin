@@ -1,55 +1,45 @@
 # Word Gremlin
 
-A local, CPU-friendly desktop spellcheck co-pilot and pixel-art mascot built with **Tauri v2**, **Rust**, **Vanilla TypeScript + HTML5 Canvas**, a lazy `llama.cpp` sidecar, and a lightweight Rust stdio MCP tool server (`gremlin-mcp-tools`).
-
----
+A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Tauri v2**, **Rust**, **Vanilla TypeScript + HTML5 Canvas**, a lazy `llama.cpp` sidecar, and a modular stdio **MCP Tools Manager** (`gremlin-mcp-tools` + user-configured MCP servers).
 
 ## Quick Navigation
 
-**Sections:**
-* [Scope & Architecture](#scope--architecture)
+* [Architecture & Capabilities](#architecture--capabilities)
 * [Prerequisites & First-Time Setup](#prerequisites--first-time-setup)
-* [How to Start the App](#how-to-start-the-app)
-* [How to Use the App](#how-to-use-the-app)
-* [How to Stop the App](#how-to-stop-the-app)
-* [Configuration](#configuration)
-* [Verification Commands](#verification-commands)
-* [Contributors](#contributors)
+* [Running & Packaging](#running--packaging)
+* [Using Word Gremlin](#using-word-gremlin)
+* [Configuration & Docs](#configuration--docs)
+* [Verification](#verification)
 
-**Downloads, Config & Specs:**
-* [llama.cpp Prebuilt Releases (`llama-server.exe` — CPU / Vulkan / CUDA)](https://github.com/ggml-org/llama.cpp/releases)
+**External Resources & Project Docs:**
+* [llama.cpp Prebuilt Releases (`llama-server` — CPU / Vulkan / CUDA / ROCm / SYCL / OpenVINO)](https://github.com/ggml-org/llama.cpp/releases)
 * [Kyutai Pocket TTS Models (Hugging Face)](https://huggingface.co/kyutai/pocket-tts)
 * [OpenRouter (Free / Remote LLM Provider)](https://openrouter.ai/)
-* Project Config: [config.default.json](config.default.json) · [mcp_servers.default.json](mcp_servers.default.json)
-* Architecture & Config Docs: [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [SKIN_PIPELINE.md](docs/SKIN_PIPELINE.md)
-* Authoring Tools & GIMP Plug-ins: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
+* Docs: [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [SKIN_PIPELINE.md](docs/SKIN_PIPELINE.md) · [AGENTS.md](AGENTS.md)
+* Skin Authoring & GIMP Plug-ins: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
 
----
+## Architecture & Capabilities
 
-## Scope & Architecture
-
-Word Gremlin runs **local-first** with zero telemetry: passive Tier 1/2 spellcheck and offline neural TTS run 100% locally on your machine, while Tier 3 chat supports both a lazy local `llama.cpp` sidecar (`127.0.0.1:8088`) and optional remote OpenAI-compatible providers (`openrouter`, `agnes`, `openai`):
+Word Gremlin runs **local-first** with zero telemetry:
 
 1. **Tier 1 — Instant Deterministic Lookup (`< 2 ms`, Zero AI):**
-   - `symspell` using the official 82,834-word English frequency corpus (`.word-gremlin/frequency_dictionary_en.txt`).
-   - Local SQLite dictionary (`.word-gremlin/dict.db`) built from Webster's Unabridged English Dictionary (`102,219` entries) plus a `user_dictionary` table for custom words.
+   - `symspell` using an 82,834-word English frequency corpus (`.word-gremlin/frequency_dictionary_en.txt`).
+   - Persistent SQLite dictionary (`.word-gremlin/dict.db`) built from Webster's Unabridged English Dictionary (`102,219` entries) plus a `user_dictionary` table for custom words.
 2. **Tier 2 — Offline Grammar & Multi-Word Linter (`< 10 ms`, Zero AI):**
    - `harper-core` offline English grammar and spelling engine, paired with a noise/code filter that ignores URLs, file paths, JSON, and source code snippets.
-3. **Tier 3 — Lazy Local LLM or Remote Provider + MCP Tools (On-Demand Chat & Smart Fix):**
-   - `llama-server` (`--n-gpu-layers 0` on CPU, or Vulkan via `llm.backends` in `config.default.json`) starts **only** when you send a chat message or click **✨ Smart Fix**, and automatically unloads after `idle_unload_seconds` (default `300s`) to return RAM to `< 65 MB`. You can also switch providers in Settings to `openrouter`, `agnes`, or `openai`.
-   - `crates/gremlin-mcp-tools` exposes 6 stdio MCP tools:
-     - `dict_lookup` — Look up definitions, POS, IPA, and synonyms in `dict.db`.
-     - `user_dict_add` — Add custom words to `user_dictionary` and the frequency list.
-     - `notes_append` — Append markdown notes safely inside `.word-gremlin/notes/` (path-traversal protected).
-     - `notes_search` — Search across `.word-gremlin/notes/`.
-     - `web_dict_lookup` — Online Free Dictionary API v2 lookup (strictly gated behind `mcp.allow_web` / `--allow-web`).
-     - `wiki_lookup` — Online Wikipedia summary lookup (strictly gated behind `mcp.allow_web` / `--allow-web`).
-4. **Offline Neural TTS (Kyutai Pocket TTS v4.0 — 18M, Q8):**
-   - In-process `xn` / `ptts` CPU synthesis (`english_18m_refl_2026-10`, `q8_0`) with sentence/clause streaming over Tauri `Channel` into a gapless Web Audio `AudioContext` queue, click-to-stop toggle (`🔊 Speak` ↔ `⏹ Stop`), optional **Auto-speak**, and per-skin custom `.safetensors` voices.
-5. **Fail-Loud Policy (No Silent Fallbacks):**
-   - Missing or invalid `config.default.json`, configured `.gguf` model, `llama-server.exe`, `dict.db`, or `frequency_dictionary_en.txt` halts initialization or raises an immediate `ALERT` banner in the overlay UI.
-
----
+3. **Tier 3 — Lazy Local LLM or Remote Provider + Dynamic MCP Tool Calling:**
+   - **Local Sidecar (`llama-server`):** Starts on demand (`127.0.0.1:8088`) and automatically unloads after `idle_unload_seconds` (default `300s`). Supports in-app installation of `vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, and `openvino` backends from `ggml-org/llama.cpp` releases (Windows primary, with Linux/macOS asset matching).
+   - **Remote Providers:** OpenAI-compatible routing for `openrouter`, `agnes`, and `openai` with live `/v1/models` browsing.
+   - **LLM Sampling Controls:** Tune `temperature`, `top_k`, `top_p`, and `max_tokens` directly in **Settings → LLM & Models**.
+4. **Two-Section MCP Tools Manager (`Settings → MCP Tools Manager`):**
+   - **Section A — Built-in Tools (`gremlin_tools`):** Toggle `mcp.enabled`, `allow_web`, and individual built-in tools (`dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, `web_dict_lookup`, `wiki_lookup`).
+   - **Section B — User MCP Servers:** Select from configured servers in `mcp_servers.default.json`, inspect discovered `tools/list` schemas asynchronously, toggle servers or individual tools on/off, and add/remove custom stdio MCP servers.
+   - Enabled tools are injected dynamically into the active skin's system prompt at chat time.
+5. **Offline Neural TTS (Kyutai Pocket TTS v4.0 — 18M, Q8):**
+   - In-process CPU synthesis (`english_18m_refl_2026-10`, `q8_0`) with sentence/clause streaming over Tauri `Channel` into a gapless Web Audio `AudioContext` queue.
+   - Includes **Auto-speak**, per-skin custom `.safetensors` voices, and runtime voice controls (**Speed** `0.5×–2.0×`, **Temperature**, **Decode Steps**, **Noise Clamp**, **EOS Threshold**).
+6. **Theme-Synced Overlay & Live HSV Hue Cycling:**
+   - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 20`) and customizable in **Settings → Theme & Colors**.
 
 ## Prerequisites & First-Time Setup
 
@@ -63,78 +53,49 @@ Ensure **Rust** (`cargo`, `rustc`), **Node.js** (`npm`), and **Python 3** are in
    ```powershell
    python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin
    ```
-   *(Fetches and caches Webster's Unabridged JSON and SymSpell's 82,765-word frequency list into `.word-gremlin/cache/`.)*
-3. **Configure Local LLM Backends & GGUF Models (In-App):**
-   Open **Settings → LLM & Models**, choose **Local (llama.cpp)**, click **Install** on a backend (`vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, `openvino`) to fetch the latest `ggml-org/llama.cpp` release, and click **Download** on any of the 4 baked-in GGUF models (`gemma-4-E2B-it-Q4_K_M.gguf`, `granite-4.2-3b-Q4_K_M.gguf`, `LFM3-1.7B-QAD-Q4_0.gguf`, `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`) or drop custom `.gguf` files into `.word-gremlin/models/`.
-4. **Build the Rust workspace** (including `gremlin-mcp-tools`):
+3. **Build the Rust workspace** (including `gremlin-mcp-tools`):
    ```powershell
    cargo build --workspace
    ```
+4. **Configure Local LLM or Remote Provider (In-App):**
+   Open **Settings → LLM & Models** to install a `llama.cpp` backend and download a GGUF model, or select **OpenRouter / Agnes AI / OpenAI** and enter your API key.
 
----
-
-## How to Start the App
+## Running & Packaging
 
 ### Development Mode (Live Reload)
 ```powershell
 npm run tauri dev
 ```
-This starts the Vite dev server and launches the transparent, always-on-top Tauri overlay window.
 
-### Production Build & Portable Release Package
-To build optimized release binaries (`word-gremlin.exe` + `gremlin-mcp-tools.exe`) and assemble a self-contained portable folder in `release/WordGremlin-Portable/` (with zero console window on launch):
+### Portable Release Package
+Build optimized release binaries (`word-gremlin.exe` + `gremlin-mcp-tools.exe`) and assemble a clean portable bundle in `release/WordGremlin-Portable/`:
 ```powershell
 python scripts/app_scripts/package_release.py
 ```
-*(Pass `--zip` to also generate `release/WordGremlin-Portable.zip`, or `--include-model` to bundle the configured `.gguf` model instead of omitting it by default.)*
+Pass `--zip` to also generate `release/WordGremlin-Portable.zip`, or `--include-model` to bundle the configured `.gguf` model. Release packaging automatically resets window coordinates, strips API keys, and enables `hue_cycle`, `clipboard_watch`, `mcp.enabled`, and `tts.enabled` (with `hue_cycle`, `allow_web`, and `auto_speak` defaulting to `false`).
 
-Then launch `.\release\WordGremlin-Portable\word-gremlin.exe` directly, or run `npm run tauri build` to generate NSIS/MSI installers.
+## Using Word Gremlin
 
----
+* **Passive Clipboard Check:** Copy any word or sentence (`Ctrl+C`). Word Gremlin inspects it in `< 15 ms` and opens the diff bubble when typos or grammar issues are found:
+  * **Accept Fix (`Ctrl+Shift+A`)** — Writes corrected text to the clipboard (and auto-pastes if enabled).
+  * **✨ Smart Fix** — Rewrites text using the active LLM provider.
+  * **🔊 Speak / ⏹ Stop** — Speaks the definition or corrected text via Pocket TTS.
+  * **+ Dict** — Adds the flagged word to `user_dictionary`.
+* **Chat & Settings:** Press **`Ctrl+Shift+Space`** (or double-click / right-click the mascot, or use the **System Tray** icon) to toggle the Chat Drawer, and click **⚙** to open Settings.
+* **Unload / Quit:** Use **Unload LLM** in Chat/Settings/Tray to stop `llama-server` while keeping deterministic spellcheck active, or **Quit** to exit cleanly.
 
-## How to Use the App
+## Configuration & Docs
 
-* **Passive Clipboard Check:** Copy any word or sentence (`Ctrl+C`). Word Gremlin inspects it deterministically in `< 15 ms` (ignoring code/URLs/JSON). If it spots a typo or grammar issue, it transitions to `smug` and opens the diff bubble:
-  * **Accept Fix** (or **`Ctrl+Shift+A`**) — Writes the corrected text back to your clipboard (and auto-pastes if **Auto-Paste on Accept** is enabled).
-  * **✨ Smart Fix** — Rewrites the text using the active LLM provider.
-  * **🔊 Speak / ⏹ Stop** — Reads the definition or corrected text aloud via Pocket TTS (click again to stop).
-  * **+ Dict** — Adds the flagged word to `user_dictionary` so it won't be flagged again.
-  * **Dismiss** — Closes the bubble.
-* **Move the Mascot & Popups Independently:** Click and drag the pixel-art gremlin anywhere on your screen (skins share a persistent bottom-center anchor across switches and scale changes). Each popup (`chat`, `bubble`, `config`) moves independently via its header, anchors by its top-left corner, and persists its `(x, y)` coordinates across reboots. Transparent background pixels pass clicks through to underlying desktop windows.
-* **Open Chat, Settings & System Tray:** Press **`Ctrl+Shift+Space`** (or double-click / right-click the gremlin, or use the **System Tray** icon) to toggle the chat drawer, and click **⚙** to open collapsible Settings (**General & Skin** with `idle` frame #1 hover preview, **LLM & Models** with download progress bar, **Voice & TTS (Pocket TTS 18M)** with Auto-speak, voice selector, download progress bar, and Test Speak toggle, **Theme & Colors** with HSV Hue Cycle + Custom Color Override, and **Action Speeds (FPS)**). Sending a prompt lazy-starts `llama-server` (when `provider` is `"local"`) with `gremlin-mcp-tools` attached.
+* [`config.default.json`](config.default.json) — Unified app, LLM, MCP, TTS, theme, and hotkey configuration.
+* [`mcp_servers.default.json`](mcp_servers.default.json) — Built-in and user-installed stdio MCP server registry.
+* [Configuration Guide](docs/CONFIGURATION.md) · [Architecture Spec](docs/ARCHITECTURE.md) · [Skin Pipeline](docs/SKIN_PIPELINE.md)
 
----
-
-## How to Stop the App
-
-* **Quit Completely (In-App):** Open the Chat Drawer (`Ctrl+Shift+Space` or click/right-click the gremlin) and click **Quit App**. This cleanly terminates `llama-server` (if running) and exits Word Gremlin.
-* **Unload Only the LLM Sidecar (Keep Deterministic Spellcheck Running):** Click **Unload LLM** in the Chat Drawer, or wait `300` seconds for the idle TTL reaper to unload `llama-server` automatically.
-* **Quit from Terminal:** Press **`Ctrl+C`** in the terminal running `npm run tauri dev` (on window exit, the Rust backend also terminates the `llama-server` child process).
-
----
-
-## Configuration
-
-Everything is configured in **one single file**, `config.default.json`:
-* `active_skin`: Active skin pack in `skins/` (`"gremlin"`, `"kitty"`, `"sourCherry"`, `"cybernetic"`). Switchable live from the Settings skin dropdown (with `idle` frame #1 hover preview; full-animation inspection GIFs live in `skins/_preview_assets/skins/`).
-* `mascot_position` & `panel_positions`: Saved `{ "x": ..., "y": ... }` coordinates for the mascot and each independent popup (`chat`, `bubble`, `config`).
-* `skin_scales` & `state_fps`: Per-skin display scale and per-state animation FPS overrides.
-* `theme_color`: Persistent HSV Hue Cycle (`hue_cycle`, `cycle_seconds`) and Custom Color Override (`custom_enabled`, `hue`, `saturation`, `value`) settings.
-* `hotkey`, `accept_hotkey`, `clipboard_watch`, `auto_paste_on_accept`, `bubble_auto_hide_seconds`: Global chat/accept hotkeys and clipboard/bubble behavior toggles.
-* `llm`: Active `provider` (`"local"`, `"openrouter"`, `"agnes"`, `"openai"`), `model_filename`, `models_dir`, `ctx_size`, `port` (`8088`), `idle_unload_seconds`, `active_backend` (`"cpu"` or `"vulkan"`) with `backends.<name>.server_exe`, plus remote provider config blocks.
-* `mcp`: Enables `gremlin-mcp-tools` (`mcp_servers.default.json`) and `--allow-web` gating (`allow_web`).
-* `tts`: Offline Pocket TTS settings (`enabled`, `auto_speak`, `model`, `quant`, `voice`, `skin_voices`, `lang`).
-
----
-
-## Verification Commands
+## Verification
 
 ```powershell
 cargo test --workspace
 npm run build
 ```
-
----
 
 ## Contributors
 - **Humiditron**

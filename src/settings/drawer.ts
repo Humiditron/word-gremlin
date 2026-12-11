@@ -1,0 +1,277 @@
+import { getVersion } from "@tauri-apps/api/app";
+import type {
+  LlmSettings,
+  McpOverview,
+  ModelDownloadProgress,
+  ModelProfileStatus,
+  ThemeColorSettings,
+  TtsDownloadProgress,
+  TtsStatus,
+} from "../types";
+import { GeneralSection } from "./general_section";
+import { LlmSection } from "./llm_section";
+import { McpSection } from "./mcp_section";
+import { SpeedsSection } from "./speeds_section";
+import { ThemeSection } from "./theme_section";
+import { TtsSection } from "./tts_section";
+import type { ConfigHandlers } from "./ui_helpers";
+
+export class ConfigDrawer {
+  private pinnedPos: [number, number] | null = null;
+  private dragging = false;
+
+  private generalSection!: GeneralSection;
+  private mcpSection!: McpSection;
+  private llmSection!: LlmSection;
+  private ttsSection!: TtsSection;
+  private themeSection!: ThemeSection;
+  private speedsSection!: SpeedsSection;
+
+  constructor(
+    private el: HTMLElement,
+    private handlers: ConfigHandlers,
+  ) {
+    this.render();
+  }
+
+  public setPosition(x: number, y: number): void {
+    this.pinnedPos = [x, y];
+  }
+
+  public anchorTo(ox: number, oy: number, chatRect?: DOMRect | null): void {
+    if (this.dragging) return;
+    if (this.pinnedPos) {
+      const w = this.el.offsetWidth || 344;
+      const h = this.el.offsetHeight || 480;
+      const clampedX = Math.max(8, Math.min(this.pinnedPos[0], window.innerWidth - w - 8));
+      const clampedY = Math.max(8, Math.min(this.pinnedPos[1], window.innerHeight - h - 8));
+      this.el.style.left = `${clampedX}px`;
+      this.el.style.top = `${clampedY}px`;
+      return;
+    }
+    const w = this.el.offsetWidth || 344;
+    const h = this.el.offsetHeight || 480;
+    let left = ox - w - 12;
+    if (chatRect) {
+      left = chatRect.left - w - 10;
+    }
+    if (left < 8) {
+      left = Math.min(window.innerWidth - w - 8, ox + 140);
+    }
+    const top = Math.max(8, Math.min(oy - 80, window.innerHeight - h - 8));
+    this.el.style.left = `${left}px`;
+    this.el.style.top = `${top}px`;
+  }
+
+  public isVisible(): boolean {
+    return !this.el.classList.contains("hidden");
+  }
+
+  public isDragging(): boolean {
+    return this.dragging;
+  }
+
+  public getExtraHitRects(): { x: number; y: number; width: number; height: number }[] {
+    return this.generalSection.getExtraHitRects();
+  }
+
+  public async open(): Promise<void> {
+    this.el.classList.remove("hidden");
+    await this.generalSection.refreshSkins();
+  }
+
+  public close(): void {
+    this.generalSection.closeSkinPicker(false);
+    this.el.classList.add("hidden");
+  }
+
+  public async toggle(): Promise<void> {
+    if (this.isVisible()) {
+      this.close();
+    } else {
+      await this.open();
+    }
+  }
+
+  public setActiveSkin(skinId: string): void {
+    this.generalSection.setActiveSkin(skinId);
+  }
+
+  public setSkinScalesMap(scales: Record<string, number>): void {
+    this.generalSection.setSkinScalesMap(scales);
+  }
+
+  public setSkinMetrics(skinId: string, nativeWidth: number, nativeHeight: number): void {
+    this.generalSection.setSkinMetrics(skinId, nativeWidth, nativeHeight);
+  }
+
+  public setClipboardWatch(enabled: boolean): void {
+    this.generalSection.setClipboardWatch(enabled);
+  }
+
+  public setAutoPaste(enabled: boolean): void {
+    this.generalSection.setAutoPaste(enabled);
+  }
+
+  public setAllowWeb(allow: boolean): void {
+    this.mcpSection.setAllowWeb(allow);
+  }
+
+  public setMcpOverview(overview: McpOverview): void {
+    this.mcpSection.setOverview(overview);
+  }
+
+  public setBubbleAutoHide(seconds: number): void {
+    this.generalSection.setBubbleAutoHide(seconds);
+  }
+
+  public setLlmSettings(settings: LlmSettings): void {
+    this.llmSection.setLlmSettings(settings);
+  }
+
+  public setTtsLoading(loading: boolean, message?: string): void {
+    this.ttsSection.setTtsLoading(loading, message);
+  }
+
+  public setActiveSpeakId(id: string | null): void {
+    this.ttsSection.setActiveSpeakId(id);
+  }
+
+  public setTtsStatus(status: TtsStatus): void {
+    this.ttsSection.setTtsStatus(status);
+  }
+
+  public setThemeColor(settings: ThemeColorSettings): void {
+    this.themeSection.setThemeColor(settings);
+  }
+
+  public syncLiveHue(hue: number): void {
+    this.themeSection.syncLiveHue(hue);
+  }
+
+  public setModelProfiles(profiles: ModelProfileStatus[]): void {
+    this.llmSection.setModelProfiles(profiles);
+  }
+
+  public updateDownloadProgress(prog: ModelDownloadProgress): void {
+    this.llmSection.updateDownloadProgress(prog);
+  }
+
+  public updateTtsDownloadProgress(prog: TtsDownloadProgress): void {
+    this.ttsSection.updateTtsDownloadProgress(prog);
+  }
+
+  public setStateFpsMap(map: Record<string, number>): void {
+    this.speedsSection.setStateFpsMap(map);
+  }
+
+  public async refreshSkins(): Promise<void> {
+    await this.generalSection.refreshSkins();
+  }
+
+  private render(): void {
+    this.el.innerHTML = "";
+
+    const header = document.createElement("div");
+    header.className = "chat-header";
+    const titleWrap = document.createElement("span");
+    titleWrap.className = "config-title-wrap";
+    const title = document.createElement("span");
+    title.className = "chat-title";
+    title.textContent = "⚙ Settings & Speeds";
+    const versionBadge = document.createElement("span");
+    versionBadge.className = "config-version";
+    void getVersion()
+      .then((v) => {
+        versionBadge.textContent = `v${v}`;
+      })
+      .catch(() => {});
+    titleWrap.appendChild(title);
+    titleWrap.appendChild(versionBadge);
+    const closeBtn = document.createElement("button");
+    closeBtn.className = "gremlin-btn";
+    closeBtn.textContent = "×";
+    closeBtn.onclick = () => {
+      this.generalSection.closeSkinPicker(false);
+      this.el.classList.add("hidden");
+      this.handlers.onLayoutChange?.();
+    };
+    header.appendChild(titleWrap);
+    header.appendChild(closeBtn);
+    this.bindDrag(header, closeBtn);
+    this.el.appendChild(header);
+
+    const scrollBody = document.createElement("div");
+    scrollBody.className = "config-scroll";
+
+    this.generalSection = new GeneralSection(this.handlers);
+    this.mcpSection = new McpSection(this.handlers);
+    this.llmSection = new LlmSection(this.handlers);
+    this.ttsSection = new TtsSection(this.handlers);
+    this.themeSection = new ThemeSection(this.handlers);
+    this.speedsSection = new SpeedsSection(this.handlers);
+
+    scrollBody.appendChild(this.generalSection.details);
+    scrollBody.appendChild(this.mcpSection.details);
+    scrollBody.appendChild(this.llmSection.details);
+    scrollBody.appendChild(this.ttsSection.details);
+    scrollBody.appendChild(this.themeSection.details);
+    scrollBody.appendChild(this.speedsSection.details);
+    this.el.appendChild(scrollBody);
+
+    const footer = document.createElement("div");
+    footer.className = "config-actions";
+    const mkBtn = (label: string, fn: () => Promise<void>) => {
+      const b = document.createElement("button");
+      b.className = "gremlin-btn";
+      b.textContent = label;
+      b.onclick = () => void fn();
+      footer.appendChild(b);
+    };
+    mkBtn("Sample", this.handlers.onQuickInspect);
+    mkBtn("📋 Logs", this.handlers.onShowLogs);
+    mkBtn("Unload LLM", this.handlers.onStopSidecar);
+    mkBtn("Quit", this.handlers.onQuitApp);
+    this.el.appendChild(footer);
+  }
+
+  private bindDrag(handle: HTMLElement, closeBtn: HTMLElement): void {
+    let startX = 0;
+    let startY = 0;
+    let origLeft = 0;
+    let origTop = 0;
+
+    handle.addEventListener("mousedown", (ev: MouseEvent) => {
+      if (ev.target === closeBtn || ev.button !== 0) return;
+      ev.preventDefault();
+      this.dragging = true;
+      const rect = this.el.getBoundingClientRect();
+      startX = ev.clientX;
+      startY = ev.clientY;
+      origLeft = rect.left;
+      origTop = rect.top;
+      this.handlers.onLayoutChange?.();
+    });
+
+    window.addEventListener("mousemove", (ev: MouseEvent) => {
+      if (!this.dragging) return;
+      const w = this.el.offsetWidth || 344;
+      const h = this.el.offsetHeight || 480;
+      const nextLeft = Math.max(8, Math.min(origLeft + (ev.clientX - startX), window.innerWidth - w - 8));
+      const nextTop = Math.max(8, Math.min(origTop + (ev.clientY - startY), window.innerHeight - h - 8));
+      this.pinnedPos = [nextLeft, nextTop];
+      this.el.style.left = `${nextLeft}px`;
+      this.el.style.top = `${nextTop}px`;
+      this.handlers.onLayoutChange?.();
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      if (this.pinnedPos) {
+        this.handlers.onPositionCommit?.(Math.round(this.pinnedPos[0]), Math.round(this.pinnedPos[1]));
+      }
+      this.handlers.onLayoutChange?.();
+    });
+  }
+}

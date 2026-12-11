@@ -10,6 +10,7 @@ import type {
   LexicalReport,
   LlmSettings,
   LoadedSkin,
+  McpOverview,
   ModelDownloadProgress,
   ModelProfileStatus,
   RemoteModelInfo,
@@ -49,7 +50,7 @@ async function bootstrap(): Promise<void> {
     hue: 199,
     saturation: 78,
     value: 90,
-    cycle_seconds: 360,
+    cycle_seconds: 20,
   };
   let liveCycleHue = 199;
   let hueCycleTimer: number | null = null;
@@ -456,6 +457,23 @@ async function bootstrap(): Promise<void> {
     onSetAllowWeb: async (allow: boolean) => {
       await invoke("set_allow_web", { allow });
     },
+    onGetMcpOverview: async () => invoke<McpOverview>("get_mcp_overview"),
+    onSaveMcpSettings: async (
+      enabled: boolean,
+      allowWeb: boolean,
+      disabledServers: string[],
+      disabledTools: string[],
+    ) =>
+      invoke<McpOverview>("save_mcp_settings", {
+        enabled,
+        allowWeb,
+        disabledServers,
+        disabledTools,
+      }),
+    onAddMcpServer: async (name: string, command: string, args: string[]) =>
+      invoke<McpOverview>("add_mcp_server", { name, command, args }),
+    onRemoveMcpServer: async (name: string) =>
+      invoke<McpOverview>("remove_mcp_server", { name }),
     onSetStateFps: async (stateName: string, fps: number) => {
       animator.setSingleStateFps(stateName, fps);
       animator.setState(stateName as never);
@@ -487,6 +505,10 @@ async function bootstrap(): Promise<void> {
       model: string,
       apiKey: string,
       activeBackend?: string,
+      temperature?: number,
+      topK?: number,
+      topP?: number,
+      maxTokens?: number,
     ) => {
       const updated = await invoke<LlmSettings>("save_llm_settings", {
         provider,
@@ -494,6 +516,10 @@ async function bootstrap(): Promise<void> {
         model,
         apiKey,
         activeBackend: activeBackend ?? null,
+        temperature: temperature ?? null,
+        topK: topK ?? null,
+        topP: topP ?? null,
+        maxTokens: maxTokens ?? null,
       });
       await chat.refreshStatus();
       return updated;
@@ -529,11 +555,25 @@ async function bootstrap(): Promise<void> {
     onListModelProfiles: async () => {
       return invoke<ModelProfileStatus[]>("list_model_profiles");
     },
-    onSaveTtsSettings: async (enabled: boolean, autoSpeak: boolean, voice: string) => {
+    onSaveTtsSettings: async (
+      enabled: boolean,
+      autoSpeak: boolean,
+      voice: string,
+      speed?: number,
+      temperature?: number | null,
+      samplerDecodeSteps?: number | null,
+      noiseClamp?: number | null,
+      eosThreshold?: number | null,
+    ) => {
       const next = await invoke<TtsStatus>("save_tts_settings", {
         enabled,
         autoSpeak,
         voice,
+        speed: speed ?? null,
+        temperature: temperature ?? null,
+        samplerDecodeSteps: samplerDecodeSteps ?? null,
+        noiseClamp: noiseClamp ?? null,
+        eosThreshold: eosThreshold ?? null,
       });
       ttsAutoSpeak = next.auto_speak;
       chat.setTtsStatus(next);
@@ -665,6 +705,11 @@ async function bootstrap(): Promise<void> {
     bubble.setAutoHideSeconds(autoHideSecs);
     configDrawer.setBubbleAutoHide(autoHideSecs);
     configDrawer.setAllowWeb(await invoke<boolean>("get_allow_web"));
+    try {
+      configDrawer.setMcpOverview(await invoke<McpOverview>("get_mcp_overview"));
+    } catch {
+      // MCP tools inspection may be unavailable until binary is built
+    }
     configDrawer.setLlmSettings(await invoke<LlmSettings>("get_llm_settings"));
     configDrawer.setModelProfiles(await invoke<ModelProfileStatus[]>("list_model_profiles"));
     const ttsStatus = await invoke<TtsStatus>("get_tts_status");

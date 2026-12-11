@@ -41,6 +41,17 @@ def verify_dict_assets(data_dir: Path) -> None:
 def sanitize_release_config(src_cfg_path: Path, dst_cfg_path: Path) -> dict:
     cfg = json.loads(src_cfg_path.read_text(encoding="utf-8"))
     cfg["mascot_position"] = None
+    cfg["panel_positions"] = {}
+    cfg["clipboard_watch"] = True
+    theme = cfg.setdefault("theme_color", {})
+    theme["hue_cycle"] = False
+    theme.setdefault("cycle_seconds", 20)
+    mcp = cfg.setdefault("mcp", {})
+    mcp["enabled"] = True
+    mcp["allow_web"] = False
+    tts = cfg.setdefault("tts", {})
+    tts["enabled"] = True
+    tts["auto_speak"] = False
     llm = cfg.setdefault("llm", {})
     llm["models_dir"] = ".word-gremlin/models"
     backends = llm.get("backends", {})

@@ -29,6 +29,11 @@ pub struct TtsStatus {
     pub skin_default_voice: Option<String>,
     pub voice: String,
     pub effective_voice: String,
+    pub speed: f32,
+    pub temperature: Option<f32>,
+    pub sampler_decode_steps: Option<usize>,
+    pub noise_clamp: Option<f32>,
+    pub eos_threshold: Option<f32>,
     pub voices: Vec<TtsVoiceOption>,
     pub error: Option<String>,
 }
@@ -280,6 +285,11 @@ impl TtsSupervisor {
                 skin_default_voice: skin_default,
                 voice: override_voice,
                 effective_voice,
+                speed: cfg.speed.clamp(0.5, 2.0),
+                temperature: cfg.temperature.or_else(|| voice_params.and_then(|p| p.temperature)),
+                sampler_decode_steps: cfg.sampler_decode_steps.or_else(|| voice_params.and_then(|p| p.sampler_decode_steps)),
+                noise_clamp: cfg.noise_clamp.or_else(|| voice_params.and_then(|p| p.noise_clamp)),
+                eos_threshold: cfg.eos_threshold.or_else(|| voice_params.and_then(|p| p.eos_threshold)),
                 voices,
                 error: Some("TTS state lock poisoned".to_string()),
             };
@@ -298,6 +308,11 @@ impl TtsSupervisor {
             skin_default_voice: skin_default,
             voice: override_voice,
             effective_voice,
+            speed: cfg.speed.clamp(0.5, 2.0),
+            temperature: cfg.temperature.or_else(|| voice_params.and_then(|p| p.temperature)),
+            sampler_decode_steps: cfg.sampler_decode_steps.or_else(|| voice_params.and_then(|p| p.sampler_decode_steps)),
+            noise_clamp: cfg.noise_clamp.or_else(|| voice_params.and_then(|p| p.noise_clamp)),
+            eos_threshold: cfg.eos_threshold.or_else(|| voice_params.and_then(|p| p.eos_threshold)),
             voices,
             error: None,
         }
@@ -338,6 +353,11 @@ impl TtsSupervisor {
             skin_default_voice: skin_default,
             voice: override_voice,
             effective_voice,
+            speed: cfg.speed.clamp(0.5, 2.0),
+            temperature: cfg.temperature.or_else(|| voice_params.and_then(|p| p.temperature)),
+            sampler_decode_steps: cfg.sampler_decode_steps.or_else(|| voice_params.and_then(|p| p.sampler_decode_steps)),
+            noise_clamp: cfg.noise_clamp.or_else(|| voice_params.and_then(|p| p.noise_clamp)),
+            eos_threshold: cfg.eos_threshold.or_else(|| voice_params.and_then(|p| p.eos_threshold)),
             voices,
             error: None,
         })
@@ -394,11 +414,12 @@ impl TtsSupervisor {
             (format!("voice:{def}"), def)
         };
 
-        let gen_params = generation_params_for(voice_params);
+        let gen_params = generation_params_for(cfg, voice_params);
         let t0 = std::time::Instant::now();
-        let pcm = loaded
+        let raw_pcm = loaded
             .backend
             .synthesize(&voice_key, &voice_source, &normalized, &gen_params)?;
+        let pcm = apply_speed_stretch(&raw_pcm, cfg.speed)?;
         let sample_rate = loaded.backend.sample_rate();
         let audio_secs = pcm.len() as f32 / sample_rate.max(1) as f32;
         eprintln!(
@@ -470,7 +491,7 @@ impl TtsSupervisor {
             (format!("voice:{def}"), def)
         };
 
-        let gen_params = generation_params_for(voice_params);
+        let gen_params = generation_params_for(cfg, voice_params);
         let t0 = std::time::Instant::now();
         let mut seq = 0usize;
         let mut total_samples = 0usize;
@@ -489,8 +510,9 @@ impl TtsSupervisor {
                 if first_chunk_ms.is_none() {
                     first_chunk_ms = Some(t0.elapsed().as_millis());
                 }
-                total_samples += chunk_pcm.len();
-                let wav = encode_pcm_f32_to_wav(chunk_pcm, sample_rate)?;
+                let stretched = apply_speed_stretch(chunk_pcm, cfg.speed)?;
+                total_samples += stretched.len();
+                let wav = encode_pcm_f32_to_wav(&stretched, sample_rate)?;
                 let wav_base64 = base64::engine::general_purpose::STANDARD.encode(wav);
                 on_event(TtsStreamEvent::Chunk {
                     seq,
@@ -533,11 +555,11 @@ impl TtsSupervisor {
     }
 }
 
-fn generation_params_for(voice_params: Option<&SkinVoiceParams>) -> GenerationParams {
+fn generation_params_for(cfg: &TtsConfig, voice_params: Option<&SkinVoiceParams>) -> GenerationParams {
     GenerationParams {
-        temperature: voice_params.and_then(|p| p.temperature),
-        noise_clamp: voice_params.and_then(|p| p.noise_clamp),
-        eos_threshold: voice_params.and_then(|p| p.eos_threshold),
+        temperature: cfg.temperature.or_else(|| voice_params.and_then(|p| p.temperature)),
+        noise_clamp: cfg.noise_clamp.or_else(|| voice_params.and_then(|p| p.noise_clamp)),
+        eos_threshold: cfg.eos_threshold.or_else(|| voice_params.and_then(|p| p.eos_threshold)),
         frames_after_eos: voice_params.and_then(|p| p.frames_after_eos),
     }
 }
@@ -546,7 +568,9 @@ fn cache_key_for(cfg: &TtsConfig, voice_params: Option<&SkinVoiceParams>) -> Tts
     TtsCacheKey {
         model: cfg.model.trim().to_string(),
         quant: cfg.quant.trim().to_ascii_lowercase(),
-        sampler_decode_steps: voice_params.and_then(|p| p.sampler_decode_steps),
+        sampler_decode_steps: cfg
+            .sampler_decode_steps
+            .or_else(|| voice_params.and_then(|p| p.sampler_decode_steps)),
     }
 }
 
@@ -584,7 +608,7 @@ fn ensure_loaded(
     let (config, origin) = PocketConfig::load(Some(model), None)
         .map_err(|e| format!("Failed to load Pocket TTS config '{model}': {e:#}"))?;
     let mut opts = LoadOptions::default();
-    if let Some(steps) = voice_params.and_then(|p| p.sampler_decode_steps) {
+    if let Some(steps) = key.sampler_decode_steps {
         opts.sampler_decode_steps = steps;
     }
 
@@ -627,6 +651,28 @@ fn normalize_tts_text(raw: &str) -> String {
         out.push_str(&collapsed);
     }
     out
+}
+
+fn apply_speed_stretch(pcm: &[f32], speed: f32) -> Result<Vec<f32>, String> {
+    let rate = if speed.is_finite() {
+        speed.clamp(0.5, 2.0) as f64
+    } else {
+        1.0
+    };
+    if (rate - 1.0).abs() < 0.01 || pcm.len() < 2048 {
+        return Ok(pcm.to_vec());
+    }
+    let arr = ndarray::Array1::from_iter(pcm.iter().map(|&s| s as f64));
+    let stretched = librosa::effects::time_stretch(
+        arr.view(),
+        rate,
+        &librosa::StftParams::default(),
+    )
+    .map_err(|e| format!("TTS time_stretch failed: {e}"))?;
+    Ok(stretched
+        .into_iter()
+        .map(|v| (v as f32).clamp(-1.0, 1.0))
+        .collect())
 }
 
 pub fn encode_pcm_f32_to_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> {

@@ -1,30 +1,14 @@
 {
   "profile": "4_gpu_2gb",
   "active_skin": "sourCherry",
-  "mascot_position": {
-    "x": 23,
-    "y": 769
-  },
-  "panel_positions": {
-    "config": {
-      "x": 545,
-      "y": 598
-    },
-    "chat": {
-      "x": 195,
-      "y": 707
-    },
-    "bubble": {
-      "x": 199,
-      "y": 636
-    }
-  },
+  "mascot_position": null,
+  "panel_positions": {},
   "theme_color": {
-    "hue_cycle": true,
+    "hue_cycle": false,
     "custom_enabled": false,
-    "hue": 157,
-    "saturation": 70,
-    "value": 80,
+    "hue": 199,
+    "saturation": 78,
+    "value": 90,
     "cycle_seconds": 20
   },
   "state_fps": {
@@ -93,20 +77,31 @@
       "api_key": "",
       "max_tokens": 1024,
       "extra_headers": {}
-    }
+    },
+    "temperature": 0.3,
+    "top_k": 40,
+    "top_p": 0.9,
+    "max_tokens": 512
   },
   "mcp": {
     "enabled": true,
-    "allow_web": true,
-    "config_path": "mcp_servers.default.json"
+    "allow_web": false,
+    "config_path": "mcp_servers.default.json",
+    "disabled_servers": [],
+    "disabled_tools": []
   },
   "tts": {
     "enabled": true,
-    "auto_speak": true,
+    "auto_speak": false,
     "model": "english_18m_refl_2026-10",
     "quant": "q8_0",
     "voice": "",
     "skin_voices": {},
-    "lang": "en"
+    "lang": "en",
+    "speed": 1.0,
+    "temperature": null,
+    "sampler_decode_steps": null,
+    "noise_clamp": null,
+    "eos_threshold": null
   }
 }

@@ -1,0 +1,254 @@
+pub mod chat;
+pub mod installer;
+pub mod mcp;
+pub mod process;
+
+pub use installer::{ModelProfileStatus, BACKEND_PRESETS};
+pub use mcp::{add_user_mcp_server, remove_user_mcp_server, McpOverview};
+pub use process::validate_gguf_file;
+
+use crate::config::{resolve_data_dir, AppConfig};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarPreflight {
+    pub server_exe: PathBuf,
+    pub n_gpu_layers: u32,
+    pub model_path: PathBuf,
+    pub mcp_config_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidecarStatus {
+    pub running: bool,
+    pub healthy: bool,
+    pub model_name: String,
+    pub endpoint: String,
+    pub idle_seconds: Option<u64>,
+    pub preflight_ok: bool,
+    pub preflight_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallRecord {
+    pub timestamp_ms: u128,
+    pub source: String,
+    pub tool_name: String,
+    pub arguments: Value,
+    pub elapsed_ms: u128,
+    pub ok: bool,
+    pub output_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteModelInfo {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatReply {
+    pub content: String,
+    pub used_mcp_tools: bool,
+    pub tool_calls: Vec<ToolCallRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
+}
+
+pub(crate) struct RunningSidecar {
+    pub child: Child,
+    pub last_active: Instant,
+    pub model_name: String,
+}
+
+pub struct SidecarSupervisor {
+    pub(crate) config: Mutex<AppConfig>,
+    pub(crate) allow_web: AtomicBool,
+    pub(crate) state: Mutex<Option<RunningSidecar>>,
+    pub(crate) http: reqwest::Client,
+}
+
+impl SidecarSupervisor {
+    pub fn new(config: AppConfig) -> Self {
+        let allow_web = AtomicBool::new(config.mcp.allow_web);
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            config: Mutex::new(config),
+            allow_web,
+            state: Mutex::new(None),
+            http,
+        }
+    }
+
+    pub(crate) fn config_snapshot(&self) -> Result<AppConfig, String> {
+        self.config
+            .lock()
+            .map(|g| g.clone())
+            .map_err(|_| "Sidecar config lock poisoned".to_string())
+    }
+
+    pub fn update_config(&self, next: AppConfig) {
+        self.allow_web.store(next.mcp.allow_web, Ordering::Relaxed);
+        let should_stop = if let Ok(mut guard) = self.config.lock() {
+            let changed = guard.llm.provider != next.llm.provider
+                || guard.llm.model_filename != next.llm.model_filename
+                || guard.llm.active_backend != next.llm.active_backend
+                || guard.llm.ctx_size != next.llm.ctx_size;
+            *guard = next;
+            changed
+        } else {
+            false
+        };
+        if should_stop {
+            self.stop();
+        }
+    }
+
+    pub fn set_allow_web(&self, allow: bool) {
+        self.allow_web.store(allow, Ordering::Relaxed);
+        if let Ok(mut guard) = self.config.lock() {
+            guard.mcp.allow_web = allow;
+        }
+    }
+
+    pub fn is_allow_web(&self) -> bool {
+        self.allow_web.load(Ordering::Relaxed)
+    }
+
+    pub fn endpoint_base(&self) -> String {
+        let cfg = match self.config_snapshot() {
+            Ok(c) => c,
+            Err(_) => return "http://127.0.0.1:8088".to_string(),
+        };
+        if let Some((_, remote)) = cfg.llm.active_remote_config() {
+            remote.base_url.trim_end_matches('/').to_string()
+        } else {
+            format!("http://{}:{}", cfg.llm.host, cfg.llm.port)
+        }
+    }
+}
+
+pub(crate) fn silent_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+pub(crate) fn log_tool_call(record: &ToolCallRecord) {
+    eprintln!(
+        "[MCP TOOL CALL] source={} tool={} ok={} elapsed={}ms args={} -> {}",
+        record.source,
+        record.tool_name,
+        record.ok,
+        record.elapsed_ms,
+        record.arguments,
+        record.output_preview
+    );
+    let log_path = resolve_data_dir().join("mcp_tool_calls.log");
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {
+        if let Ok(line) = serde_json::to_string(record) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+pub(crate) fn truncate_logically(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let byte_limit = trimmed
+        .char_indices()
+        .nth(max_chars)
+        .map(|(idx, _)| idx)
+        .unwrap_or(trimmed.len());
+    let prefix = &trimmed[..byte_limit];
+
+    let mut last_sentence_end = None;
+    let bytes = prefix.as_bytes();
+    for (i, ch) in prefix.char_indices() {
+        if matches!(ch, '.' | '!' | '?') {
+            let next_idx = i + ch.len_utf8();
+            if next_idx == prefix.len()
+                || bytes
+                    .get(next_idx)
+                    .map(|b| b.is_ascii_whitespace())
+                    .unwrap_or(false)
+            {
+                last_sentence_end = Some(next_idx);
+            }
+        }
+    }
+
+    if let Some(end_idx) = last_sentence_end {
+        if end_idx >= (prefix.len() * 2) / 5 {
+            return prefix[..end_idx].trim_end().to_string();
+        }
+    }
+
+    if let Some(ws_idx) = prefix.rfind(char::is_whitespace) {
+        let head = prefix[..ws_idx].trim_end();
+        if !head.is_empty() {
+            return format!("{head}…");
+        }
+    }
+    format!("{prefix}…")
+}
+
+pub(crate) fn make_tool_record(
+    source: &str,
+    tool_name: &str,
+    arguments: &Value,
+    elapsed_ms: u128,
+    res: &Result<String, String>,
+) -> ToolCallRecord {
+    let timestamp_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let (ok, raw_preview) = match res {
+        Ok(out) => (true, out.clone()),
+        Err(err) => (false, err.clone()),
+    };
+    let single_line: String = raw_preview
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let output_preview = truncate_logically(&single_line, 180);
+    ToolCallRecord {
+        timestamp_ms,
+        source: source.to_string(),
+        tool_name: tool_name.to_string(),
+        arguments: arguments.clone(),
+        elapsed_ms,
+        ok,
+        output_preview,
+    }
+}
+
+pub fn spawn_idle_reaper(supervisor: Arc<SidecarSupervisor>, ttl_seconds: u64) {
+    let ttl = Duration::from_secs(ttl_seconds.max(10));
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            supervisor.reap_if_idle(ttl);
+        }
+    });
+}

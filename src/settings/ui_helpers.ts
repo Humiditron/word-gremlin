@@ -1,0 +1,199 @@
+import type {
+  LlmSettings,
+  McpOverview,
+  ModelDownloadProgress,
+  ModelProfileStatus,
+  RemoteModelInfo,
+  SkinPreview,
+  ThemeColorSettings,
+  TtsDownloadProgress,
+  TtsStatus,
+} from "../types";
+
+export const ACTION_STATES = [
+  "idle",
+  "sniff",
+  "thinking",
+  "fixed",
+  "smug",
+  "casting",
+  "alert",
+  "sleep",
+] as const;
+
+export interface ConfigHandlers {
+  onListSkins: () => Promise<string[]>;
+  onGetSkinPreview: (skinId: string) => Promise<SkinPreview>;
+  onSelectSkin: (skinId: string) => Promise<void>;
+  onSetSkinScale: (skinId: string, scale: number, persist: boolean) => Promise<void>;
+  onSetClipboardWatch: (enabled: boolean) => Promise<void>;
+  onSetAutoPaste: (enabled: boolean) => Promise<void>;
+  onSetBubbleAutoHide: (seconds: number) => Promise<void>;
+  onSetAllowWeb: (allow: boolean) => Promise<void>;
+  onGetMcpOverview: () => Promise<McpOverview>;
+  onSaveMcpSettings: (
+    enabled: boolean,
+    allowWeb: boolean,
+    disabledServers: string[],
+    disabledTools: string[],
+  ) => Promise<McpOverview>;
+  onAddMcpServer: (name: string, command: string, args: string[]) => Promise<McpOverview>;
+  onRemoveMcpServer: (name: string) => Promise<McpOverview>;
+  onSetStateFps: (stateName: string, fps: number) => Promise<void>;
+  onSaveThemeColor: (settings: ThemeColorSettings, persist: boolean) => Promise<void>;
+  onSaveLlmSettings: (
+    provider: string,
+    baseUrl: string,
+    model: string,
+    apiKey: string,
+    activeBackend?: string,
+    temperature?: number,
+    topK?: number,
+    topP?: number,
+    maxTokens?: number,
+  ) => Promise<LlmSettings>;
+  onListRemoteModels: (
+    provider: string,
+    baseUrl: string,
+    apiKey: string,
+    freeOnly: boolean,
+    chatOnly: boolean,
+  ) => Promise<RemoteModelInfo[]>;
+  onSelectOrDownloadModel: (profileKey: string) => Promise<LlmSettings>;
+  onInstallBackend: (backendName: string) => Promise<LlmSettings>;
+  onListModelProfiles: () => Promise<ModelProfileStatus[]>;
+  onSaveTtsSettings: (
+    enabled: boolean,
+    autoSpeak: boolean,
+    voice: string,
+    speed?: number,
+    temperature?: number | null,
+    samplerDecodeSteps?: number | null,
+    noiseClamp?: number | null,
+    eosThreshold?: number | null,
+  ) => Promise<TtsStatus>;
+  onWarmupTts: () => Promise<TtsStatus>;
+  onTestSpeak: (text: string, sourceId?: string) => Promise<void>;
+  onQuickInspect: () => Promise<void>;
+  onShowLogs: () => Promise<void>;
+  onStopSidecar: () => Promise<void>;
+  onQuitApp: () => Promise<void>;
+  onLayoutChange?: () => void;
+  onPositionCommit?: (x: number, y: number) => void;
+}
+
+export function makeCollapsibleSection(
+  titleText: string,
+  defaultOpen: boolean,
+  onToggle?: () => void,
+): { details: HTMLDetailsElement; body: HTMLDivElement } {
+  const details = document.createElement("details");
+  details.className = "config-accordion";
+  details.open = defaultOpen;
+  details.addEventListener("toggle", () => {
+    onToggle?.();
+  });
+  const summary = document.createElement("summary");
+  summary.className = "config-accordion-summary";
+  summary.textContent = titleText;
+  const body = document.createElement("div");
+  body.className = "config-section config-accordion-body";
+  details.appendChild(summary);
+  details.appendChild(body);
+  return { details, body };
+}
+
+export function makeToggle(
+  parent: HTMLElement,
+  labelText: string,
+  onChange: (val: boolean) => Promise<void> | void,
+): HTMLInputElement {
+  const label = document.createElement("label");
+  label.className = "web-toggle-label";
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.onchange = () => void onChange(input.checked);
+  const span = document.createElement("span");
+  span.textContent = labelText;
+  label.appendChild(input);
+  label.appendChild(span);
+  parent.appendChild(label);
+  return input;
+}
+
+export function makeProgressBar(): { trackEl: HTMLDivElement; fillEl: HTMLDivElement } {
+  const trackEl = document.createElement("div");
+  trackEl.className = "download-progress-track hidden";
+  const fillEl = document.createElement("div");
+  fillEl.className = "download-progress-fill";
+  trackEl.appendChild(fillEl);
+  return { trackEl, fillEl };
+}
+
+export function setProgressBar(
+  trackEl: HTMLDivElement | undefined,
+  fillEl: HTMLDivElement | undefined,
+  percent: number | null,
+): void {
+  if (!trackEl || !fillEl) return;
+  trackEl.classList.remove("hidden");
+  if (percent !== null) {
+    fillEl.classList.remove("indeterminate");
+    fillEl.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+  } else {
+    fillEl.classList.add("indeterminate");
+    fillEl.style.width = "40%";
+  }
+}
+
+export function hideProgressBar(
+  trackEl: HTMLDivElement | undefined,
+  fillEl: HTMLDivElement | undefined,
+): void {
+  if (!trackEl || !fillEl) return;
+  trackEl.classList.add("hidden");
+  fillEl.classList.remove("indeterminate");
+  fillEl.style.width = "0%";
+}
+
+export function makeTuningSliderRow(
+  parent: HTMLElement,
+  labelText: string,
+  min: number,
+  max: number,
+  step: number,
+  initial: number,
+  formatVal: (v: number) => string,
+  onCommit: (v: number) => void,
+): { slider: HTMLInputElement; valEl: HTMLSpanElement } {
+  const row = document.createElement("div");
+  row.className = "tuning-slider-row";
+  const lbl = document.createElement("span");
+  lbl.textContent = labelText;
+  const slider = document.createElement("input");
+  slider.type = "range";
+  slider.min = String(min);
+  slider.max = String(max);
+  slider.step = String(step);
+  slider.value = String(initial);
+  const valEl = document.createElement("span");
+  valEl.className = "size-metric";
+  valEl.textContent = formatVal(initial);
+
+  slider.oninput = () => {
+    valEl.textContent = formatVal(Number(slider.value));
+  };
+  slider.onchange = () => {
+    const v = Number(slider.value);
+    valEl.textContent = formatVal(v);
+    onCommit(v);
+  };
+
+  row.appendChild(lbl);
+  row.appendChild(slider);
+  row.appendChild(valEl);
+  parent.appendChild(row);
+  return { slider, valEl };
+}
+
+export type { ModelDownloadProgress, TtsDownloadProgress };

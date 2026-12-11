@@ -1,0 +1,489 @@
+import type { LlmSettings, ModelDownloadProgress, ModelProfileStatus } from "../types";
+import {
+  ConfigHandlers,
+  hideProgressBar,
+  makeCollapsibleSection,
+  makeProgressBar,
+  makeTuningSliderRow,
+  setProgressBar,
+} from "./ui_helpers";
+
+export class LlmSection {
+  public readonly details: HTMLDetailsElement;
+  private providerSelectEl!: HTMLSelectElement;
+  private localPanelEl!: HTMLDivElement;
+  private openaiPanelEl!: HTMLDivElement;
+  private backendSelectEl!: HTMLSelectElement;
+  private backendInstallBtnEl!: HTMLButtonElement;
+  private modelSelectEl!: HTMLSelectElement;
+  private modelBtnEl!: HTMLButtonElement;
+  private modelStatusEl!: HTMLDivElement;
+  private modelProgressTrackEl!: HTMLDivElement;
+  private modelProgressFillEl!: HTMLDivElement;
+  private remoteModelSelectEl!: HTMLSelectElement;
+  private remoteRefreshBtnEl!: HTMLButtonElement;
+  private showFreeRowEl!: HTMLLabelElement;
+  private showFreeInput!: HTMLInputElement;
+  private chatOnlyRowEl!: HTMLLabelElement;
+  private chatOnlyInput!: HTMLInputElement;
+  private remoteModelStatusEl!: HTMLDivElement;
+  private openaiKeyInput!: HTMLInputElement;
+  private openaiModelInput!: HTMLInputElement;
+  private openaiUrlInput!: HTMLInputElement;
+
+  private tempSlider!: HTMLInputElement;
+  private tempValEl!: HTMLSpanElement;
+  private topKSlider!: HTMLInputElement;
+  private topKValEl!: HTMLSpanElement;
+  private topPSlider!: HTMLInputElement;
+  private topPValEl!: HTMLSpanElement;
+  private maxTokSlider!: HTMLInputElement;
+  private maxTokValEl!: HTMLSpanElement;
+
+  private llmSettings: LlmSettings | null = null;
+  private localModels: ModelProfileStatus[] = [];
+  private remoteModelReqSeq = 0;
+
+  constructor(private handlers: ConfigHandlers) {
+    const { details, body } = makeCollapsibleSection("LLM & Models", false, () =>
+      this.handlers.onLayoutChange?.(),
+    );
+    this.details = details;
+    this.build(body);
+  }
+
+  private build(llmSec: HTMLDivElement): void {
+    const provRow = document.createElement("div");
+    provRow.className = "config-row";
+    const provLbl = document.createElement("span");
+    provLbl.textContent = "Provider";
+    this.providerSelectEl = document.createElement("select");
+    this.providerSelectEl.className = "gremlin-select";
+    for (const [val, label] of [
+      ["local", "Local (llama.cpp)"],
+      ["openrouter", "OpenRouter"],
+      ["agnes", "Agnes AI"],
+      ["openai", "OpenAI / Compatible"],
+    ] as const) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = label;
+      this.providerSelectEl.appendChild(opt);
+    }
+    this.providerSelectEl.onchange = () => {
+      const prov = this.providerSelectEl.value;
+      this.populateRemoteInputs(prov);
+      this.syncProviderPanels();
+      void this.saveLlmConfig();
+      if (prov !== "local") {
+        void this.refreshRemoteModels();
+      }
+    };
+    provRow.appendChild(provLbl);
+    provRow.appendChild(this.providerSelectEl);
+    llmSec.appendChild(provRow);
+
+    this.localPanelEl = document.createElement("div");
+    this.localPanelEl.className = "llm-subpanel";
+
+    const backendRow = document.createElement("div");
+    backendRow.className = "config-row";
+    const backendLbl = document.createElement("span");
+    backendLbl.textContent = "Backend";
+    this.backendSelectEl = document.createElement("select");
+    this.backendSelectEl.className = "gremlin-select";
+    this.backendSelectEl.style.flex = "1";
+    this.backendSelectEl.style.minWidth = "0";
+    this.backendSelectEl.onchange = () => {
+      this.syncLocalBackendAction();
+      const selected = this.llmSettings?.backends?.find(
+        (b) => b.name === this.backendSelectEl.value,
+      );
+      if (selected?.configured) {
+        void this.saveLlmConfig();
+      }
+    };
+    this.backendInstallBtnEl = document.createElement("button");
+    this.backendInstallBtnEl.className = "gremlin-btn";
+    this.backendInstallBtnEl.textContent = "Install";
+    this.backendInstallBtnEl.onclick = async () => {
+      const backendName = this.backendSelectEl.value;
+      if (!backendName) return;
+      this.backendInstallBtnEl.disabled = true;
+      this.modelStatusEl.textContent = `Fetching latest llama.cpp ${backendName} release...`;
+      try {
+        const updated = await this.handlers.onInstallBackend(backendName);
+        this.setLlmSettings(updated);
+        this.modelStatusEl.textContent = `Installed & activated backend: ${updated.active_backend}`;
+      } catch (err) {
+        this.modelStatusEl.textContent = `Backend install error: ${String(err)}`;
+      } finally {
+        this.backendInstallBtnEl.disabled = false;
+      }
+    };
+    backendRow.appendChild(backendLbl);
+    backendRow.appendChild(this.backendSelectEl);
+    backendRow.appendChild(this.backendInstallBtnEl);
+    this.localPanelEl.appendChild(backendRow);
+
+    const modelRow = document.createElement("div");
+    modelRow.className = "config-row";
+    const modelLbl = document.createElement("span");
+    modelLbl.textContent = "Model";
+    this.modelSelectEl = document.createElement("select");
+    this.modelSelectEl.className = "gremlin-select";
+    this.modelSelectEl.style.flex = "1";
+    this.modelSelectEl.style.minWidth = "0";
+    this.modelSelectEl.onchange = () => this.syncLocalModelAction();
+    this.modelBtnEl = document.createElement("button");
+    this.modelBtnEl.className = "gremlin-btn";
+    this.modelBtnEl.textContent = "Use";
+    this.modelBtnEl.title = "Activate or download selected GGUF model";
+    this.modelBtnEl.onclick = async () => {
+      const key = this.modelSelectEl.value;
+      if (!key) return;
+      this.modelBtnEl.disabled = true;
+      this.modelStatusEl.textContent = "Checking / downloading model...";
+      try {
+        const updated = await this.handlers.onSelectOrDownloadModel(key);
+        this.setLlmSettings(updated);
+        const profiles = await this.handlers.onListModelProfiles();
+        this.setModelProfiles(profiles);
+        this.modelStatusEl.textContent = `Active: ${updated.active_model_filename}`;
+      } catch (err) {
+        this.modelStatusEl.textContent = `Error: ${String(err)}`;
+        hideProgressBar(this.modelProgressTrackEl, this.modelProgressFillEl);
+      } finally {
+        this.modelBtnEl.disabled = false;
+      }
+    };
+    modelRow.appendChild(modelLbl);
+    modelRow.appendChild(this.modelSelectEl);
+    modelRow.appendChild(this.modelBtnEl);
+    this.modelStatusEl = document.createElement("div");
+    this.modelStatusEl.className = "config-status-text";
+    this.modelStatusEl.textContent = "Edit config.default.json for custom GGUFs.";
+    const modelBar = makeProgressBar();
+    this.modelProgressTrackEl = modelBar.trackEl;
+    this.modelProgressFillEl = modelBar.fillEl;
+    this.localPanelEl.appendChild(modelRow);
+    this.localPanelEl.appendChild(this.modelStatusEl);
+    this.localPanelEl.appendChild(this.modelProgressTrackEl);
+    llmSec.appendChild(this.localPanelEl);
+
+    this.openaiPanelEl = document.createElement("div");
+    this.openaiPanelEl.className = "llm-subpanel hidden";
+
+    const remoteModelRow = document.createElement("div");
+    remoteModelRow.className = "config-row";
+    this.remoteModelSelectEl = document.createElement("select");
+    this.remoteModelSelectEl.className = "gremlin-select";
+    this.remoteModelSelectEl.style.flex = "1";
+    this.remoteModelSelectEl.style.minWidth = "0";
+    this.remoteModelSelectEl.onchange = () => {
+      const chosen = this.remoteModelSelectEl.value;
+      if (chosen && this.openaiModelInput) {
+        this.openaiModelInput.value = chosen;
+        void this.saveLlmConfig();
+      }
+    };
+    this.remoteRefreshBtnEl = document.createElement("button");
+    this.remoteRefreshBtnEl.className = "gremlin-btn";
+    this.remoteRefreshBtnEl.textContent = "↻";
+    this.remoteRefreshBtnEl.title = "Fetch models from provider /v1/models";
+    this.remoteRefreshBtnEl.onclick = () => void this.refreshRemoteModels();
+    remoteModelRow.appendChild(this.remoteModelSelectEl);
+    remoteModelRow.appendChild(this.remoteRefreshBtnEl);
+
+    this.showFreeRowEl = document.createElement("label");
+    this.showFreeRowEl.className = "web-toggle-label";
+    this.showFreeInput = document.createElement("input");
+    this.showFreeInput.type = "checkbox";
+    this.showFreeInput.checked = true;
+    this.showFreeInput.onchange = () => void this.refreshRemoteModels();
+    const showFreeSpan = document.createElement("span");
+    showFreeSpan.textContent = "Show :free";
+    this.showFreeRowEl.appendChild(this.showFreeInput);
+    this.showFreeRowEl.appendChild(showFreeSpan);
+
+    this.chatOnlyRowEl = document.createElement("label");
+    this.chatOnlyRowEl.className = "web-toggle-label hidden";
+    this.chatOnlyInput = document.createElement("input");
+    this.chatOnlyInput.type = "checkbox";
+    this.chatOnlyInput.checked = true;
+    this.chatOnlyInput.onchange = () => void this.refreshRemoteModels();
+    const chatOnlySpan = document.createElement("span");
+    chatOnlySpan.textContent = "Chat models only";
+    this.chatOnlyRowEl.appendChild(this.chatOnlyInput);
+    this.chatOnlyRowEl.appendChild(chatOnlySpan);
+
+    this.remoteModelStatusEl = document.createElement("div");
+    this.remoteModelStatusEl.className = "config-status-text";
+
+    this.openaiKeyInput = document.createElement("input");
+    this.openaiKeyInput.type = "password";
+    this.openaiKeyInput.className = "config-input";
+    this.openaiKeyInput.placeholder = "API Key (or env var)";
+    this.openaiModelInput = document.createElement("input");
+    this.openaiModelInput.type = "text";
+    this.openaiModelInput.className = "config-input";
+    this.openaiModelInput.placeholder = "Model ID";
+    this.openaiUrlInput = document.createElement("input");
+    this.openaiUrlInput.type = "text";
+    this.openaiUrlInput.className = "config-input";
+    this.openaiUrlInput.placeholder = "Base URL (https://.../v1)";
+    const saveOpenAiBtn = document.createElement("button");
+    saveOpenAiBtn.className = "gremlin-btn";
+    saveOpenAiBtn.textContent = "Save Provider Config";
+    saveOpenAiBtn.onclick = () => void this.saveLlmConfig();
+    this.openaiPanelEl.appendChild(remoteModelRow);
+    this.openaiPanelEl.appendChild(this.showFreeRowEl);
+    this.openaiPanelEl.appendChild(this.chatOnlyRowEl);
+    this.openaiPanelEl.appendChild(this.remoteModelStatusEl);
+    this.openaiPanelEl.appendChild(this.openaiKeyInput);
+    this.openaiPanelEl.appendChild(this.openaiModelInput);
+    this.openaiPanelEl.appendChild(this.openaiUrlInput);
+    this.openaiPanelEl.appendChild(saveOpenAiBtn);
+    llmSec.appendChild(this.openaiPanelEl);
+
+    // Sampling & Generation Tuning
+    const tuningTitle = document.createElement("div");
+    tuningTitle.className = "mcp-subsection-title";
+    tuningTitle.textContent = "Sampling & Generation";
+    llmSec.appendChild(tuningTitle);
+
+    const tempRow = makeTuningSliderRow(
+      llmSec,
+      "Temp",
+      0.0,
+      2.0,
+      0.05,
+      0.3,
+      (v) => v.toFixed(2),
+      () => void this.saveLlmConfig(),
+    );
+    this.tempSlider = tempRow.slider;
+    this.tempValEl = tempRow.valEl;
+
+    const topKRow = makeTuningSliderRow(
+      llmSec,
+      "Top-K",
+      1,
+      200,
+      1,
+      40,
+      (v) => String(Math.round(v)),
+      () => void this.saveLlmConfig(),
+    );
+    this.topKSlider = topKRow.slider;
+    this.topKValEl = topKRow.valEl;
+
+    const topPRow = makeTuningSliderRow(
+      llmSec,
+      "Top-P",
+      0.05,
+      1.0,
+      0.05,
+      0.9,
+      (v) => v.toFixed(2),
+      () => void this.saveLlmConfig(),
+    );
+    this.topPSlider = topPRow.slider;
+    this.topPValEl = topPRow.valEl;
+
+    const maxTokRow = makeTuningSliderRow(
+      llmSec,
+      "Max Tok",
+      64,
+      4096,
+      64,
+      512,
+      (v) => String(Math.round(v)),
+      () => void this.saveLlmConfig(),
+    );
+    this.maxTokSlider = maxTokRow.slider;
+    this.maxTokValEl = maxTokRow.valEl;
+  }
+
+  public setLlmSettings(settings: LlmSettings): void {
+    this.llmSettings = settings;
+    const validProviders = new Set(["local", "openrouter", "agnes", "openai"]);
+    const activeProvider = validProviders.has(settings.provider) ? settings.provider : "local";
+    if (this.providerSelectEl) this.providerSelectEl.value = activeProvider;
+    if (this.backendSelectEl) {
+      this.backendSelectEl.innerHTML = "";
+      for (const b of settings.backends ?? []) {
+        const opt = document.createElement("option");
+        opt.value = b.name;
+        const kind = b.n_gpu_layers > 0 ? "GPU" : "CPU";
+        const icon = b.available ? "✓ " : b.installable ? "↓ " : "⚠ ";
+        opt.textContent = `${icon}${b.name} (${kind})`;
+        opt.title = b.server_exe
+          ? `${b.server_exe} (n_gpu_layers=${b.n_gpu_layers})`
+          : `Not installed — click Install to fetch latest llama.cpp ${b.name} release`;
+        this.backendSelectEl.appendChild(opt);
+      }
+      if (settings.active_backend) this.backendSelectEl.value = settings.active_backend;
+      this.syncLocalBackendAction();
+    }
+    this.tempSlider.value = String(settings.temperature ?? 0.3);
+    this.tempValEl.textContent = (settings.temperature ?? 0.3).toFixed(2);
+    this.topKSlider.value = String(settings.top_k ?? 40);
+    this.topKValEl.textContent = String(Math.round(settings.top_k ?? 40));
+    this.topPSlider.value = String(settings.top_p ?? 0.9);
+    this.topPValEl.textContent = (settings.top_p ?? 0.9).toFixed(2);
+    this.maxTokSlider.value = String(settings.max_tokens ?? 512);
+    this.maxTokValEl.textContent = String(Math.round(settings.max_tokens ?? 512));
+
+    this.populateRemoteInputs(activeProvider);
+    this.syncProviderPanels();
+    if (activeProvider !== "local") {
+      void this.refreshRemoteModels();
+    }
+  }
+
+  public setModelProfiles(profiles: ModelProfileStatus[]): void {
+    this.localModels = profiles;
+    if (!this.modelSelectEl) return;
+    this.modelSelectEl.innerHTML = "";
+    for (const p of profiles) {
+      const opt = document.createElement("option");
+      opt.value = p.key;
+      opt.textContent = `${p.downloaded ? "✓ " : "↓ "}${p.label} (${p.size_hint})`;
+      opt.title = p.filename;
+      this.modelSelectEl.appendChild(opt);
+    }
+    const active = profiles.find((p) => p.active);
+    if (active) this.modelSelectEl.value = active.key;
+    this.syncLocalModelAction();
+  }
+
+  public updateDownloadProgress(prog: ModelDownloadProgress): void {
+    if (!this.modelStatusEl) return;
+    if (prog.done) {
+      this.modelStatusEl.textContent = `Ready: ${prog.filename}`;
+      hideProgressBar(this.modelProgressTrackEl, this.modelProgressFillEl);
+      if (this.modelBtnEl) this.modelBtnEl.disabled = false;
+    } else {
+      const mb = (prog.downloaded_bytes / (1024 * 1024)).toFixed(0);
+      const pct = prog.percent !== null ? ` (${prog.percent}%)` : "";
+      this.modelStatusEl.textContent = `Downloading ${prog.filename}: ${mb} MB${pct}`;
+      setProgressBar(this.modelProgressTrackEl, this.modelProgressFillEl, prog.percent);
+    }
+  }
+
+  private populateRemoteInputs(provider: string): void {
+    const remote = this.llmSettings?.remotes?.[provider];
+    if (!remote) return;
+    this.openaiKeyInput.value = remote.api_key ?? "";
+    this.openaiKeyInput.placeholder = remote.has_env_key
+      ? `Using ${remote.api_key_env} env var`
+      : `${remote.api_key_env} (or paste key)`;
+    this.openaiModelInput.value = remote.model ?? "";
+    this.openaiUrlInput.value = remote.base_url ?? "";
+  }
+
+  private syncLocalBackendAction(): void {
+    const selected = this.llmSettings?.backends?.find((b) => b.name === this.backendSelectEl.value);
+    if (!selected || !selected.installable) {
+      this.backendInstallBtnEl.classList.add("hidden");
+      return;
+    }
+    this.backendInstallBtnEl.classList.remove("hidden");
+    this.backendInstallBtnEl.textContent = selected.available ? "Update" : "Install";
+    this.backendInstallBtnEl.title = selected.available
+      ? `Re-download latest llama.cpp ${selected.name} release`
+      : `Download latest llama.cpp ${selected.name} release from GitHub`;
+  }
+
+  private syncLocalModelAction(): void {
+    const selected = this.localModels.find((m) => m.key === this.modelSelectEl.value);
+    if (!selected) {
+      this.modelBtnEl.textContent = "Use";
+      return;
+    }
+    this.modelBtnEl.textContent = selected.downloaded ? "Use" : "Download";
+    if (selected.active && selected.downloaded) {
+      this.modelStatusEl.textContent = `Active: ${selected.filename}`;
+    } else if (selected.downloaded) {
+      this.modelStatusEl.textContent = `Ready on disk: ${selected.filename}`;
+    } else {
+      this.modelStatusEl.textContent = `Not downloaded (${selected.size_hint}). Click Download to fetch.`;
+    }
+  }
+
+  private syncProviderPanels(): void {
+    const prov = this.providerSelectEl.value;
+    const isRemote = prov !== "local";
+    this.localPanelEl.classList.toggle("hidden", isRemote);
+    this.openaiPanelEl.classList.toggle("hidden", !isRemote);
+    this.showFreeRowEl.classList.toggle("hidden", prov !== "openrouter");
+    this.chatOnlyRowEl.classList.toggle("hidden", prov !== "openai" && prov !== "agnes");
+  }
+
+  private async refreshRemoteModels(): Promise<void> {
+    const provider = this.providerSelectEl.value;
+    if (provider === "local") return;
+    const seq = ++this.remoteModelReqSeq;
+    const remote = this.llmSettings?.remotes?.[provider];
+    const baseUrl = this.openaiUrlInput?.value || remote?.base_url || "";
+    const apiKey = this.openaiKeyInput?.value ?? "";
+    const freeOnly = provider === "openrouter" ? Boolean(this.showFreeInput?.checked) : false;
+    const chatOnly = provider === "openrouter" ? true : Boolean(this.chatOnlyInput?.checked);
+
+    this.remoteRefreshBtnEl.disabled = true;
+    this.remoteModelStatusEl.textContent = "Fetching models...";
+    try {
+      const models = await this.handlers.onListRemoteModels(provider, baseUrl, apiKey, freeOnly, chatOnly);
+      if (seq !== this.remoteModelReqSeq) return;
+      const currentModel = (this.openaiModelInput?.value || remote?.model || "").trim();
+      this.remoteModelSelectEl.innerHTML = "";
+      for (const m of models) {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.id;
+        opt.title = m.name;
+        this.remoteModelSelectEl.appendChild(opt);
+      }
+      if (currentModel && !models.some((m) => m.id === currentModel)) {
+        const customOpt = document.createElement("option");
+        customOpt.value = currentModel;
+        customOpt.textContent = `${currentModel} (custom)`;
+        this.remoteModelSelectEl.appendChild(customOpt);
+      }
+      if (currentModel) this.remoteModelSelectEl.value = currentModel;
+      const tag = freeOnly ? " :free" : chatOnly ? " chat" : "";
+      this.remoteModelStatusEl.textContent = `${models.length}${tag} model(s) loaded`;
+    } catch (err) {
+      if (seq !== this.remoteModelReqSeq) return;
+      this.remoteModelStatusEl.textContent = `Model list: ${String(err)}`;
+    } finally {
+      if (seq === this.remoteModelReqSeq) this.remoteRefreshBtnEl.disabled = false;
+    }
+  }
+
+  private async saveLlmConfig(): Promise<void> {
+    const provider = this.providerSelectEl?.value || "local";
+    const remote = this.llmSettings?.remotes?.[provider];
+    const baseUrl = this.openaiUrlInput?.value || remote?.base_url || "";
+    const model = this.openaiModelInput?.value || remote?.model || "";
+    const apiKey = this.openaiKeyInput?.value ?? "";
+    const activeBackend = this.backendSelectEl?.value || this.llmSettings?.active_backend || "";
+    try {
+      const updated = await this.handlers.onSaveLlmSettings(
+        provider,
+        baseUrl,
+        model,
+        apiKey,
+        activeBackend,
+        Number(this.tempSlider.value),
+        Math.round(Number(this.topKSlider.value)),
+        Number(this.topPSlider.value),
+        Math.round(Number(this.maxTokSlider.value)),
+      );
+      this.setLlmSettings(updated);
+    } catch (err) {
+      this.modelStatusEl.textContent = `Error: ${String(err)}`;
+    }
+  }
+}

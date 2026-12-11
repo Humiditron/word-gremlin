@@ -68,6 +68,7 @@ pub struct LexicalReport {
 
 pub struct LexicalEngine {
     db_path: PathBuf,
+    db_conn: Mutex<Connection>,
     symspell: SymSpell<AsciiStringStrategy>,
     harper_dict: Arc<MergedDictionary>,
     harper_linter: Mutex<LintGroup>,
@@ -143,6 +144,7 @@ impl LexicalEngine {
 
         Ok(Self {
             db_path,
+            db_conn: Mutex::new(conn),
             symspell: sym,
             harper_dict,
             harper_linter: Mutex::new(harper_linter),
@@ -234,8 +236,10 @@ impl LexicalEngine {
             return Ok(None);
         }
 
-        let conn = Connection::open(&self.db_path)
-            .map_err(|e| format!("Failed to open {}: {e}", self.db_path.display()))?;
+        let conn = self
+            .db_conn
+            .lock()
+            .map_err(|_| "Dictionary DB lock poisoned".to_string())?;
 
         let mut stmt = conn
             .prepare("SELECT word, pos, ipa, definition, synonyms FROM entries WHERE word = ?1")
@@ -288,8 +292,10 @@ impl LexicalEngine {
             return Err(format!("Invalid dictionary word: '{word}'"));
         }
 
-        let conn = Connection::open(&self.db_path)
-            .map_err(|e| format!("Failed to open {}: {e}", self.db_path.display()))?;
+        let conn = self
+            .db_conn
+            .lock()
+            .map_err(|_| "Dictionary DB lock poisoned".to_string())?;
         conn.execute(
             "CREATE TABLE IF NOT EXISTS user_dictionary (
                 word TEXT PRIMARY KEY,
