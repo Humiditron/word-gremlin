@@ -11,6 +11,7 @@
 - **Refreshed App Icon & Safe Defaults:** Updated to the high-contrast Pen Nib + Red Squiggle icon, with `hue_cycle`, `mcp.allow_web`, and `tts.auto_speak` defaulting to `false`.
 - **Pure-Rust Pandora Radio & Chat-Floor UI Player (`gremlin-radio-mcp`):** Native Rust Pandora client (`libpiano` Blowfish-ECB + HTTPS JSON API, no `pianobar.exe` needed) with encrypted `.word-gremlin/player.hash` credentials, 6 auto-enabled MCP tools (`radio_now_playing`, `radio_play_station`, `radio_skip`, `radio_rate`, `radio_playback`, `radio_quit`), and an extendable chat-floor `<audio>` player (album art, track time/progress, station selector, Play/Pause, Skip, Love, Ban, Volume, Quit `⏹`, plus a 1-click **🎵** header button).
 - **Toggleable Chat Memory (🧠):** Chat turns now retain a rolling 6-turn context window by default so follow-up replies work naturally, with a **🧠** header button to switch back to single-turn mode anytime.
+- **Updated Application Icon:** Icon has been redesigned as a *quill nib*, should render cleanly at small sizes.
 
 ## Upgrade & Verification Notes
 
