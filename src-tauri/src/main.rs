@@ -3,6 +3,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod badges;
 mod clipboard;
 mod commands;
 mod config;
@@ -81,6 +82,7 @@ pub(crate) struct AppState {
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.sidecar.stop();
+    commands::radio::stop_radio_daemon_if_running();
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.close();
     } else {
@@ -135,6 +137,7 @@ fn main() {
         .parse::<tauri_plugin_global_shortcut::Shortcut>()
         .ok();
     let idle_ttl = cfg.llm.idle_unload_seconds;
+    let radio_autostart_cfg = if cfg.radio.enabled && cfg.radio.autostart { Some(cfg.clone()) } else { None };
 
     let hit_rects = Arc::new(Mutex::new(Vec::new()));
     let is_dragging = Arc::new(Mutex::new(false));
@@ -210,12 +213,22 @@ fn main() {
             commands::llm::select_or_download_model,
             commands::llm::install_llama_backend,
             commands::llm::sidecar_stop,
+            commands::llm::set_chat_context,
+            commands::llm::clear_chat_history,
             commands::tts::get_tts_status,
             commands::tts::save_tts_settings,
             commands::tts::tts_warmup,
             commands::tts::tts_speak,
             commands::tts::tts_speak_stream,
             commands::tts::tts_stop,
+            commands::radio::get_radio_settings,
+            commands::radio::get_radio_state,
+            commands::radio::radio_control,
+            commands::radio::save_radio_settings,
+            commands::radio::get_external_badges,
+            commands::radio::badge_click,
+            commands::radio::relaunch_radio_daemon,
+            commands::radio::stop_radio_daemon,
             quit_app,
         ])
         .setup(move |app| {
@@ -340,6 +353,7 @@ fn main() {
                         if let Some(st) = app_handle.try_state::<AppState>() {
                             st.sidecar.stop();
                         }
+                        commands::radio::stop_radio_daemon_if_running();
                         if let Some(w) = app_handle.get_webview_window("main") {
                             let _ = w.close();
                         } else {
@@ -362,6 +376,16 @@ fn main() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
             let _ = tray_builder.build(app)?;
+            let badges_dir = config::resolve_data_dir().join("badges");
+            let _ = std::fs::create_dir_all(&badges_dir);
+            badges::spawn_badge_watcher(handle.clone(), badges_dir);
+            if let Some(radio_cfg) = radio_autostart_cfg {
+                std::thread::spawn(move || {
+                    if let Err(e) = commands::radio::spawn_radio_daemon_if_ready(&radio_cfg) {
+                        eprintln!("[RADIO] Autostart skipped: {e}");
+                    }
+                });
+            }
             spawn_clipboard_watcher(handle, clipboard, lexical);
             spawn_idle_reaper(sidecar.clone(), idle_ttl);
             Ok(())
@@ -380,6 +404,7 @@ fn main() {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.sidecar.stop();
             }
+            commands::radio::stop_radio_daemon_if_running();
         }
     });
 }

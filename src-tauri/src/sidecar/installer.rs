@@ -189,7 +189,7 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
     },
 ];
 
-fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+pub(crate) fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
     let file = File::open(zip_path)
         .map_err(|e| format!("Failed to open archive {}: {e}", zip_path.display()))?;
     let mut archive = zip::ZipArchive::new(file)
@@ -505,7 +505,7 @@ impl SidecarSupervisor {
             .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
         let mut req = api_client
-            .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+            .get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15")
             .header("User-Agent", "word-gremlin/0.1")
             .header("Accept", "application/vnd.github+json");
         if let Ok(token) = std::env::var("GITHUB_TOKEN") {
@@ -518,7 +518,7 @@ impl SidecarSupervisor {
         let release_resp = req
             .send()
             .await
-            .map_err(|e| format!("Failed to query llama.cpp latest release: {e}"))?;
+            .map_err(|e| format!("Failed to query llama.cpp releases: {e}"))?;
         if !release_resp.status().is_success() {
             return Err(format!(
                 "GitHub releases API returned HTTP {}",
@@ -526,21 +526,12 @@ impl SidecarSupervisor {
             ));
         }
 
-        let release_json: Value = release_resp
+        let releases_json: Vec<Value> = release_resp
             .json()
             .await
-            .map_err(|e| format!("Failed to parse GitHub release JSON: {e}"))?;
-        let tag_name = release_json
-            .get("tag_name")
-            .and_then(Value::as_str)
-            .unwrap_or("latest")
-            .to_string();
-        let assets = release_json
-            .get("assets")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "GitHub release JSON missing assets array".to_string())?;
+            .map_err(|e| format!("Failed to parse GitHub releases JSON: {e}"))?;
 
-        let find_asset = |matcher: &dyn Fn(&str) -> bool| -> Option<(String, String)> {
+        let find_asset_in = |assets: &[Value], matcher: &dyn Fn(&str) -> bool| -> Option<(String, String)> {
             assets.iter().find_map(|a| {
                 let name = a.get("name").and_then(Value::as_str)?;
                 let url = a.get("browser_download_url").and_then(Value::as_str)?;
@@ -552,25 +543,44 @@ impl SidecarSupervisor {
             })
         };
 
-        let main_asset = find_asset(&|n| preset.matches_asset(n)).ok_or_else(|| {
+        let mut selected: Option<(String, Vec<(String, String)>)> = None;
+        let mut checked_tags: Vec<String> = Vec::new();
+        for rel in &releases_json {
+            if rel.get("draft").and_then(Value::as_bool).unwrap_or(false) {
+                continue;
+            }
+            let tag = rel
+                .get("tag_name")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string();
+            checked_tags.push(tag.clone());
+            let Some(assets) = rel.get("assets").and_then(Value::as_array) else {
+                continue;
+            };
+            let Some(main_asset) = find_asset_in(assets, &|n| preset.matches_asset(n)) else {
+                continue;
+            };
+            let mut downloads = vec![main_asset];
+            if cfg!(windows) {
+                if let Some(cudart_name) = preset.cudart_asset {
+                    let Some(cudart) = find_asset_in(assets, &|n| n == cudart_name) else {
+                        continue;
+                    };
+                    downloads.push(cudart);
+                }
+            }
+            selected = Some((tag, downloads));
+            break;
+        }
+
+        let (tag_name, downloads) = selected.ok_or_else(|| {
             format!(
-                "No matching asset found for backend '{}' in llama.cpp release '{}'",
-                preset.name, tag_name
+                "No matching asset found for backend '{}' in recent llama.cpp releases ({})",
+                preset.name,
+                checked_tags.join(", ")
             )
         })?;
-
-        let mut downloads = vec![main_asset];
-        if cfg!(windows) {
-            if let Some(cudart_name) = preset.cudart_asset {
-                let cudart = find_asset(&|n| n == cudart_name).ok_or_else(|| {
-                    format!(
-                        "Missing required runtime asset '{}' for backend '{}' in release '{}'",
-                        cudart_name, preset.name, tag_name
-                    )
-                })?;
-                downloads.push(cudart);
-            }
-        }
 
         let dest_dir = resolve_data_dir().join("backends").join(preset.name);
         fs::create_dir_all(&dest_dir)

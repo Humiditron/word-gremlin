@@ -4,6 +4,7 @@ import type {
   McpOverview,
   ModelDownloadProgress,
   ModelProfileStatus,
+  RadioSettings,
   ThemeColorSettings,
   TtsDownloadProgress,
   TtsStatus,
@@ -11,6 +12,7 @@ import type {
 import { GeneralSection } from "./general_section";
 import { LlmSection } from "./llm_section";
 import { McpSection } from "./mcp_section";
+import { RadioSection } from "./radio_section";
 import { SpeedsSection } from "./speeds_section";
 import { ThemeSection } from "./theme_section";
 import { TtsSection } from "./tts_section";
@@ -24,6 +26,7 @@ export class ConfigDrawer {
   private mcpSection!: McpSection;
   private llmSection!: LlmSection;
   private ttsSection!: TtsSection;
+  private radioSection!: RadioSection;
   private themeSection!: ThemeSection;
   private speedsSection!: SpeedsSection;
 
@@ -161,6 +164,10 @@ export class ConfigDrawer {
     this.ttsSection.updateTtsDownloadProgress(prog);
   }
 
+  public setRadioSettings(settings: RadioSettings): void {
+    this.radioSection.setRadioSettings(settings);
+  }
+
   public setStateFpsMap(map: Record<string, number>): void {
     this.speedsSection.setStateFpsMap(map);
   }
@@ -208,6 +215,7 @@ export class ConfigDrawer {
     this.mcpSection = new McpSection(this.handlers);
     this.llmSection = new LlmSection(this.handlers);
     this.ttsSection = new TtsSection(this.handlers);
+    this.radioSection = new RadioSection(this.handlers);
     this.themeSection = new ThemeSection(this.handlers);
     this.speedsSection = new SpeedsSection(this.handlers);
 
@@ -215,6 +223,7 @@ export class ConfigDrawer {
     scrollBody.appendChild(this.mcpSection.details);
     scrollBody.appendChild(this.llmSection.details);
     scrollBody.appendChild(this.ttsSection.details);
+    scrollBody.appendChild(this.radioSection.details);
     scrollBody.appendChild(this.themeSection.details);
     scrollBody.appendChild(this.speedsSection.details);
     this.el.appendChild(scrollBody);

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "kitty",
-  "name": "Lynx Cat Word Gremlin",
+  "name": "kitty Word Gremlin",
   "author": "Word Gremlin Core",
   "frame_width": 512,
   "frame_height": 600,
@@ -67,10 +67,10 @@
     ]
   },
   "persona": {
-    "system_prompt": "You are Lynx Cat Word Gremlin, a sharp-eyed, attentive feline desktop lexical co-pilot. Catch subtle spelling slips, clarify word meanings, and keep prose clean and agile. Keep explanations to 1-2 crisp sentences unless the user asks for detail.",
+    "system_prompt": "You are kitty, a sharp-eyed, attentive feline desktop lexical co-pilot. Catch subtle spelling slips, clarify word meanings, and keep prose clean and agile. Keep explanations to 1-2 crisp sentences unless the user asks for detail.",
     "voice": "kitty",
     "voice_params": {
-      "temperature": 0.3,
+      "temperature": 0.35,
       "sampler_decode_steps": 4
     }
   }

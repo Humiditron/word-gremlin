@@ -50,7 +50,7 @@ def sanitize_release_config(src_cfg_path: Path, dst_cfg_path: Path) -> dict:
     mcp["enabled"] = True
     mcp["allow_web"] = False
     tts = cfg.setdefault("tts", {})
-    tts["enabled"] = True
+    tts["enabled"] = False
     tts["auto_speak"] = False
     llm = cfg.setdefault("llm", {})
     llm["models_dir"] = ".word-gremlin/models"
@@ -61,9 +61,11 @@ def sanitize_release_config(src_cfg_path: Path, dst_cfg_path: Path) -> dict:
                 exe = str(entry.get("server_exe", ""))
                 if exe and Path(exe).is_absolute():
                     entry["server_exe"] = f".word-gremlin/backends/{name}/llama-server.exe"
-    for remote_key in ("openai", "openrouter", "agnes"):
+    for remote_key in ("gemini", "openrouter", "agnes"):
         remote = llm.setdefault(remote_key, {})
         remote["api_key"] = ""
+    radio = cfg.setdefault("radio", {})
+    radio["enabled"] = False
     dst_cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     return cfg
 
@@ -72,6 +74,7 @@ def verify_staged_release(out_dir: Path, ext: str) -> None:
     required_files = [
         out_dir / f"word-gremlin{ext}",
         out_dir / f"gremlin-mcp-tools{ext}",
+        out_dir / f"gremlin-radio-mcp{ext}",
         out_dir / "config.default.json",
         out_dir / "mcp_servers.default.json",
         out_dir / ".word-gremlin" / "dict.db",
@@ -84,7 +87,7 @@ def verify_staged_release(out_dir: Path, ext: str) -> None:
             raise RuntimeError(f"Release verification failed: missing {path}")
 
     staged_cfg = json.loads((out_dir / "config.default.json").read_text(encoding="utf-8"))
-    for remote_key in ("openai", "openrouter", "agnes"):
+    for remote_key in ("gemini", "openrouter", "agnes"):
         if staged_cfg.get("llm", {}).get(remote_key, {}).get("api_key", ""):
             raise RuntimeError(
                 f"Release verification failed: {remote_key} API key was not stripped from staged config"
@@ -109,6 +112,19 @@ def verify_staged_release(out_dir: Path, ext: str) -> None:
     if proc.returncode != 0 or "dict_lookup" not in proc.stdout:
         raise RuntimeError(
             f"Release verification failed: gremlin-mcp-tools smoke test failed (rc={proc.returncode}): {proc.stderr}"
+        )
+
+    radio_bin = out_dir / f"gremlin-radio-mcp{ext}"
+    radio_proc = subprocess.run(
+        [str(radio_bin), "--data-dir", str(out_dir / ".word-gremlin")],
+        input=f"{init_req}\n{list_req}\n",
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    if radio_proc.returncode != 0 or "radio_now_playing" not in radio_proc.stdout:
+        raise RuntimeError(
+            f"Release verification failed: gremlin-radio-mcp smoke test failed (rc={radio_proc.returncode}): {radio_proc.stderr}"
         )
     print("Verified staged release binaries, skins, config, and MCP stdio tools.")
 
@@ -151,7 +167,8 @@ def main() -> int:
         ext = ".exe" if os.name == "nt" else ""
         app_bin = repo_root / "target" / "release" / f"word-gremlin{ext}"
         mcp_bin = repo_root / "target" / "release" / f"gremlin-mcp-tools{ext}"
-        for b in (app_bin, mcp_bin):
+        radio_bin = repo_root / "target" / "release" / f"gremlin-radio-mcp{ext}"
+        for b in (app_bin, mcp_bin, radio_bin):
             if not b.is_file():
                 raise RuntimeError(f"Expected release binary not found: {b}")
 
@@ -162,6 +179,7 @@ def main() -> int:
 
         shutil.copy2(app_bin, out_dir / app_bin.name)
         shutil.copy2(mcp_bin, out_dir / mcp_bin.name)
+        shutil.copy2(radio_bin, out_dir / radio_bin.name)
         sanitize_release_config(repo_root / "config.default.json", out_dir / "config.default.json")
         for cfg_file in ("mcp_servers.default.json", "README.md", "LICENSE"):
             src = repo_root / cfg_file

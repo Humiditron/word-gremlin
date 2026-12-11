@@ -15,7 +15,7 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 * [llama.cpp Prebuilt Releases (`llama-server` — CPU / Vulkan / CUDA / ROCm / SYCL / OpenVINO)](https://github.com/ggml-org/llama.cpp/releases)
 * [Kyutai Pocket TTS Models (Hugging Face)](https://huggingface.co/kyutai/pocket-tts)
 * [OpenRouter (Free / Remote LLM Provider)](https://openrouter.ai/)
-* Docs: [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [SKIN_PIPELINE.md](docs/SKIN_PIPELINE.md) · [AGENTS.md](AGENTS.md)
+* Docs: [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [SUPPORTED_MODELS.md](docs/SUPPORTED_MODELS.md) · [SKIN_PIPELINE.md](docs/SKIN_PIPELINE.md) · [AGENTS.md](AGENTS.md)
 * Skin Authoring & GIMP Plug-ins: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
 
 ## Architecture & Capabilities
@@ -29,7 +29,7 @@ Word Gremlin runs **local-first** with zero telemetry:
    - `harper-core` offline English grammar and spelling engine, paired with a noise/code filter that ignores URLs, file paths, JSON, and source code snippets.
 3. **Tier 3 — Lazy Local LLM or Remote Provider + Dynamic MCP Tool Calling:**
    - **Local Sidecar (`llama-server`):** Starts on demand (`127.0.0.1:8088`) and automatically unloads after `idle_unload_seconds` (default `300s`). Supports in-app installation of `vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, and `openvino` backends from `ggml-org/llama.cpp` releases (Windows primary, with Linux/macOS asset matching).
-   - **Remote Providers:** OpenAI-compatible routing for `openrouter`, `agnes`, and `openai` with live `/v1/models` browsing.
+   - **Remote Providers:** OpenAI-compatible routing for `openrouter`, `agnes`, and `gemini` (Google AI Studio) with live `/v1/models` browsing and per-model parameter intelligence.
    - **LLM Sampling Controls:** Tune `temperature`, `top_k`, `top_p`, and `max_tokens` directly in **Settings → LLM & Models**.
 4. **Two-Section MCP Tools Manager (`Settings → MCP Tools Manager`):**
    - **Section A — Built-in Tools (`gremlin_tools`):** Toggle `mcp.enabled`, `allow_web`, and individual built-in tools (`dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, `web_dict_lookup`, `wiki_lookup`).
@@ -58,7 +58,7 @@ Ensure **Rust** (`cargo`, `rustc`), **Node.js** (`npm`), and **Python 3** are in
    cargo build --workspace
    ```
 4. **Configure Local LLM or Remote Provider (In-App):**
-   Open **Settings → LLM & Models** to install a `llama.cpp` backend and download a GGUF model, or select **OpenRouter / Agnes AI / OpenAI** and enter your API key.
+   Open **Settings → LLM & Models** to install a `llama.cpp` backend and download a GGUF model, or select **OpenRouter / Agnes AI / Google Gemini** and enter your API key (see [docs/SUPPORTED_MODELS.md](docs/SUPPORTED_MODELS.md) for key setup).
 
 ## Running & Packaging
 
@@ -72,10 +72,7 @@ Build optimized release binaries (`word-gremlin.exe` + `gremlin-mcp-tools.exe`) 
 ```powershell
 python scripts/app_scripts/package_release.py
 ```
-Pass `--zip` to also generate `release/WordGremlin-Portable.zip`, or `--include-model` to bundle the configured `.gguf` model. Release packaging automatically resets window coordinates, strips API keys, and enables `hue_cycle`, `clipboard_watch`, `mcp.enabled`, and `tts.enabled` (with `hue_cycle`, `allow_web`, and `auto_speak` defaulting to `false`).
-> Note: when you're ready to ship this in a new portable zip, run,
-> `python scripts/app_scripts/bump_version.py patch --commit --tag --push` and,
-> `python scripts/app_scripts/package_release.py --out-dir release/WordGremlin-v0.0.0-Portable --zip`
+Pass `--zip` to also generate `release/WordGremlin-Portable.zip`, or `--include-model` to bundle the configured `.gguf` model. Release packaging automatically resets window coordinates, strips API keys, and enables `clipboard_watch` and `mcp.enabled` (with `hue_cycle`, `allow_web`, `tts.enabled`, and `auto_speak` defaulting to `false`).
 
 ## Using Word Gremlin
 
@@ -91,7 +88,7 @@ Pass `--zip` to also generate `release/WordGremlin-Portable.zip`, or `--include-
 
 * [`config.default.json`](config.default.json) — Unified app, LLM, MCP, TTS, theme, and hotkey configuration.
 * [`mcp_servers.default.json`](mcp_servers.default.json) — Built-in and user-installed stdio MCP server registry.
-* [Configuration Guide](docs/CONFIGURATION.md) · [Architecture Spec](docs/ARCHITECTURE.md) · [Skin Pipeline](docs/SKIN_PIPELINE.md)
+* [Configuration Guide](docs/CONFIGURATION.md) · [Supported Models & Tuning](docs/SUPPORTED_MODELS.md) · [Architecture Spec](docs/ARCHITECTURE.md) · [Skin Pipeline](docs/SKIN_PIPELINE.md)
 
 ## Verification
 

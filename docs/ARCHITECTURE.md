@@ -35,6 +35,9 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
   * `tts.rs` + `pocket_tts/`: In-process Kyutai Pocket TTS v4.0 (`18M`, `q8_0`) with runtime voice parameter overrides and streaming audio chunks.
 * **Built-in MCP Server (`crates/gremlin-mcp-tools/`):**
   * Rust stdio binary exposing `dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, plus `--allow-web`-gated `web_dict_lookup` and `wiki_lookup`.
+* **Pure-Rust Pandora Radio MCP (`crates/gremlin-radio-mcp/`) & State Watcher (`src-tauri/src/badges.rs`):**
+  * `gremlin-radio-mcp` implements `libpiano` (Blowfish-ECB + Pandora HTTPS JSON API) directly in Rust (`blowfish.rs`, `pandora.rs`, `creds.rs`) with encrypted `.word-gremlin/player.hash` credentials, a detached `--daemon` core (`127.0.0.1:<port>`), and a stdio MCP server exposing `radio_now_playing`, `radio_play_station`, `radio_skip`, `radio_rate`, `radio_playback`, and `radio_quit`.
+  * `badges.rs` watches `.word-gremlin/radio_state.json` (emitting `gremlin://radio-state`) and `.word-gremlin/badges/*.json` every 400 ms so both agent MCP calls and the extended chat-floor `<audio>` player (`src/chat.ts`) stay synchronized.
 
 ## 3. Repository Layout
 
@@ -78,6 +81,7 @@ word-gremlin/
 │       ├── general_section.ts
 │       ├── mcp_section.ts
 │       ├── llm_section.ts
+│       ├── radio_section.ts
 │       ├── tts_section.ts
 │       ├── theme_section.ts
 │       └── speeds_section.ts
@@ -99,6 +103,7 @@ word-gremlin/
 │       │   ├── lexical.rs
 │       │   ├── llm.rs
 │       │   ├── mcp.rs
+│       │   ├── radio.rs
 │       │   └── tts.rs
 │       ├── sidecar/
 │       │   ├── mod.rs

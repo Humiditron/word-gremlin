@@ -454,7 +454,7 @@ export class DiffBubble {
       const smartBtn = document.createElement("button");
       smartBtn.className = "gremlin-btn";
       smartBtn.textContent = "✨ Smart Fix";
-      smartBtn.title = "Rewrite with active LLM (local or OpenAI)";
+      smartBtn.title = "Rewrite with active LLM (local or remote)";
       smartBtn.onclick = async () => {
         const t0 = performance.now();
         smartBtn.disabled = true;

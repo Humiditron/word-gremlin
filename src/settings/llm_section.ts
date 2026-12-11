@@ -1,4 +1,4 @@
-import type { LlmSettings, ModelDownloadProgress, ModelProfileStatus } from "../types";
+import type { LlmSettings, ModelDownloadProgress, ModelProfileStatus, RemoteModelInfo } from "../types";
 import {
   ConfigHandlers,
   hideProgressBar,
@@ -31,17 +31,22 @@ export class LlmSection {
   private openaiModelInput!: HTMLInputElement;
   private openaiUrlInput!: HTMLInputElement;
 
+  private tempRowEl!: HTMLDivElement;
   private tempSlider!: HTMLInputElement;
   private tempValEl!: HTMLSpanElement;
+  private topKRowEl!: HTMLDivElement;
   private topKSlider!: HTMLInputElement;
   private topKValEl!: HTMLSpanElement;
+  private topPRowEl!: HTMLDivElement;
   private topPSlider!: HTMLInputElement;
   private topPValEl!: HTMLSpanElement;
   private maxTokSlider!: HTMLInputElement;
   private maxTokValEl!: HTMLSpanElement;
+  private tuningNoteEl!: HTMLDivElement;
 
   private llmSettings: LlmSettings | null = null;
   private localModels: ModelProfileStatus[] = [];
+  private remoteModelsById = new Map<string, RemoteModelInfo>();
   private remoteModelReqSeq = 0;
 
   constructor(private handlers: ConfigHandlers) {
@@ -63,7 +68,7 @@ export class LlmSection {
       ["local", "Local (llama.cpp)"],
       ["openrouter", "OpenRouter"],
       ["agnes", "Agnes AI"],
-      ["openai", "OpenAI / Compatible"],
+      ["gemini", "Google Gemini"],
     ] as const) {
       const opt = document.createElement("option");
       opt.value = val;
@@ -73,6 +78,7 @@ export class LlmSection {
     this.providerSelectEl.onchange = () => {
       const prov = this.providerSelectEl.value;
       this.populateRemoteInputs(prov);
+      this.populateSamplingInputs(prov);
       this.syncProviderPanels();
       void this.saveLlmConfig();
       if (prov !== "local") {
@@ -184,6 +190,8 @@ export class LlmSection {
       const chosen = this.remoteModelSelectEl.value;
       if (chosen && this.openaiModelInput) {
         this.openaiModelInput.value = chosen;
+        this.applyModelDefaultsIfPresent(chosen);
+        this.syncProviderPanels();
         void this.saveLlmConfig();
       }
     };
@@ -228,6 +236,7 @@ export class LlmSection {
     this.openaiModelInput.type = "text";
     this.openaiModelInput.className = "config-input";
     this.openaiModelInput.placeholder = "Model ID";
+    this.openaiModelInput.oninput = () => this.syncProviderPanels();
     this.openaiUrlInput = document.createElement("input");
     this.openaiUrlInput.type = "text";
     this.openaiUrlInput.className = "config-input";
@@ -262,6 +271,7 @@ export class LlmSection {
       (v) => v.toFixed(2),
       () => void this.saveLlmConfig(),
     );
+    this.tempRowEl = tempRow.row;
     this.tempSlider = tempRow.slider;
     this.tempValEl = tempRow.valEl;
 
@@ -275,6 +285,7 @@ export class LlmSection {
       (v) => String(Math.round(v)),
       () => void this.saveLlmConfig(),
     );
+    this.topKRowEl = topKRow.row;
     this.topKSlider = topKRow.slider;
     this.topKValEl = topKRow.valEl;
 
@@ -288,6 +299,7 @@ export class LlmSection {
       (v) => v.toFixed(2),
       () => void this.saveLlmConfig(),
     );
+    this.topPRowEl = topPRow.row;
     this.topPSlider = topPRow.slider;
     this.topPValEl = topPRow.valEl;
 
@@ -295,7 +307,7 @@ export class LlmSection {
       llmSec,
       "Max Tok",
       64,
-      4096,
+      8192,
       64,
       512,
       (v) => String(Math.round(v)),
@@ -303,11 +315,15 @@ export class LlmSection {
     );
     this.maxTokSlider = maxTokRow.slider;
     this.maxTokValEl = maxTokRow.valEl;
+
+    this.tuningNoteEl = document.createElement("div");
+    this.tuningNoteEl.className = "config-status-text";
+    llmSec.appendChild(this.tuningNoteEl);
   }
 
   public setLlmSettings(settings: LlmSettings): void {
     this.llmSettings = settings;
-    const validProviders = new Set(["local", "openrouter", "agnes", "openai"]);
+    const validProviders = new Set(["local", "openrouter", "agnes", "gemini"]);
     const activeProvider = validProviders.has(settings.provider) ? settings.provider : "local";
     if (this.providerSelectEl) this.providerSelectEl.value = activeProvider;
     if (this.backendSelectEl) {
@@ -326,16 +342,8 @@ export class LlmSection {
       if (settings.active_backend) this.backendSelectEl.value = settings.active_backend;
       this.syncLocalBackendAction();
     }
-    this.tempSlider.value = String(settings.temperature ?? 0.3);
-    this.tempValEl.textContent = (settings.temperature ?? 0.3).toFixed(2);
-    this.topKSlider.value = String(settings.top_k ?? 40);
-    this.topKValEl.textContent = String(Math.round(settings.top_k ?? 40));
-    this.topPSlider.value = String(settings.top_p ?? 0.9);
-    this.topPValEl.textContent = (settings.top_p ?? 0.9).toFixed(2);
-    this.maxTokSlider.value = String(settings.max_tokens ?? 512);
-    this.maxTokValEl.textContent = String(Math.round(settings.max_tokens ?? 512));
-
     this.populateRemoteInputs(activeProvider);
+    this.populateSamplingInputs(activeProvider);
     this.syncProviderPanels();
     if (activeProvider !== "local") {
       void this.refreshRemoteModels();
@@ -412,13 +420,101 @@ export class LlmSection {
     }
   }
 
+  private populateSamplingInputs(provider: string): void {
+    if (!this.llmSettings) return;
+    const remote = provider !== "local" ? this.llmSettings.remotes?.[provider] : undefined;
+    const temp = remote?.temperature ?? this.llmSettings.temperature ?? 0.3;
+    const topK = remote?.top_k ?? this.llmSettings.top_k ?? 40;
+    const topP = remote?.top_p ?? this.llmSettings.top_p ?? 0.9;
+    const maxTok = remote?.max_tokens ?? this.llmSettings.max_tokens ?? 512;
+
+    this.tempSlider.value = String(temp);
+    this.tempValEl.textContent = temp.toFixed(2);
+    this.topKSlider.value = String(topK);
+    this.topKValEl.textContent = String(Math.round(topK));
+    this.topPSlider.value = String(topP);
+    this.topPValEl.textContent = topP.toFixed(2);
+    this.maxTokSlider.value = String(maxTok);
+    this.maxTokValEl.textContent = String(Math.round(maxTok));
+  }
+
+  private applyModelDefaultsIfPresent(modelId: string): void {
+    const info = this.remoteModelsById.get(modelId);
+    if (!info) return;
+    if (typeof info.default_temperature === "number") {
+      this.tempSlider.value = String(info.default_temperature);
+      this.tempValEl.textContent = info.default_temperature.toFixed(2);
+    }
+    if (typeof info.default_top_k === "number") {
+      this.topKSlider.value = String(info.default_top_k);
+      this.topKValEl.textContent = String(Math.round(info.default_top_k));
+    }
+    if (typeof info.default_top_p === "number") {
+      this.topPSlider.value = String(info.default_top_p);
+      this.topPValEl.textContent = info.default_top_p.toFixed(2);
+    }
+  }
+
+  private isGeminiDeprecatedSamplingModel(modelId: string): boolean {
+    const bare = modelId.trim().replace(/^models\//, "").toLowerCase();
+    return (
+      bare.startsWith("gemini-3.6") ||
+      bare.startsWith("gemini-3.8") ||
+      bare.startsWith("gemini-3.9") ||
+      bare.startsWith("gemini-4")
+    );
+  }
+
   private syncProviderPanels(): void {
     const prov = this.providerSelectEl.value;
     const isRemote = prov !== "local";
+    const activeModel = (this.openaiModelInput?.value || this.llmSettings?.remotes?.[prov]?.model || "").trim();
+    const openRouterMeta = prov === "openrouter" ? this.remoteModelsById.get(activeModel) : undefined;
+    const supported = openRouterMeta?.supported_parameters;
+
+    let supportsTemp = true;
+    let supportsTopP = true;
+    let supportsTopK = prov === "local" || prov === "openrouter" || prov === "agnes";
+
+    if (prov === "gemini" && this.isGeminiDeprecatedSamplingModel(activeModel)) {
+      supportsTemp = false;
+      supportsTopP = false;
+      supportsTopK = false;
+    } else if (prov === "openrouter" && supported && supported.length > 0) {
+      supportsTemp = supported.includes("temperature");
+      supportsTopP = supported.includes("top_p");
+      supportsTopK = supported.includes("top_k");
+    }
+
     this.localPanelEl.classList.toggle("hidden", isRemote);
     this.openaiPanelEl.classList.toggle("hidden", !isRemote);
     this.showFreeRowEl.classList.toggle("hidden", prov !== "openrouter");
-    this.chatOnlyRowEl.classList.toggle("hidden", prov !== "openai" && prov !== "agnes");
+    this.chatOnlyRowEl.classList.toggle("hidden", prov !== "gemini" && prov !== "agnes");
+    this.tempRowEl?.classList.toggle("hidden", !supportsTemp);
+    this.topKRowEl?.classList.toggle("hidden", !supportsTopK);
+    this.topPRowEl?.classList.toggle("hidden", !supportsTopP);
+
+    if (this.tuningNoteEl) {
+      if (prov === "local") {
+        this.tuningNoteEl.textContent = "Local llama.cpp: Temp, Top-K, Top-P & Max Tokens active.";
+      } else if (prov === "agnes") {
+        this.tuningNoteEl.textContent = "Agnes AI: Temp, Top-K, Top-P & Max Tokens active.";
+      } else if (prov === "openrouter") {
+        const activeList = [
+          supportsTemp ? "Temp" : null,
+          supportsTopK ? "Top-K" : null,
+          supportsTopP ? "Top-P" : null,
+          "Max Tokens",
+        ]
+          .filter(Boolean)
+          .join(", ");
+        this.tuningNoteEl.textContent = `OpenRouter (${activeModel || "auto"}): ${activeList} active.`;
+      } else if (!supportsTemp) {
+        this.tuningNoteEl.textContent = `Google Gemini (${activeModel}): Temp, Top-P & Top-K omitted (deprecated on 3.6+/4.x); Max Tokens active.`;
+      } else {
+        this.tuningNoteEl.textContent = `Google Gemini (${activeModel || "3.5-flash-lite"}): Temp, Top-P & Max Tokens active (Top-K unsupported; keep Temp 1.0 on 3.x).`;
+      }
+    }
   }
 
   private async refreshRemoteModels(): Promise<void> {
@@ -437,8 +533,10 @@ export class LlmSection {
       const models = await this.handlers.onListRemoteModels(provider, baseUrl, apiKey, freeOnly, chatOnly);
       if (seq !== this.remoteModelReqSeq) return;
       const currentModel = (this.openaiModelInput?.value || remote?.model || "").trim();
+      this.remoteModelsById.clear();
       this.remoteModelSelectEl.innerHTML = "";
       for (const m of models) {
+        this.remoteModelsById.set(m.id, m);
         const opt = document.createElement("option");
         opt.value = m.id;
         opt.textContent = m.id;
@@ -452,6 +550,7 @@ export class LlmSection {
         this.remoteModelSelectEl.appendChild(customOpt);
       }
       if (currentModel) this.remoteModelSelectEl.value = currentModel;
+      this.syncProviderPanels();
       const tag = freeOnly ? " :free" : chatOnly ? " chat" : "";
       this.remoteModelStatusEl.textContent = `${models.length}${tag} model(s) loaded`;
     } catch (err) {

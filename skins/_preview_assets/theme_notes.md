@@ -61,23 +61,23 @@
 
 | Skin | Status | Source Clip | `--rate` | `--temp` | `--steps` | `--eos-threshold` | `--frames-after-eos` | `--noise-clamp` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **kitty** | Promoted (`Variant E`) | `work/skins/kitty/voice/lynx_cat_full_001.wav` | `0.88` | `0.30` | `4` | default (`-1.0`) | default | default |
-| **cybernetic** | Promoted (`Variant D`) | `work/skins/cybernetic/voice/cyber_girl_intro.wav` | `0.90` | `0.35` | `4` | default (`-1.0`) | default | default |
-| **sourCherry** | Promoted (`Variant G`) | `work/skins/sourCherry/voice/bad_seed_bad_day.wav` | `0.90` | `0.35` | `4` | default (`-1.0`) | default | default |
-| **gremlin** | Promoted (`003.wav`) | `work/skins/gremlin/voice/003.wav` | `1.00` | `0.35` | `4` | default (`-1.0`) | default | default |
+| **kitty** | (`001_B.wav`) | `work/skins/kitty/voice/001_B.wav` | default | `0.35` | `4` | default (`-1.0`) | default | default |
+| **cybernetic** | (`001_B.wav`) | `work/skins/cybernetic/voice/001_B.wav` | default | `0.35` | `4` | default (`-1.0`) | default | default |
+| **sourCherry** | (`001_B.wav`) | `work/skins/sourCherry/voice/001_B.wav` | default | `0.35` | `4` | default (`-1.0`) | default | default |
+| **gremlin** | (`001_B.wav`) | `work/skins/gremlin/voice/001_B.wav` | default | `0.35` | `4` | default (`-1.0`) | default | default |
 
 ### Commands
 
 ```powershell
-# kitty (Promoted Variant E)
-python scripts/skin_tools/scripts/create_voice.py --input work/skins/kitty/voice/lynx_cat_full_001.wav --skin kitty --rate 0.88 --temp 0.30 --steps 4 --demo skins/_preview_assets/voices/kitty.wav
+# kitty (001_B.wav)
+python scripts/skin_tools/scripts/create_voice.py --input work/skins/kitty/voice/001_B.wav --skin kitty --temp 0.35 --steps 4 --demo skins/_preview_assets/voices/kitty.wav
 
-# cybernetic (Promoted Variant D)
-python scripts/skin_tools/scripts/create_voice.py --input work/skins/cybernetic/voice/cyber_girl_intro.wav --skin cybernetic --rate 0.90 --temp 0.35 --steps 4 --demo skins/_preview_assets/voices/cybernetic.wav
+# cybernetic (001_B.wav)
+python scripts/skin_tools/scripts/create_voice.py --input work/skins/cybernetic/voice/001_B.wav --skin cybernetic --temp 0.35 --steps 4 --demo skins/_preview_assets/voices/cybernetic.wav
 
-# sourCherry (Promoted Variant G)
-python scripts/skin_tools/scripts/create_voice.py --input work/skins/sourCherry/voice/bad_seed_bad_day.wav --skin sourCherry --rate 0.90 --temp 0.35 --steps 4 --demo skins/_preview_assets/voices/sourCherry.wav
+# sourCherry (001_B.wav)
+python scripts/skin_tools/scripts/create_voice.py --input work/skins/sourCherry/voice/001_B.wav --skin sourCherry --temp 0.35 --steps 4 --demo skins/_preview_assets/voices/sourCherry.wav
 
-# gremlin (003.wav)
-python scripts/skin_tools/scripts/create_voice.py --input work/skins/gremlin/voice/003.wav --skin gremlin --temp 0.35 --steps 4 --demo skins/_preview_assets/voices/gremlin.wav
+# gremlin (001_B.wav)
+python scripts/skin_tools/scripts/create_voice.py --input work/skins/gremlin/voice/001_B.wav --skin gremlin --temp 0.35 --steps 4 --demo skins/_preview_assets/voices/gremlin.wav
 ```

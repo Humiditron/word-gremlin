@@ -13,6 +13,9 @@ pub struct RemoteProviderDto {
     pub model: String,
     pub api_key_env: String,
     pub api_key: String,
+    pub temperature: f32,
+    pub top_k: u32,
+    pub top_p: f32,
     pub max_tokens: u32,
     pub has_env_key: bool,
 }
@@ -52,6 +55,9 @@ fn build_remote_dto(remote: &config::OpenAiConfig) -> RemoteProviderDto {
         model: remote.model.clone(),
         api_key_env: remote.api_key_env.clone(),
         api_key: remote.api_key.clone(),
+        temperature: remote.temperature,
+        top_k: remote.top_k,
+        top_p: remote.top_p,
         max_tokens: remote.max_tokens,
         has_env_key,
     }
@@ -61,7 +67,7 @@ pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
     let mut remotes = HashMap::new();
     remotes.insert("openrouter".to_string(), build_remote_dto(&cfg.llm.openrouter));
     remotes.insert("agnes".to_string(), build_remote_dto(&cfg.llm.agnes));
-    remotes.insert("openai".to_string(), build_remote_dto(&cfg.llm.openai));
+    remotes.insert("gemini".to_string(), build_remote_dto(&cfg.llm.gemini));
     let mut backends: Vec<LocalBackendDto> = cfg
         .llm
         .backends
@@ -158,10 +164,10 @@ pub fn save_llm_settings(
     let clean_provider = provider.trim().to_ascii_lowercase();
     if !matches!(
         clean_provider.as_str(),
-        "local" | "openrouter" | "agnes" | "openai"
+        "local" | "openrouter" | "agnes" | "gemini"
     ) {
         return Err(format!(
-            "Invalid llm.provider '{provider}' (expected 'local', 'openrouter', 'agnes', or 'openai')"
+            "Invalid llm.provider '{provider}' (expected 'local', 'openrouter', 'agnes', or 'gemini')"
         ));
     }
     let updated = {
@@ -183,22 +189,6 @@ pub fn save_llm_settings(
                 cfg.llm.active_backend = clean_backend.to_string();
             }
         }
-        if let Some(temp) = temperature {
-            if temp.is_finite() {
-                cfg.llm.temperature = temp.clamp(0.0, 2.0);
-            }
-        }
-        if let Some(k) = top_k {
-            cfg.llm.top_k = k.clamp(1, 200);
-        }
-        if let Some(p) = top_p {
-            if p.is_finite() {
-                cfg.llm.top_p = p.clamp(0.05, 1.0);
-            }
-        }
-        if let Some(mt) = max_tokens {
-            cfg.llm.max_tokens = mt.clamp(64, 8192);
-        }
         if let Some(remote) = cfg.llm.remote_config_mut(&clean_provider) {
             if !base_url.trim().is_empty() {
                 remote.base_url = base_url.trim().to_string();
@@ -207,8 +197,38 @@ pub fn save_llm_settings(
                 remote.model = model.trim().to_string();
             }
             remote.api_key = api_key.trim().to_string();
+            if let Some(temp) = temperature {
+                if temp.is_finite() {
+                    remote.temperature = temp.clamp(0.0, 2.0);
+                }
+            }
+            if let Some(k) = top_k {
+                remote.top_k = k.clamp(1, 200);
+            }
+            if let Some(p) = top_p {
+                if p.is_finite() {
+                    remote.top_p = p.clamp(0.05, 1.0);
+                }
+            }
             if let Some(mt) = max_tokens {
                 remote.max_tokens = mt.clamp(64, 8192);
+            }
+        } else {
+            if let Some(temp) = temperature {
+                if temp.is_finite() {
+                    cfg.llm.temperature = temp.clamp(0.0, 2.0);
+                }
+            }
+            if let Some(k) = top_k {
+                cfg.llm.top_k = k.clamp(1, 200);
+            }
+            if let Some(p) = top_p {
+                if p.is_finite() {
+                    cfg.llm.top_p = p.clamp(0.05, 1.0);
+                }
+            }
+            if let Some(mt) = max_tokens {
+                cfg.llm.max_tokens = mt.clamp(64, 8192);
             }
         }
         cfg.save()?;
@@ -304,4 +324,15 @@ pub async fn install_llama_backend(
 pub fn sidecar_stop(state: State<'_, AppState>) -> Result<(), String> {
     state.sidecar.stop();
     Ok(())
+}
+
+#[tauri::command]
+pub fn set_chat_context(state: State<'_, AppState>, enabled: bool) -> bool {
+    state.sidecar.set_persist_context(enabled);
+    state.sidecar.is_persist_context()
+}
+
+#[tauri::command]
+pub fn clear_chat_history(state: State<'_, AppState>) {
+    state.sidecar.clear_chat_history();
 }

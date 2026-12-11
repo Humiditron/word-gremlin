@@ -262,8 +262,11 @@ export class McpSection {
     const disabledServers: string[] = [];
     const disabledTools: string[] = [];
     for (const srv of [...this.overview.builtin_servers, ...this.overview.user_servers]) {
-      if (!srv.enabled) {
+      if (!srv.enabled && srv.name !== "radio") {
         disabledServers.push(srv.name);
+      }
+      if (srv.name === "radio" && !srv.enabled) {
+        continue;
       }
       for (const tool of srv.tools) {
         if (!tool.enabled) {

@@ -52,6 +52,16 @@ pub struct ToolCallRecord {
 pub struct RemoteModelInfo {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_parameters: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_completion_tokens: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +82,8 @@ pub(crate) struct RunningSidecar {
 pub struct SidecarSupervisor {
     pub(crate) config: Mutex<AppConfig>,
     pub(crate) allow_web: AtomicBool,
+    pub(crate) persist_context: AtomicBool,
+    pub(crate) chat_history: Mutex<Vec<(String, String)>>,
     pub(crate) state: Mutex<Option<RunningSidecar>>,
     pub(crate) http: reqwest::Client,
 }
@@ -86,6 +98,8 @@ impl SidecarSupervisor {
         Self {
             config: Mutex::new(config),
             allow_web,
+            persist_context: AtomicBool::new(true),
+            chat_history: Mutex::new(Vec::new()),
             state: Mutex::new(None),
             http,
         }
@@ -124,6 +138,23 @@ impl SidecarSupervisor {
 
     pub fn is_allow_web(&self) -> bool {
         self.allow_web.load(Ordering::Relaxed)
+    }
+
+    pub fn set_persist_context(&self, enabled: bool) {
+        self.persist_context.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            self.clear_chat_history();
+        }
+    }
+
+    pub fn is_persist_context(&self) -> bool {
+        self.persist_context.load(Ordering::Relaxed)
+    }
+
+    pub fn clear_chat_history(&self) {
+        if let Ok(mut h) = self.chat_history.lock() {
+            h.clear();
+        }
     }
 
     pub fn endpoint_base(&self) -> String {

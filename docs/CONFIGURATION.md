@@ -37,22 +37,22 @@ All Word Gremlin runtime settings live in [`config.default.json`](../config.defa
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `llm.enabled` | `bool` | `true` | Master toggle for LLM chat and `smart_fix`. |
-| `llm.provider` | `string` | `"openrouter"` | Active provider: `"local"`, `"openrouter"`, `"agnes"`, or `"openai"`. |
+| `llm.provider` | `string` | `"openrouter"` | Active provider: `"local"`, `"openrouter"`, `"agnes"`, or `"gemini"`. |
 | `llm.host` | `string` | `"127.0.0.1"` | Bind host for local `llama-server`. |
 | `llm.port` | `number` | `8088` | Bind port for local `llama-server`. |
 | `llm.ctx_size` | `number` | `2048` | Context window size passed to `llama-server`. |
 | `llm.idle_unload_seconds` | `number` | `300` | Idle TTL (seconds) before `llama-server` is unloaded. |
-| `llm.temperature` | `number` | `0.3` | Sampling temperature (`0.0`–`2.0`). Automatically omitted for reasoning models (`o1`, `o3`, `gpt-5`). |
-| `llm.top_k` | `number` | `40` | Top-K sampling cutoff (`1`–`200`, applied to local `llama-server`). |
-| `llm.top_p` | `number` | `0.9` | Nucleus sampling `top_p` (`0.05`–`1.0`). |
-| `llm.max_tokens` | `number` | `512` | Max completion tokens (`64`–`8192`). |
+| `llm.temperature` | `number` | `0.3` | Local sampling temperature (`0.0`–`2.0`). |
+| `llm.top_k` | `number` | `40` | Local Top-K sampling cutoff (`1`–`200`). |
+| `llm.top_p` | `number` | `0.9` | Local nucleus sampling `top_p` (`0.05`–`1.0`). |
+| `llm.max_tokens` | `number` | `512` | Local max completion tokens (`64`–`8192`). |
 | `llm.model_filename` | `string` | `"Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"` | Exact `.gguf` filename inside `llm.models_dir`. |
 | `llm.models_dir` | `string` | `".word-gremlin/models"` | Directory containing local `.gguf` models. |
 | `llm.active_backend` | `string` | `"vulkan"` | Key into `llm.backends` (`vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, `openvino`). |
 | `llm.backends` | `Record<string, { server_exe, n_gpu_layers }>` | `vulkan`, `cpu` | Executable path and GPU layer count per backend. |
 
-#### Remote Provider Blocks (`llm.openrouter`, `llm.agnes`, `llm.openai`)
-Each remote block defines `base_url`, `model`, `api_key_env`, `api_key`, `max_tokens`, and `extra_headers`. Word Gremlin checks `api_key_env` in the process environment first, then falls back to inline `api_key`.
+#### Remote Provider Blocks (`llm.openrouter`, `llm.agnes`, `llm.gemini`)
+Each remote block defines `base_url`, `model`, `api_key_env`, `api_key`, `temperature`, `top_k`, `top_p`, `max_tokens`, and `extra_headers`. Word Gremlin checks `api_key_env` in the process environment first, then falls back to inline `api_key`. See [SUPPORTED_MODELS.md](SUPPORTED_MODELS.md) for provider API parameter rules and recommended presets.
 
 ### `mcp` Section
 
@@ -68,20 +68,29 @@ Each remote block defines `base_url`, `model`, `api_key_env`, `api_key`, `max_to
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `tts.enabled` | `bool` | `true` | Enables offline CPU neural TTS via in-process Pocket TTS. |
+| `tts.enabled` | `bool` | `false` | Enables offline CPU neural TTS via in-process Pocket TTS. |
 | `tts.auto_speak` | `bool` | `false` | Automatically speaks incoming Gremlin chat replies aloud. |
 | `tts.model` | `string` | `"english_18m_refl_2026-10"` | Pocket TTS checkpoint name. |
 | `tts.quant` | `string` | `"q8_0"` | Quantization (`"q8_0"` or `"f32"`). |
-| `tts.voice` | `string` | `""` | Global fallback voice name. |
 | `tts.skin_voices` | `Record<string, string>` | `{}` | Per-skin user voice overrides. |
 | `tts.lang` | `string` | `"en"` | Language tag. |
-| `tts.speed` | `number` | `1.0` | Web Audio playback rate (`0.5`–`2.0`). |
+| `tts.speed` | `number` | `1.0` | Pitch-preserving WSOLA time-stretch speed (`0.5`–`2.0`). |
 | `tts.temperature` | `number \| null` | `null` | Runtime sampling temperature override (`0.0`–`1.5`). |
 | `tts.sampler_decode_steps` | `number \| null` | `null` | Runtime LSD decode steps override (`1`–`20`). |
 | `tts.noise_clamp` | `number \| null` | `null` | Runtime noise clamp override (`0.0`–`5.0`). |
 | `tts.eos_threshold` | `number \| null` | `null` | Runtime end-of-sequence threshold override (`-10.0`–`0.0`). |
 
-> **Precedence:** `tts.skin_voices[active_skin]` → `skins/<active_skin>/skin.json` `persona.voice` → `tts.voice` → Pocket TTS default (`alba`). Runtime voice parameters in `tts.*` override `persona.voice_params` in `skin.json` when set.
+> **Precedence:** `tts.skin_voices[active_skin]` → `skins/<active_skin>/skin.json` `persona.voice` → Pocket TTS default (`alba`). Runtime voice parameters in `tts.*` override `persona.voice_params` in `skin.json` when set.
+
+### `radio` Section (Opt-In Pandora / `gremlin-radio-mcp`)
+
+| Key | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `radio.enabled` | `bool` | `false` | Enables the built-in `radio` MCP server (`gremlin-radio-mcp`). |
+| `radio.provider` | `string` | `"pandora"` | Radio backend provider identifier (pure-Rust `libpiano` JSON API). |
+| `radio.default_station` | `string` | `""` | Optional preferred station name. |
+| `radio.autostart` | `bool` | `false` | Starts the background `gremlin-radio-mcp --daemon` on app launch when enabled. |
+| `radio.squelch_on_speak` | `bool` | `true` | Automatically pauses radio playback while Pocket TTS is speaking and resumes afterward. |
 
 ## 3. `mcp_servers.default.json` Schema
 
@@ -92,6 +101,10 @@ Manage built-in (`gremlin_tools`) and user-installed stdio MCP servers via **Set
   "mcpServers": {
     "gremlin_tools": {
       "command": "./gremlin-mcp-tools",
+      "args": ["--data-dir", "${USER_DATA_DIR}"]
+    },
+    "radio": {
+      "command": "./gremlin-radio-mcp",
       "args": ["--data-dir", "${USER_DATA_DIR}"]
     }
   }
@@ -104,8 +117,10 @@ Manage built-in (`gremlin_tools`) and user-installed stdio MCP servers via **Set
 | :--- | :--- |
 | `OPENROUTER_API_KEY` | API key for `llm.provider = "openrouter"`. |
 | `AGNES_API_KEY` | API key for `llm.provider = "agnes"`. |
-| `OPENAI_API_KEY` | API key for `llm.provider = "openai"`. |
+| `GEMINI_API_KEY` | API key (`AIza...`) from [Google AI Studio](https://aistudio.google.com/apikey) for `llm.provider = "gemini"`. |
 | `WORD_GREMLIN_MODELS_DIR` | Overrides `llm.models_dir` for local `.gguf` files. |
 | `WORD_GREMLIN_LLAMA_SERVER` | Overrides `llm.backends.<active_backend>.server_exe`. |
 | `RAYON_NUM_THREADS` | Overrides the startup physical-core cap (`phys - 1`). |
 | `HF_TOKEN` | Hugging Face token for gated Pocket TTS voice-cloning checkpoints. |
+| `PANDORA_USER` | Overrides the username stored encrypted in `.word-gremlin/player.hash`. |
+| `PANDORA_PASSWORD` | Overrides the password stored encrypted in `.word-gremlin/player.hash`. |

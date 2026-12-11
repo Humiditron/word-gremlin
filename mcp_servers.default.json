@@ -6,6 +6,13 @@
         "--data-dir",
         "${USER_DATA_DIR}"
       ]
+    },
+    "radio": {
+      "command": "./gremlin-radio-mcp",
+      "args": [
+        "--data-dir",
+        "${USER_DATA_DIR}"
+      ]
     }
   }
 }

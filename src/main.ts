@@ -13,6 +13,8 @@ import type {
   McpOverview,
   ModelDownloadProgress,
   ModelProfileStatus,
+  RadioPlayerState,
+  RadioSettings,
   RemoteModelInfo,
   SidecarStatus,
   SkinPreview,
@@ -55,6 +57,8 @@ async function bootstrap(): Promise<void> {
   let liveCycleHue = 199;
   let hueCycleTimer: number | null = null;
   let ttsAutoSpeak = false;
+  let radioSquelchEnabled = true;
+  let squelchedByTts = false;
   let ttsWarming = false;
   let audioCtx: AudioContext | null = null;
   let speakGeneration = 0;
@@ -100,7 +104,25 @@ async function bootstrap(): Promise<void> {
     return bytes.buffer;
   };
 
-  const stopStreamingAudio = (): void => {
+  const squelchRadioForSpeak = (): void => {
+    if (radioSquelchEnabled && !squelchedByTts && chat.isRadioPlaying()) {
+      squelchedByTts = true;
+      void invoke<RadioPlayerState>("radio_control", { action: "pause", value: null })
+        .then((st) => chat.setRadioState(st))
+        .catch(() => {});
+    }
+  };
+
+  const unsquelchRadioAfterSpeak = (): void => {
+    if (squelchedByTts) {
+      squelchedByTts = false;
+      void invoke<RadioPlayerState>("radio_control", { action: "play", value: null })
+        .then((st) => chat.setRadioState(st))
+        .catch(() => {});
+    }
+  };
+
+  const stopStreamingAudio = (keepSquelched = false): void => {
     speakGeneration += 1;
     cancelPendingStreamWait?.();
     cancelPendingStreamWait = null;
@@ -116,6 +138,9 @@ async function bootstrap(): Promise<void> {
     nextStartTime = 0;
     setActiveSpeakId(null);
     void invoke("tts_stop").catch(() => {});
+    if (!keepSquelched) {
+      unsquelchRadioAfterSpeak();
+    }
   };
 
   const warmupTtsInBackground = async (currentStatus: TtsStatus): Promise<void> => {
@@ -146,10 +171,11 @@ async function bootstrap(): Promise<void> {
     const clean = text.trim();
     if (!clean) return;
     if (sourceId && activeSpeakId === sourceId) {
-      stopStreamingAudio();
+      stopStreamingAudio(false);
       return;
     }
-    stopStreamingAudio();
+    stopStreamingAudio(true);
+    squelchRadioForSpeak();
     const gen = speakGeneration;
     setActiveSpeakId(sourceId ?? "__generic__");
     let streamFinished = false;
@@ -191,6 +217,7 @@ async function bootstrap(): Promise<void> {
             source.disconnect();
             if (gen === speakGeneration && streamFinished && activeSources.size === 0) {
               setActiveSpeakId(null);
+              unsquelchRadioAfterSpeak();
             }
           };
           source.start(startAt);
@@ -222,6 +249,7 @@ async function bootstrap(): Promise<void> {
       if (gen === speakGeneration) {
         if (activeSources.size === 0) {
           setActiveSpeakId(null);
+          unsquelchRadioAfterSpeak();
         }
         const refreshed = await invoke<TtsStatus>("get_tts_status");
         configDrawer.setTtsStatus(refreshed);
@@ -230,6 +258,7 @@ async function bootstrap(): Promise<void> {
     } catch (err) {
       if (gen === speakGeneration) {
         setActiveSpeakId(null);
+        unsquelchRadioAfterSpeak();
         bubble.showAlert("TTS Speak Failed", String(err));
         reanchorPanels();
       }
@@ -392,6 +421,21 @@ async function bootstrap(): Promise<void> {
     },
     onQuitApp: async () => {
       await invoke("quit_app");
+    },
+    onToggleContext: async (enabled: boolean) => {
+      await invoke("set_chat_context", { enabled });
+    },
+    onRadioControl: async (action: string, value?: string) => {
+      try {
+        const st = await invoke<RadioPlayerState>("radio_control", {
+          action,
+          value: value ?? null,
+        });
+        chat.setRadioState(st);
+      } catch (err) {
+        bubble.showAlert("Radio Action Failed", String(err));
+        reanchorPanels();
+      }
     },
     onSpeak: speakText,
     onStopSpeak: stopStreamingAudio,
@@ -611,6 +655,23 @@ async function bootstrap(): Promise<void> {
       }
       reanchorPanels();
     },
+    onSaveRadioSettings: async (enabled, username, password, defaultStation, autostart, squelchOnSpeak) => {
+      const updated = await invoke<RadioSettings>("save_radio_settings", {
+        enabled,
+        username,
+        password,
+        defaultStation,
+        autostart,
+        squelchOnSpeak,
+      });
+      radioSquelchEnabled = updated.squelch_on_speak ?? true;
+      try {
+        configDrawer.setMcpOverview(await invoke<McpOverview>("get_mcp_overview"));
+      } catch {}
+      return updated;
+    },
+    onRelaunchRadio: async () => invoke<RadioSettings>("relaunch_radio_daemon"),
+    onStopRadio: async () => invoke<RadioSettings>("stop_radio_daemon"),
     onStopSidecar: async () => {
       await invoke("sidecar_stop");
       animator.setState("idle");
@@ -720,6 +781,15 @@ async function bootstrap(): Promise<void> {
       void warmupTtsInBackground(ttsStatus);
     }
 
+    try {
+      const radioCfg = await invoke<RadioSettings>("get_radio_settings");
+      radioSquelchEnabled = radioCfg.squelch_on_speak ?? true;
+      configDrawer.setRadioSettings(radioCfg);
+    } catch {}
+    try {
+      chat.setRadioState(await invoke<RadioPlayerState>("get_radio_state"), false);
+    } catch {}
+
     themeColor = await invoke<ThemeColorSettings>("get_theme_color");
     configDrawer.setThemeColor(themeColor);
     applyThemeColorMode();
@@ -778,6 +848,10 @@ async function bootstrap(): Promise<void> {
 
   await listen<TtsDownloadProgress>("gremlin://tts-download-progress", (ev) => {
     configDrawer.updateTtsDownloadProgress(ev.payload);
+  });
+
+  await listen<RadioPlayerState>("gremlin://radio-state", (ev) => {
+    chat.setRadioState(ev.payload);
   });
 
   await listen<void>("gremlin://toggle-hide", () => {

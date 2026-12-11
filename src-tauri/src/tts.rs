@@ -419,8 +419,8 @@ impl TtsSupervisor {
         let raw_pcm = loaded
             .backend
             .synthesize(&voice_key, &voice_source, &normalized, &gen_params)?;
-        let pcm = apply_speed_stretch(&raw_pcm, cfg.speed)?;
         let sample_rate = loaded.backend.sample_rate();
+        let pcm = apply_speed_stretch(&raw_pcm, cfg.speed, sample_rate)?;
         let audio_secs = pcm.len() as f32 / sample_rate.max(1) as f32;
         eprintln!(
             "[TTS] synthesized {:.2}s audio in {}ms (voice={})",
@@ -510,7 +510,7 @@ impl TtsSupervisor {
                 if first_chunk_ms.is_none() {
                     first_chunk_ms = Some(t0.elapsed().as_millis());
                 }
-                let stretched = apply_speed_stretch(chunk_pcm, cfg.speed)?;
+                let stretched = apply_speed_stretch(chunk_pcm, cfg.speed, sample_rate)?;
                 total_samples += stretched.len();
                 let wav = encode_pcm_f32_to_wav(&stretched, sample_rate)?;
                 let wav_base64 = base64::engine::general_purpose::STANDARD.encode(wav);
@@ -653,26 +653,103 @@ fn normalize_tts_text(raw: &str) -> String {
     out
 }
 
-fn apply_speed_stretch(pcm: &[f32], speed: f32) -> Result<Vec<f32>, String> {
+/// Speech-optimized WSOLA (Waveform Similarity Overlap-Add) time-stretching.
+/// Preserves pitch without STFT phase-vocoder hollowness or echo artifacts.
+fn apply_speed_stretch(pcm: &[f32], speed: f32, sample_rate: u32) -> Result<Vec<f32>, String> {
     let rate = if speed.is_finite() {
         speed.clamp(0.5, 2.0) as f64
     } else {
         1.0
     };
-    if (rate - 1.0).abs() < 0.01 || pcm.len() < 2048 {
+    let sr = sample_rate.max(8_000) as usize;
+    // ~24ms frame (even for exact 50% overlap), ~12ms output hop, +/-6ms search tolerance
+    let mut frame_len = (sr * 24 / 1000).max(256);
+    if frame_len % 2 != 0 {
+        frame_len += 1;
+    }
+    let hop_out = frame_len / 2;
+    let tolerance = (sr * 6 / 1000).max(48);
+
+    if (rate - 1.0).abs() < 0.01 || pcm.len() < frame_len * 2 {
         return Ok(pcm.to_vec());
     }
-    let arr = ndarray::Array1::from_iter(pcm.iter().map(|&s| s as f64));
-    let stretched = librosa::effects::time_stretch(
-        arr.view(),
-        rate,
-        &librosa::StftParams::default(),
-    )
-    .map_err(|e| format!("TTS time_stretch failed: {e}"))?;
-    Ok(stretched
-        .into_iter()
-        .map(|v| (v as f32).clamp(-1.0, 1.0))
-        .collect())
+
+    // Periodic Hann window for exact 50% overlap-add unity gain
+    let window: Vec<f32> = (0..frame_len)
+        .map(|i| {
+            let phase = 2.0 * std::f32::consts::PI * (i as f32) / (frame_len as f32);
+            0.5 * (1.0 - phase.cos())
+        })
+        .collect();
+
+    let expected_len = ((pcm.len() as f64) / rate).round() as usize + frame_len;
+    let mut out = vec![0.0f32; expected_len];
+    let mut norm = vec![0.0f32; expected_len];
+
+    // Seed first frame directly at input offset 0
+    for i in 0..frame_len {
+        out[i] += pcm[i] * window[i];
+        norm[i] += window[i];
+    }
+
+    let mut out_pos = hop_out;
+    let mut in_pos_f = (hop_out as f64) * rate;
+    let max_in_start = pcm.len() - frame_len;
+
+    while out_pos + frame_len <= expected_len {
+        let nominal_in = in_pos_f.round() as isize;
+        if nominal_in as usize >= max_in_start {
+            break;
+        }
+
+        let search_lo = (nominal_in - tolerance as isize).max(0) as usize;
+        let search_hi = ((nominal_in + tolerance as isize) as usize).min(max_in_start);
+
+        // Find input offset whose first `hop_out` samples best correlate with
+        // the already-synthesized overlap region `out[out_pos .. out_pos + hop_out]`.
+        let mut best_in = (nominal_in.max(0) as usize).min(max_in_start);
+        let mut best_score = f32::NEG_INFINITY;
+        for cand in search_lo..=search_hi {
+            let mut dot = 0.0f32;
+            let mut energy_in = 1e-9f32;
+            let mut i = 0;
+            // Stride 2 for fast O(tolerance * hop_out / 2) search
+            while i < hop_out {
+                let target = out[out_pos + i];
+                let sample = pcm[cand + i];
+                dot += target * sample;
+                energy_in += sample * sample;
+                i += 2;
+            }
+            let score = dot / energy_in.sqrt();
+            if score > best_score {
+                best_score = score;
+                best_in = cand;
+            }
+        }
+
+        for i in 0..frame_len {
+            out[out_pos + i] += pcm[best_in + i] * window[i];
+            norm[out_pos + i] += window[i];
+        }
+
+        out_pos += hop_out;
+        in_pos_f += (hop_out as f64) * rate;
+    }
+
+    let final_len = out_pos.min(out.len());
+    let result = out[..final_len]
+        .iter()
+        .zip(&norm[..final_len])
+        .map(|(&s, &w)| {
+            if w > 1e-4 {
+                (s / w).clamp(-1.0, 1.0)
+            } else {
+                s.clamp(-1.0, 1.0)
+            }
+        })
+        .collect();
+    Ok(result)
 }
 
 pub fn encode_pcm_f32_to_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> {
@@ -704,6 +781,25 @@ pub fn encode_pcm_f32_to_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wsola_speed_stretch_preserves_bounds_and_scales_duration() {
+        let sr = 24_000u32;
+        // 0.5s of 220 Hz sine wave
+        let pcm: Vec<f32> = (0..12_000)
+            .map(|i| (2.0 * std::f32::consts::PI * 220.0 * (i as f32) / (sr as f32)).sin() * 0.5)
+            .collect();
+        let unity = apply_speed_stretch(&pcm, 1.0, sr).unwrap();
+        assert_eq!(unity.len(), pcm.len());
+
+        let fast = apply_speed_stretch(&pcm, 1.5, sr).unwrap();
+        assert!(fast.len() < pcm.len());
+        assert!(fast.iter().all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
+
+        let slow = apply_speed_stretch(&pcm, 0.75, sr).unwrap();
+        assert!(slow.len() > pcm.len());
+        assert!(slow.iter().all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
+    }
 
     #[test]
     fn encode_pcm_f32_to_wav_produces_valid_header() {
@@ -764,15 +860,12 @@ mod tests {
 
     #[test]
     fn tts_voice_resolution_prefers_skin_override_then_skin_default() {
-        let mut cfg = TtsConfig {
-            voice: "GlobalVoice".to_string(),
-            ..Default::default()
-        };
+        let mut cfg = TtsConfig::default();
         assert_eq!(
             cfg.resolve_voice("cybernetic", Some("SkinVoice")),
             "SkinVoice"
         );
-        assert_eq!(cfg.resolve_voice("cybernetic", None), "GlobalVoice");
+        assert_eq!(cfg.resolve_voice("cybernetic", None), "");
 
         cfg.skin_voices
             .insert("cybernetic".to_string(), "OverrideVoice".to_string());

@@ -81,15 +81,15 @@ fn default_llm_local_max_tokens() -> u32 {
 }
 
 fn default_openai_base_url() -> String {
-    "https://api.openai.com/v1".to_string()
+    "https://generativelanguage.googleapis.com/v1beta/openai".to_string()
 }
 
 fn default_openai_model() -> String {
-    "gpt-4o-mini".to_string()
+    "gemini-3.5-flash-lite".to_string()
 }
 
 fn default_openai_api_key_env() -> String {
-    "OPENAI_API_KEY".to_string()
+    "GEMINI_API_KEY".to_string()
 }
 
 fn default_remote_max_tokens() -> u32 {
@@ -110,6 +110,12 @@ pub struct OpenAiConfig {
     pub api_key_env: String,
     #[serde(default)]
     pub api_key: String,
+    #[serde(default = "default_llm_temperature")]
+    pub temperature: f32,
+    #[serde(default = "default_llm_top_k")]
+    pub top_k: u32,
+    #[serde(default = "default_llm_top_p")]
+    pub top_p: f32,
     #[serde(default = "default_remote_max_tokens")]
     pub max_tokens: u32,
     #[serde(default)]
@@ -123,6 +129,9 @@ impl Default for OpenAiConfig {
             model: default_openai_model(),
             api_key_env: default_openai_api_key_env(),
             api_key: String::new(),
+            temperature: 1.0,
+            top_k: 40,
+            top_p: 0.95,
             max_tokens: default_remote_max_tokens(),
             extra_headers: HashMap::new(),
         }
@@ -137,6 +146,9 @@ pub fn default_openrouter_config() -> OpenAiConfig {
         model: "openrouter/free".to_string(),
         api_key_env: "OPENROUTER_API_KEY".to_string(),
         api_key: String::new(),
+        temperature: 0.4,
+        top_k: 40,
+        top_p: 0.95,
         max_tokens: 2048,
         extra_headers,
     }
@@ -148,6 +160,9 @@ pub fn default_agnes_config() -> OpenAiConfig {
         model: "agnes-3.0-flash".to_string(),
         api_key_env: "AGNES_API_KEY".to_string(),
         api_key: String::new(),
+        temperature: 0.3,
+        top_k: 40,
+        top_p: 0.9,
         max_tokens: 2048,
         extra_headers: HashMap::new(),
     }
@@ -201,7 +216,7 @@ pub struct LlmConfig {
     #[serde(default = "default_agnes_config")]
     pub agnes: OpenAiConfig,
     #[serde(default)]
-    pub openai: OpenAiConfig,
+    pub gemini: OpenAiConfig,
 }
 
 impl LlmConfig {
@@ -250,7 +265,7 @@ impl LlmConfig {
         match self.provider.trim().to_ascii_lowercase().as_str() {
             "openrouter" => Some(("openrouter", &self.openrouter)),
             "agnes" => Some(("agnes", &self.agnes)),
-            "openai" => Some(("openai", &self.openai)),
+            "gemini" => Some(("gemini", &self.gemini)),
             _ => None,
         }
     }
@@ -259,7 +274,7 @@ impl LlmConfig {
         match provider.trim().to_ascii_lowercase().as_str() {
             "openrouter" => Some(&mut self.openrouter),
             "agnes" => Some(&mut self.agnes),
-            "openai" => Some(&mut self.openai),
+            "gemini" => Some(&mut self.gemini),
             _ => None,
         }
     }
@@ -326,8 +341,6 @@ pub struct TtsConfig {
     #[serde(default = "default_tts_quant")]
     pub quant: String,
     #[serde(default)]
-    pub voice: String,
-    #[serde(default)]
     pub skin_voices: HashMap<String, String>,
     #[serde(default = "default_tts_lang")]
     pub lang: String,
@@ -350,7 +363,6 @@ impl Default for TtsConfig {
             auto_speak: false,
             model: default_tts_model(),
             quant: default_tts_quant(),
-            voice: String::new(),
             skin_voices: HashMap::new(),
             lang: default_tts_lang(),
             speed: default_tts_speed(),
@@ -364,7 +376,7 @@ impl Default for TtsConfig {
 
 impl TtsConfig {
     /// Precedence: per-skin user override (`skin_voices[active_skin]`) ->
-    /// skin manifest default (`persona.voice`) -> global `tts.voice` -> model default (`""`).
+    /// skin manifest default (`persona.voice`) -> model default (`""`).
     pub fn resolve_voice(&self, active_skin: &str, skin_default_voice: Option<&str>) -> String {
         if let Some(override_v) = self.skin_voices.get(active_skin) {
             let trimmed = override_v.trim();
@@ -378,11 +390,73 @@ impl TtsConfig {
                 return trimmed.to_string();
             }
         }
-        let global = self.voice.trim();
-        if !global.is_empty() {
-            return global.to_string();
-        }
         String::new()
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_radio_provider() -> String {
+    "pandora".to_string()
+}
+
+fn default_radio_bin_dir() -> String {
+    ".word-gremlin/backends/pianobar".to_string()
+}
+
+fn default_radio_download_url() -> String {
+    "https://github.com/thedmd/pianobar-windows/releases/download/2022.10.09/pianobar-2022.10.09-x64.zip".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadioConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_radio_provider")]
+    pub provider: String,
+    #[serde(default = "default_radio_bin_dir")]
+    pub bin_dir: String,
+    #[serde(default = "default_radio_download_url")]
+    pub download_url: String,
+    #[serde(default)]
+    pub default_station: String,
+    #[serde(default)]
+    pub autostart: bool,
+    #[serde(default = "default_true")]
+    pub squelch_on_speak: bool,
+}
+
+impl Default for RadioConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: default_radio_provider(),
+            bin_dir: default_radio_bin_dir(),
+            download_url: default_radio_download_url(),
+            default_station: String::new(),
+            autostart: false,
+            squelch_on_speak: true,
+        }
+    }
+}
+
+impl RadioConfig {
+    #[allow(dead_code)]
+    pub fn resolved_bin_dir(&self) -> PathBuf {
+        let trimmed = self.bin_dir.trim();
+        let raw = if trimmed.is_empty() {
+            default_radio_bin_dir()
+        } else {
+            trimmed.to_string()
+        };
+        let p = Path::new(&raw);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            resolve_repo_root().join(p)
+        }
     }
 }
 
@@ -410,6 +484,8 @@ pub struct AppConfig {
     pub mcp: McpConfig,
     #[serde(default)]
     pub tts: TtsConfig,
+    #[serde(default)]
+    pub radio: RadioConfig,
 }
 
 impl AppConfig {

@@ -35,6 +35,32 @@ pub struct McpOverview {
     pub user_servers: Vec<McpServerInfo>,
 }
 
+pub fn resolve_binary_by_name(bin_stem: &str) -> Option<PathBuf> {
+    let bin_name = if cfg!(windows) {
+        format!("{bin_stem}.exe")
+    } else {
+        bin_stem.to_string()
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let sibling = parent.join(&bin_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    let repo_root = resolve_repo_root();
+    let candidates = [
+        repo_root.join("target").join("release").join(&bin_name),
+        repo_root.join("target").join("debug").join(&bin_name),
+    ];
+    candidates.into_iter().find(|c| c.is_file())
+}
+
+pub fn resolve_radio_mcp_binary() -> Option<PathBuf> {
+    resolve_binary_by_name("gremlin-radio-mcp")
+}
+
 pub fn resolve_mcp_tools_binary() -> Option<PathBuf> {
     let bin_name = if cfg!(windows) {
         "gremlin-mcp-tools.exe"
@@ -89,16 +115,28 @@ pub fn materialize_mcp_config_filtered(
                 .any(|d| d.eq_ignore_ascii_case(name))
         });
 
-        if let Some(gremlin_tools) = servers.get_mut("gremlin_tools").and_then(|v| v.as_object_mut()) {
-            gremlin_tools.insert("command".to_string(), json!(mcp_bin_str));
-            if let Some(args) = gremlin_tools.get_mut("args").and_then(|v| v.as_array_mut()) {
+        for (srv_name, srv_val) in servers.iter_mut() {
+            let Some(srv_obj) = srv_val.as_object_mut() else {
+                continue;
+            };
+            if let Some(args) = srv_obj.get_mut("args").and_then(|v| v.as_array_mut()) {
                 for item in args.iter_mut() {
                     if item.as_str() == Some("${USER_DATA_DIR}") {
                         *item = json!(data_dir_str);
                     }
                 }
-                if allow_web && !args.iter().any(|a| a.as_str() == Some("--allow-web")) {
+                if srv_name == "gremlin_tools"
+                    && allow_web
+                    && !args.iter().any(|a| a.as_str() == Some("--allow-web"))
+                {
                     args.push(json!("--allow-web"));
+                }
+            }
+            if srv_name == "gremlin_tools" {
+                srv_obj.insert("command".to_string(), json!(mcp_bin_str));
+            } else if srv_name == "radio" {
+                if let Some(radio_bin) = resolve_radio_mcp_binary().and_then(|p| p.to_str().map(String::from)) {
+                    srv_obj.insert("command".to_string(), json!(radio_bin));
                 }
             }
         }
@@ -128,12 +166,20 @@ impl SidecarSupervisor {
         }
         let data_dir = resolve_data_dir();
         let runtime_out = data_dir.join("mcp_servers.runtime.json");
+        let mut effective_disabled = cfg.mcp.disabled_servers.clone();
+        if !cfg.radio.enabled
+            && !effective_disabled
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case("radio"))
+        {
+            effective_disabled.push("radio".to_string());
+        }
         Ok(Some(materialize_mcp_config_filtered(
             &template,
             &data_dir,
             &runtime_out,
             self.is_allow_web(),
-            &cfg.mcp.disabled_servers,
+            &effective_disabled,
         )?))
     }
 
@@ -157,15 +203,17 @@ impl SidecarSupervisor {
 
         let data_dir_str = resolve_data_dir().to_string_lossy().to_string();
         let mcp_bin = resolve_mcp_tools_binary().map(|p| p.to_string_lossy().to_string());
+        let radio_bin = resolve_radio_mcp_binary().map(|p| p.to_string_lossy().to_string());
         let allow_web = self.is_allow_web();
         let mcp_cfg = cfg.mcp.clone();
+        let radio_enabled = cfg.radio.enabled;
 
         tokio::task::spawn_blocking(move || {
             let mut builtin_servers = Vec::new();
             let mut user_servers = Vec::new();
 
             for (name, srv) in servers {
-                let is_builtin = name == "gremlin_tools";
+                let is_builtin = name == "gremlin_tools" || name == "radio";
                 let raw_cmd = srv["command"].as_str().unwrap_or("").to_string();
                 let mut args: Vec<String> = srv["args"]
                     .as_array()
@@ -176,27 +224,28 @@ impl SidecarSupervisor {
                     })
                     .unwrap_or_default();
 
-                let resolved_cmd = if is_builtin {
-                    for item in &mut args {
-                        if item == "${USER_DATA_DIR}" {
-                            *item = data_dir_str.clone();
-                        }
+                for item in &mut args {
+                    if item == "${USER_DATA_DIR}" {
+                        *item = data_dir_str.clone();
                     }
+                }
+                let resolved_cmd = if name == "gremlin_tools" {
                     // Always pass --allow-web during inspection so web tools appear in Section A with their toggle state
                     if !args.iter().any(|a| a == "--allow-web") {
                         args.push("--allow-web".to_string());
                     }
                     mcp_bin.clone().unwrap_or(raw_cmd.clone())
+                } else if name == "radio" {
+                    radio_bin.clone().unwrap_or(raw_cmd.clone())
                 } else {
-                    for item in &mut args {
-                        if item == "${USER_DATA_DIR}" {
-                            *item = data_dir_str.clone();
-                        }
-                    }
                     raw_cmd.clone()
                 };
 
-                let server_enabled = mcp_cfg.is_server_enabled(&name);
+                let server_enabled = if name == "radio" {
+                    radio_enabled && mcp_cfg.is_server_enabled(&name)
+                } else {
+                    mcp_cfg.is_server_enabled(&name)
+                };
                 let (tools, error) = match list_mcp_server_tools(&resolved_cmd, &args) {
                     Ok(raw_tools) => {
                         let mapped = raw_tools
@@ -206,7 +255,7 @@ impl SidecarSupervisor {
                                 let desc = t["description"].as_str().unwrap_or("").to_string();
                                 let requires_web =
                                     matches!(tname.as_str(), "web_dict_lookup" | "wiki_lookup");
-                                let tool_enabled = server_enabled && mcp_cfg.is_tool_enabled(&tname);
+                                let tool_enabled = mcp_cfg.is_tool_enabled(&tname);
                                 Some(McpToolInfo {
                                     name: tname,
                                     description: desc,
@@ -257,7 +306,7 @@ pub fn add_user_mcp_server(
 ) -> Result<(), String> {
     let clean_name = name.trim();
     if clean_name.is_empty()
-        || clean_name.eq_ignore_ascii_case("gremlin_tools")
+        || (clean_name.eq_ignore_ascii_case("gremlin_tools") || clean_name.eq_ignore_ascii_case("radio"))
         || !clean_name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -295,7 +344,7 @@ pub fn add_user_mcp_server(
 
 pub fn remove_user_mcp_server(cfg: &AppConfig, name: &str) -> Result<(), String> {
     let clean_name = name.trim();
-    if clean_name.eq_ignore_ascii_case("gremlin_tools") {
+    if clean_name.eq_ignore_ascii_case("gremlin_tools") || clean_name.eq_ignore_ascii_case("radio") {
         return Err("Built-in 'gremlin_tools' server cannot be removed".to_string());
     }
     let template_path = resolve_repo_root().join(&cfg.mcp.config_path);

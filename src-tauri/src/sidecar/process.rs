@@ -103,7 +103,7 @@ impl SidecarSupervisor {
         }
 
         Err(format!(
-            "Unknown llm.provider '{}' (expected 'local', 'openrouter', 'agnes', or 'openai')",
+            "Unknown llm.provider '{}' (expected 'local', 'openrouter', 'agnes', or 'gemini')",
             cfg.llm.provider.trim().to_ascii_lowercase()
         ))
     }

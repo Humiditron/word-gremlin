@@ -3,6 +3,7 @@ import type {
   McpOverview,
   ModelDownloadProgress,
   ModelProfileStatus,
+  RadioSettings,
   RemoteModelInfo,
   SkinPreview,
   ThemeColorSettings,
@@ -12,13 +13,13 @@ import type {
 
 export const ACTION_STATES = [
   "idle",
+  "blink",
   "sniff",
   "thinking",
   "fixed",
   "smug",
   "casting",
-  "alert",
-  "sleep",
+  "drag",
 ] as const;
 
 export interface ConfigHandlers {
@@ -74,6 +75,16 @@ export interface ConfigHandlers {
   ) => Promise<TtsStatus>;
   onWarmupTts: () => Promise<TtsStatus>;
   onTestSpeak: (text: string, sourceId?: string) => Promise<void>;
+  onSaveRadioSettings: (
+    enabled: boolean,
+    username: string,
+    password: string,
+    defaultStation: string,
+    autostart: boolean,
+    squelchOnSpeak: boolean,
+  ) => Promise<RadioSettings>;
+  onRelaunchRadio: () => Promise<RadioSettings>;
+  onStopRadio: () => Promise<RadioSettings>;
   onQuickInspect: () => Promise<void>;
   onShowLogs: () => Promise<void>;
   onStopSidecar: () => Promise<void>;
@@ -165,7 +176,7 @@ export function makeTuningSliderRow(
   initial: number,
   formatVal: (v: number) => string,
   onCommit: (v: number) => void,
-): { slider: HTMLInputElement; valEl: HTMLSpanElement } {
+): { row: HTMLDivElement; slider: HTMLInputElement; valEl: HTMLSpanElement } {
   const row = document.createElement("div");
   row.className = "tuning-slider-row";
   const lbl = document.createElement("span");
@@ -193,7 +204,7 @@ export function makeTuningSliderRow(
   row.appendChild(slider);
   row.appendChild(valEl);
   parent.appendChild(row);
-  return { slider, valEl };
+  return { row, slider, valEl };
 }
 
 export type { ModelDownloadProgress, TtsDownloadProgress };

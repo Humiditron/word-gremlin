@@ -57,10 +57,13 @@
       "model": "openrouter/free",
       "api_key_env": "OPENROUTER_API_KEY",
       "api_key": "",
-      "max_tokens": 8192,
+      "max_tokens": 2048,
       "extra_headers": {
         "X-Title": "Word Gremlin"
-      }
+      },
+      "temperature": 0.4,
+      "top_k": 40,
+      "top_p": 0.95
     },
     "agnes": {
       "base_url": "https://apihub.agnes-ai.com/v1",
@@ -68,20 +71,26 @@
       "api_key_env": "AGNES_API_KEY",
       "api_key": "",
       "max_tokens": 2048,
-      "extra_headers": {}
-    },
-    "openai": {
-      "base_url": "https://api.openai.com/v1",
-      "model": "gpt-5.5",
-      "api_key_env": "OPENAI_API_KEY",
-      "api_key": "",
-      "max_tokens": 1024,
-      "extra_headers": {}
+      "extra_headers": {},
+      "temperature": 0.3,
+      "top_k": 40,
+      "top_p": 0.9
     },
     "temperature": 0.3,
     "top_k": 40,
     "top_p": 0.9,
-    "max_tokens": 512
+    "max_tokens": 512,
+    "gemini": {
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "model": "gemini-3.5-flash-lite",
+      "api_key_env": "GEMINI_API_KEY",
+      "api_key": "",
+      "temperature": 1.0,
+      "top_k": 40,
+      "top_p": 0.95,
+      "max_tokens": 2048,
+      "extra_headers": {}
+    }
   },
   "mcp": {
     "enabled": true,
@@ -91,11 +100,10 @@
     "disabled_tools": []
   },
   "tts": {
-    "enabled": true,
+    "enabled": false,
     "auto_speak": false,
     "model": "english_18m_refl_2026-10",
     "quant": "q8_0",
-    "voice": "",
     "skin_voices": {},
     "lang": "en",
     "speed": 1.0,
@@ -103,5 +111,12 @@
     "sampler_decode_steps": null,
     "noise_clamp": null,
     "eos_threshold": null
+  },
+  "radio": {
+    "enabled": false,
+    "provider": "pandora",
+    "default_station": "",
+    "autostart": false,
+    "squelch_on_speak": true
   }
 }

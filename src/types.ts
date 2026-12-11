@@ -70,6 +70,11 @@ export interface LexicalIssue {
 export interface RemoteModelInfo {
   id: string;
   name: string;
+  supported_parameters?: string[];
+  default_temperature?: number;
+  default_top_p?: number;
+  default_top_k?: number;
+  max_completion_tokens?: number;
 }
 
 export interface RemoteProviderSettings {
@@ -77,6 +82,9 @@ export interface RemoteProviderSettings {
   model: string;
   api_key_env: string;
   api_key: string;
+  temperature: number;
+  top_k: number;
+  top_p: number;
   max_tokens: number;
   has_env_key: boolean;
 }
@@ -217,4 +225,60 @@ export interface TtsDownloadProgress {
   total_bytes: number | null;
   percent: number | null;
   done: boolean;
+}
+
+export interface BadgeAction {
+  id: string;
+  label: string;
+  tooltip: string;
+}
+
+export interface ExternalBadge {
+  id: string;
+  icon: string;
+  text: string;
+  tooltip: string;
+  active: boolean;
+  updated_at_ms?: number;
+  click_action?: string | null;
+  actions?: BadgeAction[];
+}
+
+export interface RadioSettings {
+  enabled: boolean;
+  provider: string;
+  username: string;
+  password: string;
+  has_env_user: boolean;
+  has_env_password: boolean;
+  default_station: string;
+  autostart: boolean;
+  squelch_on_speak: boolean;
+  running: boolean;
+  hash_path: string;
+}
+
+export interface StationEntry {
+  id: string;
+  name: string;
+}
+
+export interface RadioPlayerState {
+  active: boolean;
+  playing: boolean;
+  paused: boolean;
+  title: string;
+  artist: string;
+  album: string;
+  station: string;
+  station_id: string;
+  artwork_url: string;
+  stream_url: string;
+  duration_sec: number;
+  volume: number;
+  loved: boolean;
+  track_seq: number;
+  available_stations: StationEntry[];
+  last_error: string | null;
+  updated_at_ms: number;
 }

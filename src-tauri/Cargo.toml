@@ -34,8 +34,6 @@ mimalloc = "0.1"
 rayon = "1"
 num_cpus = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-librosa-rs = "0.1"
-ndarray = "0.17"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -1,10 +1,13 @@
-import type { ChatReply, SidecarStatus, ToolCallRecord, TtsStatus } from "./types";
+import { Icons } from "./icons";
+import type { ChatReply, RadioPlayerState, SidecarStatus, ToolCallRecord, TtsStatus } from "./types";
 
 export interface ChatHandlers {
   onSend: (prompt: string) => Promise<ChatReply>;
   onRefreshStatus: () => Promise<SidecarStatus>;
   onToggleConfig: () => Promise<void>;
   onQuitApp?: () => Promise<void>;
+  onRadioControl?: (action: string, value?: string) => Promise<void> | void;
+  onToggleContext?: (enabled: boolean) => Promise<void> | void;
   onSpeak?: (text: string, sourceId?: string) => Promise<void>;
   onStopSpeak?: () => void;
   shouldAutoSpeak?: () => boolean;
@@ -17,13 +20,28 @@ export class ChatDrawer {
   private handlers: ChatHandlers;
   private marqueeEl!: HTMLElement;
   private marqueeTrackEl!: HTMLElement;
+  private radioEl!: HTMLElement;
+  private radioArtEl!: HTMLImageElement;
+  private radioArtFallbackEl!: HTMLElement;
+  private radioTitleEl!: HTMLElement;
+  private radioTimeEl!: HTMLElement;
+  private radioStationEl!: HTMLSelectElement;
+  private radioProgressFillEl!: HTMLElement;
+  private radioPlayBtn!: HTMLButtonElement;
+  private radioLoveBtn!: HTMLButtonElement;
+  private radioVolEl!: HTMLInputElement;
+  private radioAudio = new Audio();
+  private lastTrackSeq = 0;
+  private radioState: RadioPlayerState | null = null;
   private llmBadgeText = "Idle";
   private llmBadgeTitle = "";
   private ttsStatus: TtsStatus | null = null;
   private ttsLoading = false;
+  private contextEnabled = true;
   private logEl!: HTMLElement;
   private inputEl!: HTMLInputElement;
   private headerStopBtn!: HTMLButtonElement;
+  private radioHeaderBtn!: HTMLButtonElement;
   private offsetX = -350;
   private offsetY = -380;
   private pinnedPos: [number, number] | null = null;
@@ -103,6 +121,10 @@ export class ChatDrawer {
     return !this.el.classList.contains("hidden");
   }
 
+  public isRadioPlaying(): boolean {
+    return Boolean(this.radioState?.active && this.radioState.playing && !this.radioState.paused);
+  }
+
   public async toggle(): Promise<void> {
     if (this.isVisible()) {
       this.el.classList.add("hidden");
@@ -133,6 +155,104 @@ export class ChatDrawer {
   public setTtsLoading(loading: boolean): void {
     this.ttsLoading = loading;
     this.renderHeaderBadges();
+  }
+
+  public setRadioState(state: RadioPlayerState, notifyLayout = true): void {
+    this.radioState = state;
+    this.radioHeaderBtn.classList.toggle("primary", Boolean(state.active));
+    this.radioHeaderBtn.title = state.active
+      ? "Pandora Radio Active (click to pause/play)"
+      : "Launch Pandora Radio Player";
+    if (!state.active) {
+      this.radioAudio.pause();
+      if (this.radioAudio.hasAttribute("src")) {
+        this.radioAudio.removeAttribute("src");
+        this.radioAudio.load();
+      }
+      this.lastTrackSeq = 0;
+      this.radioEl.classList.add("hidden");
+      if (notifyLayout) {
+        this.handlers.onLayoutChange?.();
+      }
+      return;
+    }
+
+    this.radioEl.classList.remove("hidden");
+    const trackText = [state.title, state.artist].filter(Boolean).join(" • ") || "Pandora Ready • Press ▶";
+    this.radioTitleEl.textContent = trackText;
+    this.radioTitleEl.title = state.album ? `${trackText} (${state.album})` : trackText;
+
+    if (state.artwork_url) {
+      if (this.radioArtEl.src !== state.artwork_url) {
+        this.radioArtEl.src = state.artwork_url;
+      }
+      this.radioArtEl.classList.remove("hidden");
+      this.radioArtFallbackEl.classList.add("hidden");
+    } else {
+      this.radioArtEl.classList.add("hidden");
+      this.radioArtFallbackEl.classList.remove("hidden");
+    }
+
+    if (document.activeElement !== this.radioStationEl) {
+      this.radioStationEl.innerHTML = "";
+      for (const st of state.available_stations ?? []) {
+        const opt = document.createElement("option");
+        opt.value = st.id;
+        opt.textContent = st.name;
+        if (st.id === state.station_id || st.name === state.station) {
+          opt.selected = true;
+        }
+        this.radioStationEl.appendChild(opt);
+      }
+    }
+
+    this.radioPlayBtn.replaceChildren(state.paused ? Icons.play() : Icons.pause());
+    this.radioPlayBtn.title = state.paused ? "Resume playback" : "Pause playback";
+    this.radioLoveBtn.classList.toggle("primary", Boolean(state.loved));
+
+    if (document.activeElement !== this.radioVolEl) {
+      this.radioVolEl.value = String(state.volume ?? 0.85);
+    }
+    this.radioAudio.volume = Math.max(0, Math.min(1, state.volume ?? 0.85));
+
+    if (state.track_seq !== this.lastTrackSeq && state.stream_url) {
+      this.lastTrackSeq = state.track_seq;
+      this.radioAudio.src = state.stream_url;
+      if (!state.paused) {
+        void this.radioAudio.play().catch(() => {});
+      }
+    } else if (this.radioAudio.src) {
+      if (state.paused && !this.radioAudio.paused) {
+        this.radioAudio.pause();
+      } else if (!state.paused && this.radioAudio.paused) {
+        void this.radioAudio.play().catch(() => {});
+      }
+    }
+
+    this.updateRadioTime();
+    if (notifyLayout) {
+      this.handlers.onLayoutChange?.();
+    }
+  }
+
+  private formatSec(sec: number): string {
+    if (!Number.isFinite(sec) || sec < 0) return "0:00";
+    const s = Math.floor(sec);
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}:${rem < 10 ? "0" : ""}${rem}`;
+  }
+
+  private updateRadioTime(): void {
+    const cur = this.radioAudio.currentTime || 0;
+    const dur =
+      Number.isFinite(this.radioAudio.duration) && this.radioAudio.duration > 0
+        ? this.radioAudio.duration
+        : (this.radioState?.duration_sec ?? 0);
+    this.radioTimeEl.textContent =
+      dur > 0 ? `${this.formatSec(cur)} / ${this.formatSec(dur)}` : this.formatSec(cur);
+    const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
+    this.radioProgressFillEl.style.width = `${pct.toFixed(1)}%`;
   }
 
   private renderHeaderBadges(): void {
@@ -206,9 +326,9 @@ export class ChatDrawer {
     header.className = "chat-header";
 
     const exitBtn = document.createElement("button");
-    exitBtn.className = "gremlin-btn chat-exit-btn";
+    exitBtn.className = "gremlin-btn chat-exit-btn chat-header-icon-btn";
     exitBtn.type = "button";
-    exitBtn.textContent = "⏻";
+    exitBtn.appendChild(Icons.power());
     exitBtn.title = "Exit Word Gremlin";
     exitBtn.setAttribute("aria-label", "Exit Word Gremlin");
     exitBtn.onclick = () => void this.handlers.onQuitApp?.();
@@ -232,23 +352,48 @@ export class ChatDrawer {
     headerBtns.style.flexShrink = "0";
 
     this.headerStopBtn = document.createElement("button");
-    this.headerStopBtn.className = "gremlin-btn hidden";
+    this.headerStopBtn.className = "gremlin-btn chat-header-stop-btn hidden";
     this.headerStopBtn.type = "button";
-    this.headerStopBtn.textContent = "⏹ Stop";
+    this.headerStopBtn.appendChild(Icons.stop(10));
+    this.headerStopBtn.appendChild(document.createTextNode(" Stop"));
     this.headerStopBtn.title = "Stop speaking";
     this.headerStopBtn.onclick = () => this.handlers.onStopSpeak?.();
 
+    this.radioHeaderBtn = document.createElement("button");
+    this.radioHeaderBtn.className = "gremlin-btn chat-header-icon-btn";
+    this.radioHeaderBtn.type = "button";
+    this.radioHeaderBtn.appendChild(Icons.music());
+    this.radioHeaderBtn.title = "Open Pandora Radio Player";
+    this.radioHeaderBtn.onclick = () => {
+      const act = this.radioState?.active ? "toggle" : "open";
+      void this.handlers.onRadioControl?.(act);
+    };
+
+    const ctxBtn = document.createElement("button");
+    ctxBtn.className = "gremlin-btn primary chat-header-icon-btn";
+    ctxBtn.type = "button";
+    ctxBtn.appendChild(Icons.brain());
+    ctxBtn.title = "Chat Memory ON (click to toggle multi-turn context)";
+    ctxBtn.onclick = () => {
+      this.contextEnabled = !this.contextEnabled;
+      ctxBtn.classList.toggle("primary", this.contextEnabled);
+      ctxBtn.title = this.contextEnabled
+        ? "Chat Memory ON (click to toggle multi-turn context)"
+        : "Chat Memory OFF (single-turn mode; click to enable)";
+      void this.handlers.onToggleContext?.(this.contextEnabled);
+    };
+
     const cfgBtn = document.createElement("button");
-    cfgBtn.className = "gremlin-btn";
+    cfgBtn.className = "gremlin-btn chat-header-icon-btn";
     cfgBtn.type = "button";
-    cfgBtn.textContent = "⚙";
+    cfgBtn.appendChild(Icons.gear());
     cfgBtn.title = "Open Settings & Action Speeds";
     cfgBtn.onclick = () => void this.handlers.onToggleConfig();
 
     const hideBtn = document.createElement("button");
-    hideBtn.className = "gremlin-btn";
+    hideBtn.className = "gremlin-btn chat-header-icon-btn";
     hideBtn.type = "button";
-    hideBtn.textContent = "👁";
+    hideBtn.appendChild(Icons.eye());
     hideBtn.title = "Hide Chat Window";
     hideBtn.setAttribute("aria-label", "Hide Chat Window");
     hideBtn.onclick = () => {
@@ -257,16 +402,18 @@ export class ChatDrawer {
     };
 
     headerBtns.appendChild(this.headerStopBtn);
+    headerBtns.appendChild(this.radioHeaderBtn);
+    headerBtns.appendChild(ctxBtn);
     headerBtns.appendChild(cfgBtn);
     headerBtns.appendChild(hideBtn);
 
     header.appendChild(exitBtn);
     header.appendChild(title);
-    header.appendChild(this.marqueeEl);
     header.appendChild(headerBtns);
     this.renderHeaderBadges();
     this.bindDrag(header, headerBtns);
     this.el.appendChild(header);
+    this.el.appendChild(this.marqueeEl);
 
     this.logEl = document.createElement("div");
     this.logEl.className = "chat-log";
@@ -307,6 +454,125 @@ export class ChatDrawer {
       await this.refreshStatus();
     };
     this.el.appendChild(row);
+
+    this.radioEl = document.createElement("div");
+    this.radioEl.className = "chat-radio-player hidden";
+
+    const mainRow = document.createElement("div");
+    mainRow.className = "radio-player-main";
+
+    const artWrap = document.createElement("div");
+    artWrap.className = "radio-art-wrap";
+    this.radioArtEl = document.createElement("img");
+    this.radioArtEl.className = "radio-art hidden";
+    this.radioArtEl.alt = "Album art";
+    this.radioArtFallbackEl = document.createElement("div");
+    this.radioArtFallbackEl.className = "radio-art-fallback";
+    this.radioArtFallbackEl.appendChild(Icons.music(18));
+    artWrap.appendChild(this.radioArtEl);
+    artWrap.appendChild(this.radioArtFallbackEl);
+
+    const metaCol = document.createElement("div");
+    metaCol.className = "radio-meta";
+
+    const titleRow = document.createElement("div");
+    titleRow.className = "radio-title-row";
+    this.radioTitleEl = document.createElement("span");
+    this.radioTitleEl.className = "radio-title";
+    this.radioTitleEl.textContent = "Pandora Radio";
+    this.radioTimeEl = document.createElement("span");
+    this.radioTimeEl.className = "radio-time";
+    this.radioTimeEl.textContent = "0:00";
+    titleRow.appendChild(this.radioTitleEl);
+    titleRow.appendChild(this.radioTimeEl);
+
+    this.radioStationEl = document.createElement("select");
+    this.radioStationEl.className = "gremlin-select radio-station-select";
+    this.radioStationEl.title = "Switch Pandora station";
+    this.radioStationEl.onchange = () => {
+      const val = this.radioStationEl.value;
+      if (val) {
+        void this.handlers.onRadioControl?.("play_station", val);
+      }
+    };
+
+    const progTrack = document.createElement("div");
+    progTrack.className = "radio-progress-track";
+    this.radioProgressFillEl = document.createElement("div");
+    this.radioProgressFillEl.className = "radio-progress-fill";
+    progTrack.appendChild(this.radioProgressFillEl);
+
+    metaCol.appendChild(titleRow);
+    metaCol.appendChild(this.radioStationEl);
+    metaCol.appendChild(progTrack);
+
+    mainRow.appendChild(artWrap);
+    mainRow.appendChild(metaCol);
+
+    const ctrlRow = document.createElement("div");
+    ctrlRow.className = "radio-controls-row";
+
+    const mkCtrl = (icon: SVGSVGElement, title: string, fn: () => void): HTMLButtonElement => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "gremlin-btn radio-ctrl-btn";
+      b.appendChild(icon);
+      b.title = title;
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        fn();
+      };
+      return b;
+    };
+
+    this.radioPlayBtn = mkCtrl(Icons.play(), "Pause / Play", () => {
+      void this.handlers.onRadioControl?.("toggle");
+    });
+    const skipBtn = mkCtrl(Icons.forwardStep(), "Skip track", () => {
+      void this.handlers.onRadioControl?.("next");
+    });
+    this.radioLoveBtn = mkCtrl(Icons.thumbsUp(), "Love track", () => {
+      void this.handlers.onRadioControl?.("love");
+    });
+    const banBtn = mkCtrl(Icons.thumbsDown(), "Ban track & skip", () => {
+      void this.handlers.onRadioControl?.("ban");
+    });
+
+    this.radioVolEl = document.createElement("input");
+    this.radioVolEl.type = "range";
+    this.radioVolEl.className = "radio-vol-slider";
+    this.radioVolEl.min = "0";
+    this.radioVolEl.max = "1";
+    this.radioVolEl.step = "0.05";
+    this.radioVolEl.value = "0.85";
+    this.radioVolEl.title = "Volume";
+    this.radioVolEl.oninput = () => {
+      const v = Number(this.radioVolEl.value);
+      this.radioAudio.volume = Math.max(0, Math.min(1, v));
+    };
+    this.radioVolEl.onchange = () => {
+      void this.handlers.onRadioControl?.("volume", this.radioVolEl.value);
+    };
+
+    const quitBtn = mkCtrl(Icons.stop(), "Quit radio player", () => {
+      void this.handlers.onRadioControl?.("quit");
+    });
+
+    ctrlRow.appendChild(this.radioPlayBtn);
+    ctrlRow.appendChild(skipBtn);
+    ctrlRow.appendChild(this.radioLoveBtn);
+    ctrlRow.appendChild(banBtn);
+    ctrlRow.appendChild(this.radioVolEl);
+    ctrlRow.appendChild(quitBtn);
+
+    this.radioEl.appendChild(mainRow);
+    this.radioEl.appendChild(ctrlRow);
+    this.el.appendChild(this.radioEl);
+
+    this.radioAudio.ontimeupdate = () => this.updateRadioTime();
+    this.radioAudio.onended = () => {
+      void this.handlers.onRadioControl?.("next");
+    };
   }
 
   private bindDrag(handle: HTMLElement, skipEl: HTMLElement): void {

@@ -62,6 +62,15 @@ impl SidecarSupervisor {
                     );
                     log_tool_call(&rec);
                     let out = res?;
+                    if allow_tools && self.is_persist_context() {
+                        if let Ok(mut hist) = self.chat_history.lock() {
+                            hist.push((prompt.to_string(), out.clone()));
+                            if hist.len() > 6 {
+                                let excess = hist.len() - 6;
+                                hist.drain(0..excess);
+                            }
+                        }
+                    }
                     return Ok(ChatReply {
                         content: out,
                         used_mcp_tools: true,
@@ -110,10 +119,16 @@ impl SidecarSupervisor {
             ));
         }
 
-        let mut messages = vec![
-            json!({ "role": "system", "content": full_system_prompt }),
-            json!({ "role": "user", "content": prompt }),
-        ];
+        let mut messages = vec![json!({ "role": "system", "content": full_system_prompt })];
+        if allow_tools && self.is_persist_context() {
+            if let Ok(hist) = self.chat_history.lock() {
+                for (u, a) in hist.iter() {
+                    messages.push(json!({ "role": "user", "content": u }));
+                    messages.push(json!({ "role": "assistant", "content": a }));
+                }
+            }
+        }
+        messages.push(json!({ "role": "user", "content": prompt }));
 
         let mut used_mcp_tools = false;
         let mut recorded_calls: Vec<ToolCallRecord> = Vec::new();
@@ -122,9 +137,18 @@ impl SidecarSupervisor {
             .map(|a| !a.is_empty())
             .unwrap_or(false);
 
-        let temperature = cfg.llm.temperature.clamp(0.0, 2.0);
-        let top_p = cfg.llm.top_p.clamp(0.05, 1.0);
-        let top_k = cfg.llm.top_k.clamp(1, 200);
+        let (temperature, top_p, top_k) = match remote_cfg {
+            Some((_, remote)) => (
+                remote.temperature.clamp(0.0, 2.0),
+                remote.top_p.clamp(0.05, 1.0),
+                remote.top_k.clamp(1, 200),
+            ),
+            None => (
+                cfg.llm.temperature.clamp(0.0, 2.0),
+                cfg.llm.top_p.clamp(0.05, 1.0),
+                cfg.llm.top_k.clamp(1, 200),
+            ),
+        };
 
         for turn in 0..5 {
             let mut body = json!({
@@ -132,14 +156,19 @@ impl SidecarSupervisor {
             });
             if let Some((prov_name, remote)) = remote_cfg {
                 body["model"] = json!(remote.model);
-                if uses_max_completion_tokens(prov_name, &remote.model) {
-                    body["max_completion_tokens"] = json!(max_tokens);
-                } else {
-                    body["max_tokens"] = json!(max_tokens);
-                }
-                if !is_reasoning_no_temp(prov_name, &remote.model) {
-                    body["temperature"] = json!(if allow_tools { temperature } else { 0.1 });
+                body["max_tokens"] = json!(max_tokens);
+                if !is_sampling_omitted(prov_name, &remote.model) {
+                    let eff_temp = if allow_tools || prov_name == "gemini" {
+                        temperature
+                    } else {
+                        0.1
+                    };
+                    body["temperature"] = json!(eff_temp);
                     body["top_p"] = json!(top_p);
+                    // OpenRouter and Agnes AI support top_k; Gemini's OpenAI-compat layer rejects top_k
+                    if matches!(prov_name, "openrouter" | "agnes") {
+                        body["top_k"] = json!(top_k);
+                    }
                 }
             } else {
                 body["temperature"] = json!(if allow_tools { temperature } else { 0.1 });
@@ -235,6 +264,15 @@ impl SidecarSupervisor {
                         "Model exhausted max_tokens ({max_tokens}) before producing visible output (likely during reasoning). Increase max_tokens in Settings -> LLM & Models."
                     ));
                 }
+                if allow_tools && self.is_persist_context() {
+                    if let Ok(mut hist) = self.chat_history.lock() {
+                        hist.push((prompt.to_string(), content.clone()));
+                        if hist.len() > 6 {
+                            let excess = hist.len() - 6;
+                            hist.drain(0..excess);
+                        }
+                    }
+                }
                 return Ok(ChatReply {
                     content,
                     used_mcp_tools,
@@ -315,10 +353,10 @@ impl SidecarSupervisor {
         let remote = match clean_provider.as_str() {
             "openrouter" => &cfg.llm.openrouter,
             "agnes" => &cfg.llm.agnes,
-            "openai" => &cfg.llm.openai,
+            "gemini" => &cfg.llm.gemini,
             other => {
                 return Err(format!(
-                    "Cannot list remote models for provider '{other}' (expected 'openrouter', 'agnes', or 'openai')"
+                    "Cannot list remote models for provider '{other}' (expected 'openrouter', 'agnes', or 'gemini')"
                 ));
             }
         };
@@ -369,24 +407,16 @@ impl SidecarSupervisor {
     }
 }
 
-pub(crate) fn uses_max_completion_tokens(provider: &str, model: &str) -> bool {
-    if !provider.eq_ignore_ascii_case("openai") {
+pub(crate) fn is_sampling_omitted(provider: &str, model: &str) -> bool {
+    if !provider.eq_ignore_ascii_case("gemini") {
         return false;
     }
-    let m = model.trim().to_ascii_lowercase();
-    m.starts_with("gpt-5")
-        || m.starts_with("gpt-6")
-        || m.starts_with("o1")
-        || m.starts_with("o3")
-        || m.starts_with("o4")
-}
-
-pub(crate) fn is_reasoning_no_temp(provider: &str, model: &str) -> bool {
-    if !provider.eq_ignore_ascii_case("openai") {
-        return false;
-    }
-    let m = model.trim().to_ascii_lowercase();
-    m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4")
+    let bare = model.trim().strip_prefix("models/").unwrap_or(model.trim());
+    let m = bare.to_ascii_lowercase();
+    m.starts_with("gemini-3.6")
+        || m.starts_with("gemini-3.8")
+        || m.starts_with("gemini-3.9")
+        || m.starts_with("gemini-4")
 }
 
 fn is_chat_compatible_model(id: &str) -> bool {
@@ -400,10 +430,21 @@ fn is_chat_compatible_model(id: &str) -> bool {
         "transcribe",
         "tts-",
         "dall-e",
+        "imagen",
+        "veo",
+        "lyria",
+        "banana",
+        "genie",
+        "aqa",
         "gpt-image",
+        "chatgpt-image",
         "agnes-image",
         "agnes-video",
         "moderation",
+        "-codex",
+        "codex-",
+        "computer-use",
+        "deep-research",
         "realtime",
         "gpt-live",
         "gpt-audio",
@@ -427,8 +468,13 @@ pub(crate) fn parse_remote_models_json(
     let mut models: Vec<RemoteModelInfo> = Vec::new();
     let mut seen = HashSet::new();
     for item in data {
-        let Some(id) = item["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(raw_id) = item["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             continue;
+        };
+        let id = if provider.eq_ignore_ascii_case("gemini") {
+            raw_id.strip_prefix("models/").unwrap_or(raw_id)
+        } else {
+            raw_id
         };
         if chat_only && !is_chat_compatible_model(id) {
             continue;
@@ -445,9 +491,26 @@ pub(crate) fn parse_remote_models_json(
             .filter(|s| !s.is_empty())
             .unwrap_or(id)
             .to_string();
+        let supported_parameters = item["supported_parameters"].as_array().map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        });
+        let dp = &item["default_parameters"];
+        let default_temperature = dp["temperature"].as_f64().map(|v| v as f32);
+        let default_top_p = dp["top_p"].as_f64().map(|v| v as f32);
+        let default_top_k = dp["top_k"].as_u64().map(|v| v as u32);
+        let max_completion_tokens = item["top_provider"]["max_completion_tokens"]
+            .as_u64()
+            .map(|v| v as u32);
         models.push(RemoteModelInfo {
             id: id.to_string(),
             name,
+            supported_parameters,
+            default_temperature,
+            default_top_p,
+            default_top_k,
+            max_completion_tokens,
         });
     }
 
@@ -460,6 +523,16 @@ pub(crate) fn parse_remote_models_json(
             RemoteModelInfo {
                 id: "openrouter/free".to_string(),
                 name: "openrouter/free (Auto Router)".to_string(),
+                supported_parameters: Some(vec![
+                    "temperature".to_string(),
+                    "top_p".to_string(),
+                    "top_k".to_string(),
+                    "max_tokens".to_string(),
+                ]),
+                default_temperature: None,
+                default_top_p: None,
+                default_top_k: None,
+                max_completion_tokens: None,
             },
         );
     }
