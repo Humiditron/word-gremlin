@@ -70,7 +70,9 @@
     "system_prompt": "You are purple gremlin, a sharp-tongued, fastidious desktop lexical co-pilot. Help the user with spelling, grammar, word choice, definitions, and concise writing polish. Keep explanations to 1-2 crisp sentences unless the user asks for detail.",
     "voice": "gremlin",
     "voice_params": {
-      "temperature": 0.3,
+      "eos_threshold": -1.0,
+      "noise_clamp": 1.0,
+      "temperature": 0.35,
       "sampler_decode_steps": 1
     }
   }

@@ -1,6 +1,6 @@
 # Word Gremlin Architecture Specification
 
-**Status:** Production Baseline (`0.0.8`)  
+**Status:** Production Baseline (`0.1.0`)  
 **Target Hardware:** CPU-Only or Entry GPU (`x86_64` Windows primary; Linux/macOS release matchers), 4 GB – 8 GB System RAM  
 
 ## 1. Architectural Vision & Hard Constraints
@@ -22,7 +22,8 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
   * Transparent, always-on-top overlay with OS-level cursor hit-testing (`gremlin-hittest`).
   * `animator.ts` (sprite sheet state machine), `bubble.ts` (diff/dictionary popover), `chat.ts` (LLM + MCP trace drawer), `theme_color.ts` (HSV hue cycling + `--gremlin-*` CSS vars), and modular `src/settings/*` (`drawer.ts`, `general_section.ts`, `mcp_section.ts`, `llm_section.ts`, `tts_section.ts`, `theme_section.ts`, `speeds_section.ts`).
 * **Core Daemon (`src-tauri/src/` — Rust + Tauri v2):**
-  * `commands/*`: Modular Tauri IPC handlers (`skin.rs`, `lexical.rs`, `llm.rs`, `mcp.rs`, `tts.rs`).
+  * `logging.rs`: Structured `tracing` + `tracing-appender` daily rotating logs under `.word-gremlin/logs/`.
+  * `commands/*`: Modular Tauri IPC handlers (`skin.rs`, `lexical.rs`, `llm.rs`, `mcp.rs`, `tts.rs`, `radio.rs`).
   * `lexical.rs`: Persistent `Mutex<Connection>` SQLite handle + `symspell` + `harper-core`.
   * `clipboard.rs`: Clipboard listener with noise/code filter and optional `Ctrl+V` auto-paste.
   * `skins.rs`: Hot-reloadable skin loader (`skin.json` + `theme.css` + PNG sprite strips + custom voices).
@@ -30,14 +31,14 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
     * `mod.rs`: `SidecarSupervisor`, logging, idle reaper.
     * `process.rs`: `llama-server` preflight, spawn, health check, stop.
     * `installer.rs`: Cross-platform `llama.cpp` GitHub release scraper & GGUF downloader.
-    * `mcp.rs`: Two-section MCP overview inspection, async stdio JSON-RPC client, server add/remove, and `mcp_servers.runtime.json` materialization.
+    * `mcp.rs`: Two-section MCP overview inspection, persistent `McpSessionPool` stdio JSON-RPC client (lazy spawn, crash respawn, idle reaping), server add/remove, and `mcp_servers.runtime.json` materialization.
     * `chat.rs`: 5-turn multi-tool chat loop, dynamic system-prompt tool injection, `temperature`/`top_k`/`top_p`/`max_tokens` sampling, and `smart_fix`.
   * `tts.rs` + `pocket_tts/`: In-process Kyutai Pocket TTS v4.0 (`18M`, `q8_0`) with runtime voice parameter overrides and streaming audio chunks.
 * **Built-in MCP Server (`crates/gremlin-mcp-tools/`):**
   * Rust stdio binary exposing `dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, plus `--allow-web`-gated `web_dict_lookup` and `wiki_lookup`.
 * **Pure-Rust Pandora Radio MCP (`crates/gremlin-radio-mcp/`) & State Watcher (`src-tauri/src/badges.rs`):**
-  * `gremlin-radio-mcp` implements a pure-Rust port of `libpiano` (Blowfish-ECB + Pandora HTTPS JSON API, adapted from [`pianobar`](https://codeberg.org/purplesym/pianobar)) (`blowfish.rs`, `pandora.rs`, `creds.rs`) with encrypted `.word-gremlin/player.hash` credentials, a detached `--daemon` core (`127.0.0.1:<port>`), and a stdio MCP server exposing `radio_now_playing`, `radio_play_station`, `radio_skip`, `radio_rate`, `radio_playback`, and `radio_quit`.
-  * `badges.rs` watches `.word-gremlin/radio_state.json` (emitting `gremlin://radio-state`) and `.word-gremlin/badges/*.json` every 400 ms so both agent MCP calls and the extended chat-floor `<audio>` player (`src/chat.ts`) stay synchronized.
+  * `gremlin-radio-mcp` implements a pure-Rust port of `libpiano` (Blowfish-ECB + Pandora HTTPS JSON API, adapted from [`pianobar`](https://codeberg.org/purplesym/pianobar)) (`blowfish.rs`, `pandora.rs`, plus shared `gremlin-protocol`) with encrypted `.word-gremlin/player.hash` credentials, a detached `--daemon` core (`127.0.0.1:<port>`), and a stdio MCP server exposing `radio_now_playing`, `radio_play_station`, `radio_skip`, `radio_rate`, `radio_playback`, and `radio_quit`.
+  * `badges.rs` watches `.word-gremlin/radio_state.json` (emitting `gremlin://radio-state`) and `.word-gremlin/badges/*.json` via `notify` (`ReadDirectoryChangesW` on Windows) with a 50 ms debounce and snapshot deduplication so both agent MCP calls and the extended chat-floor `<audio>` player (`src/chat.ts`) stay synchronized with zero idle polling.
 
 ## 3. Repository Layout
 
@@ -53,6 +54,7 @@ word-gremlin/
 ├── tsconfig.json
 ├── crates/
 │   ├── gremlin-mcp-tools/
+│   ├── gremlin-protocol/
 │   └── gremlin-radio-mcp/
 ├── docs/
 │   ├── ARCHITECTURE.md

@@ -564,15 +564,17 @@ async function bootstrap(): Promise<void> {
       maxTokens?: number,
     ) => {
       const updated = await invoke<LlmSettings>("save_llm_settings", {
-        provider,
-        baseUrl,
-        model,
-        apiKey,
-        activeBackend: activeBackend ?? null,
-        temperature: temperature ?? null,
-        topK: topK ?? null,
-        topP: topP ?? null,
-        maxTokens: maxTokens ?? null,
+        request: {
+          provider,
+          baseUrl,
+          model,
+          apiKey,
+          activeBackend: activeBackend ?? null,
+          temperature: temperature ?? null,
+          topK: topK ?? null,
+          topP: topP ?? null,
+          maxTokens: maxTokens ?? null,
+        },
       });
       await chat.refreshStatus();
       return updated;
@@ -619,14 +621,16 @@ async function bootstrap(): Promise<void> {
       eosThreshold?: number | null,
     ) => {
       const next = await invoke<TtsStatus>("save_tts_settings", {
-        enabled,
-        autoSpeak,
-        voice,
-        speed: speed ?? null,
-        temperature: temperature ?? null,
-        samplerDecodeSteps: samplerDecodeSteps ?? null,
-        noiseClamp: noiseClamp ?? null,
-        eosThreshold: eosThreshold ?? null,
+        request: {
+          enabled,
+          autoSpeak,
+          voice,
+          speed: speed ?? null,
+          temperature: temperature ?? null,
+          samplerDecodeSteps: samplerDecodeSteps ?? null,
+          noiseClamp: noiseClamp ?? null,
+          eosThreshold: eosThreshold ?? null,
+        },
       });
       ttsAutoSpeak = next.auto_speak;
       chat.setTtsStatus(next);
@@ -831,12 +835,36 @@ async function bootstrap(): Promise<void> {
     reanchorPanels();
   });
 
-  await listen<void>("gremlin://toggle-chat", () => {
-    void chat.toggle().then(reanchorPanels);
+  const ensureOverlayVisible = () => {
+    if (mascotHidden) {
+      mascotHidden = false;
+      if (overlayRoot) {
+        overlayRoot.classList.remove("hidden");
+      }
+    }
+  };
+
+  await listen<void>("gremlin://toggle-chat", async () => {
+    if (mascotHidden) {
+      ensureOverlayVisible();
+      if (!chat.isVisible()) {
+        await chat.toggle();
+      }
+      reanchorPanels();
+      return;
+    }
+    await chat.toggle();
+    reanchorPanels();
   });
 
-  await listen<void>("gremlin://open-settings", () => {
-    void configDrawer.open().then(reanchorPanels);
+  await listen<void>("gremlin://open-settings", async () => {
+    ensureOverlayVisible();
+    reanchorPanels();
+    try {
+      await configDrawer.open();
+    } finally {
+      reanchorPanels();
+    }
   });
 
   await listen<boolean>("gremlin://clipboard-watch-changed", (ev) => {

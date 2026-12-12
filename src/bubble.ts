@@ -251,25 +251,62 @@ export class DiffBubble {
       chipList.innerHTML = "";
 
       if (report.dict_entry && sortedIssues.length === 0) {
+        const entry = report.dict_entry;
         const title = document.createElement("div");
         title.className = "dict-title";
-        title.innerHTML = `<strong>${this.escapeHtml(report.dict_entry.word)}</strong> <em>(${this.escapeHtml(report.dict_entry.pos)})</em> ${this.escapeHtml(report.dict_entry.ipa)}`;
+        const headText = entry.hyphenation ? `${entry.word} (${entry.hyphenation})` : entry.word;
+        title.innerHTML = `<strong>${this.escapeHtml(headText)}</strong> <em>(${this.escapeHtml(entry.pos)})</em> ${this.escapeHtml(entry.ipa)}`;
         preview.appendChild(title);
 
-        const senses = this.splitDefinitions(report.dict_entry.definition);
         const list = document.createElement("div");
         list.className = "dict-senses";
-        for (const s of senses.slice(0, 6)) {
-          const item = document.createElement("div");
-          item.className = "dict-sense";
-          item.textContent = s;
-          list.appendChild(item);
+        const structured = entry.senses && entry.senses.length > 0 ? entry.senses : null;
+        if (structured) {
+          for (const [idx, s] of structured.slice(0, 6).entries()) {
+            const item = document.createElement("div");
+            item.className = "dict-sense";
+            const domainBadge = s.domain ? `[${this.escapeHtml(s.domain)}] ` : "";
+            const posBadge = s.pos ? `(${this.escapeHtml(s.pos)}) ` : "";
+            item.innerHTML = `<span>${idx + 1}. ${posBadge}${domainBadge}${this.escapeHtml(s.gloss)}</span>`;
+            if (s.example) {
+              const ex = document.createElement("div");
+              ex.className = "diff-issue-msg";
+              ex.textContent = `"${s.example}"`;
+              item.appendChild(ex);
+            }
+            list.appendChild(item);
+          }
+          if (structured.length > 6) {
+            const more = document.createElement("div");
+            more.className = "diff-issue-msg";
+            more.textContent = `...and ${structured.length - 6} more senses`;
+            list.appendChild(more);
+          }
+        } else {
+          const senses = this.splitDefinitions(entry.definition);
+          for (const s of senses.slice(0, 6)) {
+            const item = document.createElement("div");
+            item.className = "dict-sense";
+            item.textContent = s;
+            list.appendChild(item);
+          }
+          if (senses.length > 6) {
+            const more = document.createElement("div");
+            more.className = "diff-issue-msg";
+            more.textContent = `...and ${senses.length - 6} more senses`;
+            list.appendChild(more);
+          }
         }
-        if (senses.length > 6) {
-          const more = document.createElement("div");
-          more.className = "diff-issue-msg";
-          more.textContent = `...and ${senses.length - 6} more senses`;
-          list.appendChild(more);
+
+        const metaParts: string[] = [];
+        if (entry.synonyms) metaParts.push(`Syn: ${entry.synonyms}`);
+        if (entry.antonyms) metaParts.push(`Ant: ${entry.antonyms}`);
+        if (entry.etymology) metaParts.push(`Origin: ${entry.etymology}`);
+        if (metaParts.length > 0) {
+          const meta = document.createElement("div");
+          meta.className = "diff-issue-msg";
+          meta.textContent = metaParts.join(" · ");
+          list.appendChild(meta);
         }
         preview.appendChild(list);
         return;

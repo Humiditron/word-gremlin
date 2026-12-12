@@ -16,6 +16,7 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use thiserror::Error;
 
 const RPC_BASE: &str = "https://tuner.pandora.com/services/json/";
 const PARTNER_USER: &str = "android";
@@ -23,6 +24,38 @@ const PARTNER_PASSWORD: &str = "AC7IBG09A3DTSYM4R41UJWL07VLN8JI7";
 const DEVICE_MODEL: &str = "android-generic";
 const IN_KEY: &[u8] = b"R=U!LH$O2B#";
 const OUT_KEY: &[u8] = b"6#26FRL$ZWD";
+
+/// Errors returned by [`PandoraClient`] operations.
+#[derive(Debug, Error)]
+pub enum PandoraError {
+    #[error("Pandora auth token expired (code 1001)")]
+    AuthExpired,
+    #[error("Pandora API error ({code}): {message}")]
+    Api { code: i64, message: String },
+    #[error("Pandora HTTP {status}: {body}")]
+    Http {
+        status: reqwest::StatusCode,
+        body: String,
+    },
+    #[error("Pandora network error: {0}")]
+    Network(#[from] reqwest::Error),
+    #[error("Invalid Pandora JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<&str> for PandoraError {
+    fn from(s: &str) -> Self {
+        Self::Other(s.to_string())
+    }
+}
+
+impl From<String> for PandoraError {
+    fn from(s: String) -> Self {
+        Self::Other(s)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StationInfo {
@@ -56,13 +89,15 @@ pub struct PandoraClient {
 }
 
 impl PandoraClient {
-    pub fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, PandoraError> {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(20))
             .user_agent("word-gremlin-radio/0.1")
             .build()
-            .map_err(|e| format!("Failed to build Pandora HTTP client: {e}"))?;
+            .map_err(|e| {
+                PandoraError::Other(format!("Failed to build Pandora HTTP client: {e}"))
+            })?;
         Ok(Self {
             http,
             bf_in: Blowfish::new(IN_KEY),
@@ -90,26 +125,22 @@ impl PandoraClient {
         !self.user_auth_token.is_empty() && !self.user_id.is_empty()
     }
 
-    fn post_rpc(&self, query: &str, body: &str) -> Result<Value, String> {
+    fn post_rpc(&self, query: &str, body: &str) -> Result<Value, PandoraError> {
         let url = format!("{RPC_BASE}?{query}");
         let resp = self
             .http
             .post(&url)
             .header("Content-Type", "text/plain")
             .body(body.to_string())
-            .send()
-            .map_err(|e| format!("Pandora network error: {e}"))?;
+            .send()?;
 
         let status = resp.status();
-        let text = resp
-            .text()
-            .map_err(|e| format!("Failed reading Pandora response: {e}"))?;
+        let text = resp.text()?;
         if !status.is_success() {
-            return Err(format!("Pandora HTTP {status}: {text}"));
+            return Err(PandoraError::Http { status, body: text });
         }
 
-        let v: Value =
-            serde_json::from_str(&text).map_err(|e| format!("Invalid Pandora JSON: {e}"))?;
+        let v: Value = serde_json::from_str(&text)?;
         let stat = v.get("stat").and_then(Value::as_str).unwrap_or("");
         if stat != "ok" {
             let code = v.get("code").and_then(Value::as_i64).unwrap_or(-1);
@@ -117,14 +148,20 @@ impl PandoraClient {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("Unknown Pandora API error");
-            return Err(format!("Pandora API error ({code}): {msg}"));
+            if code == 1001 {
+                return Err(PandoraError::AuthExpired);
+            }
+            return Err(PandoraError::Api {
+                code,
+                message: msg.to_string(),
+            });
         }
         Ok(v.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    pub fn login(&mut self, username: &str, password: &str) -> Result<(), String> {
+    pub fn login(&mut self, username: &str, password: &str) -> Result<(), PandoraError> {
         if username.trim().is_empty() || password.is_empty() {
-            return Err("Pandora username or password is empty. Save credentials in Settings -> Radio & Music.".to_string());
+            return Err(PandoraError::Other("Pandora username or password is empty. Save credentials in Settings -> Radio & Music.".to_string()));
         }
 
         // Step 0: auth.partnerLogin (unencrypted over HTTPS)
@@ -154,7 +191,7 @@ impl PandoraClient {
             .ok_or("Missing syncTime")?;
         let dec = self.bf_in.decrypt_ecb_hex(sync_enc)?;
         if dec.len() <= 4 {
-            return Err("Invalid syncTime payload".to_string());
+            return Err(PandoraError::Other("Invalid syncTime payload".to_string()));
         }
         let ts_digits: String = dec[4..]
             .iter()
@@ -163,7 +200,7 @@ impl PandoraClient {
             .collect();
         let server_ts: i64 = ts_digits
             .parse()
-            .map_err(|_| format!("Invalid server syncTime '{ts_digits}'"))?;
+            .map_err(|_| PandoraError::Other(format!("Invalid server syncTime '{ts_digits}'")))?;
         self.time_offset = Self::now_secs() - server_ts;
         self.partner_id = partner_id;
         self.partner_auth_token = partner_token;
@@ -197,7 +234,7 @@ impl PandoraClient {
         Ok(())
     }
 
-    fn post_authed(&self, method: &str, mut payload: Value) -> Result<Value, String> {
+    fn post_authed(&self, method: &str, mut payload: Value) -> Result<Value, PandoraError> {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("userAuthToken".to_string(), json!(self.user_auth_token));
             obj.insert("syncTime".to_string(), json!(self.sync_time()));
@@ -213,7 +250,7 @@ impl PandoraClient {
         self.post_rpc(&query, &enc)
     }
 
-    pub fn get_stations(&self) -> Result<Vec<StationInfo>, String> {
+    pub fn get_stations(&self) -> Result<Vec<StationInfo>, PandoraError> {
         let res = self.post_authed("user.getStationList", json!({ "returnAllStations": true }))?;
         let Some(arr) = res.get("stations").and_then(Value::as_array) else {
             return Ok(Vec::new());
@@ -245,7 +282,7 @@ impl PandoraClient {
         Ok(out)
     }
 
-    pub fn get_playlist(&self, station_id: &str) -> Result<Vec<TrackInfo>, String> {
+    pub fn get_playlist(&self, station_id: &str) -> Result<Vec<TrackInfo>, PandoraError> {
         let res = self.post_authed(
             "station.getPlaylist",
             json!({
@@ -335,7 +372,7 @@ impl PandoraClient {
         station_id: &str,
         track_token: &str,
         is_positive: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), PandoraError> {
         let _ = self.post_authed(
             "station.addFeedback",
             json!({
@@ -347,7 +384,7 @@ impl PandoraClient {
         Ok(())
     }
 
-    pub fn sleep_song(&self, track_token: &str) -> Result<(), String> {
+    pub fn sleep_song(&self, track_token: &str) -> Result<(), PandoraError> {
         let _ = self.post_authed(
             "user.sleepSong",
             json!({

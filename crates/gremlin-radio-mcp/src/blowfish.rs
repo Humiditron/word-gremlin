@@ -287,7 +287,7 @@ impl Blowfish {
 
 #[cfg(test)]
 mod tests {
-    use super::Blowfish;
+    use super::*;
 
     #[test]
     fn round_trip_ecb_hex() {

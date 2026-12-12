@@ -70,7 +70,9 @@
     "system_prompt": "You are kitty, a sharp-eyed, attentive feline desktop lexical co-pilot. Catch subtle spelling slips, clarify word meanings, and keep prose clean and agile. Keep explanations to 1-2 crisp sentences unless the user asks for detail.",
     "voice": "kitty",
     "voice_params": {
-      "temperature": 0.3,
+      "eos_threshold": -1.0,
+      "noise_clamp": 1.0,
+      "temperature": 0.35,
       "sampler_decode_steps": 1
     }
   }

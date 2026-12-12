@@ -9,6 +9,8 @@
 ######################################################
 */
 
+//! Tauri IPC commands for MCP server configuration and tool call logs.
+
 use crate::config::resolve_data_dir;
 use crate::sidecar::{add_user_mcp_server, remove_user_mcp_server, McpOverview, ToolCallRecord};
 use crate::AppState;
@@ -31,7 +33,10 @@ pub fn set_allow_web(state: State<'_, AppState>, allow: bool) -> Result<bool, St
         .map_err(|_| "Config lock poisoned".to_string())?;
     cfg.mcp.allow_web = allow;
     cfg.save()?;
-    state.sidecar.set_allow_web(allow);
+    state
+        .sidecar
+        .set_allow_web(allow)
+        .map_err(|e| e.to_string())?;
     Ok(allow)
 }
 
@@ -60,7 +65,10 @@ pub async fn save_mcp_settings(
         cfg.save()?;
         cfg.clone()
     };
-    state.sidecar.update_config(updated);
+    state
+        .sidecar
+        .update_config(updated)
+        .map_err(|e| e.to_string())?;
     state.sidecar.inspect_mcp_overview().await
 }
 
@@ -101,7 +109,10 @@ pub async fn remove_mcp_server(
         cfg.clone()
     };
     remove_user_mcp_server(&updated, &name)?;
-    state.sidecar.update_config(updated);
+    state
+        .sidecar
+        .update_config(updated)
+        .map_err(|e| e.to_string())?;
     state.sidecar.inspect_mcp_overview().await
 }
 

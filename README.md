@@ -16,7 +16,7 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 * [llama.cpp Prebuilt Releases (`llama-server` — CPU / Vulkan / CUDA / ROCm / SYCL / OpenVINO)](https://github.com/ggml-org/llama.cpp/releases)
 * [Kyutai Pocket TTS Models (Hugging Face)](https://huggingface.co/kyutai/pocket-tts)
 * [OpenRouter (Free / Remote LLM Provider)](https://openrouter.ai/)
-* Docs: [BUILD_AND_TEST.md](docs/BUILD_AND_TEST.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [SUPPORTED_MODELS.md](docs/SUPPORTED_MODELS.md) · [SKIN_PIPELINE.md](docs/SKIN_PIPELINE.md) · [AGENTS.md](AGENTS.md)
+* Docs: [FOR_DUMMIES.md](docs/FOR_DUMMIES.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [SUPPORTED_MODELS.md](docs/SUPPORTED_MODELS.md) · [SKIN_PIPELINE.md](docs/SKIN_PIPELINE.md) · [AGENTS.md](AGENTS.md)
 * Skin Authoring & GIMP Plug-ins: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
 
 ## Architecture & Capabilities
@@ -35,7 +35,7 @@ Word Gremlin runs **local-first** with zero telemetry:
 4. **Two-Section MCP Tools Manager (`Settings → MCP Tools Manager`):**
    - **Section A — Built-in Tools (`gremlin_tools`):** Toggle `mcp.enabled`, `allow_web`, and individual built-in tools (`dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, `web_dict_lookup`, `wiki_lookup`).
    - **Section B — User MCP Servers:** Select from configured servers in `mcp_servers.default.json`, inspect discovered `tools/list` schemas asynchronously, toggle servers or individual tools on/off, and add/remove custom stdio MCP servers.
-   - Enabled tools are injected dynamically into the active skin's system prompt at chat time.
+   - Enabled tools are injected dynamically into the active skin's system prompt at chat time, backed by persistent `McpSessionPool` stdio sessions.
 5. **Offline Neural TTS (Kyutai Pocket TTS v4.0 — 18M, Q8):**
    - In-process CPU synthesis (`english_18m_refl_2026-10`, `q8_0`) with sentence/clause streaming over Tauri `Channel` into a gapless Web Audio `AudioContext` queue.
    - Includes **Auto-speak**, per-skin custom `.safetensors` voices, and runtime voice controls (**Speed** `0.5×–2.0×`, **Temperature**, **Decode Steps**, **Noise Clamp**, **EOS Threshold**).

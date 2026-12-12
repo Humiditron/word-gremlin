@@ -2,22 +2,26 @@
 ######################################################
 ||                                                  ||
 ||  File:       mcp.rs                              ||
-||  Abstract:   Stdio MCP discovery & client.       ||
+||  Abstract:   Persistent stdio MCP client & pool. ||
 ||  Date:       12/11/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */
 
-use super::{silent_command, SidecarSupervisor};
+//! Persistent stdio MCP session pool, tool discovery, and invocation.
+
 use crate::config::{resolve_data_dir, resolve_repo_root, AppConfig};
+use crate::sidecar::{silent_command, SidecarSupervisor};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpToolInfo {
@@ -44,6 +48,275 @@ pub struct McpOverview {
     pub allow_web: bool,
     pub builtin_servers: Vec<McpServerInfo>,
     pub user_servers: Vec<McpServerInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SessionKey {
+    cmd: String,
+    args: Vec<String>,
+}
+
+struct ChildSession {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+    last_used: Instant,
+}
+
+impl ChildSession {
+    fn spawn_and_initialize(cmd: &str, args: &[String]) -> Result<Self, String> {
+        let mut child = silent_command(cmd)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn MCP server {cmd}: {e}"))?;
+
+        let stdin = child.stdin.take().ok_or("Failed to open MCP stdin")?;
+        let stdout = child.stdout.take().ok_or("Failed to open MCP stdout")?;
+
+        let mut session = Self {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            next_id: 2,
+            last_used: Instant::now(),
+        };
+
+        let init_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "word-gremlin",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            }
+        });
+        if let Err(err) = session.write_json_line(&init_req) {
+            session.terminate();
+            return Err(err);
+        }
+        if let Err(err) = read_json_rpc_response_by_id(&mut session.stdout, 1) {
+            session.terminate();
+            return Err(err);
+        }
+
+        let initialized_note = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        });
+        if let Err(err) = session.write_json_line(&initialized_note) {
+            session.terminate();
+            return Err(err);
+        }
+
+        session.last_used = Instant::now();
+        tracing::debug!(command = %cmd, "Initialized persistent MCP stdio session");
+        Ok(session)
+    }
+
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn write_json_line(&mut self, msg: &Value) -> Result<(), String> {
+        writeln!(self.stdin, "{msg}").map_err(|e| e.to_string())?;
+        self.stdin.flush().map_err(|e| e.to_string())
+    }
+
+    fn request(&mut self, method: &str, params: Option<Value>) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        let mut req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method
+        });
+        if let Some(p) = params {
+            req["params"] = p;
+        }
+        self.write_json_line(&req)?;
+        let resp = read_json_rpc_response_by_id(&mut self.stdout, id)?;
+        self.last_used = Instant::now();
+        Ok(resp)
+    }
+
+    fn terminate(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for ChildSession {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+/// Pool of persistent stdio MCP child processes keyed by `(command, args)`.
+#[derive(Default)]
+pub struct McpSessionPool {
+    sessions: Mutex<HashMap<SessionKey, Arc<Mutex<Option<ChildSession>>>>>,
+}
+
+impl McpSessionPool {
+    /// Creates an empty [`McpSessionPool`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn slot_for(
+        &self,
+        cmd: &str,
+        args: &[String],
+    ) -> Result<Arc<Mutex<Option<ChildSession>>>, String> {
+        let key = SessionKey {
+            cmd: cmd.to_string(),
+            args: args.to_vec(),
+        };
+        let mut map = self
+            .sessions
+            .lock()
+            .map_err(|_| "MCP session pool lock poisoned".to_string())?;
+        Ok(map
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(None)))
+            .clone())
+    }
+
+    /// Sends a JSON-RPC request to a warm MCP child session, lazily spawning and
+    /// transparently respawning once if an existing child crashed or closed stdout.
+    pub fn request(
+        &self,
+        cmd: &str,
+        args: &[String],
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Value, String> {
+        let slot = self.slot_for(cmd, args)?;
+        let mut guard = slot
+            .lock()
+            .map_err(|_| "MCP server session lock poisoned".to_string())?;
+
+        if let Some(sess) = guard.as_mut() {
+            if !sess.is_alive() {
+                tracing::debug!(command = %cmd, "MCP child exited before request; respawning");
+                *guard = None;
+            }
+        }
+
+        if guard.is_none() {
+            *guard = Some(ChildSession::spawn_and_initialize(cmd, args)?);
+        }
+
+        if let Some(sess) = guard.as_mut() {
+            match sess.request(method, params.clone()) {
+                Ok(resp) => return Ok(resp),
+                Err(first_err) => {
+                    tracing::warn!(
+                        command = %cmd,
+                        method = %method,
+                        error = %first_err,
+                        "MCP session failed; respawning once"
+                    );
+                    *guard = None;
+                }
+            }
+        }
+
+        let mut fresh = ChildSession::spawn_and_initialize(cmd, args)?;
+        let resp = fresh.request(method, params)?;
+        *guard = Some(fresh);
+        Ok(resp)
+    }
+
+    /// Lists tools exposed by the MCP server using its pooled stdio session.
+    pub fn list_tools(&self, cmd: &str, args: &[String]) -> Result<Vec<Value>, String> {
+        let resp = self.request(cmd, args, "tools/list", None)?;
+        Ok(resp["result"]["tools"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Invokes a tool on the MCP server using its pooled stdio session.
+    pub fn invoke_tool(
+        &self,
+        cmd: &str,
+        args: &[String],
+        tool_name: &str,
+        tool_args: &Value,
+    ) -> Result<String, String> {
+        let resp = self.request(
+            cmd,
+            args,
+            "tools/call",
+            Some(json!({ "name": tool_name, "arguments": tool_args })),
+        )?;
+        extract_tool_call_result(&resp, tool_name)
+    }
+
+    /// Async wrapper around [`McpSessionPool::invoke_tool`] running on `spawn_blocking`.
+    pub async fn invoke_tool_async(
+        self: &Arc<Self>,
+        cmd: String,
+        args: Vec<String>,
+        tool_name: String,
+        tool_args: Value,
+    ) -> Result<String, String> {
+        let pool = Arc::clone(self);
+        tokio::task::spawn_blocking(move || pool.invoke_tool(&cmd, &args, &tool_name, &tool_args))
+            .await
+            .map_err(|e| format!("MCP tool task failed: {e}"))?
+    }
+
+    /// Terminates all active MCP child sessions and clears the pool.
+    pub fn close_all(&self) {
+        let slots: Vec<Arc<Mutex<Option<ChildSession>>>> = match self.sessions.lock() {
+            Ok(mut map) => map.drain().map(|(_, slot)| slot).collect(),
+            Err(_) => return,
+        };
+        for slot in slots {
+            if let Ok(mut guard) = slot.lock() {
+                if guard.take().is_some() {
+                    tracing::debug!("Closed persistent MCP stdio session");
+                }
+            }
+        }
+    }
+
+    /// Terminates any MCP child sessions that have been idle for at least `ttl`.
+    pub fn reap_idle(&self, ttl: Duration) -> usize {
+        let entries: Vec<(SessionKey, Arc<Mutex<Option<ChildSession>>>)> =
+            match self.sessions.lock() {
+                Ok(map) => map
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                    .collect(),
+                Err(_) => return 0,
+            };
+        let mut reaped = 0;
+        for (key, slot) in entries {
+            let Ok(mut guard) = slot.try_lock() else {
+                continue;
+            };
+            let should_reap = guard
+                .as_ref()
+                .map(|sess| sess.last_used.elapsed() >= ttl)
+                .unwrap_or(false);
+            if should_reap && guard.take().is_some() {
+                tracing::debug!(command = %key.cmd, "Reaped idle MCP stdio session");
+                reaped += 1;
+            }
+        }
+        reaped
+    }
 }
 
 pub fn resolve_binary_by_name(bin_stem: &str) -> Option<PathBuf> {
@@ -73,25 +346,7 @@ pub fn resolve_radio_mcp_binary() -> Option<PathBuf> {
 }
 
 pub fn resolve_mcp_tools_binary() -> Option<PathBuf> {
-    let bin_name = if cfg!(windows) {
-        "gremlin-mcp-tools.exe"
-    } else {
-        "gremlin-mcp-tools"
-    };
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let sibling = parent.join(bin_name);
-            if sibling.is_file() {
-                return Some(sibling);
-            }
-        }
-    }
-    let repo_root = resolve_repo_root();
-    let candidates = [
-        repo_root.join("target").join("release").join(bin_name),
-        repo_root.join("target").join("debug").join(bin_name),
-    ];
-    candidates.into_iter().find(|c| c.is_file())
+    resolve_binary_by_name("gremlin-mcp-tools")
 }
 
 pub fn user_mcp_config_path() -> PathBuf {
@@ -249,6 +504,7 @@ impl SidecarSupervisor {
         let allow_web = self.is_allow_web();
         let mcp_cfg = cfg.mcp.clone();
         let radio_enabled = cfg.radio.enabled;
+        let pool = Arc::clone(&self.mcp_pool);
 
         tokio::task::spawn_blocking(move || {
             let mut builtin_servers = Vec::new();
@@ -288,7 +544,7 @@ impl SidecarSupervisor {
                 } else {
                     mcp_cfg.is_server_enabled(&name)
                 };
-                let (tools, error) = match list_mcp_server_tools(&resolved_cmd, &args) {
+                let (tools, error) = match pool.list_tools(&resolved_cmd, &args) {
                     Ok(raw_tools) => {
                         let mapped = raw_tools
                             .into_iter()
@@ -423,16 +679,23 @@ pub fn remove_user_mcp_server(_cfg: &AppConfig, name: &str) -> Result<(), String
 pub type McpToolRoutes = HashMap<String, (String, Vec<String>)>;
 pub type DiscoveredMcpTools = (Value, McpToolRoutes, Vec<(String, String)>);
 
-/// Discover enabled tools across all enabled stdio MCP servers in `mcp_servers.runtime.json`.
-/// Returns `(openai_tools_array, tool_routes, tool_prompt_summaries)`.
-pub async fn discover_all_mcp_tools(cfg: &AppConfig) -> Result<DiscoveredMcpTools, String> {
+/// Discover enabled tools across all enabled stdio MCP servers in `mcp_servers.runtime.json`
+/// using the persistent [`McpSessionPool`].
+pub async fn discover_all_mcp_tools_with_pool(
+    cfg: &AppConfig,
+    pool: &Arc<McpSessionPool>,
+) -> Result<DiscoveredMcpTools, String> {
     let cfg_clone = cfg.clone();
-    tokio::task::spawn_blocking(move || discover_all_mcp_tools_sync(&cfg_clone))
+    let pool_clone = Arc::clone(pool);
+    tokio::task::spawn_blocking(move || discover_all_mcp_tools_sync(&cfg_clone, &pool_clone))
         .await
         .map_err(|e| format!("MCP tool discovery task failed: {e}"))?
 }
 
-fn discover_all_mcp_tools_sync(cfg: &AppConfig) -> Result<DiscoveredMcpTools, String> {
+fn discover_all_mcp_tools_sync(
+    cfg: &AppConfig,
+    pool: &McpSessionPool,
+) -> Result<DiscoveredMcpTools, String> {
     let data_dir = resolve_data_dir();
     let runtime_cfg = data_dir.join("mcp_servers.runtime.json");
     if !runtime_cfg.is_file() {
@@ -469,7 +732,7 @@ fn discover_all_mcp_tools_sync(cfg: &AppConfig) -> Result<DiscoveredMcpTools, St
                     .collect()
             })
             .unwrap_or_default();
-        let tools = list_mcp_server_tools(cmd, &args)?;
+        let tools = pool.list_tools(cmd, &args)?;
         for t in tools {
             if let Some(tname) = t["name"].as_str() {
                 if !cfg.mcp.is_tool_enabled(tname) {
@@ -493,13 +756,17 @@ fn discover_all_mcp_tools_sync(cfg: &AppConfig) -> Result<DiscoveredMcpTools, St
     Ok((Value::Array(openai_tools), routes, summaries))
 }
 
-fn read_json_rpc_response_by_id(
-    stdout: std::process::ChildStdout,
+fn read_json_rpc_response_by_id<R: BufRead>(
+    reader: &mut R,
     expected_id: u64,
 ) -> Result<Value, String> {
-    let reader = BufReader::new(stdout);
-    for line_res in reader.lines() {
-        let line = line_res.map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let bytes = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        if bytes == 0 {
+            break;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -516,80 +783,14 @@ fn read_json_rpc_response_by_id(
     ))
 }
 
-pub fn list_mcp_server_tools(cmd: &str, args: &[String]) -> Result<Vec<Value>, String> {
-    let mut child = silent_command(cmd)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Failed to spawn MCP server {cmd}: {e}"))?;
-
-    let mut stdin = child.stdin.take().ok_or("Failed to open MCP stdin")?;
-    let stdout = child.stdout.take().ok_or("Failed to open MCP stdout")?;
-
-    let init_req = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
-    let list_req = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
-    writeln!(stdin, "{init_req}").map_err(|e| e.to_string())?;
-    writeln!(stdin, "{list_req}").map_err(|e| e.to_string())?;
-    stdin.flush().map_err(|e| e.to_string())?;
-    drop(stdin);
-
-    let resp = read_json_rpc_response_by_id(stdout, 2);
-    let _ = child.wait();
-    let resp = resp?;
-    Ok(resp["result"]["tools"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default())
-}
-
-pub async fn invoke_mcp_server_stdio_async(
-    cmd: String,
-    args: Vec<String>,
-    tool_name: String,
-    tool_args: Value,
-) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
-        invoke_mcp_server_stdio(&cmd, &args, &tool_name, &tool_args)
-    })
-    .await
-    .map_err(|e| format!("MCP tool task failed: {e}"))?
-}
-
-pub fn invoke_mcp_server_stdio(
-    cmd: &str,
-    args: &[String],
-    tool_name: &str,
-    tool_args: &Value,
-) -> Result<String, String> {
-    let mut child = silent_command(cmd)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Failed to spawn MCP server {cmd}: {e}"))?;
-
-    let mut stdin = child.stdin.take().ok_or("Failed to open MCP stdin")?;
-    let stdout = child.stdout.take().ok_or("Failed to open MCP stdout")?;
-
-    let init_req = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
-    let call_req = json!({
-        "jsonrpc":"2.0",
-        "id":2,
-        "method":"tools/call",
-        "params":{"name":tool_name,"arguments":tool_args}
-    });
-
-    writeln!(stdin, "{init_req}").map_err(|e| e.to_string())?;
-    writeln!(stdin, "{call_req}").map_err(|e| e.to_string())?;
-    stdin.flush().map_err(|e| e.to_string())?;
-    drop(stdin);
-
-    let resp = read_json_rpc_response_by_id(stdout, 2);
-    let _ = child.wait();
-    let resp = resp?;
+fn extract_tool_call_result(resp: &Value, tool_name: &str) -> Result<String, String> {
+    if let Some(err_obj) = resp.get("error").filter(|v| !v.is_null()) {
+        let msg = err_obj["message"]
+            .as_str()
+            .unwrap_or("JSON-RPC error")
+            .to_string();
+        return Err(msg);
+    }
     let text = resp["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or("")
@@ -604,7 +805,9 @@ pub fn invoke_mcp_server_stdio(
     Ok(text)
 }
 
-pub fn invoke_mcp_tool_stdio(
+/// Invokes a built-in `gremlin-mcp-tools` tool using the persistent [`McpSessionPool`].
+pub fn invoke_mcp_tool_with_pool(
+    pool: &McpSessionPool,
     tool_name: &str,
     args: &Value,
     allow_web: bool,
@@ -622,5 +825,61 @@ pub fn invoke_mcp_tool_stdio(
     if allow_web {
         cli_args.push("--allow-web".to_string());
     }
-    invoke_mcp_server_stdio(bin_str, &cli_args, tool_name, args)
+    pool.invoke_tool(bin_str, &cli_args, tool_name, args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_json_rpc_response_skips_notifications_and_matches_id() {
+        let stream = concat!(
+            "\n",
+            "not json\n",
+            r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"dict_lookup"}]}}"#,
+            "\n"
+        );
+        let mut reader = Cursor::new(stream.as_bytes());
+        let resp = read_json_rpc_response_by_id(&mut reader, 2).expect("id 2");
+        assert_eq!(resp["result"]["tools"][0]["name"], "dict_lookup");
+    }
+
+    #[test]
+    fn extract_tool_call_result_handles_ok_and_is_error() {
+        let ok = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "content": [{ "type": "text", "text": "hello" }],
+                "isError": false
+            }
+        });
+        assert_eq!(extract_tool_call_result(&ok, "demo").unwrap(), "hello");
+
+        let err = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "result": {
+                "content": [{ "type": "text", "text": "bad input" }],
+                "isError": true
+            }
+        });
+        assert_eq!(
+            extract_tool_call_result(&err, "demo").unwrap_err(),
+            "bad input"
+        );
+    }
+
+    #[test]
+    fn empty_pool_reap_and_close_are_noop() {
+        let pool = McpSessionPool::new();
+        assert_eq!(pool.reap_idle(Duration::from_secs(60)), 0);
+        pool.close_all();
+    }
 }

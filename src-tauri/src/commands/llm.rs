@@ -9,6 +9,8 @@
 ######################################################
 */
 
+//! Tauri IPC commands for LLM chat, sidecar control, and model downloads.
+
 use crate::config::{self, AppConfig};
 use crate::sidecar::{self, ChatReply, ModelProfileStatus, RemoteModelInfo, SidecarStatus};
 use crate::AppState;
@@ -42,7 +44,6 @@ pub struct LocalBackendDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmSettingsDto {
     pub provider: String,
-    pub profile: String,
     pub active_backend: String,
     pub backends: Vec<LocalBackendDto>,
     pub active_model_filename: String,
@@ -120,7 +121,6 @@ pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
     });
     LlmSettingsDto {
         provider: cfg.llm.provider.clone(),
-        profile: cfg.profile.clone(),
         active_backend: cfg.llm.active_backend.clone(),
         backends,
         active_model_filename: cfg.llm.model_filename.clone(),
@@ -163,23 +163,37 @@ pub fn get_llm_settings(state: State<'_, AppState>) -> Result<LlmSettingsDto, St
     Ok(build_llm_settings_dto(&cfg))
 }
 
+/// Request payload for [`save_llm_settings`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveLlmSettingsRequest {
+    pub provider: String,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: String,
+    pub active_backend: Option<String>,
+    pub temperature: Option<f32>,
+    pub top_k: Option<u32>,
+    pub top_p: Option<f32>,
+    pub max_tokens: Option<u32>,
+}
+
 #[tauri::command]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tauri IPC command parameters map directly to UI form fields."
-)]
 pub fn save_llm_settings(
     state: State<'_, AppState>,
-    provider: String,
-    base_url: String,
-    model: String,
-    api_key: String,
-    active_backend: Option<String>,
-    temperature: Option<f32>,
-    top_k: Option<u32>,
-    top_p: Option<f32>,
-    max_tokens: Option<u32>,
+    request: SaveLlmSettingsRequest,
 ) -> Result<LlmSettingsDto, String> {
+    let SaveLlmSettingsRequest {
+        provider,
+        base_url,
+        model,
+        api_key,
+        active_backend,
+        temperature,
+        top_k,
+        top_p,
+        max_tokens,
+    } = request;
     let clean_provider = provider.trim().to_ascii_lowercase();
     if !matches!(
         clean_provider.as_str(),
@@ -253,7 +267,10 @@ pub fn save_llm_settings(
         cfg.save()?;
         cfg.clone()
     };
-    state.sidecar.update_config(updated.clone());
+    state
+        .sidecar
+        .update_config(updated.clone())
+        .map_err(|e| e.to_string())?;
     Ok(build_llm_settings_dto(&updated))
 }
 
@@ -303,7 +320,10 @@ pub async fn select_or_download_model(
         cfg.save()?;
         cfg.clone()
     };
-    state.sidecar.update_config(updated.clone());
+    state
+        .sidecar
+        .update_config(updated.clone())
+        .map_err(|e| e.to_string())?;
     Ok(build_llm_settings_dto(&updated))
 }
 
@@ -335,7 +355,10 @@ pub async fn install_llama_backend(
         cfg.save()?;
         cfg.clone()
     };
-    state.sidecar.update_config(updated.clone());
+    state
+        .sidecar
+        .update_config(updated.clone())
+        .map_err(|e| e.to_string())?;
     Ok(build_llm_settings_dto(&updated))
 }
 

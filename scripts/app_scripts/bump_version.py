@@ -18,6 +18,7 @@ VERSION_FILES = (
     Path("package.json"),
     Path("src-tauri/tauri.conf.json"),
     Path("src-tauri/Cargo.toml"),
+    Path("crates/gremlin-protocol/Cargo.toml"),
     Path("crates/gremlin-mcp-tools/Cargo.toml"),
     Path("crates/gremlin-radio-mcp/Cargo.toml"),
 )

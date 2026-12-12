@@ -9,6 +9,8 @@
 ######################################################
 */
 
+//! Built-in Word Gremlin stdio MCP server for web, shell, and file tools.
+
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
@@ -32,10 +34,6 @@ impl ToolContext {
 
     pub fn dict_db_path(&self) -> PathBuf {
         self.data_dir.join("dict.db")
-    }
-
-    pub fn freq_dict_path(&self) -> PathBuf {
-        self.data_dir.join("frequency_dictionary_en.txt")
     }
 
     pub fn notes_dir(&self) -> PathBuf {
@@ -133,13 +131,27 @@ pub fn resolve_safe_note_path(notes_dir: &Path, filename: &str) -> Result<PathBu
 
 fn ensure_dict_schema(conn: &Connection) -> Result<(), String> {
     conn.execute(
+        "CREATE TABLE IF NOT EXISTS lexicon (
+            word TEXT PRIMARY KEY,
+            lemma TEXT NOT NULL,
+            pos_mask INTEGER NOT NULL,
+            flags INTEGER NOT NULL,
+            ipa TEXT NOT NULL,
+            weight INTEGER NOT NULL
+        ) WITHOUT ROWID",
+        [],
+    )
+    .map_err(|e| format!("Failed to ensure lexicon table: {e}"))?;
+    conn.execute(
         "CREATE TABLE IF NOT EXISTS entries (
             word TEXT PRIMARY KEY,
             pos TEXT NOT NULL,
             ipa TEXT NOT NULL,
-            definition TEXT NOT NULL,
-            synonyms TEXT NOT NULL
-        )",
+            hyphenation TEXT NOT NULL,
+            senses_json TEXT NOT NULL,
+            thesaurus_json TEXT NOT NULL,
+            etymology TEXT NOT NULL
+        ) WITHOUT ROWID",
         [],
     )
     .map_err(|e| format!("Failed to ensure entries table: {e}"))?;
@@ -149,7 +161,7 @@ fn ensure_dict_schema(conn: &Connection) -> Result<(), String> {
             pos TEXT NOT NULL DEFAULT 'custom',
             definition TEXT NOT NULL DEFAULT '',
             added_at TEXT NOT NULL DEFAULT (datetime('now'))
-        )",
+        ) WITHOUT ROWID",
         [],
     )
     .map_err(|e| format!("Failed to ensure user_dictionary table: {e}"))?;
@@ -166,6 +178,12 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
 
     let db_path = ctx.dict_db_path();
     if !db_path.is_file() {
+        if ctx.data_dir.join("dict.db.zst").is_file() {
+            return Err(
+                "Dictionary database is still unpacking on first launch; please retry in a moment."
+                    .to_string(),
+            );
+        }
         return Err(format!(
             "Dictionary database not found at {}",
             db_path.display()
@@ -175,22 +193,111 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
         .map_err(|e| format!("Failed to open {}: {e}", db_path.display()))?;
     ensure_dict_schema(&conn)?;
 
-    let mut stmt = conn
-        .prepare("SELECT word, pos, ipa, definition, synonyms FROM entries WHERE word = ?1")
-        .map_err(|e| format!("Query prepare failed: {e}"))?;
-    let mut rows = stmt
-        .query(params![word])
-        .map_err(|e| format!("Query failed: {e}"))?;
-
-    if let Some(row) = rows.next().map_err(|e| format!("Row read failed: {e}"))? {
+    let query_entry = |lookup_key: &str| -> Result<Option<String>, String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology FROM entries WHERE word = ?1",
+            )
+            .map_err(|e| format!("Query prepare failed: {e}"))?;
+        let mut rows = stmt
+            .query(params![lookup_key])
+            .map_err(|e| format!("Query failed: {e}"))?;
+        let Some(row) = rows.next().map_err(|e| format!("Row read failed: {e}"))? else {
+            return Ok(None);
+        };
         let w: String = row.get(0).map_err(|e| e.to_string())?;
         let pos: String = row.get(1).map_err(|e| e.to_string())?;
         let ipa: String = row.get(2).map_err(|e| e.to_string())?;
-        let def: String = row.get(3).map_err(|e| e.to_string())?;
-        let syn: String = row.get(4).map_err(|e| e.to_string())?;
-        return Ok(format!(
-            "{w} ({pos}) {ipa}\nDefinition: {def}\nSynonyms: {syn}"
-        ));
+        let hyph: String = row.get(3).map_err(|e| e.to_string())?;
+        let senses_json: String = row.get(4).map_err(|e| e.to_string())?;
+        let thes_json: String = row.get(5).map_err(|e| e.to_string())?;
+        let etym: String = row.get(6).map_err(|e| e.to_string())?;
+
+        let senses_val: Value = serde_json::from_str(&senses_json).unwrap_or(Value::Array(Vec::new()));
+        let mut def_parts = Vec::new();
+        if let Some(arr) = senses_val.as_array() {
+            for (idx, s) in arr.iter().enumerate() {
+                let gloss = s.get("gloss").and_then(|v| v.as_str()).unwrap_or("");
+                if !gloss.is_empty() {
+                    let s_pos = s.get("pos").and_then(|v| v.as_str()).unwrap_or("");
+                    if arr.len() > 1 && !s_pos.is_empty() {
+                        def_parts.push(format!("{}. [{s_pos}] {gloss}", idx + 1));
+                    } else if arr.len() > 1 {
+                        def_parts.push(format!("{}. {gloss}", idx + 1));
+                    } else {
+                        def_parts.push(gloss.to_string());
+                    }
+                }
+            }
+        }
+        let def = def_parts.join(" ");
+
+        let thes_val: Value = serde_json::from_str(&thes_json).unwrap_or(Value::Null);
+        let syn = thes_val
+            .get("syn")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let ant = thes_val
+            .get("ant")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let related = thes_val
+            .get("related")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+
+        let mut out = if hyph.is_empty() {
+            format!("{w} ({pos}) {ipa}\nDefinition: {def}")
+        } else {
+            format!("{w} [{hyph}] ({pos}) {ipa}\nDefinition: {def}")
+        };
+        if !syn.is_empty() {
+            out.push_str(&format!("\nSynonyms: {syn}"));
+        }
+        if !ant.is_empty() {
+            out.push_str(&format!("\nAntonyms: {ant}"));
+        }
+        if !related.is_empty() {
+            out.push_str(&format!("\nRelated: {related}"));
+        }
+        if !etym.is_empty() {
+            out.push_str(&format!("\nEtymology: {etym}"));
+        }
+        Ok(Some(out))
+    };
+
+    if let Some(found) = query_entry(&word)? {
+        return Ok(found);
+    }
+
+    if let Ok(lemma) = conn.query_row(
+        "SELECT lemma FROM lexicon WHERE word = ?1",
+        params![word],
+        |r| r.get::<_, String>(0),
+    ) {
+        if !lemma.is_empty() {
+            if let Some(found) = query_entry(&lemma)? {
+                return Ok(found);
+            }
+        }
     }
 
     let mut ustmt = conn
@@ -247,25 +354,6 @@ fn tool_user_dict_add(ctx: &ToolContext, args: &Value) -> Result<String, String>
         params![clean, pos, definition],
     )
     .map_err(|e| format!("Failed to insert into user_dictionary: {e}"))?;
-
-    let freq_path = ctx.freq_dict_path();
-    let already_present = if freq_path.is_file() {
-        fs::read_to_string(&freq_path)
-            .map_err(|e| format!("Failed to read frequency dictionary: {e}"))?
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some(clean.as_str()))
-    } else {
-        false
-    };
-    if !already_present {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&freq_path)
-            .map_err(|e| format!("Failed to open frequency dictionary for append: {e}"))?;
-        writeln!(f, "{clean} 50000")
-            .map_err(|e| format!("Failed to append to frequency dictionary: {e}"))?;
-    }
 
     Ok(format!("Added '{clean}' ({pos}) to user dictionary."))
 }
@@ -832,13 +920,15 @@ mod tests {
         let conn = Connection::open(dir.join("dict.db")).expect("sqlite open");
         ensure_dict_schema(&conn).expect("schema");
         conn.execute(
-            "INSERT INTO entries (word, pos, ipa, definition, synonyms) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO entries (word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 "gremlin",
                 "noun",
                 "/ˈɡrɛm.lɪn/",
-                "A mischievous sprite blamed for mechanical or text glitches.",
-                "imp, sprite"
+                "grem·lin",
+                r#"[{"pos":"noun","domain":"","gloss":"A mischievous sprite blamed for mechanical or text glitches.","example":""}]"#,
+                r#"{"syn":["imp","sprite"],"ant":[],"related":[]}"#,
+                ""
             ],
         )
         .expect("seed insert");

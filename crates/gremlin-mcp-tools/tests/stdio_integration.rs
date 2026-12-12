@@ -9,6 +9,8 @@
 ######################################################
 */
 
+//! End-to-end stdio JSON-RPC integration tests for `gremlin-mcp-tools`.
+
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::fs;
@@ -26,24 +28,40 @@ fn temp_data_dir(name: &str) -> PathBuf {
     fs::create_dir_all(&dir).expect("temp dir created");
     let conn = Connection::open(dir.join("dict.db")).expect("sqlite open");
     conn.execute(
+        "CREATE TABLE lexicon (
+            word TEXT PRIMARY KEY,
+            lemma TEXT NOT NULL,
+            pos_mask INTEGER NOT NULL,
+            flags INTEGER NOT NULL,
+            ipa TEXT NOT NULL,
+            weight INTEGER NOT NULL
+        ) WITHOUT ROWID",
+        [],
+    )
+    .expect("lexicon schema");
+    conn.execute(
         "CREATE TABLE entries (
             word TEXT PRIMARY KEY,
             pos TEXT NOT NULL,
             ipa TEXT NOT NULL,
-            definition TEXT NOT NULL,
-            synonyms TEXT NOT NULL
-        )",
+            hyphenation TEXT NOT NULL,
+            senses_json TEXT NOT NULL,
+            thesaurus_json TEXT NOT NULL,
+            etymology TEXT NOT NULL
+        ) WITHOUT ROWID",
         [],
     )
     .expect("schema");
     conn.execute(
-        "INSERT INTO entries (word, pos, ipa, definition, synonyms) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO entries (word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             "gremlin",
             "noun",
             "/ˈɡrɛm.lɪn/",
-            "A mischievous sprite blamed for mechanical or text glitches.",
-            "imp, sprite"
+            "grem·lin",
+            r#"[{"pos":"noun","domain":"","gloss":"A mischievous sprite blamed for mechanical or text glitches.","example":""}]"#,
+            r#"{"syn":["imp","sprite"],"ant":[],"related":["goblin"]}"#,
+            ""
         ],
     )
     .expect("seed insert");
@@ -102,10 +120,11 @@ fn stdio_json_rpc_integration_all_four_tools() {
         responses[1]["result"]["tools"].as_array().map(|a| a.len()),
         Some(4)
     );
-    assert!(responses[2]["result"]["content"][0]["text"]
+    let lookup_text = responses[2]["result"]["content"][0]["text"]
         .as_str()
-        .unwrap_or("")
-        .contains("sprite"));
+        .unwrap_or("");
+    assert!(lookup_text.contains("sprite"));
+    assert!(lookup_text.contains("Related: goblin"));
     assert_eq!(responses[3]["result"]["isError"], false);
     assert!(responses[4]["result"]["content"][0]["text"]
         .as_str()

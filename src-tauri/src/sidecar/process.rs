@@ -9,8 +9,12 @@
 ######################################################
 */
 
-use super::{silent_command, RunningSidecar, SidecarPreflight, SidecarStatus, SidecarSupervisor};
+//! Local `llama-server` process lifecycle and GGUF validation.
+
 use crate::config::{resolve_data_dir, AppConfig};
+use crate::sidecar::{
+    silent_command, RunningSidecar, SidecarPreflight, SidecarStatus, SidecarSupervisor,
+};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -329,20 +333,24 @@ impl SidecarSupervisor {
                 let _ = running.child.wait();
             }
         }
+        self.mcp_pool.close_all();
     }
 
     pub fn reap_if_idle(&self, ttl: Duration) -> bool {
+        let mut reaped_sidecar = false;
         if let Ok(mut guard) = self.state.lock() {
             if let Some(running) = guard.as_ref() {
                 if running.last_active.elapsed() >= ttl {
                     if let Some(mut victim) = guard.take() {
                         let _ = victim.child.kill();
                         let _ = victim.child.wait();
-                        return true;
+                        tracing::info!("Reaped idle llama-server sidecar");
+                        reaped_sidecar = true;
                     }
                 }
             }
         }
-        false
+        let reaped_mcp = self.mcp_pool.reap_idle(ttl) > 0;
+        reaped_sidecar || reaped_mcp
     }
 }

@@ -9,6 +9,8 @@
 ######################################################
 */
 
+//! Tauri IPC commands for spellcheck, auto-fix, and user dictionary.
+
 use crate::clipboard;
 use crate::lexical::LexicalReport;
 use crate::{AppState, HitRect};

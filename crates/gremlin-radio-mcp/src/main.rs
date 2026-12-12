@@ -9,12 +9,15 @@
 ######################################################
 */
 
+//! Pandora radio MCP server and background audio daemon.
+
 mod blowfish;
-mod creds;
 mod pandora;
 
-use pandora::{PandoraClient, StationInfo, TrackInfo};
-use serde::{Deserialize, Serialize};
+use gremlin_protocol::creds;
+use gremlin_protocol::radio::{DaemonCommand, DaemonResponse, RadioPlayerState, StationEntry};
+use pandora::{PandoraClient, PandoraError, StationInfo, TrackInfo};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::env;
@@ -25,58 +28,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StationEntry {
-    id: String,
-    name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-struct RadioState {
-    active: bool,
-    playing: bool,
-    paused: bool,
-    title: String,
-    artist: String,
-    album: String,
-    station: String,
-    station_id: String,
-    artwork_url: String,
-    stream_url: String,
-    duration_sec: u32,
-    volume: f32,
-    loved: bool,
-    track_seq: u64,
-    available_stations: Vec<StationEntry>,
-    last_error: Option<String>,
-    updated_at_ms: u64,
-}
-
-impl Default for RadioState {
-    fn default() -> Self {
-        Self {
-            active: false,
-            playing: false,
-            paused: false,
-            title: String::new(),
-            artist: String::new(),
-            album: String::new(),
-            station: String::new(),
-            station_id: String::new(),
-            artwork_url: String::new(),
-            stream_url: String::new(),
-            duration_sec: 0,
-            volume: 0.85,
-            loved: false,
-            track_seq: 0,
-            available_stations: Vec::new(),
-            last_error: None,
-            updated_at_ms: 0,
-        }
-    }
-}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -102,10 +53,10 @@ fn write_json_atomic<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
         .map_err(|e| format!("Failed renaming {}: {e}", path.display()))
 }
 
-fn load_radio_state(state_path: &Path) -> RadioState {
+fn load_radio_state(state_path: &Path) -> RadioPlayerState {
     fs::read_to_string(state_path)
         .ok()
-        .and_then(|raw| serde_json::from_str::<RadioState>(&raw).ok())
+        .and_then(|raw| serde_json::from_str::<RadioPlayerState>(&raw).ok())
         .unwrap_or_default()
 }
 
@@ -129,24 +80,24 @@ struct DaemonEngine {
     stations: Vec<StationInfo>,
     queue: VecDeque<TrackInfo>,
     current_track: Option<TrackInfo>,
-    state: RadioState,
+    state: RadioPlayerState,
 }
 
 impl DaemonEngine {
     fn new(data_dir: PathBuf) -> Result<Self, String> {
         let state_path = data_dir.join("radio_state.json");
         let prev = load_radio_state(&state_path);
-        let mut state = RadioState {
+        let mut state = RadioPlayerState {
             volume: if prev.volume > 0.0 && prev.volume <= 1.0 {
                 prev.volume
             } else {
                 0.85
             },
-            ..RadioState::default()
+            ..RadioPlayerState::default()
         };
         state.updated_at_ms = now_ms();
 
-        let client = PandoraClient::new()?;
+        let client = PandoraClient::new().map_err(|e| e.to_string())?;
         let mut engine = Self {
             data_dir,
             state_path,
@@ -166,16 +117,20 @@ impl DaemonEngine {
 
     fn save_state(&mut self) {
         self.state.updated_at_ms = now_ms();
-        let _ = write_json_atomic(&self.state_path, &self.state);
+        if let Err(err) = write_json_atomic(&self.state_path, &self.state) {
+            eprintln!("[gremlin-radio-mcp] Failed saving radio_state.json: {err}");
+            self.state.last_error = Some(err);
+        }
     }
 
     fn ensure_logged_in_and_stations(&mut self) -> Result<(), String> {
         if !self.client.is_logged_in() {
             let (user, pass, _, _) = creds::resolve_credentials(&self.data_dir);
             if let Err(err) = self.client.login(&user, &pass) {
-                self.state.last_error = Some(err.clone());
+                let msg = err.to_string();
+                self.state.last_error = Some(msg.clone());
                 self.save_state();
-                return Err(err);
+                return Err(msg);
             }
         }
         if self.stations.is_empty() {
@@ -192,9 +147,10 @@ impl DaemonEngine {
                     self.state.last_error = None;
                 }
                 Err(err) => {
-                    self.state.last_error = Some(err.clone());
+                    let msg = err.to_string();
+                    self.state.last_error = Some(msg.clone());
                     self.save_state();
-                    return Err(err);
+                    return Err(msg);
                 }
             }
         }
@@ -243,13 +199,15 @@ impl DaemonEngine {
     fn fetch_playlist_for(&mut self, station_id: &str) -> Result<(), String> {
         let tracks = match self.client.get_playlist(station_id) {
             Ok(t) => t,
-            Err(err) if err.contains("(1001)") => {
+            Err(PandoraError::AuthExpired) => {
                 // Auth token expired: re-login once
                 let (user, pass, _, _) = creds::resolve_credentials(&self.data_dir);
-                self.client.login(&user, &pass)?;
-                self.client.get_playlist(station_id)?
+                self.client.login(&user, &pass).map_err(|e| e.to_string())?;
+                self.client
+                    .get_playlist(station_id)
+                    .map_err(|e| e.to_string())?
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(err.to_string()),
         };
         if tracks.is_empty() {
             return Err("Pandora returned an empty playlist for this station.".to_string());
@@ -280,6 +238,8 @@ impl DaemonEngine {
             let default_q = env::var("GREMLIN_RADIO_DEFAULT_STATION").unwrap_or_default();
             return self.play_station(&default_q);
         }
+        let was_paused =
+            self.state.active && self.state.paused && !self.state.stream_url.is_empty();
         if self.queue.is_empty() {
             let sid = self.state.station_id.clone();
             self.fetch_playlist_for(&sid)?;
@@ -291,121 +251,125 @@ impl DaemonEngine {
         let sname = self.state.station.clone();
         let sid = self.state.station_id.clone();
         self.apply_track(track, &sname, &sid);
+        if was_paused {
+            self.state.paused = true;
+            self.state.playing = false;
+            self.save_state();
+        }
         Ok(())
     }
 
-    fn handle_command(&mut self, cmd: &str) -> Result<bool, String> {
-        if cmd == "__PING__" {
-            return Ok(false);
-        }
-        if cmd == "__STOP__" || cmd == "QUIT" {
-            self.state.active = false;
-            self.state.playing = false;
-            self.state.paused = false;
-            self.state.stream_url.clear();
-            self.state.last_error = None;
-            self.save_state();
-            return Ok(true);
-        }
-        if let Some(query) = cmd.strip_prefix("PLAY_STATION:") {
-            self.play_station(query)?;
-            return Ok(false);
-        }
-        if cmd == "NEXT" {
-            self.next_track()?;
-            return Ok(false);
-        }
-        if cmd == "OPEN" {
-            self.state.active = true;
-            if self.state.stream_url.is_empty() {
+    fn handle_command(&mut self, cmd: DaemonCommand) -> Result<bool, String> {
+        match cmd {
+            DaemonCommand::Ping => Ok(false),
+            DaemonCommand::Quit => {
+                self.state.active = false;
                 self.state.playing = false;
-                self.state.paused = true;
-            }
-            self.save_state();
-            return Ok(false);
-        }
-        if cmd == "PLAY" {
-            if self.state.stream_url.is_empty() {
-                let default_q = env::var("GREMLIN_RADIO_DEFAULT_STATION").unwrap_or_default();
-                self.play_station(&default_q)?;
-            } else {
-                self.state.active = true;
-                self.state.playing = true;
                 self.state.paused = false;
+                self.state.stream_url.clear();
+                self.state.last_error = None;
                 self.save_state();
+                Ok(true)
             }
-            return Ok(false);
-        }
-        if cmd == "PAUSE" {
-            if self.state.active {
-                self.state.paused = true;
-                self.state.playing = false;
-                self.save_state();
+            DaemonCommand::PlayStation { query } => {
+                self.play_station(&query)?;
+                Ok(false)
             }
-            return Ok(false);
-        }
-        if cmd == "TOGGLE" {
-            if self.state.stream_url.is_empty() {
-                let default_q = env::var("GREMLIN_RADIO_DEFAULT_STATION").unwrap_or_default();
-                self.play_station(&default_q)?;
-            } else {
+            DaemonCommand::Next => {
+                self.next_track()?;
+                Ok(false)
+            }
+            DaemonCommand::Open => {
                 self.state.active = true;
-                self.state.paused = !self.state.paused;
-                self.state.playing = !self.state.paused;
+                if self.state.stream_url.is_empty() {
+                    self.state.playing = false;
+                    self.state.paused = true;
+                }
                 self.save_state();
+                Ok(false)
             }
-            return Ok(false);
+            DaemonCommand::Play => {
+                if self.state.stream_url.is_empty() {
+                    let default_q = env::var("GREMLIN_RADIO_DEFAULT_STATION").unwrap_or_default();
+                    self.play_station(&default_q)?;
+                } else {
+                    self.state.active = true;
+                    self.state.playing = true;
+                    self.state.paused = false;
+                    self.save_state();
+                }
+                Ok(false)
+            }
+            DaemonCommand::Pause => {
+                if self.state.active {
+                    self.state.paused = true;
+                    self.state.playing = false;
+                    self.save_state();
+                }
+                Ok(false)
+            }
+            DaemonCommand::Toggle => {
+                if self.state.stream_url.is_empty() {
+                    let default_q = env::var("GREMLIN_RADIO_DEFAULT_STATION").unwrap_or_default();
+                    self.play_station(&default_q)?;
+                } else {
+                    self.state.active = true;
+                    self.state.paused = !self.state.paused;
+                    self.state.playing = !self.state.paused;
+                    self.save_state();
+                }
+                Ok(false)
+            }
+            DaemonCommand::Love => {
+                let track = self
+                    .current_track
+                    .clone()
+                    .ok_or_else(|| "No active track to love".to_string())?;
+                self.client
+                    .add_feedback(&track.station_id, &track.track_token, true)
+                    .map_err(|e| e.to_string())?;
+                self.state.loved = true;
+                self.save_state();
+                Ok(false)
+            }
+            DaemonCommand::Ban => {
+                let track = self
+                    .current_track
+                    .clone()
+                    .ok_or_else(|| "No active track to ban".to_string())?;
+                self.client
+                    .add_feedback(&track.station_id, &track.track_token, false)
+                    .map_err(|e| e.to_string())?;
+                self.next_track()?;
+                Ok(false)
+            }
+            DaemonCommand::Tired => {
+                let track = self
+                    .current_track
+                    .clone()
+                    .ok_or_else(|| "No active track".to_string())?;
+                self.client
+                    .sleep_song(&track.track_token)
+                    .map_err(|e| e.to_string())?;
+                self.next_track()?;
+                Ok(false)
+            }
+            DaemonCommand::SetVolume { volume } => {
+                self.state.volume = volume.clamp(0.0, 1.0);
+                self.save_state();
+                Ok(false)
+            }
+            DaemonCommand::VolumeUp => {
+                self.state.volume = (self.state.volume + 0.1).clamp(0.0, 1.0);
+                self.save_state();
+                Ok(false)
+            }
+            DaemonCommand::VolumeDown => {
+                self.state.volume = (self.state.volume - 0.1).clamp(0.0, 1.0);
+                self.save_state();
+                Ok(false)
+            }
         }
-        if cmd == "LOVE" {
-            let track = self
-                .current_track
-                .clone()
-                .ok_or_else(|| "No active track to love".to_string())?;
-            self.client
-                .add_feedback(&track.station_id, &track.track_token, true)?;
-            self.state.loved = true;
-            self.save_state();
-            return Ok(false);
-        }
-        if cmd == "BAN" {
-            let track = self
-                .current_track
-                .clone()
-                .ok_or_else(|| "No active track to ban".to_string())?;
-            self.client
-                .add_feedback(&track.station_id, &track.track_token, false)?;
-            self.next_track()?;
-            return Ok(false);
-        }
-        if cmd == "TIRED" {
-            let track = self
-                .current_track
-                .clone()
-                .ok_or_else(|| "No active track".to_string())?;
-            self.client.sleep_song(&track.track_token)?;
-            self.next_track()?;
-            return Ok(false);
-        }
-        if let Some(v_str) = cmd.strip_prefix("VOL:") {
-            let v: f32 = v_str
-                .trim()
-                .parse()
-                .map_err(|_| "Invalid volume value".to_string())?;
-            self.state.volume = v.clamp(0.0, 1.0);
-            self.save_state();
-            return Ok(false);
-        }
-        if cmd == "VOL_UP" {
-            self.state.volume = (self.state.volume + 0.1).clamp(0.0, 1.0);
-            self.save_state();
-            return Ok(false);
-        }
-        if cmd == "VOL_DOWN" {
-            self.state.volume = (self.state.volume - 0.1).clamp(0.0, 1.0);
-            self.save_state();
-            return Ok(false);
-        }
-        Err(format!("Unknown radio command '{cmd}'"))
     }
 }
 
@@ -436,6 +400,8 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), String> {
     };
 
     for stream in listener.incoming().flatten() {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let mut reader = BufReader::new(&stream);
         let mut line = String::new();
         if reader.read_line(&mut line).is_err() {
@@ -443,10 +409,25 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), String> {
         }
         let cmd_str = line.trim_end_matches(&['\r', '\n'][..]);
         let mut writer = &stream;
-        match engine.handle_command(cmd_str) {
+        let cmd: DaemonCommand = match serde_json::from_str(cmd_str) {
+            Ok(c) => c,
+            Err(err) => {
+                let resp = DaemonResponse::Err {
+                    message: format!("Invalid radio command: {err}"),
+                };
+                if let Ok(json_line) = serde_json::to_string(&resp) {
+                    let _ = writeln!(writer, "{json_line}");
+                    let _ = writer.flush();
+                }
+                continue;
+            }
+        };
+        match engine.handle_command(cmd) {
             Ok(should_exit) => {
-                let _ = writeln!(writer, "OK");
-                let _ = writer.flush();
+                if let Ok(json_line) = serde_json::to_string(&DaemonResponse::Ok) {
+                    let _ = writeln!(writer, "{json_line}");
+                    let _ = writer.flush();
+                }
                 if should_exit {
                     break;
                 }
@@ -454,8 +435,11 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), String> {
             Err(err) => {
                 engine.state.last_error = Some(err.clone());
                 engine.save_state();
-                let _ = writeln!(writer, "ERR:{err}");
-                let _ = writer.flush();
+                let resp = DaemonResponse::Err { message: err };
+                if let Ok(json_line) = serde_json::to_string(&resp) {
+                    let _ = writeln!(writer, "{json_line}");
+                    let _ = writer.flush();
+                }
             }
         }
     }
@@ -464,7 +448,7 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), String> {
     Ok(())
 }
 
-fn send_to_daemon(data_dir: &Path, command: &str) -> Result<String, String> {
+fn send_to_daemon(data_dir: &Path, command: &DaemonCommand) -> Result<(), String> {
     let port_file = data_dir.join("radio_daemon.port");
     let port_str =
         fs::read_to_string(&port_file).map_err(|_| "Radio daemon is not running".to_string())?;
@@ -475,18 +459,20 @@ fn send_to_daemon(data_dir: &Path, command: &str) -> Result<String, String> {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .map_err(|e| format!("Failed to connect to radio daemon: {e}"))?;
     stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
-    writeln!(stream, "{command}").map_err(|e| format!("Failed sending command: {e}"))?;
+    let payload = serde_json::to_string(command)
+        .map_err(|e| format!("Failed serializing daemon command: {e}"))?;
+    writeln!(stream, "{payload}").map_err(|e| format!("Failed sending command: {e}"))?;
     stream.flush().ok();
     let mut reader = BufReader::new(stream);
     let mut resp = String::new();
     reader
         .read_line(&mut resp)
         .map_err(|e| format!("Failed reading daemon response: {e}"))?;
-    let trimmed = resp.trim();
-    if let Some(err) = trimmed.strip_prefix("ERR:") {
-        Err(err.to_string())
-    } else {
-        Ok(trimmed.to_string())
+    let parsed: DaemonResponse =
+        serde_json::from_str(resp.trim()).map_err(|e| format!("Invalid daemon response: {e}"))?;
+    match parsed {
+        DaemonResponse::Ok => Ok(()),
+        DaemonResponse::Err { message } => Err(message),
     }
 }
 
@@ -496,10 +482,8 @@ struct RadioClient {
 
 impl RadioClient {
     fn ensure_daemon(&self) -> Result<(), String> {
-        if let Ok(resp) = send_to_daemon(&self.data_dir, "__PING__") {
-            if resp == "OK" {
-                return Ok(());
-            }
+        if send_to_daemon(&self.data_dir, &DaemonCommand::Ping).is_ok() {
+            return Ok(());
         }
         let self_exe = env::current_exe()
             .map_err(|e| format!("Failed to resolve gremlin-radio-mcp exe: {e}"))?;
@@ -523,7 +507,7 @@ impl RadioClient {
         let state_path = self.data_dir.join("radio_state.json");
         for _ in 0..40 {
             thread::sleep(Duration::from_millis(120));
-            if send_to_daemon(&self.data_dir, "__PING__").is_ok() {
+            if send_to_daemon(&self.data_dir, &DaemonCommand::Ping).is_ok() {
                 return Ok(());
             }
             let st = load_radio_state(&state_path);
@@ -534,18 +518,17 @@ impl RadioClient {
         Err("Timed out waiting for Pandora radio daemon to start.".to_string())
     }
 
-    fn send_command(&self, cmd: &str) -> Result<(), String> {
+    fn send_command(&self, cmd: DaemonCommand) -> Result<(), String> {
         self.ensure_daemon()?;
-        send_to_daemon(&self.data_dir, cmd)?;
-        Ok(())
+        send_to_daemon(&self.data_dir, &cmd)
     }
 
     fn quit(&self) {
-        let _ = send_to_daemon(&self.data_dir, "QUIT");
+        let _ = send_to_daemon(&self.data_dir, &DaemonCommand::Quit);
     }
 }
 
-fn summarize_state_for_llm(st: &RadioState) -> Value {
+fn summarize_state_for_llm(st: &RadioPlayerState) -> Value {
     let station_names: Vec<&str> = st
         .available_stations
         .iter()
@@ -652,12 +635,14 @@ fn call_tool(client: &RadioClient, name: &str, args: &Value) -> Result<Value, St
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "Missing required 'station_query'".to_string())?;
-            client.send_command(&format!("PLAY_STATION:{query}"))?;
+            client.send_command(DaemonCommand::PlayStation {
+                query: query.to_string(),
+            })?;
             let st = load_radio_state(&state_path);
             Ok(summarize_state_for_llm(&st))
         }
         "radio_skip" => {
-            client.send_command("NEXT")?;
+            client.send_command(DaemonCommand::Next)?;
             let st = load_radio_state(&state_path);
             Ok(summarize_state_for_llm(&st))
         }
@@ -667,9 +652,9 @@ fn call_tool(client: &RadioClient, name: &str, args: &Value) -> Result<Value, St
                 .map(str::trim)
                 .ok_or_else(|| "Missing required 'rating'".to_string())?;
             let cmd = match rating {
-                "love" => "LOVE",
-                "ban" => "BAN",
-                "tired" => "TIRED",
+                "love" => DaemonCommand::Love,
+                "ban" => DaemonCommand::Ban,
+                "tired" => DaemonCommand::Tired,
                 other => return Err(format!("Unsupported rating '{other}'")),
             };
             client.send_command(cmd)?;
@@ -687,11 +672,11 @@ fn call_tool(client: &RadioClient, name: &str, args: &Value) -> Result<Value, St
                     let st = load_radio_state(&state_path);
                     return Ok(summarize_state_for_llm(&st));
                 }
-                "play" => client.send_command("PLAY")?,
-                "pause" => client.send_command("PAUSE")?,
-                "toggle" => client.send_command("TOGGLE")?,
-                "vol_up" => client.send_command("VOL_UP")?,
-                "vol_down" => client.send_command("VOL_DOWN")?,
+                "play" => client.send_command(DaemonCommand::Play)?,
+                "pause" => client.send_command(DaemonCommand::Pause)?,
+                "toggle" => client.send_command(DaemonCommand::Toggle)?,
+                "vol_up" => client.send_command(DaemonCommand::VolumeUp)?,
+                "vol_down" => client.send_command(DaemonCommand::VolumeDown)?,
                 other => return Err(format!("Unsupported playback action '{other}'")),
             }
             let st = load_radio_state(&state_path);

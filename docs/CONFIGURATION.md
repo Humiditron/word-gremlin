@@ -9,7 +9,7 @@ Default settings live in the immutable [`config.default.json`](../config.default
    - Development builds walk up from the working directory or executable path to locate `config.default.json`.
 2. **Data Directory (`resolve_data_dir`):**
    - Uses `<repo_root>/.word-gremlin` if present; otherwise falls back to `%USERPROFILE%\.word-gremlin` (Windows) or `$HOME/.word-gremlin`.
-   - Stores `config.user.json` (auto-saved user overrides + `saved_at`), `mcp_servers.user.json` (user-added MCP servers), `dict.db`, `frequency_dictionary_en.txt`, `.word-gremlin/models/`, `.word-gremlin/backends/`, `mcp_tool_calls.log`, and `mcp_servers.runtime.json`.
+   - Stores `config.user.json` (auto-saved user overrides + `saved_at`), `mcp_servers.user.json` (user-added MCP servers), `dict.db`, `frequency_dictionary_en.txt`, `.word-gremlin/models/`, `.word-gremlin/backends/`, `mcp_tool_calls.log`, `.word-gremlin/logs/` (daily rotating `tracing` logs), and `mcp_servers.runtime.json`.
 3. **Runtime MCP Materialization:**
    - Word Gremlin reads `mcp.config_path` (default `mcp_servers.default.json`), filters out `mcp.disabled_servers`, resolves `${USER_DATA_DIR}` and `gremlin-mcp-tools`, appends `--allow-web` when `mcp.allow_web` is `true`, and writes `.word-gremlin/mcp_servers.runtime.json`.
 
@@ -19,8 +19,7 @@ Default settings live in the immutable [`config.default.json`](../config.default
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `profile` | `string` | `"4_gpu_2gb"` | Active local profile key (`"1_cpu_4gb"` or `"4_gpu_2gb"`). |
-| `active_skin` | `string` | `"sourCherry"` | Folder ID under `skins/` (`"gremlin"`, `"sourCherry"`, `"kitty"`, `"cybernetic"`). |
+| `active_skin` | `string` | `"gremlin"` | Folder ID under `skins/` (`"gremlin"`, `"sourCherry"`, `"kitty"`, `"cybernetic"`). |
 | `mascot_position` | `{ x, y } \| null` | `null` | Saved mascot coordinates (`null` centers near bottom edge on first launch). |
 | `panel_positions` | `Record<string, { x, y }>` | `{}` | Saved coordinates for `"config"`, `"bubble"`, and `"chat"` panels. |
 | `theme_color` | `object` | `{ hue_cycle: false, cycle_seconds: 20, ... }` | HSV theme cycling & custom override (`hue_cycle`, `custom_enabled`, `hue`, `saturation`, `value`, `cycle_seconds`). |

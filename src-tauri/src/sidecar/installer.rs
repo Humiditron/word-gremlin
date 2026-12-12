@@ -9,8 +9,10 @@
 ######################################################
 */
 
-use super::{validate_gguf_file, SidecarSupervisor};
+//! GGUF model and `llama.cpp` sidecar binary installer.
+
 use crate::config::{resolve_data_dir, resolve_repo_root};
+use crate::sidecar::{validate_gguf_file, SidecarSupervisor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, File};

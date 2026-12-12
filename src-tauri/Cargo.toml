@@ -1,7 +1,8 @@
 [package]
 name = "word-gremlin"
-version = "0.0.8"
+version = "0.1.0"
 edition = "2021"
+rust-version.workspace = true
 default-run = "word-gremlin"
 
 [dependencies]
@@ -10,7 +11,8 @@ tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
-symspell = "0.4"
+fst = { version = "0.4", features = ["levenshtein"] }
+memmap2 = "0.9"
 harper-core = { version = "3.2", features = ["concurrent"] }
 arboard = "3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
@@ -19,6 +21,12 @@ base64 = "0.22"
 ptts = { git = "https://github.com/gabrieldemarmiesse/xn-ptts", rev = "7efa26973f81bba42cf2ace8da2c1eb9b605d54d", default-features = false, features = ["hf", "audio"] }
 xn = "0.2.11"
 anyhow = "1"
+gremlin-protocol = { path = "../crates/gremlin-protocol" }
+notify = "7"
+thiserror = "2"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 half = "2"
 hf-hub = { version = "1.0", features = ["blocking"] }
 log = "0.4"
@@ -34,6 +42,7 @@ mimalloc = "0.1"
 rayon = "1"
 num_cpus = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+zstd = "0.13"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

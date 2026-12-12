@@ -2,6 +2,33 @@
 
 All notable changes to **Word Gremlin** are documented in this file.
 
+## [0.1.0] - 2026-12-11
+
+### Added
+- **Persistent MCP Stdio Session Pool (`src-tauri/src/sidecar/mcp.rs`):** Added `McpSessionPool` to `SidecarSupervisor`, keeping `(command, args)` stdio child processes warm across `tools/list` and multi-turn `tools/call` loops with incrementing JSON-RPC `id`s, transparent single-retry respawn on child exit, config-change invalidation, and idle TTL reaping aligned with `idle_unload_seconds`.
+- **Structured Rotating Logging (`src-tauri/src/logging.rs`):** Initialized `tracing`, `tracing-subscriber`, and `tracing-appender` in `main.rs` with daily rotating logs in `.word-gremlin/logs/word-gremlin.log`, `RUST_LOG` filtering (`word_gremlin=info,warn` default), and `tracing` spans around LLM chat turns and MCP tool calls (while keeping `mcp_tool_calls.log` JSON-lines for the Settings UI).
+
+### Changed
+- **Event-Driven Badge & Radio Watcher (`src-tauri/src/badges.rs`):** Replaced the 400 ms `std::thread::sleep` polling loop with a `notify` (`RecommendedWatcher`) filesystem watcher on `.word-gremlin/` using a bounded 50 ms debounce window and existing snapshot deduplication (retaining a 500 ms polling fallback if OS watcher initialization fails).
+- **Diagnostics Cleanup:** Replaced ad-hoc `eprintln!` calls across `main.rs`, `sidecar/mod.rs`, `commands/radio.rs`, and `tts.rs` with structured `tracing` events, and surfaced clipboard/emit diagnostics in `clipboard.rs`.
+- **Rust Style & Docs Consolidation:** Standardized `use crate::...` imports, `use`/`mod` header ordering, and `//!` module docstrings across all workspace crates; consolidated `docs/BUILD_AND_TEST.md` into `docs/FOR_DUMMIES.md` and synced `README.md`, `AGENTS.md`, `RELEASE_NOTES.md`, and `RUST_ASSESSMENT.md` for `v0.1.0`.
+
+### Fixed
+- **Tray Menu Settings & Chat Visibility (`src-tauri/src/main.rs`, `src/main.ts`):** Opening **Open Settings & Speeds** or **Toggle Chat / HUD** from the system tray now restores `#overlay-root` when hidden, unminimizes/shows/focuses the `main` window, and always reanchors hit regions.
+
+## [0.0.9] - 2026-12-11
+
+### Changed
+- **Default Distribution Skin:** Switched `active_skin` in `config.default.json` (and documented defaults in `docs/CONFIGURATION.md` and `docs/SUPPORTED_MODELS.md`) from `"sourCherry"` to `"gremlin"`.
+- **Config Cleanup:** Removed the unused `profile` (`"4_gpu_2gb"`) field from `config.default.json`, `AppConfig`, `LlmSettingsDto`, `src/types.ts`, and `docs/CONFIGURATION.md`.
+- **Shared `crates/gremlin-protocol` Crate:** Extracted `RadioPlayerState`, `StationEntry`, `WGPH1:` `player.hash` credential storage (`CredsError`), and typed JSON-line IPC (`DaemonCommand`, `DaemonResponse`) into `crates/gremlin-protocol`, removing duplicated protocol/crypto code between `src-tauri/src/commands/radio.rs` and `crates/gremlin-radio-mcp`.
+- **Typed Error & Command Boundaries:** Added `PandoraError` (with `AuthExpired` replacing `(1001)` substring matching) in `crates/gremlin-radio-mcp/src/pandora.rs` and `SidecarError` in `src-tauri/src/sidecar/mod.rs`; updated `SidecarSupervisor::{update_config, set_allow_web}` to surface `materialize_mcp_if_enabled` errors instead of discarding them.
+- **Tauri Request Structs:** Replaced flat multi-argument signatures in `save_llm_settings` (`SaveLlmSettingsRequest`), `save_tts_settings` (`SaveTtsSettingsRequest`), and `TtsSupervisor::speak_stream` (`SpeakContext`), updating `src/main.ts` payloads and removing `clippy::too_many_arguments` suppressions.
+- **Tooling, CI & Dependency Hygiene:** Added `.github/workflows/ci.yml` (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `npm run build`), declared `rust-version = "1.88"` in `[workspace.package]`, and trimmed `crates/gremlin-mcp-tools` `tokio` features from `"full"` to `["rt-multi-thread", "macros", "io-std", "time", "process"]`.
+
+### Fixed
+- **Radio Daemon TCP Read/Write Timeouts & State Persistence:** Added 5-second `set_read_timeout`/`set_write_timeout` on accepted `TcpStream` connections in `crates/gremlin-radio-mcp` `run_daemon` to prevent half-open client stalls, and surfaced `write_json_atomic` errors in `DaemonEngine::save_state`.
+
 ## [0.0.8] - 2026-12-11
 
 ### Fixed

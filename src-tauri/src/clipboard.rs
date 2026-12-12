@@ -9,6 +9,8 @@
 ######################################################
 */
 
+//! Clipboard polling watcher and OS paste automation.
+
 use crate::lexical::{LexicalEngine, LexicalReport};
 use arboard::Clipboard;
 use serde::Serialize;
@@ -400,20 +402,28 @@ pub fn spawn_clipboard_watcher(
                 let Ok(eng) = engine.lock() else {
                     continue;
                 };
-                sentinel.poll_once(&eng).ok().flatten()
+                match sentinel.poll_once(&eng) {
+                    Ok(opt) => opt,
+                    Err(err) => {
+                        tracing::debug!(error = %err, "Clipboard poll skipped");
+                        None
+                    }
+                }
             };
             if let Some(report) = report_opt {
-                let _ = app.emit(
+                if let Err(err) = app.emit(
                     "gremlin://lexical-finding",
                     ClipboardFindingEvent { report },
-                );
+                ) {
+                    tracing::warn!(error = %err, "Failed emitting lexical-finding event");
+                }
             }
         });
 }
 
 #[cfg(all(test, windows, target_pointer_width = "64"))]
 mod tests {
-    use super::win_input::INPUT;
+    use crate::clipboard::win_input::INPUT;
 
     #[test]
     fn win32_input_struct_size_is_40_bytes() {

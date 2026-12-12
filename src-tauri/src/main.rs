@@ -9,23 +9,12 @@
 ######################################################
 */
 
+//! Word Gremlin Tauri desktop overlay bootstrap, system tray, and IPC command registration.
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-mod badges;
-mod clipboard;
-mod commands;
-mod config;
-mod lexical;
-mod pocket_tts;
-mod sidecar;
-mod skins;
-mod tts;
-
 use clipboard::{spawn_clipboard_watcher, ClipboardSentinel};
-use config::{resolve_dict_db_path, resolve_frequency_dict_path, resolve_skins_dirs, AppConfig};
+use config::{resolve_dict_db_path, resolve_lexicon_fst_path, resolve_skins_dirs, AppConfig};
 use lexical::LexicalEngine;
 use serde::{Deserialize, Serialize};
 use sidecar::{spawn_idle_reaper, SidecarSupervisor};
@@ -38,6 +27,20 @@ use tauri::{
     Emitter, Manager, State,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+mod badges;
+mod clipboard;
+mod commands;
+mod config;
+mod lexical;
+mod logging;
+mod pocket_tts;
+mod sidecar;
+mod skins;
+mod tts;
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(windows)]
 fn virtual_screen_bounds() -> Option<(i32, i32, u32, u32)> {
@@ -101,6 +104,8 @@ fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), Str
 }
 
 fn main() {
+    let _log_guard = logging::init_tracing();
+
     if std::env::var_os("RAYON_NUM_THREADS").is_none() {
         let phys = num_cpus::get_physical();
         let threads = if phys <= 2 { phys.max(1) } else { phys - 1 };
@@ -109,24 +114,24 @@ fn main() {
             .build_global()
             .is_ok()
         {
-            eprintln!(
-                "[INIT] Rayon thread pool capped to {threads} threads (physical cores: {phys})"
-            );
+            tracing::info!(threads, physical_cores = phys, "Rayon thread pool capped");
         }
     }
 
     let cfg = match AppConfig::load(None) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("ALERT: Fatal config error (refusing fallback): {e}");
+            tracing::error!("Fatal config error (refusing fallback): {e}");
+            drop(_log_guard);
             std::process::exit(1);
         }
     };
 
-    let lexical = match LexicalEngine::new(resolve_dict_db_path(), &resolve_frequency_dict_path()) {
+    let lexical = match LexicalEngine::new(resolve_dict_db_path(), &resolve_lexicon_fst_path()) {
         Ok(eng) => Arc::new(Mutex::new(eng)),
         Err(e) => {
-            eprintln!("ALERT: Fatal LexicalEngine initialization error: {e}");
+            tracing::error!("Fatal LexicalEngine initialization error: {e}");
+            drop(_log_guard);
             std::process::exit(1);
         }
     };
@@ -137,7 +142,7 @@ fn main() {
     let startup_alert = match sidecar.preflight_check() {
         Ok(_) => None,
         Err(e) => {
-            eprintln!("ALERT: Sidecar preflight failed: {e}");
+            tracing::warn!("Sidecar preflight failed: {e}");
             Some(e)
         }
     };
@@ -315,13 +320,13 @@ fn main() {
             }
             if let Err(e) = handle.global_shortcut().register(hotkey.as_str()) {
                 let msg = format!("Could not register global shortcut '{hotkey}': {e}");
-                eprintln!("ALERT: {msg}");
+                tracing::warn!("{msg}");
                 let _ = handle.emit("gremlin://startup-alert", msg);
             }
             if !accept_hotkey.trim().is_empty() {
                 if let Err(e) = handle.global_shortcut().register(accept_hotkey.as_str()) {
                     let msg = format!("Could not register accept shortcut '{accept_hotkey}': {e}");
-                    eprintln!("ALERT: {msg}");
+                    tracing::warn!("{msg}");
                     let _ = handle.emit("gremlin://startup-alert", msg);
                 }
             }
@@ -354,12 +359,22 @@ fn main() {
                 .tooltip("Word Gremlin")
                 .on_menu_event(|app_handle, event| match event.id().as_ref() {
                     "toggle_chat" => {
+                        if let Some(w) = app_handle.get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
                         let _ = app_handle.emit("gremlin://toggle-chat", ());
                     }
                     "toggle_hide" => {
                         let _ = app_handle.emit("gremlin://toggle-hide", ());
                     }
                     "open_settings" => {
+                        if let Some(w) = app_handle.get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
                         let _ = app_handle.emit("gremlin://open-settings", ());
                     }
                     "toggle_clipboard" => {
@@ -397,7 +412,13 @@ fn main() {
                         ..
                     } = event
                     {
-                        let _ = tray.app_handle().emit("gremlin://toggle-chat", ());
+                        let app_handle = tray.app_handle();
+                        if let Some(w) = app_handle.get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                        let _ = app_handle.emit("gremlin://toggle-chat", ());
                     }
                 });
 
@@ -411,7 +432,7 @@ fn main() {
             if let Some(radio_cfg) = radio_autostart_cfg {
                 std::thread::spawn(move || {
                     if let Err(e) = commands::radio::spawn_radio_daemon_if_ready(&radio_cfg) {
-                        eprintln!("[RADIO] Autostart skipped: {e}");
+                        tracing::info!("Radio autostart skipped: {e}");
                     }
                 });
             }
@@ -423,7 +444,8 @@ fn main() {
     let app = match builder.build(tauri::generate_context!()) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("Failed to build Tauri application: {e}");
+            tracing::error!("Failed to build Tauri application: {e}");
+            drop(_log_guard);
             std::process::exit(1);
         }
     };

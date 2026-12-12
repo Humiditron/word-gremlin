@@ -59,12 +59,25 @@ export interface ThemeColorSettings {
   cycle_seconds: number;
 }
 
+export interface DictSense {
+  pos: string;
+  domain: string;
+  gloss: string;
+  example: string;
+}
+
 export interface DictEntry {
   word: string;
   pos: string;
   ipa: string;
   definition: string;
   synonyms: string;
+  lemma?: string;
+  hyphenation?: string;
+  senses?: DictSense[];
+  antonyms?: string;
+  related?: string;
+  etymology?: string;
 }
 
 export interface LexicalIssue {
@@ -110,7 +123,6 @@ export interface LocalBackendInfo {
 
 export interface LlmSettings {
   provider: string;
-  profile: string;
   active_backend: string;
   backends: LocalBackendInfo[];
   active_model_filename: string;

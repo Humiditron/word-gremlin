@@ -9,6 +9,8 @@
 ######################################################
 */
 
+//! Tauri IPC command modules.
+
 pub mod lexical;
 pub mod llm;
 pub mod mcp;

@@ -9,6 +9,8 @@
 ######################################################
 */
 
+//! Local Pocket TTS runtime manager and streaming WAV chunker.
+
 use crate::config::{resolve_data_dir, TtsConfig};
 use crate::pocket_tts::config::{Config as PocketConfig, FlowType};
 use crate::pocket_tts::defaults;
@@ -269,6 +271,15 @@ fn build_voice_options(custom: &[(String, PathBuf)]) -> Vec<TtsVoiceOption> {
     out
 }
 
+/// Voice and skin synthesis parameters for [`TtsSupervisor::speak_stream`].
+pub struct SpeakContext<'a> {
+    pub cfg: &'a TtsConfig,
+    pub active_skin: &'a str,
+    pub skin_default_voice: Option<&'a str>,
+    pub voice_params: Option<&'a SkinVoiceParams>,
+    pub custom_voices: &'a [(String, PathBuf)],
+}
+
 impl TtsSupervisor {
     pub fn new() -> Self {
         Self {
@@ -409,30 +420,29 @@ impl TtsSupervisor {
         let speed = effective_speed(cfg, voice_params);
         let pcm = apply_speed_stretch(&raw_pcm, speed, sample_rate)?;
         let audio_secs = pcm.len() as f32 / sample_rate.max(1) as f32;
-        eprintln!(
-            "[TTS] synthesized {:.2}s audio in {}ms (voice={})",
-            audio_secs,
-            t0.elapsed().as_millis(),
-            voice_key
+        tracing::info!(
+            audio_secs = format_args!("{audio_secs:.2}"),
+            elapsed_ms = t0.elapsed().as_millis(),
+            voice = %voice_key,
+            "Synthesized TTS audio"
         );
         let wav = encode_pcm_f32_to_wav(&pcm, sample_rate)?;
         Ok(base64::engine::general_purpose::STANDARD.encode(wav))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Streaming synthesis requires explicit voice, skin, and callback parameters."
-    )]
     pub fn speak_stream(
         &self,
         text: &str,
-        cfg: &TtsConfig,
-        active_skin: &str,
-        skin_default_voice: Option<&str>,
-        voice_params: Option<&SkinVoiceParams>,
-        custom_voices: &[(String, PathBuf)],
+        ctx: &SpeakContext<'_>,
         mut on_event: impl FnMut(TtsStreamEvent) -> Result<(), String> + Send,
     ) -> Result<(), String> {
+        let SpeakContext {
+            cfg,
+            active_skin,
+            skin_default_voice,
+            voice_params,
+            custom_voices,
+        } = *ctx;
         if !cfg.enabled {
             return Err("TTS is disabled in Settings -> Voice & TTS".to_string());
         }
@@ -527,14 +537,14 @@ impl TtsSupervisor {
         let sample_rate = loaded.backend.sample_rate().max(1);
         let total_audio_secs = total_samples as f32 / sample_rate as f32;
         let elapsed_ms = t0.elapsed().as_millis() as u64;
-        eprintln!(
-            "[TTS] streamed {:.2}s audio across {} chunk(s) in {}ms (ttfa={}ms, cancelled={}, voice={})",
-            total_audio_secs,
-            seq,
+        tracing::info!(
+            audio_secs = format_args!("{total_audio_secs:.2}"),
+            chunks = seq,
             elapsed_ms,
-            first_chunk_ms.unwrap_or(elapsed_ms as u128),
+            ttfa_ms = first_chunk_ms.unwrap_or(elapsed_ms as u128),
             cancelled,
-            voice_key
+            voice = %voice_key,
+            "Streamed TTS audio"
         );
 
         on_event(TtsStreamEvent::Done {

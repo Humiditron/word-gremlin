@@ -2,9 +2,13 @@
 resolver = "2"
 members = [
   "src-tauri",
+  "crates/gremlin-protocol",
   "crates/gremlin-mcp-tools",
   "crates/gremlin-radio-mcp",
 ]
+
+[workspace.package]
+rust-version = "1.88"
 
 [workspace.lints.rust]
 unknown_lints = "deny"

@@ -9,6 +9,8 @@
 ######################################################
 */
 
+//! Mascot skin manifest loader and sprite-sheet discovery.
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;

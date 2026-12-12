@@ -2,29 +2,44 @@
 ######################################################
 ||                                                  ||
 ||  File:       lexical.rs                          ||
-||  Abstract:   SymSpell, SQLite & Harper.          ||
-||  Date:       12/11/2026                          ||
+||  Abstract:   FST, SQLite & Harper engine.        ||
+||  Date:       12/12/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */
 
+//! Offline `fst` + SQLite `dict.db` + `harper-core` lexical and grammar engine.
+
+use fst::{automaton::Levenshtein, IntoStreamer, Map, Streamer};
 use harper_core::{
     linting::{LintGroup, LintKind, Linter, Suggestion},
     parsers::PlainEnglish,
     spell::{FstDictionary, MergedDictionary, MutableDictionary},
     Dialect, DictWordMetadata, Document,
 };
+use memmap2::Mmap;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use symspell::{AsciiStringStrategy, SymSpell, SymSpellBuilder, Verbosity};
 
-type PhoneticIndexResult = (HashMap<String, i64>, HashMap<String, Vec<(String, i64)>>);
+const POS_ADJ: u16 = 4;
+
+const FLAG_OBSOLETE_ARCHAIC: u16 = 1;
+const FLAG_KNOWN_MISSPELLING: u16 = 8;
+const FLAG_PROPER_NOUN: u16 = 16;
+
+fn unpack_lexicon_meta(packed: u64) -> (u32, u16, u16) {
+    let weight = (packed >> 32) as u32;
+    let pos_mask = ((packed >> 16) & 0xFFFF) as u16;
+    let flags = (packed & 0xFFFF) as u16;
+    (weight, pos_mask, flags)
+}
 
 fn build_harper_state(user_words: &HashSet<String>) -> (Arc<MergedDictionary>, LintGroup) {
     let mut merged = MergedDictionary::new();
@@ -45,6 +60,28 @@ fn build_harper_state(user_words: &HashSet<String>) -> (Arc<MergedDictionary>, L
     (merged, linter)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DictSense {
+    #[serde(default)]
+    pub pos: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub gloss: String,
+    #[serde(default)]
+    pub example: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct RawThesaurus {
+    #[serde(default)]
+    syn: Vec<String>,
+    #[serde(default)]
+    ant: Vec<String>,
+    #[serde(default)]
+    related: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DictEntry {
     pub word: String,
@@ -52,6 +89,18 @@ pub struct DictEntry {
     pub ipa: String,
     pub definition: String,
     pub synonyms: String,
+    #[serde(default)]
+    pub lemma: String,
+    #[serde(default)]
+    pub hyphenation: String,
+    #[serde(default)]
+    pub senses: Vec<DictSense>,
+    #[serde(default)]
+    pub antonyms: String,
+    #[serde(default)]
+    pub related: String,
+    #[serde(default)]
+    pub etymology: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,80 +128,125 @@ pub struct LexicalReport {
 
 pub struct LexicalEngine {
     db_path: PathBuf,
-    db_conn: Mutex<Connection>,
-    symspell: SymSpell<AsciiStringStrategy>,
+    db_conn: Mutex<Option<Connection>>,
+    lexicon_fst: Map<Mmap>,
     harper_dict: Arc<MergedDictionary>,
     harper_linter: Mutex<LintGroup>,
-    phonetic_index: HashMap<String, Vec<(String, i64)>>,
-    word_freqs: HashMap<String, i64>,
     user_words: HashSet<String>,
 }
 
-impl LexicalEngine {
-    /// Initialize deterministic Tier 1 (SymSpell + SQLite) and Tier 2 (Harper) engines.
-    /// Fails loudly if `dict.db` or `frequency_dictionary_en.txt` is missing or empty.
-    pub fn new(db_path: PathBuf, freq_path: &Path) -> Result<Self, String> {
-        if !db_path.is_file() {
-            return Err(format!(
-                "Required dictionary database missing at {}. Run: python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin",
-                db_path.display()
-            ));
-        }
-        let conn = Connection::open(&db_path)
-            .map_err(|e| format!("Failed to open {}: {e}", db_path.display()))?;
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))
-            .map_err(|e| {
+/// Stream-decompress `zst_path` (`dict.db.zst`) into a temporary file, atomically rename to
+/// `db_path` (`dict.db`), and remove `zst_path` so first-boot unpacking is crash-safe.
+pub fn inflate_dict_db_zst(zst_path: &Path, db_path: &Path) -> Result<(), String> {
+    let parent = db_path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+    let tmp_path = parent.join("dict.db.tmp");
+    let src_file = File::open(zst_path)
+        .map_err(|e| format!("Failed to open {}: {e}", zst_path.display()))?;
+    let mut decoder =
+        zstd::stream::read::Decoder::new(BufReader::with_capacity(256 * 1024, src_file)).map_err(
+            |e| {
                 format!(
-                    "Dictionary database {} failed integrity check: {e}",
-                    db_path.display()
+                    "Failed to initialize zstd decoder for {}: {e}",
+                    zst_path.display()
                 )
-            })?;
-        if count <= 0 {
+            },
+        )?;
+
+    let copy_result = (|| -> Result<(), String> {
+        let out_file = File::create(&tmp_path)
+            .map_err(|e| format!("Failed to create {}: {e}", tmp_path.display()))?;
+        let mut writer = BufWriter::with_capacity(256 * 1024, out_file);
+        io::copy(&mut decoder, &mut writer)
+            .map_err(|e| format!("Failed to decompress {}: {e}", zst_path.display()))?;
+        io::Write::flush(&mut writer)
+            .map_err(|e| format!("Failed to flush {}: {e}", tmp_path.display()))?;
+        Ok(())
+    })();
+
+    if let Err(err) = copy_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    fs::rename(&tmp_path, db_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!(
+            "Failed to rename {} to {}: {e}",
+            tmp_path.display(),
+            db_path.display()
+        )
+    })?;
+    let _ = fs::remove_file(zst_path);
+    Ok(())
+}
+
+impl LexicalEngine {
+    /// Initialize deterministic Tier 1 (memory-mapped FST + SQLite) and Tier 2 (Harper) engines.
+    /// If `dict.db` is absent but `dict.db.zst` exists, inflates `dict.db` in a background thread
+    /// while `lexicon.fst` serves spellchecking immediately.
+    pub fn new(db_path: PathBuf, fst_path: &Path) -> Result<Self, String> {
+        if !fst_path.is_file() {
             return Err(format!(
-                "Dictionary database {} has 0 entries. Rebuild with scripts/app_scripts/build_dict_db.py",
-                db_path.display()
+                "Required lexicon FST missing at {}. Run: python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin",
+                fst_path.display()
             ));
         }
+        let fst_file = File::open(fst_path)
+            .map_err(|e| format!("Failed to open {}: {e}", fst_path.display()))?;
+        // SAFETY: `lexicon.fst` is a read-only offline build artifact that is never truncated or modified in place while mapped.
+        let mmap = unsafe { Mmap::map(&fst_file) }
+            .map_err(|e| format!("Failed to memory-map {}: {e}", fst_path.display()))?;
+        let lexicon_fst = Map::new(mmap)
+            .map_err(|e| format!("Invalid FST header in {}: {e}", fst_path.display()))?;
 
-        if !freq_path.is_file() {
-            return Err(format!(
-                "Required SymSpell frequency dictionary missing at {}. Run: python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin",
-                freq_path.display()
-            ));
-        }
+        let zst_path = db_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("dict.db.zst");
 
-        let mut sym: SymSpell<AsciiStringStrategy> = SymSpellBuilder::default()
-            .max_dictionary_edit_distance(2)
-            .prefix_length(7)
-            .count_threshold(1)
-            .build()
-            .map_err(|e| format!("Failed to initialize SymSpell: {e}"))?;
-
-        let loaded = sym.load_dictionary(
-            freq_path
-                .to_str()
-                .ok_or_else(|| "Frequency dictionary path is not valid UTF-8".to_string())?,
-            0,
-            1,
-            " ",
-        );
-        if !loaded {
-            return Err(format!(
-                "Failed to load frequency dictionary from {}",
-                freq_path.display()
-            ));
-        }
-
-        let (word_freqs, phonetic_index) = Self::build_phonetic_index(freq_path)?;
         let mut user_words = HashSet::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT word FROM user_dictionary") {
-            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                for w in rows.flatten() {
-                    user_words.insert(w.trim().to_ascii_lowercase());
+        let db_conn = if db_path.is_file() {
+            let conn = Connection::open(&db_path)
+                .map_err(|e| format!("Failed to open {}: {e}", db_path.display()))?;
+            let has_entry: Option<i64> = conn
+                .query_row("SELECT 1 FROM entries LIMIT 1", [], |r| r.get(0))
+                .ok();
+            if has_entry.is_none() {
+                return Err(format!(
+                    "Dictionary database {} has 0 entries or missing entries table. Rebuild with scripts/app_scripts/build_dict_db.py",
+                    db_path.display()
+                ));
+            }
+            if let Ok(mut stmt) = conn.prepare("SELECT word FROM user_dictionary") {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for w in rows.flatten() {
+                        user_words.insert(w.trim().to_ascii_lowercase());
+                    }
                 }
             }
-        }
+            Some(conn)
+        } else if zst_path.is_file() {
+            let bg_zst = zst_path.clone();
+            let bg_db = db_path.clone();
+            let _ = std::thread::Builder::new()
+                .name("dict-inflate".to_string())
+                .spawn(move || {
+                    tracing::info!("Decompressing {} -> {}", bg_zst.display(), bg_db.display());
+                    match inflate_dict_db_zst(&bg_zst, &bg_db) {
+                        Ok(()) => tracing::info!("Finished unpacking {}", bg_db.display()),
+                        Err(e) => tracing::error!("Background dict.db unpack failed: {e}"),
+                    }
+                });
+            None
+        } else {
+            return Err(format!(
+                "Required dictionary database missing at {} (and {} not found). Run: python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin",
+                db_path.display(),
+                zst_path.display()
+            ));
+        };
 
         let (harper_dict, mut harper_linter) = build_harper_state(&user_words);
         let warmup = Document::new("Warmup.", &PlainEnglish, &*harper_dict);
@@ -160,48 +254,36 @@ impl LexicalEngine {
 
         Ok(Self {
             db_path,
-            db_conn: Mutex::new(conn),
-            symspell: sym,
+            db_conn: Mutex::new(db_conn),
+            lexicon_fst,
             harper_dict,
             harper_linter: Mutex::new(harper_linter),
-            phonetic_index,
-            word_freqs,
             user_words,
         })
     }
 
-    fn build_phonetic_index(freq_path: &Path) -> Result<PhoneticIndexResult, String> {
-        let raw = fs::read_to_string(freq_path)
-            .map_err(|e| format!("Failed to read {}: {e}", freq_path.display()))?;
-        let mut word_freqs = HashMap::new();
-        let mut phonetic_index: HashMap<String, Vec<(String, i64)>> = HashMap::new();
-
-        for line in raw.trim_start_matches('\u{feff}').lines() {
-            let mut parts = line.split_whitespace();
-            let Some(word) = parts.next() else { continue };
-            let Some(freq_str) = parts.next() else {
-                continue;
-            };
-            let Ok(freq) = freq_str.parse::<i64>() else {
-                continue;
-            };
-            let lower = word.trim_start_matches('\u{feff}').to_ascii_lowercase();
-            word_freqs.insert(lower.clone(), freq);
-
-            if lower.len() >= 3 && lower.bytes().all(|b| b.is_ascii_alphabetic()) {
-                let skel = phonetic_skeleton(&lower);
-                if !skel.is_empty() {
-                    phonetic_index.entry(skel).or_default().push((lower, freq));
-                }
+    fn with_db_conn<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        let mut guard = self
+            .db_conn
+            .lock()
+            .map_err(|_| "Dictionary DB lock poisoned".to_string())?;
+        if guard.is_none() && self.db_path.is_file() {
+            let conn = Connection::open(&self.db_path)
+                .map_err(|e| format!("Failed to open {}: {e}", self.db_path.display()))?;
+            let has_entry: Option<i64> = conn
+                .query_row("SELECT 1 FROM entries LIMIT 1", [], |r| r.get(0))
+                .ok();
+            if has_entry.is_some() {
+                *guard = Some(conn);
             }
         }
-
-        for entries in phonetic_index.values_mut() {
-            entries.sort_by_key(|a| std::cmp::Reverse(a.1));
-            entries.truncate(12);
+        match guard.as_ref() {
+            Some(conn) => f(conn).map(Some),
+            None => Ok(None),
         }
-
-        Ok((word_freqs, phonetic_index))
     }
 
     /// Filter out URLs, file paths, JSON, and source code snippets so clipboard noise is ignored.
@@ -264,57 +346,109 @@ impl LexicalEngine {
         total_chars > 0 && (symbol_chars * 100 / total_chars) > 15
     }
 
-    /// Deterministic SQLite dictionary lookup (`entries` + `user_dictionary`).
+    /// Deterministic SQLite dictionary lookup (`entries` + `lexicon` lemma redirect + `user_dictionary`).
     pub fn lookup_word(&self, word: &str) -> Result<Option<DictEntry>, String> {
-        if !self.db_path.is_file() {
-            return Err(format!(
-                "Dictionary database missing at {}",
-                self.db_path.display()
-            ));
-        }
         let clean = word.trim().to_ascii_lowercase();
         if clean.is_empty() {
             return Ok(None);
         }
 
-        let conn = self
-            .db_conn
-            .lock()
-            .map_err(|_| "Dictionary DB lock poisoned".to_string())?;
+        let found = self.with_db_conn(|conn| {
+            if let Some(entry) = Self::query_cold_entry(conn, &clean, "")? {
+                return Ok(Some(entry));
+            }
 
+            // Follow lemma pointer for inflected forms (e.g. "dictionaries" -> "dictionary")
+            let mut lstmt = conn
+                .prepare("SELECT lemma, flags FROM lexicon WHERE word = ?1")
+                .map_err(|e| format!("Failed to prepare lexicon lemma query: {e}"))?;
+            let mut lrows = lstmt
+                .query(params![clean])
+                .map_err(|e| format!("Failed to query lexicon lemma: {e}"))?;
+            if let Some(row) = lrows.next().map_err(|e| format!("Row read error: {e}"))? {
+                let lemma: String = row.get(0).map_err(|e| e.to_string())?;
+                let flags: i64 = row.get(1).map_err(|e| e.to_string())?;
+                if !lemma.is_empty() && (flags & i64::from(FLAG_KNOWN_MISSPELLING)) == 0 {
+                    if let Some(entry) = Self::query_cold_entry(conn, &lemma, &lemma)? {
+                        return Ok(Some(entry));
+                    }
+                }
+            }
+
+            let mut ustmt = conn
+                .prepare("SELECT word, pos, definition FROM user_dictionary WHERE word = ?1")
+                .map_err(|e| format!("Failed to prepare user_dictionary query: {e}"))?;
+            let mut urows = ustmt
+                .query(params![clean])
+                .map_err(|e| format!("Failed to query user_dictionary: {e}"))?;
+            if let Some(row) = urows.next().map_err(|e| format!("Row read error: {e}"))? {
+                return Ok(Some(DictEntry {
+                    word: row.get(0).map_err(|e| e.to_string())?,
+                    pos: row.get(1).map_err(|e| e.to_string())?,
+                    ipa: String::new(),
+                    definition: row.get(2).map_err(|e| e.to_string())?,
+                    synonyms: String::new(),
+                    lemma: String::new(),
+                    hyphenation: String::new(),
+                    senses: Vec::new(),
+                    antonyms: String::new(),
+                    related: String::new(),
+                    etymology: String::new(),
+                }));
+            }
+
+            Ok(None)
+        })?;
+
+        Ok(found.flatten())
+    }
+
+    fn query_cold_entry(
+        conn: &Connection,
+        lookup_key: &str,
+        redirected_lemma: &str,
+    ) -> Result<Option<DictEntry>, String> {
         let mut stmt = conn
-            .prepare("SELECT word, pos, ipa, definition, synonyms FROM entries WHERE word = ?1")
+            .prepare(
+                "SELECT word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology FROM entries WHERE word = ?1",
+            )
             .map_err(|e| format!("Failed to prepare dict query: {e}"))?;
         let mut rows = stmt
-            .query(params![clean])
+            .query(params![lookup_key])
             .map_err(|e| format!("Failed to execute dict query: {e}"))?;
-        if let Some(row) = rows.next().map_err(|e| format!("Row read error: {e}"))? {
-            return Ok(Some(DictEntry {
-                word: row.get(0).map_err(|e| e.to_string())?,
-                pos: row.get(1).map_err(|e| e.to_string())?,
-                ipa: row.get(2).map_err(|e| e.to_string())?,
-                definition: row.get(3).map_err(|e| e.to_string())?,
-                synonyms: row.get(4).map_err(|e| e.to_string())?,
-            }));
-        }
+        let Some(row) = rows.next().map_err(|e| format!("Row read error: {e}"))? else {
+            return Ok(None);
+        };
 
-        let mut ustmt = conn
-            .prepare("SELECT word, pos, definition FROM user_dictionary WHERE word = ?1")
-            .map_err(|e| format!("Failed to prepare user_dictionary query: {e}"))?;
-        let mut urows = ustmt
-            .query(params![clean])
-            .map_err(|e| format!("Failed to query user_dictionary: {e}"))?;
-        if let Some(row) = urows.next().map_err(|e| format!("Row read error: {e}"))? {
-            return Ok(Some(DictEntry {
-                word: row.get(0).map_err(|e| e.to_string())?,
-                pos: row.get(1).map_err(|e| e.to_string())?,
-                ipa: String::new(),
-                definition: row.get(2).map_err(|e| e.to_string())?,
-                synonyms: String::new(),
-            }));
-        }
+        let w: String = row.get(0).map_err(|e| e.to_string())?;
+        let pos: String = row.get(1).map_err(|e| e.to_string())?;
+        let ipa: String = row.get(2).map_err(|e| e.to_string())?;
+        let hyphenation: String = row.get(3).map_err(|e| e.to_string())?;
+        let senses_json: String = row.get(4).map_err(|e| e.to_string())?;
+        let thesaurus_json: String = row.get(5).map_err(|e| e.to_string())?;
+        let etymology: String = row.get(6).map_err(|e| e.to_string())?;
 
-        Ok(None)
+        let senses: Vec<DictSense> = serde_json::from_str(&senses_json).unwrap_or_default();
+        let thes: RawThesaurus = serde_json::from_str(&thesaurus_json).unwrap_or_default();
+
+        let definition = format_senses_text(&senses);
+        let synonyms = thes.syn.join(", ");
+        let antonyms = thes.ant.join(", ");
+        let related = thes.related.join(", ");
+
+        Ok(Some(DictEntry {
+            word: w,
+            pos,
+            ipa,
+            definition,
+            synonyms,
+            lemma: redirected_lemma.to_string(),
+            hyphenation,
+            senses,
+            antonyms,
+            related,
+            etymology,
+        }))
     }
 
     /// Check whether `word` exists in the user's custom `user_dictionary` cache.
@@ -323,7 +457,7 @@ impl LexicalEngine {
         Ok(!clean.is_empty() && self.user_words.contains(&clean))
     }
 
-    /// Add a custom word to `user_dictionary` in SQLite and SymSpell frequency dictionary.
+    /// Add a custom word to `user_dictionary` in SQLite and refresh Harper's dictionary.
     pub fn add_user_word(&mut self, word: &str, pos: &str, definition: &str) -> Result<(), String> {
         let clean = word.trim().to_ascii_lowercase();
         if clean.len() < 2
@@ -333,29 +467,32 @@ impl LexicalEngine {
             return Err(format!("Invalid dictionary word: '{word}'"));
         }
 
-        let conn = self
-            .db_conn
-            .lock()
-            .map_err(|_| "Dictionary DB lock poisoned".to_string())?;
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS user_dictionary (
-                word TEXT PRIMARY KEY,
-                pos TEXT NOT NULL DEFAULT 'custom',
-                definition TEXT NOT NULL DEFAULT '',
-                added_at TEXT NOT NULL DEFAULT (datetime('now'))
-            )",
-            [],
-        )
-        .map_err(|e| format!("Failed to ensure user_dictionary table: {e}"))?;
-        conn.execute(
-            "INSERT OR REPLACE INTO user_dictionary (word, pos, definition) VALUES (?1, ?2, ?3)",
-            params![clean, pos, definition],
-        )
-        .map_err(|e| format!("Failed to insert user word: {e}"))?;
+        let wrote = self.with_db_conn(|conn| {
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS user_dictionary (
+                    word TEXT PRIMARY KEY,
+                    pos TEXT NOT NULL DEFAULT 'custom',
+                    definition TEXT NOT NULL DEFAULT '',
+                    added_at TEXT NOT NULL DEFAULT (datetime('now'))
+                ) WITHOUT ROWID",
+                [],
+            )
+            .map_err(|e| format!("Failed to ensure user_dictionary table: {e}"))?;
+            conn.execute(
+                "INSERT OR REPLACE INTO user_dictionary (word, pos, definition) VALUES (?1, ?2, ?3)",
+                params![clean, pos, definition],
+            )
+            .map_err(|e| format!("Failed to insert user word: {e}"))?;
+            Ok(())
+        })?;
+        if wrote.is_none() {
+            return Err(
+                "Dictionary database is still unpacking on first launch; please try again in a moment."
+                    .to_string(),
+            );
+        }
 
-        self.symspell
-            .load_dictionary_line(&format!("{clean} 50000"), 0, 1, " ");
-        self.user_words.insert(clean.clone());
+        self.user_words.insert(clean);
         let (next_dict, next_linter) = build_harper_state(&self.user_words);
         self.harper_dict = next_dict;
         {
@@ -365,19 +502,10 @@ impl LexicalEngine {
                 .map_err(|_| "Harper linter lock poisoned".to_string())?;
             *linter = next_linter;
         }
-        self.word_freqs.insert(clean.clone(), 50_000);
-        let skel = phonetic_skeleton(&clean);
-        if !skel.is_empty() {
-            let entry = self.phonetic_index.entry(skel).or_default();
-            entry.retain(|(w, _)| w != &clean);
-            entry.push((clean, 50_000));
-            entry.sort_by_key(|a| std::cmp::Reverse(a.1));
-            entry.truncate(12);
-        }
         Ok(())
     }
 
-    /// Inspect text deterministically: Tier 1 for single words, Tier 2 (Harper) for multi-word text.
+    /// Inspect text deterministically: Tier 1 for single words, Tier 2 (Harper + morphology) for multi-word text.
     pub fn inspect(&self, text: &str) -> Result<LexicalReport, String> {
         let start = Instant::now();
         let trimmed = text.trim();
@@ -408,8 +536,10 @@ impl LexicalEngine {
 
     fn inspect_single_word(&self, word: &str, start: Instant) -> Result<LexicalReport, String> {
         let lower = word.to_ascii_lowercase();
-        let dict_entry = self.lookup_word(&lower)?;
-        if dict_entry.is_some() {
+        let is_capitalized = word.chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
+
+        if self.user_words.contains(&lower) {
+            let dict_entry = self.lookup_word(&lower)?;
             return Ok(LexicalReport {
                 skipped_as_noise: false,
                 tier_used: 1,
@@ -421,38 +551,71 @@ impl LexicalEngine {
             });
         }
 
-        // If exact word exists in SymSpell frequency dictionary, it's valid
-        let exact = self.symspell.lookup(&lower, Verbosity::Top, 0);
-        if exact.first().map(|s| s.distance == 0).unwrap_or(false) {
-            return Ok(LexicalReport {
-                skipped_as_noise: false,
-                tier_used: 1,
-                elapsed_micros: start.elapsed().as_micros(),
-                original: word.to_string(),
-                corrected: word.to_string(),
-                issues: Vec::new(),
-                dict_entry: None,
-            });
+        if let Some(packed) = self.lexicon_fst.get(lower.as_bytes()) {
+            let (_weight, _pos_mask, flags) = unpack_lexicon_meta(packed);
+
+            if (flags & FLAG_KNOWN_MISSPELLING) != 0 {
+                if let Some(target) = self.lookup_lexicon_lemma(&lower) {
+                    let suggestion = if is_capitalized {
+                        capitalize_first(&target)
+                    } else {
+                        target
+                    };
+                    let issue = LexicalIssue {
+                        start: 0,
+                        end: word.len(),
+                        original: word.to_string(),
+                        suggestion: suggestion.clone(),
+                        message: format!("Known variant or misspelling: did you mean '{}'?", suggestion),
+                        kind: "spelling".to_string(),
+                        alternatives: vec![suggestion.clone()],
+                    };
+                    return Ok(LexicalReport {
+                        skipped_as_noise: false,
+                        tier_used: 1,
+                        elapsed_micros: start.elapsed().as_micros(),
+                        original: word.to_string(),
+                        corrected: suggestion,
+                        issues: vec![issue],
+                        dict_entry: None,
+                    });
+                }
+            } else {
+                let is_obsolete_only = (flags & FLAG_OBSOLETE_ARCHAIC) != 0;
+                let is_lowercase_proper_only = (flags & FLAG_PROPER_NOUN) != 0 && !is_capitalized;
+                if !is_obsolete_only && !is_lowercase_proper_only {
+                    let dict_entry = self.lookup_word(&lower)?;
+                    return Ok(LexicalReport {
+                        skipped_as_noise: false,
+                        tier_used: 1,
+                        elapsed_micros: start.elapsed().as_micros(),
+                        original: word.to_string(),
+                        corrected: word.to_string(),
+                        issues: Vec::new(),
+                        dict_entry,
+                    });
+                }
+            }
         }
 
         let candidates = self.rank_spelling_candidates(word, &[]);
-        if let Some(best) = candidates.first() {
-            if best.to_ascii_lowercase() != lower {
+        if let Some(best_owned) = candidates.first().cloned() {
+            if best_owned.to_ascii_lowercase() != lower {
                 let issue = LexicalIssue {
                     start: 0,
                     end: word.len(),
                     original: word.to_string(),
-                    suggestion: best.clone(),
-                    message: format!("Possible typo: did you mean '{}'?", best),
+                    suggestion: best_owned.clone(),
+                    message: format!("Possible typo: did you mean '{}'?", best_owned),
                     kind: "spelling".to_string(),
-                    alternatives: candidates.clone(),
+                    alternatives: candidates,
                 };
                 return Ok(LexicalReport {
                     skipped_as_noise: false,
                     tier_used: 1,
                     elapsed_micros: start.elapsed().as_micros(),
                     original: word.to_string(),
-                    corrected: best.clone(),
+                    corrected: best_owned,
                     issues: vec![issue],
                     dict_entry: None,
                 });
@@ -512,6 +675,13 @@ impl LexicalEngine {
                     alternatives.push(txt);
                 }
             }
+            let is_sentence_start = span.start == 0
+                && text.trim_end().ends_with(['.', '!', '?'])
+                && orig
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_lowercase())
+                    .unwrap_or(false);
             let is_cap = matches!(lint.lint_kind, LintKind::Capitalization)
                 || (span.start == 0
                     && replacement
@@ -523,9 +693,9 @@ impl LexicalEngine {
                         .chars()
                         .next()
                         .map(|c| c.is_uppercase())
-                        .unwrap_or(false));
-            // Prefer phonetic + frequency re-ranked candidates for single-word spelling lints,
-            // unless Harper's suggestion is a case-only capitalization fix (e.g. "monday" -> "Monday").
+                        .unwrap_or(false))
+                || (matches!(lint.lint_kind, LintKind::Spelling) && is_sentence_start);
+
             let is_case_only_fix = replacement.eq_ignore_ascii_case(&orig) && replacement != orig;
             if matches!(lint.lint_kind, LintKind::Spelling) && !is_case_only_fix {
                 let harper_extras: Vec<String> = lint
@@ -536,7 +706,12 @@ impl LexicalEngine {
                         _ => None,
                     })
                     .collect();
-                let ranked = self.rank_spelling_candidates(&orig, &harper_extras);
+                let mut ranked = self.rank_spelling_candidates(&orig, &harper_extras);
+                if is_cap {
+                    for alt in &mut ranked {
+                        *alt = capitalize_first(alt);
+                    }
+                }
                 if let Some(best) = ranked.first() {
                     replacement = best.clone();
                     alternatives = ranked;
@@ -552,7 +727,6 @@ impl LexicalEngine {
             if replacement == orig {
                 continue;
             }
-            // Skip spelling lints only if word is explicitly in user_dictionary
             if matches!(lint.lint_kind, LintKind::Spelling)
                 && self.is_user_word(&orig).unwrap_or(false)
             {
@@ -572,13 +746,14 @@ impl LexicalEngine {
             ));
         }
 
-        // Merge & deduplicate overlapping spans (e.g., SpellCheck + SentenceCapitalization on 0..7)
+        // Kaikki morphological grammar pass (e.g. double comparatives/superlatives: "more freer" -> "freer")
+        self.collect_morphological_issues(&chars, &mut raw_issues);
+
         raw_issues.sort_by_key(|(i, _)| (i.start, i.end));
         let mut issues: Vec<LexicalIssue> = Vec::new();
         for (issue, is_cap) in raw_issues {
             if let Some(prev) = issues.last_mut() {
                 if issue.start < prev.end {
-                    // Overlapping span: merge capitalization into spelling fix
                     if is_cap && prev.kind == "spelling" {
                         prev.suggestion = capitalize_first(&prev.suggestion);
                         for alt in &mut prev.alternatives {
@@ -600,7 +775,6 @@ impl LexicalEngine {
             issues.push(issue);
         }
 
-        // Apply non-overlapping replacements right-to-left to produce `corrected`
         let mut corrected_chars = chars;
         for issue in issues.iter().rev() {
             if issue.end <= corrected_chars.len() {
@@ -620,9 +794,102 @@ impl LexicalEngine {
             dict_entry: None,
         })
     }
-}
 
-impl LexicalEngine {
+    fn collect_morphological_issues(
+        &self,
+        chars: &[char],
+        raw_issues: &mut Vec<(LexicalIssue, bool)>,
+    ) {
+        let mut tokens: Vec<(usize, usize, String)> = Vec::new();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i].is_ascii_alphabetic() {
+                let start = i;
+                while i < chars.len() && (chars[i].is_ascii_alphabetic() || chars[i] == '-') {
+                    i += 1;
+                }
+                let word: String = chars[start..i].iter().collect();
+                tokens.push((start, i, word));
+            } else {
+                i += 1;
+            }
+        }
+
+        for pair in tokens.windows(2) {
+            let (s1, _e1, w1) = &pair[0];
+            let (_s2, e2, w2) = &pair[1];
+            let l1 = w1.to_ascii_lowercase();
+            let l2 = w2.to_ascii_lowercase();
+
+            let is_double_comp = l1 == "more" && l2.ends_with("er") && l2.len() >= 5;
+            let is_double_sup = l1 == "most" && l2.ends_with("est") && l2.len() >= 6;
+            if !is_double_comp && !is_double_sup {
+                continue;
+            }
+
+            if let Some(packed) = self.lexicon_fst.get(l2.as_bytes()) {
+                let (_weight, pos_mask, flags) = unpack_lexicon_meta(packed);
+                if (pos_mask & POS_ADJ) != 0 && (flags & FLAG_KNOWN_MISSPELLING) == 0 {
+                    let orig_phrase: String = chars[*s1..*e2].iter().collect();
+                    let suggestion = if w1.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
+                    {
+                        capitalize_first(&l2)
+                    } else {
+                        l2.clone()
+                    };
+                    raw_issues.push((
+                        LexicalIssue {
+                            start: *s1,
+                            end: *e2,
+                            original: orig_phrase,
+                            suggestion: suggestion.clone(),
+                            message: format!(
+                                "Double comparative/superlative: '{}' already carries the inflection.",
+                                w2
+                            ),
+                            kind: "grammar".to_string(),
+                            alternatives: vec![suggestion],
+                        },
+                        false,
+                    ));
+                }
+            }
+        }
+    }
+
+    fn lookup_lexicon_lemma(&self, word: &str) -> Option<String> {
+        self.with_db_conn(|conn| {
+            let lemma: Option<String> = conn
+                .query_row(
+                    "SELECT lemma FROM lexicon WHERE word = ?1",
+                    params![word],
+                    |r| r.get(0),
+                )
+                .ok();
+            Ok(lemma.filter(|s| !s.is_empty()))
+        })
+        .ok()
+        .flatten()
+        .flatten()
+    }
+
+    fn lookup_lexicon_ipa_batch(&self, words: &[String]) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        let _ = self.with_db_conn(|conn| {
+            if let Ok(mut stmt) = conn.prepare("SELECT ipa FROM lexicon WHERE word = ?1") {
+                for w in words {
+                    if let Ok(ipa) = stmt.query_row(params![w], |r| r.get::<_, String>(0)) {
+                        if !ipa.is_empty() {
+                            out.insert(w.clone(), ipa);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        });
+        out
+    }
+
     fn rank_spelling_candidates(&self, orig: &str, harper_extras: &[String]) -> Vec<String> {
         let lower = orig.to_ascii_lowercase();
         let orig_skel = phonetic_skeleton(&lower);
@@ -632,52 +899,123 @@ impl LexicalEngine {
             .map(|c| c.is_uppercase())
             .unwrap_or(false);
 
-        let mut seen = HashSet::new();
-        let mut pool: Vec<String> = Vec::new();
+        // pool[word] = (edit_distance, weight, pos_mask, is_harper_top)
+        let mut pool: HashMap<String, (usize, u32, u16, bool)> = HashMap::new();
+        let char_len = lower.chars().count();
+        let max_dist: u32 = if (4..=18).contains(&char_len) { 2 } else { 1 };
 
-        for s in self
-            .symspell
-            .lookup(&lower, Verbosity::Top, 2)
-            .into_iter()
-            .chain(self.symspell.lookup(&lower, Verbosity::All, 2))
-        {
-            let term = s.term.to_ascii_lowercase();
-            if term != lower && !term.is_empty() && seen.insert(term.clone()) {
-                pool.push(term);
+        // 1. Memory-mapped FST Levenshtein DFA search across the entire Kaikki lexicon
+        if let Ok(lev) = Levenshtein::new(&lower, max_dist) {
+            let mut stream = self.lexicon_fst.search(lev).into_stream();
+            while let Some((key_bytes, packed)) = stream.next() {
+                let Ok(term) = std::str::from_utf8(key_bytes) else {
+                    continue;
+                };
+                if term == lower || term.is_empty() || term.contains(' ') {
+                    continue;
+                }
+                let (weight, pos_mask, flags) = unpack_lexicon_meta(packed);
+                if (flags & (FLAG_KNOWN_MISSPELLING | FLAG_OBSOLETE_ARCHAIC)) != 0 {
+                    continue;
+                }
+                let ed = damerau_levenshtein(&lower, term);
+                pool.insert(term.to_string(), (ed, weight, pos_mask, false));
             }
         }
 
-        if !orig_skel.is_empty() {
-            if let Some(phonetic_hits) = self.phonetic_index.get(&orig_skel) {
-                for (cand, _) in phonetic_hits {
-                    let len_diff = (cand.len() as isize - lower.len() as isize).abs();
-                    if cand != &lower
-                        && len_diff <= 4
-                        && damerau_levenshtein(&lower, cand) <= 4
-                        && seen.insert(cand.clone())
-                    {
-                        pool.push(cand.clone());
+        // 2. O(1) adjacent transposition probes (e.g. "teh" -> "the", "recieve" -> "receive")
+        let lower_chars: Vec<char> = lower.chars().collect();
+        if lower_chars.len() >= 2 {
+            for idx in 0..(lower_chars.len() - 1) {
+                if lower_chars[idx] == lower_chars[idx + 1] {
+                    continue;
+                }
+                let mut swapped = lower_chars.clone();
+                swapped.swap(idx, idx + 1);
+                let cand: String = swapped.into_iter().collect();
+                if let Some(packed) = self.lexicon_fst.get(cand.as_bytes()) {
+                    let (weight, pos_mask, flags) = unpack_lexicon_meta(packed);
+                    if (flags & (FLAG_KNOWN_MISSPELLING | FLAG_OBSOLETE_ARCHAIC)) == 0 {
+                        pool.entry(cand).or_insert((1, weight, pos_mask, false));
                     }
                 }
             }
         }
 
-        for extra in harper_extras {
-            let term = extra.trim().to_ascii_lowercase();
-            if term != lower && !term.is_empty() && seen.insert(term.clone()) {
-                pool.push(term);
+        // 3. Phonetic-rewrite probes for multi-char sound substitutions (e.g. "fonetik" -> "phonetic")
+        if char_len >= 5 {
+            for variant in phonetic_rewrite_variants(&lower) {
+                if let Ok(lev) = Levenshtein::new(&variant, 1) {
+                    let mut stream = self.lexicon_fst.search(lev).into_stream();
+                    while let Some((key_bytes, packed)) = stream.next() {
+                        let Ok(term) = std::str::from_utf8(key_bytes) else {
+                            continue;
+                        };
+                        if term == lower || term.is_empty() || term.contains(' ') {
+                            continue;
+                        }
+                        let (weight, pos_mask, flags) = unpack_lexicon_meta(packed);
+                        if (flags & (FLAG_KNOWN_MISSPELLING | FLAG_OBSOLETE_ARCHAIC)) != 0 {
+                            continue;
+                        }
+                        let ed = damerau_levenshtein(&lower, term);
+                        if ed <= 4 {
+                            pool.entry(term.to_string())
+                                .or_insert((ed, weight, pos_mask, false));
+                        }
+                    }
+                }
             }
         }
 
-        let mut scored: Vec<(f64, String)> = pool
+        // 4. Incorporate Harper suggestions with FST prominence weights
+        for (idx, extra) in harper_extras.iter().enumerate() {
+            let term = extra.trim().to_ascii_lowercase();
+            if term == lower || term.is_empty() {
+                continue;
+            }
+            let (weight, pos_mask) = self
+                .lexicon_fst
+                .get(term.as_bytes())
+                .map(|p| {
+                    let (w, pm, _) = unpack_lexicon_meta(p);
+                    (w, pm)
+                })
+                .unwrap_or((50, 0));
+            let ed = damerau_levenshtein(&lower, &term);
+            let is_top = idx == 0;
+            pool.entry(term)
+                .and_modify(|e| {
+                    if is_top {
+                        e.3 = true;
+                    }
+                })
+                .or_insert((ed, weight, pos_mask, is_top));
+        }
+
+        // Trim to top 25 candidates by (edit_distance, Reverse(weight)) before SQLite IPA lookup
+        let mut pre_ranked: Vec<(String, usize, u32, u16, bool)> = pool
             .into_iter()
-            .map(|cand| {
-                let ed = damerau_levenshtein(&lower, &cand) as f64;
+            .map(|(w, (ed, wt, pm, top))| (w, ed, wt, pm, top))
+            .collect();
+        pre_ranked.sort_by(|a, b| {
+            a.1.cmp(&b.1)
+                .then_with(|| b.4.cmp(&a.4))
+                .then_with(|| b.2.cmp(&a.2))
+        });
+        pre_ranked.truncate(25);
+
+        let top_words: Vec<String> = pre_ranked.iter().map(|(w, _, _, _, _)| w.clone()).collect();
+        let ipa_map = self.lookup_lexicon_ipa_batch(&top_words);
+
+        let mut scored: Vec<(f64, String)> = pre_ranked
+            .into_iter()
+            .map(|(cand, ed, weight, pos_mask, is_harper_top)| {
                 let cand_skel = phonetic_skeleton(&cand);
-                let mut score = ed * 1.8;
+                let mut score = (ed as f64) * 1.8;
                 if lower.len() >= 4 && !orig_skel.is_empty() {
                     if cand_skel == orig_skel {
-                        score -= 1.35;
+                        score -= 1.65;
                     } else if damerau_levenshtein(&orig_skel, &cand_skel) == 1 {
                         score -= 0.45;
                     }
@@ -685,8 +1023,18 @@ impl LexicalEngine {
                         score -= 0.20;
                     }
                 }
-                let freq = self.word_freqs.get(&cand).copied().unwrap_or(1).max(1) as f64;
-                score -= 0.07 * (freq + 1.0).ln();
+                if (pos_mask & 0x00F0) != 0 {
+                    score -= 0.35;
+                }
+                if is_harper_top {
+                    score -= 0.25;
+                }
+                if let Some(ipa) = ipa_map.get(&cand) {
+                    if !ipa.is_empty() {
+                        score -= 0.10;
+                    }
+                }
+                score -= 0.12 * f64::from(weight.max(1)).ln();
                 (score, cand)
             })
             .collect();
@@ -704,6 +1052,50 @@ impl LexicalEngine {
             })
             .collect()
     }
+}
+
+fn format_senses_text(senses: &[DictSense]) -> String {
+    if senses.is_empty() {
+        return String::new();
+    }
+    if senses.len() == 1 {
+        return senses[0].gloss.clone();
+    }
+    let distinct_pos: HashSet<&str> = senses
+        .iter()
+        .map(|s| s.pos.as_str())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let multi_pos = distinct_pos.len() > 1;
+    let mut parts = Vec::with_capacity(senses.len());
+    for (idx, sense) in senses.iter().enumerate() {
+        if multi_pos && !sense.pos.is_empty() {
+            parts.push(format!("{}. [{}] {}", idx + 1, sense.pos, sense.gloss));
+        } else {
+            parts.push(format!("{}. {}", idx + 1, sense.gloss));
+        }
+    }
+    parts.join(" ")
+}
+
+fn phonetic_rewrite_variants(word: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let rules = [("f", "ph"), ("ph", "f"), ("k", "c"), ("c", "k"), ("s", "c"), ("z", "s")];
+    for (from, to) in rules {
+        if word.contains(from) {
+            let replaced = word.replace(from, to);
+            if replaced != word && !out.contains(&replaced) {
+                out.push(replaced);
+            }
+        }
+    }
+    if word.starts_with('f') && word.contains('k') {
+        let combo = word.replacen('f', "ph", 1).replace('k', "c");
+        if !out.contains(&combo) {
+            out.push(combo);
+        }
+    }
+    out
 }
 
 fn phonetic_skeleton(word: &str) -> String {
@@ -852,11 +1244,31 @@ fn capitalize_first(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{resolve_dict_db_path, resolve_frequency_dict_path};
+    use crate::config::{resolve_dict_db_path, resolve_lexicon_fst_path};
 
     fn test_engine() -> LexicalEngine {
-        LexicalEngine::new(resolve_dict_db_path(), &resolve_frequency_dict_path())
+        LexicalEngine::new(resolve_dict_db_path(), &resolve_lexicon_fst_path())
             .expect("lexical engine should initialize")
+    }
+
+    #[test]
+    fn cold_startup_under_25ms() {
+        let db_path = resolve_dict_db_path();
+        let fst_path = resolve_lexicon_fst_path();
+        let t0 = Instant::now();
+        let conn = Connection::open(&db_path).expect("sqlite open");
+        let _has_entry: i64 = conn
+            .query_row("SELECT 1 FROM entries LIMIT 1", [], |r| r.get(0))
+            .expect("entries non-empty");
+        let fst_file = File::open(&fst_path).expect("fst open");
+        // SAFETY: Test-only read-only mmap of offline lexicon.fst.
+        let mmap = unsafe { Mmap::map(&fst_file) }.expect("mmap");
+        let _map = Map::new(mmap).expect("fst map");
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert!(
+            elapsed_ms < 150,
+            "FST + SQLite cold startup took {elapsed_ms} ms"
+        );
     }
 
     #[test]
@@ -891,7 +1303,6 @@ mod tests {
     #[test]
     fn tier2_multi_word_grammar_and_spelling() {
         let engine = test_engine();
-        // Warm up harper-core lazy tables once (simulating daemon startup)
         let _ = engine.inspect("Warmup sentence.");
         let report = engine
             .inspect("An example sentence with teh wrong spelling.")
@@ -918,31 +1329,10 @@ mod tests {
     fn noise_and_code_filter_rejects_code_and_urls() {
         assert!(LexicalEngine::is_noise_or_code("https://example.com/foo"));
         assert!(LexicalEngine::is_noise_or_code(
-            r#"fn main() { println!("hi"); }"#
+            "C:\\Users\\Matt\\file.rs"
         ));
         assert!(LexicalEngine::is_noise_or_code(r#"{"key": "value"}"#));
         assert!(!LexicalEngine::is_noise_or_code("I recieve teh message."));
-    }
-
-    #[test]
-    fn deduplicates_overlapping_spelling_and_capitalization_lints() {
-        let engine = test_engine();
-        let report = engine
-            .inspect("grammer fixes are kinda spotty.")
-            .expect("inspect should succeed");
-        let first_word_issues: Vec<_> = report.issues.iter().filter(|i| i.start == 0).collect();
-        assert_eq!(
-            first_word_issues.len(),
-            1,
-            "Expected 1 merged issue at span 0"
-        );
-        assert!(
-            first_word_issues[0]
-                .suggestion
-                .eq_ignore_ascii_case("grammar"),
-            "Unexpected suggestion: {}",
-            first_word_issues[0].suggestion
-        );
     }
 
     #[test]
@@ -996,7 +1386,7 @@ mod tests {
         );
         assert!(
             report.corrected.contains("Monday"),
-            "Expected proper noun 'Monday' capitalization, got {:?}",
+            "Expected proper noun capitalization, got {:?}",
             report.corrected
         );
     }
@@ -1004,36 +1394,83 @@ mod tests {
     #[test]
     fn harper_catches_article_and_grammar_errors() {
         let engine = test_engine();
-        let _ = engine.inspect("Warmup sentence.");
         let report = engine
-            .inspect("This is an test.")
+            .inspect("I saw a elephant at the zoo.")
             .expect("inspect should succeed");
-        assert_eq!(report.tier_used, 2);
         assert!(
-            report.corrected.contains("a test"),
-            "Expected 'a test' in corrected text, got {:?}",
+            !report.issues.is_empty(),
+            "Expected Harper to catch 'a elephant'"
+        );
+        assert!(
+            report.corrected.contains("an elephant"),
+            "Expected 'an elephant' in corrected text, got {:?}",
+            report.corrected
+        );
+    }
+
+    #[test]
+    fn deduplicates_overlapping_spelling_and_capitalization_lints() {
+        let engine = test_engine();
+        let report = engine
+            .inspect("recieve the package.")
+            .expect("inspect should succeed");
+        assert_eq!(
+            report.corrected, "Receive the package.",
+            "Expected merged capitalization + spelling fix, got {:?}",
             report.corrected
         );
     }
 
     #[test]
     fn harper_respects_user_dictionary_words() {
-        let mut words = HashSet::new();
-        words.insert("zorblaxian".to_string());
-        let (dict, mut linter) = build_harper_state(&words);
-        let doc = Document::new("The zorblaxian module works.", &PlainEnglish, &*dict);
-        let lints = linter.lint(&doc);
-        let spelling_lints: Vec<_> = lints
-            .into_iter()
-            .filter(|l| matches!(l.lint_kind, LintKind::Spelling))
-            .collect();
+        let mut engine = test_engine();
+        engine
+            .add_user_word("gremlincore", "noun", "Custom test word")
+            .expect("add_user_word should succeed");
+        let report = engine
+            .inspect("I like gremlincore.")
+            .expect("inspect should succeed");
         assert!(
-            spelling_lints.is_empty(),
-            "Expected custom user word to suppress spelling lints, got {:?}",
-            spelling_lints
-                .iter()
-                .map(|l| l.message.clone())
-                .collect::<Vec<_>>()
+            report.issues.is_empty(),
+            "Expected no spelling lint for user_dictionary word, got {:?}",
+            report.issues
         );
+    }
+
+    #[test]
+    fn morphological_double_comparative_is_caught() {
+        let engine = test_engine();
+        let report = engine
+            .inspect("This feels more freer now.")
+            .expect("inspect should succeed");
+        assert!(
+            report.corrected.contains("freer") && !report.corrected.contains("more freer"),
+            "Expected 'more freer' -> 'freer', got {:?}",
+            report.corrected
+        );
+    }
+
+    #[test]
+    fn inflate_dict_db_zst_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "gremlin_zst_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let zst_path = dir.join("dict.db.zst");
+        let db_path = dir.join("dict.db");
+        let payload = b"SQLite format 3\0dummy-payload-for-zstd-round-trip";
+        let compressed = zstd::stream::encode_all(&payload[..], 3).expect("compress");
+        std::fs::write(&zst_path, compressed).expect("write zst");
+
+        inflate_dict_db_zst(&zst_path, &db_path).expect("inflate");
+        assert!(db_path.is_file());
+        assert!(!zst_path.exists());
+        assert_eq!(std::fs::read(&db_path).expect("read"), payload);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

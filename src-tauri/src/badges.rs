@@ -2,20 +2,25 @@
 ######################################################
 ||                                                  ||
 ||  File:       badges.rs                           ||
-||  Abstract:   Badge & radio state watcher.        ||
+||  Abstract:   Event-driven badge & radio watcher. ||
 ||  Date:       12/11/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */
 
+//! Event-driven external badge and radio state file watcher.
+
+use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 const STALE_BADGE_MS: u64 = 6 * 60 * 60 * 1000;
+const DEBOUNCE_WINDOW: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BadgeAction {
@@ -84,41 +89,152 @@ pub fn read_active_badges(badges_dir: &Path) -> Vec<ExternalBadge> {
     out
 }
 
-pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf) {
-    let _ = fs::create_dir_all(&badges_dir);
-    let radio_state_path = badges_dir.parent().map(|p| p.join("radio_state.json"));
-    let _ = std::thread::Builder::new()
-        .name("gremlin-badge-watcher".to_string())
-        .spawn(move || {
-            let mut last_snapshot: Option<String> = None;
-            let mut last_radio_meta: Option<(Option<SystemTime>, u64)> = None;
-            let mut last_radio_snapshot: Option<String> = None;
-            loop {
-                let badges = read_active_badges(&badges_dir);
-                if let Ok(serialized) = serde_json::to_string(&badges) {
-                    if last_snapshot.as_deref() != Some(serialized.as_str()) {
-                        last_snapshot = Some(serialized);
-                        let _ = app.emit("gremlin://badges-updated", &badges);
-                    }
-                }
-                if let Some(ref rs_path) = radio_state_path {
-                    if let Ok(meta) = fs::metadata(rs_path) {
-                        let stamp = (meta.modified().ok(), meta.len());
-                        if last_radio_meta.as_ref() != Some(&stamp) {
-                            last_radio_meta = Some(stamp);
-                            if let Ok(raw) = fs::read_to_string(rs_path) {
-                                if last_radio_snapshot.as_deref() != Some(raw.as_str()) {
-                                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
-                                    {
-                                        last_radio_snapshot = Some(raw);
-                                        let _ = app.emit("gremlin://radio-state", &val);
-                                    }
-                                }
+#[derive(Default)]
+struct WatcherSnapshots {
+    last_badges: Option<String>,
+    last_radio_meta: Option<(Option<SystemTime>, u64)>,
+    last_radio_snapshot: Option<String>,
+}
+
+fn emit_if_changed(
+    app: &AppHandle,
+    badges_dir: &Path,
+    radio_state_path: Option<&Path>,
+    state: &mut WatcherSnapshots,
+) {
+    let badges = read_active_badges(badges_dir);
+    if let Ok(serialized) = serde_json::to_string(&badges) {
+        if state.last_badges.as_deref() != Some(serialized.as_str()) {
+            state.last_badges = Some(serialized);
+            if let Err(err) = app.emit("gremlin://badges-updated", &badges) {
+                tracing::warn!(error = %err, "Failed emitting badges-updated event");
+            }
+        }
+    }
+    if let Some(rs_path) = radio_state_path {
+        if let Ok(meta) = fs::metadata(rs_path) {
+            let stamp = (meta.modified().ok(), meta.len());
+            if state.last_radio_meta.as_ref() != Some(&stamp) {
+                state.last_radio_meta = Some(stamp);
+                if let Ok(raw) = fs::read_to_string(rs_path) {
+                    if state.last_radio_snapshot.as_deref() != Some(raw.as_str()) {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                            state.last_radio_snapshot = Some(raw);
+                            if let Err(err) = app.emit("gremlin://radio-state", &val) {
+                                tracing::warn!(error = %err, "Failed emitting radio-state event");
                             }
                         }
                     }
                 }
-                std::thread::sleep(Duration::from_millis(400));
+            }
+        }
+    }
+}
+
+fn is_relevant_path(path: &Path, badges_dir: &Path, radio_state_path: Option<&Path>) -> bool {
+    if let Some(rs_path) = radio_state_path {
+        if path == rs_path || path.file_name() == rs_path.file_name() {
+            return true;
+        }
+    }
+    path.starts_with(badges_dir)
+}
+
+pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf) {
+    let _ = fs::create_dir_all(&badges_dir);
+    let radio_state_path = badges_dir.parent().map(|p| p.join("radio_state.json"));
+    let watch_root = badges_dir
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| badges_dir.clone());
+
+    let _ = std::thread::Builder::new()
+        .name("gremlin-badge-watcher".to_string())
+        .spawn(move || {
+            let mut snapshots = WatcherSnapshots::default();
+            emit_if_changed(
+                &app,
+                &badges_dir,
+                radio_state_path.as_deref(),
+                &mut snapshots,
+            );
+
+            let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
+            let mut watcher = match RecommendedWatcher::new(tx, Config::default()) {
+                Ok(w) => w,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "Failed to initialize filesystem watcher; falling back to 500ms polling"
+                    );
+                    loop {
+                        std::thread::sleep(Duration::from_millis(500));
+                        emit_if_changed(
+                            &app,
+                            &badges_dir,
+                            radio_state_path.as_deref(),
+                            &mut snapshots,
+                        );
+                    }
+                }
+            };
+
+            if let Err(err) = watcher.watch(&watch_root, RecursiveMode::Recursive) {
+                tracing::warn!(
+                    path = %watch_root.display(),
+                    error = %err,
+                    "Failed to watch data directory; falling back to 500ms polling"
+                );
+                loop {
+                    std::thread::sleep(Duration::from_millis(500));
+                    emit_if_changed(
+                        &app,
+                        &badges_dir,
+                        radio_state_path.as_deref(),
+                        &mut snapshots,
+                    );
+                }
+            }
+
+            tracing::info!(path = %watch_root.display(), "Started event-driven badge & radio watcher");
+
+            while let Ok(first_res) = rx.recv() {
+                let mut should_check = match first_res {
+                    Ok(ev) => ev
+                        .paths
+                        .iter()
+                        .any(|p| is_relevant_path(p, &badges_dir, radio_state_path.as_deref())),
+                    Err(err) => {
+                        tracing::warn!(error = %err, "Filesystem watcher error");
+                        false
+                    }
+                };
+
+                let deadline = Instant::now() + DEBOUNCE_WINDOW;
+                while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                    match rx.recv_timeout(remaining) {
+                        Ok(Ok(ev)) => {
+                            if ev.paths.iter().any(|p| {
+                                is_relevant_path(p, &badges_dir, radio_state_path.as_deref())
+                            }) {
+                                should_check = true;
+                            }
+                        }
+                        Ok(Err(err)) => {
+                            tracing::warn!(error = %err, "Filesystem watcher error during debounce");
+                        }
+                        Err(_) => break,
+                    }
+                }
+
+                if should_check {
+                    emit_if_changed(
+                        &app,
+                        &badges_dir,
+                        radio_state_path.as_deref(),
+                        &mut snapshots,
+                    );
+                }
             }
         });
 }
@@ -176,5 +292,28 @@ mod tests {
         assert!(list_after.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relevant_path_matches_badges_and_radio_state() {
+        let data_dir = PathBuf::from("/tmp/wg_data");
+        let badges_dir = data_dir.join("badges");
+        let radio_state = data_dir.join("radio_state.json");
+
+        assert!(is_relevant_path(
+            &badges_dir.join("radio.json"),
+            &badges_dir,
+            Some(&radio_state)
+        ));
+        assert!(is_relevant_path(
+            &radio_state,
+            &badges_dir,
+            Some(&radio_state)
+        ));
+        assert!(!is_relevant_path(
+            &data_dir.join("logs/word-gremlin.log"),
+            &badges_dir,
+            Some(&radio_state)
+        ));
     }
 }

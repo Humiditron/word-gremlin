@@ -9,14 +9,7 @@
 ######################################################
 */
 
-pub mod chat;
-pub mod installer;
-pub mod mcp;
-pub mod process;
-
-pub use installer::{ModelProfileStatus, BACKEND_PRESETS};
-pub use mcp::{add_user_mcp_server, remove_user_mcp_server, McpOverview};
-pub use process::validate_gguf_file;
+//! Sidecar LLM supervisor, MCP tool-call logging, and idle reaper.
 
 use crate::config::{resolve_data_dir, AppConfig};
 use serde::{Deserialize, Serialize};
@@ -28,6 +21,25 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use thiserror::Error;
+
+pub mod chat;
+pub mod installer;
+pub mod mcp;
+pub mod process;
+
+pub use self::installer::{ModelProfileStatus, BACKEND_PRESETS};
+pub use self::mcp::{add_user_mcp_server, remove_user_mcp_server, McpOverview, McpSessionPool};
+pub use self::process::validate_gguf_file;
+
+/// Errors returned by [`SidecarSupervisor`] configuration and lifecycle operations.
+#[derive(Debug, Error)]
+pub enum SidecarError {
+    #[error("sidecar lock poisoned: {0}")]
+    LockPoisoned(&'static str),
+    #[error("failed to materialize MCP runtime config: {0}")]
+    McpMaterialize(String),
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SidecarPreflight {
@@ -96,6 +108,7 @@ pub struct SidecarSupervisor {
     pub(crate) persist_context: AtomicBool,
     pub(crate) chat_history: Mutex<Vec<(String, String)>>,
     pub(crate) state: Mutex<Option<RunningSidecar>>,
+    pub(crate) mcp_pool: Arc<McpSessionPool>,
     pub(crate) http: reqwest::Client,
 }
 
@@ -112,6 +125,7 @@ impl SidecarSupervisor {
             persist_context: AtomicBool::new(true),
             chat_history: Mutex::new(Vec::new()),
             state: Mutex::new(None),
+            mcp_pool: Arc::new(McpSessionPool::new()),
             http,
         }
     }
@@ -123,43 +137,65 @@ impl SidecarSupervisor {
             .map_err(|_| "Sidecar config lock poisoned".to_string())
     }
 
-    pub fn update_config(&self, next: AppConfig) {
+    /// Applies updated configuration, stops the sidecar if runtime settings changed,
+    /// and synchronizes `mcp_servers.runtime.json`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SidecarError`] if the sidecar config mutex is poisoned or MCP runtime
+    /// materialization fails.
+    pub fn update_config(&self, next: AppConfig) -> Result<(), SidecarError> {
         self.allow_web.store(next.mcp.allow_web, Ordering::Relaxed);
-        let (should_stop, snapshot) = if let Ok(mut guard) = self.config.lock() {
-            let changed = guard.llm.provider != next.llm.provider
+        let (should_stop, mcp_changed, snapshot) = {
+            let mut guard = self
+                .config
+                .lock()
+                .map_err(|_| SidecarError::LockPoisoned("config"))?;
+            let mcp_changed = guard.mcp.enabled != next.mcp.enabled
+                || guard.mcp.allow_web != next.mcp.allow_web
+                || guard.mcp.disabled_servers != next.mcp.disabled_servers
+                || guard.radio.enabled != next.radio.enabled;
+            let changed = mcp_changed
+                || guard.llm.provider != next.llm.provider
                 || guard.llm.model_filename != next.llm.model_filename
                 || guard.llm.active_backend != next.llm.active_backend
                 || guard.llm.ctx_size != next.llm.ctx_size
                 || guard.llm.host != next.llm.host
                 || guard.llm.port != next.llm.port
-                || guard.llm.enabled != next.llm.enabled
-                || guard.mcp.enabled != next.mcp.enabled
-                || guard.mcp.allow_web != next.mcp.allow_web
-                || guard.mcp.disabled_servers != next.mcp.disabled_servers;
+                || guard.llm.enabled != next.llm.enabled;
             *guard = next.clone();
-            (changed, Some(next))
-        } else {
-            (false, None)
+            (changed, mcp_changed, next)
         };
-        if let Some(cfg) = snapshot {
-            let _ = self.materialize_mcp_if_enabled(&cfg);
-        }
         if should_stop {
             self.stop();
+        } else if mcp_changed {
+            self.mcp_pool.close_all();
         }
+        self.materialize_mcp_if_enabled(&snapshot)
+            .map_err(SidecarError::McpMaterialize)?;
+        Ok(())
     }
 
-    pub fn set_allow_web(&self, allow: bool) {
+    /// Updates `mcp.allow_web` and refreshes `mcp_servers.runtime.json`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SidecarError`] if the sidecar config mutex is poisoned or MCP runtime
+    /// materialization fails.
+    pub fn set_allow_web(&self, allow: bool) -> Result<(), SidecarError> {
         self.allow_web.store(allow, Ordering::Relaxed);
-        let snapshot = if let Ok(mut guard) = self.config.lock() {
+        let snapshot = {
+            let mut guard = self
+                .config
+                .lock()
+                .map_err(|_| SidecarError::LockPoisoned("config"))?;
             guard.mcp.allow_web = allow;
-            Some(guard.clone())
-        } else {
-            None
+            guard.clone()
         };
-        if let Some(cfg) = snapshot {
-            let _ = self.materialize_mcp_if_enabled(&cfg);
-        }
+        self.mcp_pool.close_all();
+        self.materialize_mcp_if_enabled(&snapshot)
+            .map_err(SidecarError::McpMaterialize)?;
+        Ok(())
     }
 
     pub fn is_allow_web(&self) -> bool {
@@ -219,14 +255,14 @@ pub(crate) fn silent_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
 }
 
 pub(crate) fn log_tool_call(record: &ToolCallRecord) {
-    eprintln!(
-        "[MCP TOOL CALL] source={} tool={} ok={} elapsed={}ms args={} -> {}",
-        record.source,
-        record.tool_name,
-        record.ok,
-        record.elapsed_ms,
-        record.arguments,
-        record.output_preview
+    tracing::info!(
+        source = %record.source,
+        tool = %record.tool_name,
+        ok = record.ok,
+        elapsed_ms = record.elapsed_ms,
+        args = %record.arguments,
+        preview = %record.output_preview,
+        "MCP tool call"
     );
     let log_path = resolve_data_dir().join("mcp_tool_calls.log");
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {

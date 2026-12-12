@@ -3,7 +3,7 @@
 ||                                                  ||
 ||  File:       defaults.rs                         ||
 ||  Abstract:   Pocket TTS default voices.          ||
-||  Date:       12/11/2026                          ||
+||  Date:       12/12/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
@@ -47,26 +47,11 @@ const DEFAULT_TEXT_FOR_LANGUAGE: &[(&str, &str)] = &[
     ),
 ];
 
-const DEFAULT_VOICE_FOR_LANGUAGE: &[(&str, &str)] = &[
-    ("italian", "giovanni"),
-    ("spanish", "lola"),
-    ("german", "juergen"),
-    ("portuguese", "rafael"),
-    ("french", "estelle"),
-    ("dutch", "daan"),
-];
+const DEFAULT_VOICE_FOR_LANGUAGE: &[(&str, &str)] = &[];
 const DEFAULT_VOICE_FALLBACK: &str = "alba";
 
 /// The audio each predefined voice was computed from.
 pub const ORIGINS_OF_PREDEFINED_VOICES: &[(&str, &str)] = &[
-    (
-        "cosette",
-        "hf://kyutai/tts-voices/expresso/ex04-ex02_confused_001_channel1_499s.wav",
-    ),
-    (
-        "marius",
-        "hf://kyutai/tts-voices/voice-donations/Selfie.wav",
-    ),
     (
         "javert",
         "hf://kyutai/tts-voices/voice-donations/Butter.wav",
@@ -81,10 +66,6 @@ pub const ORIGINS_OF_PREDEFINED_VOICES: &[(&str, &str)] = &[
     (
         "fantine",
         "hf://kyutai/tts-voices/vctk/p244_023_enhanced.wav",
-    ),
-    (
-        "charles",
-        "hf://kyutai/tts-voices/vctk/p254_023_enhanced.wav",
     ),
     ("paul", "hf://kyutai/tts-voices/vctk/p259_023_enhanced.wav"),
     (
@@ -107,44 +88,8 @@ pub const ORIGINS_OF_PREDEFINED_VOICES: &[(&str, &str)] = &[
     ),
     ("eve", "hf://kyutai/tts-voices/vctk/p361_023_enhanced.wav"),
     (
-        "bill_boerst",
-        "hf://kyutai/tts-voices/voice-zero/bill_boerst.wav",
-    ),
-    (
-        "peter_yearsley",
-        "hf://kyutai/tts-voices/voice-zero/peter_yearsley.wav",
-    ),
-    (
-        "stuart_bell",
-        "hf://kyutai/tts-voices/voice-zero/stuart_bell.wav",
-    ),
-    (
         "caro_davy",
         "hf://kyutai/tts-voices/voice-zero/caro_davy.wav",
-    ),
-    (
-        "giovanni",
-        "hf://kyutai/pocket-tts/common_voice_it_36520747-enhanced-v2.mp3@64ab7d24c479d736a83b8cc666c4a776fca30fda",
-    ),
-    (
-        "lola",
-        "hf://kyutai/pocket-tts/common_voice_es_19762977-enhanced-v2.mp3@64ab7d24c479d736a83b8cc666c4a776fca30fda",
-    ),
-    (
-        "juergen",
-        "hf://kyutai/pocket-tts/de-DE-juergen.mp3@64ab7d24c479d736a83b8cc666c4a776fca30fda",
-    ),
-    (
-        "rafael",
-        "hf://kyutai/pocket-tts/g-Vi8PgmSY0-enhanced-v2.wav@64ab7d24c479d736a83b8cc666c4a776fca30fda",
-    ),
-    (
-        "daan",
-        "hf://kyutai/pocket-tts/cml_tts_nl_11290_9412_000030_0001.flac@2dd944b099d06bb9edbd221fef138685711d9bf0",
-    ),
-    (
-        "estelle",
-        "hf://kyutai/tts-voices/unmute-prod-website/developpeuse-3.wav@1fc7395b7e012e2bbebfca14b942a4ef62ccc899",
     ),
 ];
 
@@ -207,7 +152,7 @@ mod tests {
         assert!(get_default_text_for_language(None).starts_with("Hello"));
         assert_eq!(
             get_default_voice_for_language(Some("italian_24l"), false),
-            "giovanni"
+            "alba"
         );
         assert_eq!(
             get_default_voice_for_language(Some("english_2026-04"), false),
@@ -217,5 +162,10 @@ mod tests {
             get_default_voice_for_language(Some("italian"), true),
             "hf://kyutai/tts-voices/alba-mackenna/casual.wav"
         );
+        assert!(is_predefined_voice("alba"));
+        assert!(is_predefined_voice("caro_davy"));
+        assert!(!is_predefined_voice("cosette"));
+        assert!(!is_predefined_voice("bill_boerst"));
+        assert_eq!(predefined_voice_names().len(), 15);
     }
 }

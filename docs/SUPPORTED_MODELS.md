@@ -75,7 +75,7 @@ Word Gremlin checks each provider's environment variable first, then falls back 
 ### General & Skin
 | Control | Range / Type | Default | What It Does & Good Settings |
 | :--- | :--- | :--- | :--- |
-| **Skin** | Dropdown | `sourCherry` | Active sprite pack & persona under `skins/`. |
+| **Skin** | Dropdown | `gremlin` | Active sprite pack & persona under `skins/`. |
 | **Size** | `0.10×` – `3.00×` | Per-skin (`0.20–0.35`) | Display size of the desktop mascot. |
 | **Clipboard Inspector** | Toggle | `true` | Runs Tier 1/2 local spellcheck (`< 15 ms`) whenever you copy text. |
 | **Auto-paste on Accept (Ctrl+V)** | Toggle | `false` | Automatically sends `Ctrl+V` into the source app after accepting a fix. |

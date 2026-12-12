@@ -232,14 +232,25 @@ export class ChatDrawer {
 
     if (state.track_seq !== this.lastTrackSeq && state.stream_url) {
       this.lastTrackSeq = state.track_seq;
+      this.radioAudio.pause();
       this.radioAudio.src = state.stream_url;
+      this.radioAudio.load();
       if (!state.paused) {
-        void this.radioAudio.play().catch(() => {});
+        const tryPlay = () => {
+          if (this.radioState && !this.radioState.paused && this.radioState.track_seq === state.track_seq) {
+            void this.radioAudio.play().catch(() => {});
+          }
+        };
+        if (this.radioAudio.readyState >= 2) {
+          tryPlay();
+        } else {
+          this.radioAudio.addEventListener("canplay", tryPlay, { once: true });
+        }
       }
     } else if (this.radioAudio.src) {
       if (state.paused && !this.radioAudio.paused) {
         this.radioAudio.pause();
-      } else if (!state.paused && this.radioAudio.paused) {
+      } else if (!state.paused && this.radioAudio.paused && this.radioAudio.readyState >= 2) {
         void this.radioAudio.play().catch(() => {});
       }
     }

@@ -1,24 +1,46 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:       creds.rs                            ||
-||  Abstract:   Encrypted player.hash store.        ||
-||  Date:       12/11/2026                          ||
-||  Author:     Humiditron and Gemini               ||
+||  File:     creds.rs                              ||
+||  Abstract: Encrypted player.hash store.          ||
+||  Date:     12/11/2026                            ||
+||  Author:   Humiditron and Gemini                 ||
 ||                                                  ||
 ######################################################
 */
+
+//! Encrypted `player.hash` (`WGPH1:`) credential persistence and environment resolution.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
-#[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
+use thiserror::Error;
 
 const HASH_PREFIX: &str = "WGPH1";
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Errors returned when reading or writing encrypted `player.hash` credentials.
+#[derive(Debug, Error)]
+pub enum CredsError {
+    #[error("failed to create credentials directory {path}: {source}")]
+    CreateDir {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to serialize credentials: {0}")]
+    Serialize(#[from] serde_json::Error),
+    #[error("failed to write credentials file {path}: {source}")]
+    WriteFile {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Decrypted Pandora credentials stored in `player.hash`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct StoredCreds {
     pub username: String,
     pub password: String,
@@ -65,17 +87,23 @@ fn compute_mac(secret: &[u8], salt: &[u8], cipher: &[u8]) -> String {
     hex::encode(h.finalize())
 }
 
-#[cfg(test)]
-pub fn save_player_hash(data_dir: &Path, username: &str, password: &str) -> Result<(), String> {
-    fs::create_dir_all(data_dir)
-        .map_err(|e| format!("Failed to create {}: {e}", data_dir.display()))?;
+/// Encrypts and writes Pandora credentials to `<data_dir>/player.hash`.
+///
+/// # Errors
+///
+/// Returns [`CredsError`] if `data_dir` cannot be created, JSON serialization fails,
+/// or `player.hash` cannot be written.
+pub fn save_player_hash(data_dir: &Path, username: &str, password: &str) -> Result<(), CredsError> {
+    fs::create_dir_all(data_dir).map_err(|source| CredsError::CreateDir {
+        path: data_dir.display().to_string(),
+        source,
+    })?;
     let path = data_dir.join("player.hash");
     let creds = StoredCreds {
         username: username.trim().to_string(),
         password: password.to_string(),
     };
-    let json =
-        serde_json::to_vec(&creds).map_err(|e| format!("Failed serializing credentials: {e}"))?;
+    let json = serde_json::to_vec(&creds)?;
 
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -97,9 +125,13 @@ pub fn save_player_hash(data_dir: &Path, username: &str, password: &str) -> Resu
         hex::encode(&cipher),
         mac
     );
-    fs::write(&path, line).map_err(|e| format!("Failed writing {}: {e}", path.display()))
+    fs::write(&path, line).map_err(|source| CredsError::WriteFile {
+        path: path.display().to_string(),
+        source,
+    })
 }
 
+/// Loads and verifies `<data_dir>/player.hash`, returning empty credentials if missing or invalid.
 pub fn load_player_hash(data_dir: &Path) -> StoredCreds {
     let path = data_dir.join("player.hash");
     let Ok(raw) = fs::read_to_string(&path) else {
@@ -123,6 +155,7 @@ pub fn load_player_hash(data_dir: &Path) -> StoredCreds {
     serde_json::from_slice(&plain).unwrap_or_default()
 }
 
+/// Resolves effective Pandora credentials with `PANDORA_USER` / `PANDORA_PASSWORD` env precedence.
 pub fn resolve_credentials(data_dir: &Path) -> (String, String, bool, bool) {
     let stored = load_player_hash(data_dir);
     let env_user = std::env::var("PANDORA_USER")
@@ -145,7 +178,7 @@ pub fn resolve_credentials(data_dir: &Path) -> (String, String, bool, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_player_hash, save_player_hash};
+    use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]

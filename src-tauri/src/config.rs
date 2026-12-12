@@ -9,6 +9,8 @@
 ######################################################
 */
 
+//! Persistent application configuration and path resolution.
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -449,7 +451,6 @@ pub struct AppConfig {
     )]
     #[serde(default, skip_serializing)]
     pub saved_at: Option<String>,
-    pub profile: String,
     pub active_skin: String,
     pub mascot_position: Option<MascotPosition>,
     #[serde(default)]
@@ -743,8 +744,8 @@ pub fn resolve_dict_db_path() -> PathBuf {
     resolve_data_dir().join("dict.db")
 }
 
-pub fn resolve_frequency_dict_path() -> PathBuf {
-    resolve_data_dir().join("frequency_dictionary_en.txt")
+pub fn resolve_lexicon_fst_path() -> PathBuf {
+    resolve_data_dir().join("lexicon.fst")
 }
 
 pub fn resolve_skins_dirs() -> Vec<PathBuf> {

@@ -1,10 +1,11 @@
 [package]
 name = "gremlin-mcp-tools"
-version = "0.0.8"
+version = "0.1.0"
 edition = "2021"
+rust-version.workspace = true
 
 [dependencies]
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "time", "process"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

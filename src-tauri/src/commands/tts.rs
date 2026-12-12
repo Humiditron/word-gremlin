@@ -9,10 +9,13 @@
 ######################################################
 */
 
+//! Tauri IPC commands for Pocket TTS synthesis and voice management.
+
 use crate::config::TtsConfig;
 use crate::skins::SkinVoiceParams;
-use crate::tts::{TtsStatus, TtsStreamEvent};
+use crate::tts::{SpeakContext, TtsStatus, TtsStreamEvent};
 use crate::AppState;
+use serde::Deserialize;
 use std::path::PathBuf;
 use tauri::State;
 
@@ -65,22 +68,35 @@ pub fn get_tts_status(state: State<'_, AppState>) -> Result<TtsStatus, String> {
     ))
 }
 
+/// Request payload for [`save_tts_settings`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveTtsSettingsRequest {
+    pub enabled: bool,
+    pub auto_speak: bool,
+    pub voice: String,
+    pub speed: Option<f32>,
+    pub temperature: Option<f32>,
+    pub sampler_decode_steps: Option<usize>,
+    pub noise_clamp: Option<f32>,
+    pub eos_threshold: Option<f32>,
+}
+
 #[tauri::command]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tauri IPC command parameters map directly to TTS settings controls."
-)]
 pub fn save_tts_settings(
     state: State<'_, AppState>,
-    enabled: bool,
-    auto_speak: bool,
-    voice: String,
-    speed: Option<f32>,
-    temperature: Option<f32>,
-    sampler_decode_steps: Option<usize>,
-    noise_clamp: Option<f32>,
-    eos_threshold: Option<f32>,
+    request: SaveTtsSettingsRequest,
 ) -> Result<TtsStatus, String> {
+    let SaveTtsSettingsRequest {
+        enabled,
+        auto_speak,
+        voice,
+        speed,
+        temperature,
+        sampler_decode_steps,
+        noise_clamp,
+        eos_threshold,
+    } = request;
     let (active_skin, tts_cfg) = {
         let mut cfg = state
             .config
@@ -185,19 +201,18 @@ pub async fn tts_speak_stream(
         active_skin_voice_info(&state)?;
     let supervisor = state.tts.clone();
     tokio::task::spawn_blocking(move || {
-        supervisor.speak_stream(
-            &text,
-            &tts_cfg,
-            &active_skin,
-            skin_default_voice.as_deref(),
-            voice_params.as_ref(),
-            &custom_voices,
-            move |ev| {
-                on_event
-                    .send(ev)
-                    .map_err(|e| format!("Failed to send TTS stream event: {e}"))
-            },
-        )
+        let ctx = SpeakContext {
+            cfg: &tts_cfg,
+            active_skin: &active_skin,
+            skin_default_voice: skin_default_voice.as_deref(),
+            voice_params: voice_params.as_ref(),
+            custom_voices: &custom_voices,
+        };
+        supervisor.speak_stream(&text, &ctx, move |ev| {
+            on_event
+                .send(ev)
+                .map_err(|e| format!("Failed to send TTS stream event: {e}"))
+        })
     })
     .await
     .map_err(|e| format!("TTS streaming task failed: {e}"))?

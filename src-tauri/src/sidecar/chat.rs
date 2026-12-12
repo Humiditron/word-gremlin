@@ -9,13 +9,17 @@
 ######################################################
 */
 
-use super::mcp::{discover_all_mcp_tools, invoke_mcp_server_stdio_async, invoke_mcp_tool_stdio};
-use super::{
+//! Chat completion loop and multi-turn MCP tool execution.
+
+use crate::sidecar::mcp::{discover_all_mcp_tools_with_pool, invoke_mcp_tool_with_pool};
+use crate::sidecar::{
     log_tool_call, make_tool_record, ChatReply, RemoteModelInfo, SidecarSupervisor, ToolCallRecord,
 };
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Instant;
+use tracing::Instrument;
 
 impl SidecarSupervisor {
     pub async fn smart_fix(&self, text: &str) -> Result<String, String> {
@@ -40,6 +44,7 @@ impl SidecarSupervisor {
         self.complete_messages(prompt, system_prompt, true).await
     }
 
+    #[tracing::instrument(skip(self, prompt, system_prompt), fields(allow_tools))]
     async fn complete_messages(
         &self,
         prompt: &str,
@@ -54,8 +59,9 @@ impl SidecarSupervisor {
                     let allow_web = self.is_allow_web();
                     let tname_clone = tool_name.clone();
                     let args_clone = args.clone();
+                    let pool = Arc::clone(&self.mcp_pool);
                     let res = tokio::task::spawn_blocking(move || {
-                        invoke_mcp_tool_stdio(&tname_clone, &args_clone, allow_web)
+                        invoke_mcp_tool_with_pool(&pool, &tname_clone, &args_clone, allow_web)
                     })
                     .await
                     .map_err(|e| format!("Direct tool task failed: {e}"))?;
@@ -107,7 +113,7 @@ impl SidecarSupervisor {
         };
 
         let (tools_schema, tool_routes, tool_summaries) = if allow_tools && cfg.mcp.enabled {
-            discover_all_mcp_tools(&cfg).await?
+            discover_all_mcp_tools_with_pool(&cfg, &self.mcp_pool).await?
         } else {
             (Value::Null, Default::default(), Vec::new())
         };
@@ -156,6 +162,7 @@ impl SidecarSupervisor {
         };
 
         for turn in 0..5 {
+            tracing::debug!(turn, "Starting LLM chat turn");
             let mut body = json!({
                 "messages": messages
             });
@@ -320,13 +327,17 @@ impl SidecarSupervisor {
                     format!("LLM requested unknown or disabled MCP tool '{fn_name}'")
                 })?;
                 let t0 = Instant::now();
-                let res = invoke_mcp_server_stdio_async(
-                    cmd.clone(),
-                    args.clone(),
-                    fn_name.to_string(),
-                    parsed_args.clone(),
-                )
-                .await;
+                let tool_span = tracing::info_span!("mcp_tool_call", turn, tool = fn_name);
+                let res = self
+                    .mcp_pool
+                    .invoke_tool_async(
+                        cmd.clone(),
+                        args.clone(),
+                        fn_name.to_string(),
+                        parsed_args.clone(),
+                    )
+                    .instrument(tool_span)
+                    .await;
                 let rec = make_tool_record(
                     "llm_tool_call",
                     fn_name,
