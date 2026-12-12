@@ -1,6 +1,6 @@
 [package]
 name = "word-gremlin"
-version = "0.0.7"
+version = "0.0.8"
 edition = "2021"
 default-run = "word-gremlin"
 
@@ -42,3 +42,6 @@ tauri-build = { version = "2", features = [] }
 # Used for production/portable builds so Tauri embeds ../dist instead of connecting to devUrl (http://localhost:5173)
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+[lints]
+workspace = true

@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       tts.rs                              ||
+||  Abstract:   Pocket TTS playback IPC.            ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use crate::config::TtsConfig;
 use crate::skins::SkinVoiceParams;
 use crate::tts::{TtsStatus, TtsStreamEvent};
@@ -55,7 +66,10 @@ pub fn get_tts_status(state: State<'_, AppState>) -> Result<TtsStatus, String> {
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri IPC command parameters map directly to TTS settings controls."
+)]
 pub fn save_tts_settings(
     state: State<'_, AppState>,
     enabled: bool,
@@ -74,22 +88,26 @@ pub fn save_tts_settings(
             .map_err(|_| "Config lock poisoned".to_string())?;
         cfg.tts.enabled = enabled;
         cfg.tts.auto_speak = auto_speak;
-        if let Some(s) = speed {
-            if s.is_finite() {
-                cfg.tts.speed = s.clamp(0.5, 2.0);
-            }
-        }
-        cfg.tts.temperature = temperature.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.5));
+        cfg.tts.speed = speed.filter(|v| v.is_finite()).map(|v| v.clamp(0.5, 2.0));
+        cfg.tts.temperature = temperature
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 1.5));
         cfg.tts.sampler_decode_steps = sampler_decode_steps.map(|v| v.clamp(1, 20));
-        cfg.tts.noise_clamp = noise_clamp.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 5.0));
-        cfg.tts.eos_threshold = eos_threshold.filter(|v| v.is_finite()).map(|v| v.clamp(-10.0, 0.0));
+        cfg.tts.noise_clamp = noise_clamp
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v.clamp(0.0, 5.0));
+        cfg.tts.eos_threshold = eos_threshold
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(-10.0, 0.0));
 
         let active_skin = cfg.active_skin.clone();
         let trimmed_voice = voice.trim().to_string();
         if trimmed_voice.is_empty() {
             cfg.tts.skin_voices.remove(&active_skin);
         } else {
-            cfg.tts.skin_voices.insert(active_skin.clone(), trimmed_voice);
+            cfg.tts
+                .skin_voices
+                .insert(active_skin.clone(), trimmed_voice);
         }
         cfg.save()?;
         (active_skin, cfg.tts.clone())

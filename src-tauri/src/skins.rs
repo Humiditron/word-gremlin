@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       skins.rs                            ||
+||  Abstract:   Hot-reloadable skin manager.        ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -25,6 +36,8 @@ pub struct SkinAnchors {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SkinVoiceParams {
+    #[serde(default)]
+    pub speed: Option<f32>,
     #[serde(default)]
     pub temperature: Option<f32>,
     #[serde(default)]
@@ -110,8 +123,16 @@ fn encode_base64(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as usize;
-        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        let b1 = if chunk.len() > 1 {
+            chunk[1] as usize
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            chunk[2] as usize
+        } else {
+            0
+        };
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[(n >> 18) & 0x3f] as char);
         out.push(TABLE[(n >> 12) & 0x3f] as char);
@@ -136,7 +157,8 @@ pub fn load_and_validate_skin(skin_dir: &Path) -> Result<LoadedSkin, String> {
     let mut manifest: SkinManifest = serde_json::from_str(&raw_manifest)
         .map_err(|e| format!("Failed to parse {}: {e}", manifest_path.display()))?;
 
-    if !(32..=2048).contains(&manifest.frame_width) || !(32..=2048).contains(&manifest.frame_height) {
+    if !(32..=2048).contains(&manifest.frame_width) || !(32..=2048).contains(&manifest.frame_height)
+    {
         return Err(format!(
             "Skin frame dimensions {}x{} outside allowed range 32..=2048",
             manifest.frame_width, manifest.frame_height
@@ -148,7 +170,10 @@ pub fn load_and_validate_skin(skin_dir: &Path) -> Result<LoadedSkin, String> {
 
     for req in REQUIRED_STATES {
         if !manifest.states.contains_key(*req) {
-            return Err(format!("Skin '{}' missing required state '{req}'", manifest.id));
+            return Err(format!(
+                "Skin '{}' missing required state '{req}'",
+                manifest.id
+            ));
         }
     }
 
@@ -173,7 +198,10 @@ pub fn load_and_validate_skin(skin_dir: &Path) -> Result<LoadedSkin, String> {
                 state_cfg.frames
             ));
         }
-        if state_cfg.sheet.contains("..") || state_cfg.sheet.starts_with('/') || state_cfg.sheet.contains(':') {
+        if state_cfg.sheet.contains("..")
+            || state_cfg.sheet.starts_with('/')
+            || state_cfg.sheet.contains(':')
+        {
             return Err(format!(
                 "State '{state_name}' sheet path '{}' contains invalid traversal",
                 state_cfg.sheet
@@ -220,7 +248,14 @@ pub fn load_and_validate_skin(skin_dir: &Path) -> Result<LoadedSkin, String> {
         sprites_data_urls.insert(state_name.clone(), data_url);
     }
 
-    if manifest.persona.voice.as_deref().map(str::trim).unwrap_or("").is_empty() {
+    if manifest
+        .persona
+        .voice
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
         let local_voices = discover_voice_files_in_dir(skin_dir);
         if let Some((preferred, _)) = local_voices
             .iter()
@@ -504,7 +539,9 @@ mod tests {
                 .unwrap_or_else(|e| panic!("preview for '{skin_id}' should load cleanly: {e}"));
             assert_eq!(preview.id, skin_id);
             assert!(preview.idle_frames >= 1);
-            assert!(preview.idle_sheet_data_url.starts_with("data:image/png;base64,"));
+            assert!(preview
+                .idle_sheet_data_url
+                .starts_with("data:image/png;base64,"));
         }
     }
 
@@ -518,21 +555,14 @@ mod tests {
     fn optional_skin_voices_load_cleanly() {
         let mgr = SkinManager::new(resolve_skins_dirs());
         let discovered = mgr.discover_all_skin_voices();
-        let gremlin = mgr
-            .load_skin("gremlin")
-            .expect("gremlin should load");
+        let gremlin = mgr.load_skin("gremlin").expect("gremlin should load");
         if discovered.iter().any(|(name, _)| name == "gremlin") {
-            assert_eq!(
-                gremlin.manifest.persona.voice.as_deref(),
-                Some("gremlin")
-            );
+            assert_eq!(gremlin.manifest.persona.voice.as_deref(), Some("gremlin"));
         } else {
             assert!(gremlin.manifest.persona.voice.is_none());
         }
 
-        let cyber = mgr
-            .load_skin("cybernetic")
-            .expect("cybernetic should load");
+        let cyber = mgr.load_skin("cybernetic").expect("cybernetic should load");
         if discovered.iter().any(|(name, _)| name == "cybernetic") {
             assert_eq!(cyber.manifest.persona.voice.as_deref(), Some("cybernetic"));
         }

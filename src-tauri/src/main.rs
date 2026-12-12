@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       main.rs                             ||
+||  Abstract:   Tauri app bootstrap & tray.         ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[global_allocator]
@@ -14,9 +25,7 @@ mod skins;
 mod tts;
 
 use clipboard::{spawn_clipboard_watcher, ClipboardSentinel};
-use config::{
-    resolve_dict_db_path, resolve_frequency_dict_path, resolve_skins_dirs, AppConfig,
-};
+use config::{resolve_dict_db_path, resolve_frequency_dict_path, resolve_skins_dirs, AppConfig};
 use lexical::LexicalEngine;
 use serde::{Deserialize, Serialize};
 use sidecar::{spawn_idle_reaper, SidecarSupervisor};
@@ -100,7 +109,9 @@ fn main() {
             .build_global()
             .is_ok()
         {
-            eprintln!("[INIT] Rayon thread pool capped to {threads} threads (physical cores: {phys})");
+            eprintln!(
+                "[INIT] Rayon thread pool capped to {threads} threads (physical cores: {phys})"
+            );
         }
     }
 
@@ -137,7 +148,11 @@ fn main() {
         .parse::<tauri_plugin_global_shortcut::Shortcut>()
         .ok();
     let idle_ttl = cfg.llm.idle_unload_seconds;
-    let radio_autostart_cfg = if cfg.radio.enabled && cfg.radio.autostart { Some(cfg.clone()) } else { None };
+    let radio_autostart_cfg = if cfg.radio.enabled && cfg.radio.autostart {
+        Some(cfg.clone())
+    } else {
+        None
+    };
 
     let hit_rects = Arc::new(Mutex::new(Vec::new()));
     let is_dragging = Arc::new(Mutex::new(false));
@@ -215,6 +230,7 @@ fn main() {
             commands::llm::sidecar_stop,
             commands::llm::set_chat_context,
             commands::llm::clear_chat_history,
+            commands::llm::delete_chat_message,
             commands::tts::get_tts_status,
             commands::tts::save_tts_settings,
             commands::tts::tts_warmup,
@@ -240,9 +256,15 @@ fn main() {
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.set_shadow(false);
                 if let Some((vx, vy, vw, vh)) = virtual_screen_bounds() {
-                    let _ = main_win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(vx, vy)));
-                    let _ = main_win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(vw, vh)));
-                } else if let Ok(Some(monitor)) = main_win.current_monitor().or_else(|_| main_win.primary_monitor()) {
+                    let _ = main_win.set_position(tauri::Position::Physical(
+                        tauri::PhysicalPosition::new(vx, vy),
+                    ));
+                    let _ =
+                        main_win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(vw, vh)));
+                } else if let Ok(Some(monitor)) = main_win
+                    .current_monitor()
+                    .or_else(|_| main_win.primary_monitor())
+                {
                     let _ = main_win.set_position(*monitor.position());
                     let _ = main_win.set_size(*monitor.size());
                 }
@@ -304,11 +326,17 @@ fn main() {
                 }
             }
 
-            let toggle_chat_item = MenuItemBuilder::with_id("toggle_chat", "Toggle Chat / HUD").build(app)?;
-            let toggle_hide_item = MenuItemBuilder::with_id("toggle_hide", "Hide / Show Mascot").build(app)?;
-            let open_settings_item = MenuItemBuilder::with_id("open_settings", "Open Settings & Speeds").build(app)?;
-            let toggle_clip_item = MenuItemBuilder::with_id("toggle_clipboard", "Toggle Clipboard Inspector").build(app)?;
-            let unload_llm_item = MenuItemBuilder::with_id("unload_llm", "Unload LLM Sidecar").build(app)?;
+            let toggle_chat_item =
+                MenuItemBuilder::with_id("toggle_chat", "Toggle Chat / HUD").build(app)?;
+            let toggle_hide_item =
+                MenuItemBuilder::with_id("toggle_hide", "Hide / Show Mascot").build(app)?;
+            let open_settings_item =
+                MenuItemBuilder::with_id("open_settings", "Open Settings & Speeds").build(app)?;
+            let toggle_clip_item =
+                MenuItemBuilder::with_id("toggle_clipboard", "Toggle Clipboard Inspector")
+                    .build(app)?;
+            let unload_llm_item =
+                MenuItemBuilder::with_id("unload_llm", "Unload LLM Sidecar").build(app)?;
             let quit_item = MenuItemBuilder::with_id("quit", "Quit Word Gremlin").build(app)?;
             let tray_menu = MenuBuilder::new(app)
                 .items(&[
@@ -340,7 +368,8 @@ fn main() {
                                 cfg.clipboard_watch = !cfg.clipboard_watch;
                                 st.clipboard.set_enabled(cfg.clipboard_watch);
                                 let _ = cfg.save();
-                                let _ = app_handle.emit("gremlin://clipboard-watch-changed", cfg.clipboard_watch);
+                                let _ = app_handle
+                                    .emit("gremlin://clipboard-watch-changed", cfg.clipboard_watch);
                             }
                         }
                     }

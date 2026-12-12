@@ -1,7 +1,19 @@
+/*
+######################################################
+||                                                  ||
+||  File:       tokenizer.rs                        ||
+||  Abstract:   Pocket TTS text tokenizer.          ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 //! Port of `pocket_tts/modules/text_conditioner.py`: a SentencePiece `.model` or a Hugging Face
 //! `tokenizer.json`, picked from the config's `tokenizer` field or the file's suffix.
 
-use anyhow::{Context, Result, bail};
+use crate::pocket_tts::download::download_if_necessary;
+use anyhow::{bail, Context, Result};
 use std::sync::Arc;
 
 pub enum Tokenizer {
@@ -13,8 +25,12 @@ impl Tokenizer {
     pub fn load(n_bins: usize, tokenizer_path: &str, kind: &str) -> Result<Self> {
         let is_json = kind == "tokenizers"
             || kind == "json"
-            || tokenizer_path.split('@').next().unwrap().ends_with(".json");
-        let local_path = super::download::download_if_necessary(tokenizer_path)?;
+            || tokenizer_path
+                .split('@')
+                .next()
+                .unwrap_or(tokenizer_path)
+                .ends_with(".json");
+        let local_path = download_if_necessary(tokenizer_path)?;
         if is_json {
             log::info!("Loading tokenizers json from {tokenizer_path}");
             let tokenizer = tokenizers::Tokenizer::from_file(&local_path)

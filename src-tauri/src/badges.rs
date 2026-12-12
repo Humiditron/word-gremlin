@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       badges.rs                           ||
+||  Abstract:   Badge & radio state watcher.        ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -75,13 +86,12 @@ pub fn read_active_badges(badges_dir: &Path) -> Vec<ExternalBadge> {
 
 pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf) {
     let _ = fs::create_dir_all(&badges_dir);
-    let radio_state_path = badges_dir
-        .parent()
-        .map(|p| p.join("radio_state.json"));
+    let radio_state_path = badges_dir.parent().map(|p| p.join("radio_state.json"));
     let _ = std::thread::Builder::new()
         .name("gremlin-badge-watcher".to_string())
         .spawn(move || {
             let mut last_snapshot: Option<String> = None;
+            let mut last_radio_meta: Option<(Option<SystemTime>, u64)> = None;
             let mut last_radio_snapshot: Option<String> = None;
             loop {
                 let badges = read_active_badges(&badges_dir);
@@ -92,11 +102,18 @@ pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf) {
                     }
                 }
                 if let Some(ref rs_path) = radio_state_path {
-                    if let Ok(raw) = fs::read_to_string(rs_path) {
-                        if last_radio_snapshot.as_deref() != Some(raw.as_str()) {
-                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                                last_radio_snapshot = Some(raw);
-                                let _ = app.emit("gremlin://radio-state", &val);
+                    if let Ok(meta) = fs::metadata(rs_path) {
+                        let stamp = (meta.modified().ok(), meta.len());
+                        if last_radio_meta.as_ref() != Some(&stamp) {
+                            last_radio_meta = Some(stamp);
+                            if let Ok(raw) = fs::read_to_string(rs_path) {
+                                if last_radio_snapshot.as_deref() != Some(raw.as_str()) {
+                                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+                                    {
+                                        last_radio_snapshot = Some(raw);
+                                        let _ = app.emit("gremlin://radio-state", &val);
+                                    }
+                                }
                             }
                         }
                     }

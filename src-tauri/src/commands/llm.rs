@@ -1,7 +1,16 @@
+/*
+######################################################
+||                                                  ||
+||  File:       llm.rs                              ||
+||  Abstract:   LLM & model management IPC.         ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use crate::config::{self, AppConfig};
-use crate::sidecar::{
-    self, ChatReply, ModelProfileStatus, RemoteModelInfo, SidecarStatus,
-};
+use crate::sidecar::{self, ChatReply, ModelProfileStatus, RemoteModelInfo, SidecarStatus};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -65,7 +74,10 @@ fn build_remote_dto(remote: &config::OpenAiConfig) -> RemoteProviderDto {
 
 pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
     let mut remotes = HashMap::new();
-    remotes.insert("openrouter".to_string(), build_remote_dto(&cfg.llm.openrouter));
+    remotes.insert(
+        "openrouter".to_string(),
+        build_remote_dto(&cfg.llm.openrouter),
+    );
     remotes.insert("agnes".to_string(), build_remote_dto(&cfg.llm.agnes));
     remotes.insert("gemini".to_string(), build_remote_dto(&cfg.llm.gemini));
     let mut backends: Vec<LocalBackendDto> = cfg
@@ -100,7 +112,11 @@ pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
         b.available
             .cmp(&a.available)
             .then_with(|| b.configured.cmp(&a.configured))
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
     });
     LlmSettingsDto {
         provider: cfg.llm.provider.clone(),
@@ -148,7 +164,10 @@ pub fn get_llm_settings(state: State<'_, AppState>) -> Result<LlmSettingsDto, St
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri IPC command parameters map directly to UI form fields."
+)]
 pub fn save_llm_settings(
     state: State<'_, AppState>,
     provider: String,
@@ -335,4 +354,9 @@ pub fn set_chat_context(state: State<'_, AppState>, enabled: bool) -> bool {
 #[tauri::command]
 pub fn clear_chat_history(state: State<'_, AppState>) {
     state.sidecar.clear_chat_history();
+}
+
+#[tauri::command]
+pub fn delete_chat_message(state: State<'_, AppState>, role: String, content: String) {
+    state.sidecar.delete_chat_message(&role, &content);
 }

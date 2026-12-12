@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       rng.rs                              ||
+||  Abstract:   Pocket TTS noise RNG.               ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 //! The noise the flow head starts from: Gaussian with standard deviation `sqrt(temperature)`,
 //! truncated to `[-noise_clamp, noise_clamp]` when a clamp is set (`torch.nn.init.trunc_normal_`
 //! in the Python package).

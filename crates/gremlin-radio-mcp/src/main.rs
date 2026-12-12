@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       main.rs                             ||
+||  Abstract:   Pandora radio daemon & MCP.         ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 mod blowfish;
 mod creds;
 mod pandora;
@@ -80,13 +91,15 @@ fn write_json_atomic<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
             .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
     }
     let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_string_pretty(val)
-        .map_err(|e| format!("Failed serializing JSON: {e}"))?;
+    let body =
+        serde_json::to_string_pretty(val).map_err(|e| format!("Failed serializing JSON: {e}"))?;
     fs::write(&tmp, body).map_err(|e| format!("Failed writing {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).or_else(|_| {
-        let _ = fs::remove_file(path);
-        fs::rename(&tmp, path)
-    }).map_err(|e| format!("Failed renaming {}: {e}", path.display()))
+    fs::rename(&tmp, path)
+        .or_else(|_| {
+            let _ = fs::remove_file(path);
+            fs::rename(&tmp, path)
+        })
+        .map_err(|e| format!("Failed renaming {}: {e}", path.display()))
 }
 
 fn load_radio_state(state_path: &Path) -> RadioState {
@@ -453,8 +466,8 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), String> {
 
 fn send_to_daemon(data_dir: &Path, command: &str) -> Result<String, String> {
     let port_file = data_dir.join("radio_daemon.port");
-    let port_str = fs::read_to_string(&port_file)
-        .map_err(|_| "Radio daemon is not running".to_string())?;
+    let port_str =
+        fs::read_to_string(&port_file).map_err(|_| "Radio daemon is not running".to_string())?;
     let port: u16 = port_str
         .trim()
         .parse()
@@ -739,7 +752,10 @@ fn run_stdio_mcp(data_dir: PathBuf, autostart: bool) -> Result<(), String> {
             "tools/call" => {
                 let params = req.get("params").cloned().unwrap_or(Value::Null);
                 let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let tool_args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 match call_tool(&client, tool_name, &tool_args) {
                     Ok(val) => json!({
                         "jsonrpc": "2.0",

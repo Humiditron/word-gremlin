@@ -1,4 +1,15 @@
-use super::{RunningSidecar, SidecarPreflight, SidecarStatus, SidecarSupervisor, silent_command};
+/*
+######################################################
+||                                                  ||
+||  File:       process.rs                          ||
+||  Abstract:   llama-server process runner.        ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
+use super::{silent_command, RunningSidecar, SidecarPreflight, SidecarStatus, SidecarSupervisor};
 use crate::config::{resolve_data_dir, AppConfig};
 use std::fs::{self, File};
 use std::io::Read;
@@ -19,8 +30,8 @@ pub fn validate_gguf_file(path: &Path) -> Result<(), String> {
             meta.len()
         ));
     }
-    let mut f = File::open(path)
-        .map_err(|e| format!("Failed to open model {}: {e}", path.display()))?;
+    let mut f =
+        File::open(path).map_err(|e| format!("Failed to open model {}: {e}", path.display()))?;
     let mut magic = [0u8; 4];
     f.read_exact(&mut magic)
         .map_err(|e| format!("Failed to read GGUF header from {}: {e}", path.display()))?;
@@ -54,7 +65,10 @@ pub fn resolve_server_from_app_config(cfg: &AppConfig) -> Result<(PathBuf, u32, 
 }
 
 /// Resolve the exact configured `.gguf` model in `models_dir` without falling back to other models.
-pub fn resolve_exact_model_path(models_dir: &Path, configured_filename: &str) -> Result<PathBuf, String> {
+pub fn resolve_exact_model_path(
+    models_dir: &Path,
+    configured_filename: &str,
+) -> Result<PathBuf, String> {
     let model_path = models_dir.join(configured_filename);
     if !model_path.is_file() {
         return Err(format!(
@@ -118,7 +132,13 @@ impl SidecarSupervisor {
 
     pub async fn check_health(&self) -> bool {
         let url = format!("{}/health", self.endpoint_base());
-        match self.http.get(&url).timeout(Duration::from_secs(2)).send().await {
+        match self
+            .http
+            .get(&url)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+        {
             Ok(resp) => resp.status().is_success(),
             Err(_) => false,
         }

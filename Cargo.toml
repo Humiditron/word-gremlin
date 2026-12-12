@@ -6,6 +6,14 @@ members = [
   "crates/gremlin-radio-mcp",
 ]
 
+[workspace.lints.rust]
+unknown_lints = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+
 [profile.dev.package.harper-core]
 opt-level = 2
 

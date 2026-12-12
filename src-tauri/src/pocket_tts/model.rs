@@ -1,14 +1,27 @@
+/*
+######################################################
+||                                                  ||
+||  File:       model.rs                            ||
+||  Abstract:   Pocket TTS streaming engine.        ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 //! Port of `TTSModel` from `pocket_tts/models/tts_model.py`, on the streaming primitives of
 //! xn-ptts: loading a config's weights, conditioning on a voice, and generating audio chunk by
 //! chunk while a second thread decodes it.
 
-use super::config::{Config, FlowType, Origin};
-use super::defaults;
-use super::rng::NoiseRng;
-use super::text::{TextOptions, prepare_text_prompt, split_into_best_sentences};
-use super::tokenizer::{SharedTokenizer, Tokenizer};
-use super::weights::{SafetensorsFile, WeightFiles};
-use anyhow::{Context, Result, bail};
+use crate::pocket_tts::audio;
+use crate::pocket_tts::config::{Config, FlowType, Origin};
+use crate::pocket_tts::defaults;
+use crate::pocket_tts::download::download_if_necessary;
+use crate::pocket_tts::rng::NoiseRng;
+use crate::pocket_tts::text::{prepare_text_prompt, split_into_best_sentences, TextOptions};
+use crate::pocket_tts::tokenizer::{SharedTokenizer, Tokenizer};
+use crate::pocket_tts::weights::{self, SafetensorsFile, WeightFiles};
+use anyhow::{bail, Context, Result};
 use ptts::flow_lm::{FlowLMState, StepInput};
 use ptts::transformer::{LayerAttentionState, StreamingMHAState, StreamingTransformerState};
 use ptts::tts_model::{MimiEnc, TTSModel, TTSState};
@@ -152,11 +165,11 @@ impl<Q: CpuBackend> TtsModel<Q> {
                 )
             }
             log::info!("Loading Mimi weights from {mimi_path}");
-            weight_files.mimi = Some(super::download::download_if_necessary(mimi_path)?);
+            weight_files.mimi = Some(download_if_necessary(mimi_path)?);
         }
         if let Some(weights_path) = config.weights_path.as_deref() {
             log::info!("Loading TTSModel weights from {weights_path}");
-            let path = match super::download::download_if_necessary(weights_path) {
+            let path = match download_if_necessary(weights_path) {
                 Ok(path) => path,
                 Err(e) => {
                     let Some(fallback) = config.weights_path_without_voice_cloning.as_deref()
@@ -165,7 +178,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
                     };
                     log::debug!("falling back to the weights without voice cloning: {e:#}");
                     has_voice_cloning = false;
-                    super::download::download_if_necessary(fallback)?
+                    download_if_necessary(fallback)?
                 }
             };
             weight_files.bundle = Some(path);
@@ -174,7 +187,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
                 bail!("flow_lm.weights_path needs mimi.weights_path, for the Mimi weights")
             }
             log::info!("Loading FlowLM weights from {flow_lm_path}");
-            weight_files.flow_lm = Some(super::download::download_if_necessary(flow_lm_path)?);
+            weight_files.flow_lm = Some(download_if_necessary(flow_lm_path)?);
         } else {
             bail!("No weights_path specified for the TTSModel, the model would be uninitialized")
         }
@@ -199,7 +212,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
             .eos_threshold
             .unwrap_or(config.default_eos_threshold);
         let ptts_config = config.to_ptts(decode_steps, eos_threshold)?;
-        let weights = super::weights::load(&weight_files)?;
+        let weights = weights::load(&weight_files)?;
         let model = TTSModel::<Q>::load(
             &weights.vb,
             Box::new(SharedTokenizer(tokenizer.clone())),
@@ -245,7 +258,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
         truncate: bool,
     ) -> Result<VoiceState<Q>> {
         if is_safetensors_source(source) {
-            let path = super::download::download_if_necessary(source)?;
+            let path = download_if_necessary(source)?;
             return self.import_state(&path);
         }
         if defaults::is_predefined_voice(source) {
@@ -256,15 +269,15 @@ impl<Q: CpuBackend> TtsModel<Q> {
                 )
             };
             let voice = defaults::get_predefined_voice(language, source);
-            let path = super::download::download_if_necessary(&voice)?;
+            let path = download_if_necessary(&voice)?;
             return self.import_state(&path);
         }
         if !self.has_voice_cloning || self.encoder.is_none() {
             bail!(voice_cloning_unsupported())
         }
 
-        let path = super::download::download_if_necessary(source)?;
-        let (mut audio, sample_rate) = super::audio::audio_read(&path)?;
+        let path = download_if_necessary(source)?;
+        let (mut audio, sample_rate) = audio::audio_read(&path)?;
         if truncate {
             let max_samples = 30 * sample_rate as usize;
             if audio.len() > max_samples {
@@ -273,7 +286,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
             }
         }
         let audio = ptts::audio::resample(audio, sample_rate as usize, self.sample_rate())?;
-        let audio = super::audio::end_on_pause(&audio, self.sample_rate());
+        let audio = audio::end_on_pause(&audio, self.sample_rate());
         self.state_for_audio(&audio)
     }
 
@@ -545,10 +558,8 @@ impl<Q: CpuBackend> TtsModel<Q> {
                 let mut rng = self.rng.lock().unwrap_or_else(|e| e.into_inner());
                 let (latent, eos_logit) =
                     self.model.generate_step_parts(state, input, &mut *rng)?;
-                let is_eos = ptts::flow_lm::FlowLM::<Q>::eos_from_logit(
-                    &eos_logit.to_vec()?,
-                    eos_threshold,
-                );
+                let is_eos =
+                    ptts::flow_lm::FlowLM::<Q>::eos_from_logit(&eos_logit.to_vec()?, eos_threshold);
                 (latent, is_eos)
             };
             if is_eos && eos_step.is_none() && generation_step >= MIN_FRAMES_BEFORE_EOS {

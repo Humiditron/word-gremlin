@@ -19,7 +19,7 @@ This specification defines how to generate, quantize, validate, and package pixe
    - Skins define `--gremlin-bg`, `--gremlin-fg`, `--gremlin-accent`, `--gremlin-border`, `--gremlin-danger`, and `--gremlin-ok` so all panels, sliders, and MCP controls adapt seamlessly (with optional live HSV Hue Cycle overlay).
 4. **Persona & Voice (`skin.json`):**
    - `persona.system_prompt` defines the mascot's personality and writing style. **Do not hardcode MCP tool lists** in `persona.system_prompt`—Word Gremlin injects currently enabled MCP tools dynamically at runtime.
-   - `persona.voice` and `persona.voice_params` (`temperature`, `sampler_decode_steps`, `noise_clamp`, `eos_threshold`) configure default Pocket TTS character expression, which users can override at runtime in **Settings → Voice & TTS**.
+   - `persona.voice` and `persona.voice_params` (`speed`, `temperature`, `sampler_decode_steps`, `noise_clamp`, `eos_threshold`, `frames_after_eos`) configure default Pocket TTS character expression, which users can override at runtime in **Settings → Voice & TTS**.
 
 ## 3. Hard Validation Rules
 

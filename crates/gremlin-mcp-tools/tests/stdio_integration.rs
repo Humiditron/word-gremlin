@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       stdio_integration.rs                ||
+||  Abstract:   MCP stdio integration tests.        ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::fs;
@@ -83,8 +94,14 @@ fn stdio_json_rpc_integration_all_four_tools() {
     let status = child.wait().expect("wait");
     assert!(status.success());
 
-    assert_eq!(responses[0]["result"]["serverInfo"]["name"], "gremlin-mcp-tools");
-    assert_eq!(responses[1]["result"]["tools"].as_array().map(|a| a.len()), Some(4));
+    assert_eq!(
+        responses[0]["result"]["serverInfo"]["name"],
+        "gremlin-mcp-tools"
+    );
+    assert_eq!(
+        responses[1]["result"]["tools"].as_array().map(|a| a.len()),
+        Some(4)
+    );
     assert!(responses[2]["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or("")

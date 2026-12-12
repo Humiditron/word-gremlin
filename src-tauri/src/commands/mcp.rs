@@ -1,7 +1,16 @@
+/*
+######################################################
+||                                                  ||
+||  File:       mcp.rs                              ||
+||  Abstract:   MCP server & tool config IPC.       ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use crate::config::resolve_data_dir;
-use crate::sidecar::{
-    add_user_mcp_server, remove_user_mcp_server, McpOverview, ToolCallRecord,
-};
+use crate::sidecar::{add_user_mcp_server, remove_user_mcp_server, McpOverview, ToolCallRecord};
 use crate::AppState;
 use tauri::State;
 
@@ -83,7 +92,9 @@ pub async fn remove_mcp_server(
             .config
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
-        cfg.mcp.disabled_servers.retain(|s| !s.eq_ignore_ascii_case(&name));
+        cfg.mcp
+            .disabled_servers
+            .retain(|s| !s.eq_ignore_ascii_case(&name));
         let prefix = format!("{name}::");
         cfg.mcp.disabled_tools.retain(|t| !t.starts_with(&prefix));
         cfg.save()?;

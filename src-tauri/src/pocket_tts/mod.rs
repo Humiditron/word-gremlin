@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       mod.rs                              ||
+||  Abstract:   Pocket TTS subsystem facade.        ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 //! Vendored MIT-licensed inference modules from Kyutai Labs `pocket-tts` v4.0.1
 //! (https://github.com/kyutai-labs/pocket-tts).
 

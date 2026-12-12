@@ -1,8 +1,20 @@
+/*
+######################################################
+||                                                  ||
+||  File:       download.rs                         ||
+||  Abstract:   Pocket TTS asset downloader.        ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 //! Port of `download_if_necessary` from `pocket_tts/utils/utils.py`: `hf://` paths go through the
 //! Hugging Face cache, shared with the Python package, and `http(s)://` URLs through
 //! `~/.cache/pocket_tts`.
 
-use anyhow::{Context, Result, bail};
+use crate::config::resolve_data_dir;
+use anyhow::{bail, Context, Result};
 use hf_hub::progress::{DownloadEvent, FileStatus, ProgressEvent, ProgressHandler};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -138,9 +150,7 @@ pub fn download_if_necessary(file_path: &str) -> Result<PathBuf> {
         download_url(file_path)
     } else if let Some(rest) = file_path.strip_prefix("hf://") {
         let (repo_id, filename, revision) = split_hf_path(rest)?;
-        let bundled = crate::config::resolve_data_dir()
-            .join("pocket_tts")
-            .join(&filename);
+        let bundled = resolve_data_dir().join("pocket_tts").join(&filename);
         if bundled.is_file() {
             return Ok(bundled);
         }

@@ -67,7 +67,7 @@ export interface ConfigHandlers {
     enabled: boolean,
     autoSpeak: boolean,
     voice: string,
-    speed?: number,
+    speed?: number | null,
     temperature?: number | null,
     samplerDecodeSteps?: number | null,
     noiseClamp?: number | null,

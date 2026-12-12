@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       config.rs                           ||
+||  Abstract:   Persistent app config schema.       ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -258,7 +269,10 @@ impl LlmConfig {
                 return Ok((PathBuf::from(trimmed), backend.n_gpu_layers));
             }
         }
-        Ok((resolve_server_exe_path(&backend.server_exe), backend.n_gpu_layers))
+        Ok((
+            resolve_server_exe_path(&backend.server_exe),
+            backend.n_gpu_layers,
+        ))
     }
 
     pub fn active_remote_config(&self) -> Option<(&'static str, &OpenAiConfig)> {
@@ -326,10 +340,6 @@ fn default_tts_lang() -> String {
     "en".to_string()
 }
 
-fn default_tts_speed() -> f32 {
-    1.0
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtsConfig {
     #[serde(default)]
@@ -344,8 +354,8 @@ pub struct TtsConfig {
     pub skin_voices: HashMap<String, String>,
     #[serde(default = "default_tts_lang")]
     pub lang: String,
-    #[serde(default = "default_tts_speed")]
-    pub speed: f32,
+    #[serde(default)]
+    pub speed: Option<f32>,
     #[serde(default)]
     pub temperature: Option<f32>,
     #[serde(default)]
@@ -365,7 +375,7 @@ impl Default for TtsConfig {
             quant: default_tts_quant(),
             skin_voices: HashMap::new(),
             lang: default_tts_lang(),
-            speed: default_tts_speed(),
+            speed: None,
             temperature: None,
             sampler_decode_steps: None,
             noise_clamp: None,
@@ -443,7 +453,10 @@ impl Default for RadioConfig {
 }
 
 impl RadioConfig {
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "Retained for callers inspecting raw skin voice override entries."
+    )]
     pub fn resolved_bin_dir(&self) -> PathBuf {
         let trimmed = self.bin_dir.trim();
         let raw = if trimmed.is_empty() {
@@ -462,6 +475,15 @@ impl RadioConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Deserialized from config.user.json metadata and verified in unit tests."
+        )
+    )]
+    #[serde(default, skip_serializing)]
+    pub saved_at: Option<String>,
     pub profile: String,
     pub active_skin: String,
     pub mascot_position: Option<MascotPosition>,
@@ -488,36 +510,185 @@ pub struct AppConfig {
     pub radio: RadioConfig,
 }
 
+fn current_utc_iso8601() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+
+    // Howard Hinnant civil-from-days algorithm (UTC).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+fn merge_json_values(base: &mut serde_json::Value, overlay: &serde_json::Value) {
+    match (base, overlay) {
+        (serde_json::Value::Object(base_map), serde_json::Value::Object(over_map)) => {
+            for (k, v) in over_map {
+                match base_map.get_mut(k) {
+                    Some(existing) if existing.is_object() && v.is_object() => {
+                        merge_json_values(existing, v);
+                    }
+                    _ => {
+                        base_map.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (base_slot, over_val) => {
+            *base_slot = over_val.clone();
+        }
+    }
+}
+
+fn diff_json_values(
+    default_val: &serde_json::Value,
+    current_val: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    if default_val == current_val {
+        return None;
+    }
+    match (default_val, current_val) {
+        (serde_json::Value::Object(def_map), serde_json::Value::Object(cur_map)) => {
+            let mut out = serde_json::Map::new();
+            for (k, cur_v) in cur_map {
+                match def_map.get(k) {
+                    Some(def_v) => {
+                        if let Some(diff_v) = diff_json_values(def_v, cur_v) {
+                            out.insert(k.clone(), diff_v);
+                        }
+                    }
+                    None => {
+                        out.insert(k.clone(), cur_v.clone());
+                    }
+                }
+            }
+            if out.is_empty() {
+                None
+            } else {
+                Some(serde_json::Value::Object(out))
+            }
+        }
+        _ => Some(current_val.clone()),
+    }
+}
+
 impl AppConfig {
     pub fn config_file_path() -> PathBuf {
         resolve_repo_root().join("config.default.json")
     }
 
-    /// Load configuration strictly from explicit path or `config.default.json`.
-    pub fn load(path: Option<&Path>) -> Result<Self, String> {
-        let target = match path {
-            Some(p) => p.to_path_buf(),
-            None => Self::config_file_path(),
-        };
-        if !target.is_file() {
-            return Err(format!(
-                "Required configuration file not found at {}",
-                target.display()
-            ));
-        }
-        let raw = fs::read_to_string(&target)
-            .map_err(|e| format!("Failed to read config {}: {e}", target.display()))?;
-        serde_json::from_str(&raw)
-            .map_err(|e| format!("Failed to parse config {}: {e}", target.display()))
+    pub fn user_config_file_path() -> PathBuf {
+        resolve_data_dir().join("config.user.json")
     }
 
-    /// Persist updated settings (active_skin, mascot_position, etc.) back to `config.default.json`.
+    /// Load configuration from `config.default.json` overlaid with `.word-gremlin/config.user.json`,
+    /// or strictly from an explicit path when provided.
+    pub fn load(path: Option<&Path>) -> Result<Self, String> {
+        if let Some(explicit) = path {
+            if !explicit.is_file() {
+                return Err(format!(
+                    "Required configuration file not found at {}",
+                    explicit.display()
+                ));
+            }
+            let raw = fs::read_to_string(explicit)
+                .map_err(|e| format!("Failed to read config {}: {e}", explicit.display()))?;
+            return serde_json::from_str(&raw)
+                .map_err(|e| format!("Failed to parse config {}: {e}", explicit.display()));
+        }
+
+        let default_path = Self::config_file_path();
+        let user_path = Self::user_config_file_path();
+        Self::load_with_user_overlay(&default_path, &user_path)
+    }
+
+    fn load_with_user_overlay(default_path: &Path, user_path: &Path) -> Result<Self, String> {
+        if !default_path.is_file() {
+            return Err(format!(
+                "Required configuration file not found at {}",
+                default_path.display()
+            ));
+        }
+        let raw_default = fs::read_to_string(default_path)
+            .map_err(|e| format!("Failed to read config {}: {e}", default_path.display()))?;
+        let mut merged: serde_json::Value = serde_json::from_str(&raw_default)
+            .map_err(|e| format!("Failed to parse config {}: {e}", default_path.display()))?;
+
+        if user_path.is_file() {
+            let raw_user = fs::read_to_string(user_path)
+                .map_err(|e| format!("Failed to read user config {}: {e}", user_path.display()))?;
+            let user_val: serde_json::Value = serde_json::from_str(&raw_user)
+                .map_err(|e| format!("Failed to parse user config {}: {e}", user_path.display()))?;
+            merge_json_values(&mut merged, &user_val);
+        }
+
+        serde_json::from_value(merged)
+            .map_err(|e| format!("Failed to deserialize merged config: {e}"))
+    }
+
+    /// Persist user overrides (settings differing from `config.default.json`) to
+    /// `.word-gremlin/config.user.json` with a `saved_at` UTC timestamp, leaving `config.default.json`
+    /// untouched.
     pub fn save(&self) -> Result<(), String> {
-        let target = Self::config_file_path();
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("Failed to serialize config: {e}"))?;
-        fs::write(&target, format!("{json}\n"))
-            .map_err(|e| format!("Failed to write {}: {e}", target.display()))
+        let default_path = Self::config_file_path();
+        let user_path = Self::user_config_file_path();
+        self.save_to_user_path(&default_path, &user_path)
+    }
+
+    fn save_to_user_path(&self, default_path: &Path, user_path: &Path) -> Result<(), String> {
+        let current_val =
+            serde_json::to_value(self).map_err(|e| format!("Failed to serialize config: {e}"))?;
+
+        let diff_val = if default_path.is_file() {
+            let raw_default = fs::read_to_string(default_path)
+                .map_err(|e| format!("Failed to read config {}: {e}", default_path.display()))?;
+            let default_val: serde_json::Value = serde_json::from_str(&raw_default)
+                .map_err(|e| format!("Failed to parse config {}: {e}", default_path.display()))?;
+            diff_json_values(&default_val, &current_val)
+                .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
+        } else {
+            current_val
+        };
+
+        let mut out_map = match diff_val {
+            serde_json::Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        out_map.insert(
+            "saved_at".to_string(),
+            serde_json::Value::String(current_utc_iso8601()),
+        );
+
+        if let Some(parent) = user_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                format!(
+                    "Failed to create config directory {}: {e}",
+                    parent.display()
+                )
+            })?;
+        }
+        let json = serde_json::to_string_pretty(&serde_json::Value::Object(out_map))
+            .map_err(|e| format!("Failed to serialize user config: {e}"))?;
+        let tmp_path = user_path.with_extension("json.tmp");
+        fs::write(&tmp_path, format!("{json}\n"))
+            .map_err(|e| format!("Failed to write {}: {e}", tmp_path.display()))?;
+        fs::rename(&tmp_path, user_path)
+            .map_err(|e| format!("Failed to finalize {}: {e}", user_path.display()))
     }
 }
 
@@ -603,5 +774,49 @@ mod tests {
     fn missing_config_fails_loudly() {
         let res = AppConfig::load(Some(Path::new("nonexistent_config_xyz.json")));
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn user_json_saves_sparse_overrides_with_timestamp() {
+        let default_path = AppConfig::config_file_path();
+        let raw_before = fs::read_to_string(&default_path).expect("default config readable");
+
+        let dir = std::env::temp_dir().join(format!(
+            "wg_user_cfg_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let user_path = dir.join("config.user.json");
+
+        let mut cfg = AppConfig::load_with_user_overlay(&default_path, &user_path)
+            .expect("default config should load");
+        cfg.active_skin = "cybernetic".to_string();
+        cfg.tts.enabled = true;
+        cfg.save_to_user_path(&default_path, &user_path)
+            .expect("config.user.json save should succeed");
+
+        let raw_after = fs::read_to_string(&default_path).expect("default config readable");
+        assert_eq!(
+            raw_before, raw_after,
+            "config.default.json must stay immutable"
+        );
+
+        let user_raw = fs::read_to_string(&user_path).expect("config.user.json should exist");
+        let user_json: serde_json::Value =
+            serde_json::from_str(&user_raw).expect("config.user.json should be valid JSON");
+        assert!(user_json.get("saved_at").and_then(|v| v.as_str()).is_some());
+        assert_eq!(user_json["active_skin"], "cybernetic");
+        assert_eq!(user_json["tts"]["enabled"], true);
+        assert!(user_json.get("hotkey").is_none(), "unchanged keys omitted");
+
+        let reloaded = AppConfig::load_with_user_overlay(&default_path, &user_path)
+            .expect("merged config should load");
+        assert_eq!(reloaded.active_skin, "cybernetic");
+        assert!(reloaded.tts.enabled);
+        assert!(reloaded.saved_at.is_some());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

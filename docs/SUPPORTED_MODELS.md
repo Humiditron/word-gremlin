@@ -63,7 +63,7 @@ Word Gremlin checks each provider's environment variable first, then falls back 
 ### Provider Default Presets (`config.default.json`)
 | Provider | Default Model | `temperature` | `top_k` | `top_p` | `max_tokens` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `local` | `LFM3-1.7B-QAD-Q4_0.gguf` | `0.30` | `40` | `0.90` | `512` |
+| `local` | `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf` | `0.30` | `40` | `0.90` | `512` |
 | `openrouter` | `openrouter/free` | `0.40` | `40` | `0.95` | `2048` |
 | `agnes` | `agnes-3.0-flash` | `0.30` | `40` | `0.90` | `2048` |
 | `gemini` | `gemini-3.5-flash-lite` | `1.00` | *(n/a)* | `0.95` | `2048` |
@@ -76,16 +76,16 @@ Word Gremlin checks each provider's environment variable first, then falls back 
 | Control | Range / Type | Default | What It Does & Good Settings |
 | :--- | :--- | :--- | :--- |
 | **Skin** | Dropdown | `sourCherry` | Active sprite pack & persona under `skins/`. |
-| **Scale** | `0.10×` – `3.00×` | Per-skin (`0.20–0.35`) | Display size of the desktop mascot. |
-| **Watch clipboard** | Toggle | `true` | Runs Tier 1/2 local spellcheck (`< 15 ms`) whenever you copy text. |
-| **Auto-paste on Accept** | Toggle | `false` | Automatically sends `Ctrl+V` into the source app after accepting a fix. |
-| **Bubble auto-hide** | `0` – `60 s` | `0 s` (never) | Auto-dismisses the diff bubble after N seconds. `8–12 s` is great if you want hands-free cleanup. |
+| **Size** | `0.10×` – `3.00×` | Per-skin (`0.20–0.35`) | Display size of the desktop mascot. |
+| **Clipboard Inspector** | Toggle | `true` | Runs Tier 1/2 local spellcheck (`< 15 ms`) whenever you copy text. |
+| **Auto-paste on Accept (Ctrl+V)** | Toggle | `false` | Automatically sends `Ctrl+V` into the source app after accepting a fix. |
+| **Auto-hide** | `0` – `60 s` | `0 s` (never) | Auto-dismisses the diff bubble after N seconds. `8–12 s` is great if you want hands-free cleanup. |
 
 ### MCP Tools Manager
 | Control | Type | Default | What It Does & Good Settings |
 | :--- | :--- | :--- | :--- |
 | **Enable MCP Tools** | Toggle | `true` | Enables stdio tool calling (`dict_lookup`, `user_dict_add`, `notes_*`, plus user MCP servers). |
-| **Allow Web Tools** | Toggle | `false` | Enables `web_dict_lookup` and `wiki_lookup`. Leave `false` for strict offline privacy; enable when you want live Wikipedia/dictionary lookups. |
+| **Allow Web Lookup (web_dict / wiki)** | Toggle | `false` | Enables `web_dict_lookup` and `wiki_lookup`. Leave `false` for strict offline privacy; enable when you want live Wikipedia/dictionary lookups. |
 | **Per-Server / Per-Tool Toggles** | Checkboxes | Enabled | Disables noisy tools so small local models don't waste context or misfire. |
 
 ### LLM Sampling & Generation
@@ -101,13 +101,13 @@ Word Gremlin checks each provider's environment variable first, then falls back 
 | :--- | :--- | :--- | :--- | :--- |
 | **Enable Local TTS** | Toggle | `false` | Loads the 18M CPU neural TTS engine when enabled (kept `false` by default so startup stays instant). | `true` if you use voice playback regularly. |
 | **Auto-speak** | Toggle | `false` | Speaks every Gremlin chat reply automatically. | `false` (use per-message **Speak** button) or `true` for hands-free listening. |
-| **Speed** | `0.50×` – `2.00×` | `1.00×` | Pitch-preserving time-domain **WSOLA** speed stretch (~24 ms Hann overlap-add) in Rust—changes pacing without chipmunk pitch shift or STFT echo. | **Natural:** `1.00×`<br>**Brisk:** `1.15×–1.30×` |
-| **Temp** | `0.00` – `1.50` | `0.70` *(skin)* | Expressiveness / prosody variance in Pocket TTS. Lower = steadier cadence and consistent pauses; higher = livelier inflection. | **Crisp & Consistent:** `0.35–0.55`<br>**Expressive:** `0.70–0.85` |
-| **Steps** | `1` – `20` | `6` *(skin)* | Latent flow-matching decode steps (`sampler_decode_steps`). Changing this reloads Pocket TTS. | **Fast CPU:** `3–4`<br>**High Quality:** `6–8` |
-| **Noise** | `0.0` – `5.0` | `1.5` *(skin)* | Clamp on flow-matching initial noise; curbs robotic artifacts or breathy hiss. | **Clean:** `1.0–2.0` |
-| **EOS** | `-10.0` – `0.0` | `-4.0` *(skin)* | End-of-sequence log-odds threshold. More negative = waits longer before stopping; closer to `0` = cuts off sooner. | **Balanced:** `-4.5` to `-3.5` |
+| **Speed** | `0.50×` – `2.00×` | `1.00×` *(skin)* | Pitch-preserving time-domain **WSOLA** speed stretch (~24 ms Hann overlap-add) in Rust—changes pacing without chipmunk pitch shift or STFT echo. | **Natural:** `1.00×`<br>**Brisk:** `1.15×–1.30×` |
+| **Temp** | `0.00` – `1.50` | `0.30` *(stock)* | Expressiveness / prosody variance in Pocket TTS. Lower = steadier cadence; higher = livelier inflection. | **Stock (`18m_refl`):** `0.30`<br>**Expressive:** `0.45–0.65` |
+| **Steps** | `1` – `20` | `1` *(locked)* | Flow-matching decode steps (`sampler_decode_steps`). Disabled and locked to `1` on drifting/pointwise models (`english_18m_refl_2026-10`); active only on LSD/flow-matching models (`english`). | **Drifting/Pointwise:** `1` *(fixed)*<br>**LSD (`english`):** `3–8` |
+| **Noise** | `Off` – `5.0` | `Off` *(unclamped)* | Truncates initial Gaussian noise to `[-clamp, clamp]`; `Off` (`0.0`) disables clamping. | **Stock:** `Off`<br>**Tame artifacts:** `1.5–2.5` |
+| **EOS** | `-10.0` – `0.0` | `-1.00` *(stock)* | End-of-sequence log-odds threshold. More negative = waits longer before stopping; closer to `0` = cuts off sooner. | **Stock (`18m_refl`):** `-1.00`<br>**Longer tail:** `-2.00` to `-3.00` |
 
 ### Theme & Colors / Action Speeds (FPS)
-- **HSV Hue Cycle (`hue_cycle`, default `false`):** Smoothly rotates `--gremlin-accent` across all panels over `Cycle` (`5–120 s`, default `20 s`).
-- **Custom Color Override (`custom_enabled`, default `false`):** Locks all panels to your chosen **Hue** (`0–360°`), **Sat** (`20–100%`), and **Val** (`40–100%`) instead of the skin's `theme.css`.
+- **HSV Hue Cycle (`hue_cycle`, default `false`):** Smoothly rotates `--gremlin-accent` across all panels over `Cycle` (`10–600 s`, default `20 s`).
+- **Custom Color Override (`custom_enabled`, default `false`):** Locks all panels to your chosen **Hue** (`0–359°`), **Sat** (`0–100%`), and **Val** (`20–100%`) instead of the skin's `theme.css`.
 - **Action Speeds (FPS) (`1–24 fps`):** Controls playback FPS for the 8 skin sprite states: `idle`, `blink`, `sniff`, `thinking`, `fixed`, `smug`, `casting`, and `drag`. Default `4 fps` (`blink: 8 fps`).

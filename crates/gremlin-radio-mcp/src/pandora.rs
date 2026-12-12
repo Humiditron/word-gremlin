@@ -1,4 +1,15 @@
-//! Pure-Rust Pandora JSON API client ported from libpiano (pianobar).
+/*
+######################################################
+||                                                  ||
+||  File:       pandora.rs                          ||
+||  Abstract:   Pure-Rust Pandora JSON client.      ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
+//! Pure-Rust Pandora JSON API client ported from `libpiano` (`pianobar`: https://codeberg.org/purplesym/pianobar).
 
 use crate::blowfish::Blowfish;
 use reqwest::blocking::Client;
@@ -97,8 +108,8 @@ impl PandoraClient {
             return Err(format!("Pandora HTTP {status}: {text}"));
         }
 
-        let v: Value = serde_json::from_str(&text)
-            .map_err(|e| format!("Invalid Pandora JSON: {e}"))?;
+        let v: Value =
+            serde_json::from_str(&text).map_err(|e| format!("Invalid Pandora JSON: {e}"))?;
         let stat = v.get("stat").and_then(Value::as_str).unwrap_or("");
         if stat != "ok" {
             let code = v.get("code").and_then(Value::as_i64).unwrap_or(-1);
@@ -132,7 +143,10 @@ impl PandoraClient {
             .to_string();
         let partner_id = partner_res
             .get("partnerId")
-            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok())))
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+            })
             .ok_or_else(|| format!("Missing partnerId in response: {partner_res}"))?;
         let sync_enc = partner_res
             .get("syncTime")
@@ -200,10 +214,7 @@ impl PandoraClient {
     }
 
     pub fn get_stations(&self) -> Result<Vec<StationInfo>, String> {
-        let res = self.post_authed(
-            "user.getStationList",
-            json!({ "returnAllStations": true }),
-        )?;
+        let res = self.post_authed("user.getStationList", json!({ "returnAllStations": true }))?;
         let Some(arr) = res.get("stations").and_then(Value::as_array) else {
             return Ok(Vec::new());
         };
@@ -277,11 +288,17 @@ impl PandoraClient {
                 .to_string();
             let duration_sec = item
                 .get("trackLength")
-                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok())))
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                })
                 .unwrap_or(0) as u32;
             let loved = item
                 .get("songRating")
-                .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok())))
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                })
                 .unwrap_or(0)
                 == 1;
 

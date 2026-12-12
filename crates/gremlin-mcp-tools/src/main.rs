@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       main.rs                             ||
+||  Abstract:   Built-in stdio MCP tools server.    ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
@@ -13,7 +24,10 @@ pub struct ToolContext {
 
 impl ToolContext {
     pub fn new(data_dir: PathBuf, allow_web: bool) -> Self {
-        Self { data_dir, allow_web }
+        Self {
+            data_dir,
+            allow_web,
+        }
     }
 
     pub fn dict_db_path(&self) -> PathBuf {
@@ -80,7 +94,9 @@ pub fn resolve_safe_note_path(notes_dir: &Path, filename: &str) -> Result<PathBu
         || trimmed.contains('\0')
         || trimmed.starts_with('.')
     {
-        return Err(format!("Path traversal or invalid filename rejected: '{filename}'"));
+        return Err(format!(
+            "Path traversal or invalid filename rejected: '{filename}'"
+        ));
     }
 
     let valid_chars = trimmed
@@ -92,8 +108,12 @@ pub fn resolve_safe_note_path(notes_dir: &Path, filename: &str) -> Result<PathBu
         ));
     }
 
-    fs::create_dir_all(notes_dir)
-        .map_err(|e| format!("Failed to create notes directory {}: {e}", notes_dir.display()))?;
+    fs::create_dir_all(notes_dir).map_err(|e| {
+        format!(
+            "Failed to create notes directory {}: {e}",
+            notes_dir.display()
+        )
+    })?;
     let canon_dir = fs::canonicalize(notes_dir)
         .map_err(|e| format!("Failed to canonicalize notes directory: {e}"))?;
     let candidate = canon_dir.join(trimmed);
@@ -146,7 +166,10 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
 
     let db_path = ctx.dict_db_path();
     if !db_path.is_file() {
-        return Err(format!("Dictionary database not found at {}", db_path.display()));
+        return Err(format!(
+            "Dictionary database not found at {}",
+            db_path.display()
+        ));
     }
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open {}: {e}", db_path.display()))?;
@@ -184,7 +207,9 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
         return Ok(format!("{w} ({pos}) [user_dictionary]\nDefinition: {def}"));
     }
 
-    Err(format!("No dictionary entry found in local dict.db for '{word}'."))
+    Err(format!(
+        "No dictionary entry found in local dict.db for '{word}'."
+    ))
 }
 
 fn tool_user_dict_add(ctx: &ToolContext, args: &Value) -> Result<String, String> {
@@ -213,8 +238,8 @@ fn tool_user_dict_add(ctx: &ToolContext, args: &Value) -> Result<String, String>
 
     fs::create_dir_all(&ctx.data_dir)
         .map_err(|e| format!("Failed to create data dir {}: {e}", ctx.data_dir.display()))?;
-    let conn = Connection::open(ctx.dict_db_path())
-        .map_err(|e| format!("Failed to open dict.db: {e}"))?;
+    let conn =
+        Connection::open(ctx.dict_db_path()).map_err(|e| format!("Failed to open dict.db: {e}"))?;
     ensure_dict_schema(&conn)?;
 
     conn.execute(
@@ -301,8 +326,8 @@ fn tool_notes_search(ctx: &ToolContext, args: &Value) -> Result<String, String> 
         vec![path]
     } else {
         let mut list = Vec::new();
-        let entries = fs::read_dir(&notes_dir)
-            .map_err(|e| format!("Failed to read notes dir: {e}"))?;
+        let entries =
+            fs::read_dir(&notes_dir).map_err(|e| format!("Failed to read notes dir: {e}"))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("Dir entry error: {e}"))?;
             let path = entry.path();
@@ -382,7 +407,10 @@ fn clean_wiki_extract(raw: &str) -> String {
     let mut lines = Vec::new();
     for line in raw.lines() {
         let cleaned_parens = line.replace(" () ", " ").replace("()", "");
-        let collapsed = cleaned_parens.split_whitespace().collect::<Vec<_>>().join(" ");
+        let collapsed = cleaned_parens
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         if !collapsed.is_empty() {
             lines.push(collapsed);
         }
@@ -458,7 +486,9 @@ fn parse_wiki_query_json(val: &Value) -> Result<Option<(String, String)>, String
 
 async fn tool_web_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
     if !ctx.allow_web {
-        return Err("Web lookup is disabled (mcp.allow_web = false in config.default.json)".to_string());
+        return Err(
+            "Web lookup is disabled (mcp.allow_web = false in config.default.json)".to_string(),
+        );
     }
     let word = args
         .get("word")
@@ -468,7 +498,11 @@ async fn tool_web_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String,
         .ok_or_else(|| "Missing required string parameter 'word'".to_string())?;
 
     let client = reqwest::Client::builder()
-        .user_agent(concat!("WordGremlin/", env!("CARGO_PKG_VERSION"), " (https://github.com/word-gremlin; local-desktop-agent)"))
+        .user_agent(concat!(
+            "WordGremlin/",
+            env!("CARGO_PKG_VERSION"),
+            " (https://github.com/word-gremlin; local-desktop-agent)"
+        ))
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -495,7 +529,9 @@ async fn tool_web_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String,
 
 async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
     if !ctx.allow_web {
-        return Err("Web lookup is disabled (mcp.allow_web = false in config.default.json)".to_string());
+        return Err(
+            "Web lookup is disabled (mcp.allow_web = false in config.default.json)".to_string(),
+        );
     }
     let query = args
         .get("query")
@@ -506,7 +542,11 @@ async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, Str
         .ok_or_else(|| "Missing required string parameter 'query'".to_string())?;
 
     let client = reqwest::Client::builder()
-        .user_agent(concat!("WordGremlin/", env!("CARGO_PKG_VERSION"), " (https://github.com/word-gremlin; local-desktop-agent) reqwest/0.12"))
+        .user_agent(concat!(
+            "WordGremlin/",
+            env!("CARGO_PKG_VERSION"),
+            " (https://github.com/word-gremlin; local-desktop-agent) reqwest/0.12"
+        ))
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -545,7 +585,9 @@ async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, Str
         .unwrap_or("")
         .trim();
     if canonical_title.is_empty() {
-        return Err(format!("Wikipedia lookup failed for '{query}': no matching article found."));
+        return Err(format!(
+            "Wikipedia lookup failed for '{query}': no matching article found."
+        ));
     }
 
     // Stage 2: Fetch plain-text intro extract for the canonical title
@@ -578,7 +620,9 @@ async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, Str
     if let Some((title, extract)) = parse_wiki_query_json(&val)? {
         return Ok(format!("Wikipedia — {title}:\n{extract}"));
     }
-    Err(format!("Wikipedia extract unavailable for '{canonical_title}'."))
+    Err(format!(
+        "Wikipedia extract unavailable for '{canonical_title}'."
+    ))
 }
 
 fn tools_list_payload(allow_web: bool) -> Value {
@@ -823,7 +867,9 @@ mod tests {
                     "arguments": { "filename": bad, "content": "should fail" }
                 }
             });
-            let resp = handle_json_rpc_request(&ctx, &req.to_string()).await.expect("response");
+            let resp = handle_json_rpc_request(&ctx, &req.to_string())
+                .await
+                .expect("response");
             assert_eq!(resp["result"]["isError"], true, "Expected error for {bad}");
 
             let search_req = json!({
@@ -835,8 +881,9 @@ mod tests {
                     "arguments": { "filename": bad, "query": "test" }
                 }
             });
-            let search_resp =
-                handle_json_rpc_request(&ctx, &search_req.to_string()).await.expect("response");
+            let search_resp = handle_json_rpc_request(&ctx, &search_req.to_string())
+                .await
+                .expect("response");
             assert_eq!(
                 search_resp["result"]["isError"], true,
                 "Expected search error for {bad}"
@@ -856,7 +903,9 @@ mod tests {
             "method": "tools/call",
             "params": { "name": "wiki_lookup", "arguments": { "query": "Wikipedia" } }
         });
-        let resp = handle_json_rpc_request(&ctx_off, &req.to_string()).await.expect("resp");
+        let resp = handle_json_rpc_request(&ctx_off, &req.to_string())
+            .await
+            .expect("resp");
         assert_eq!(resp["result"]["isError"], true);
         assert!(resp["result"]["content"][0]["text"]
             .as_str()
@@ -904,7 +953,9 @@ mod tests {
                 "arguments": { "filename": "", "content": "Test note line" }
             }
         });
-        let append_resp = handle_json_rpc_request(&ctx_off, &append_req.to_string()).await.expect("resp");
+        let append_resp = handle_json_rpc_request(&ctx_off, &append_req.to_string())
+            .await
+            .expect("resp");
         assert_eq!(append_resp["result"]["isError"], false);
 
         let list_req = json!({
@@ -916,7 +967,9 @@ mod tests {
                 "arguments": { "filename": "", "query": "*" }
             }
         });
-        let list_resp = handle_json_rpc_request(&ctx_off, &list_req.to_string()).await.expect("resp");
+        let list_resp = handle_json_rpc_request(&ctx_off, &list_req.to_string())
+            .await
+            .expect("resp");
         assert_eq!(list_resp["result"]["isError"], false);
         assert!(list_resp["result"]["content"][0]["text"]
             .as_str()

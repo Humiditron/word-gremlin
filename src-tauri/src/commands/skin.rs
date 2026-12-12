@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       skin.rs                             ||
+||  Abstract:   Skin & panel layout IPC.            ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use crate::config::{MascotPosition, ThemeColorConfig};
 use crate::skins::{LoadedSkin, SkinPreview};
 use crate::AppState;
@@ -34,7 +45,10 @@ pub fn list_skins(state: State<'_, AppState>) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-pub fn get_skin_preview(state: State<'_, AppState>, skin_id: String) -> Result<SkinPreview, String> {
+pub fn get_skin_preview(
+    state: State<'_, AppState>,
+    skin_id: String,
+) -> Result<SkinPreview, String> {
     let mgr = state
         .skins
         .lock()
@@ -78,7 +92,9 @@ pub fn save_mascot_position(state: State<'_, AppState>, x: i32, y: i32) -> Resul
 }
 
 #[tauri::command]
-pub fn get_panel_positions(state: State<'_, AppState>) -> Result<HashMap<String, MascotPosition>, String> {
+pub fn get_panel_positions(
+    state: State<'_, AppState>,
+) -> Result<HashMap<String, MascotPosition>, String> {
     let cfg = state
         .config
         .lock()
@@ -100,7 +116,8 @@ pub fn save_panel_position(
         .config
         .lock()
         .map_err(|_| "Config lock poisoned".to_string())?;
-    cfg.panel_positions.insert(panel_id, MascotPosition { x, y });
+    cfg.panel_positions
+        .insert(panel_id, MascotPosition { x, y });
     cfg.save()
 }
 

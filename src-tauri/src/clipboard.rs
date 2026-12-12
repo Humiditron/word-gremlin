@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       clipboard.rs                        ||
+||  Abstract:   Clipboard monitor & paste.          ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use crate::lexical::{LexicalEngine, LexicalReport};
 use arboard::Clipboard;
 use serde::Serialize;
@@ -103,10 +114,7 @@ impl ClipboardSentinel {
     }
 
     pub fn last_source_hwnd(&self) -> isize {
-        self.state
-            .lock()
-            .map(|g| g.last_source_hwnd)
-            .unwrap_or(0)
+        self.state.lock().map(|g| g.last_source_hwnd).unwrap_or(0)
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -213,7 +221,10 @@ impl ClipboardSentinel {
 }
 
 #[cfg(windows)]
-#[allow(clippy::upper_case_acronyms)]
+#[expect(
+    clippy::upper_case_acronyms,
+    reason = "Win32 FFI structs match Microsoft SDK names."
+)]
 mod win_input {
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -282,7 +293,12 @@ mod win_input {
 
 #[cfg(windows)]
 pub fn synthesize_ctrl_v(target_hwnd: isize) {
-    use win_input::*;
+    use win_input::{
+        AttachThreadInput, BringWindowToTop, GetAsyncKeyState, GetCurrentThreadId,
+        GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SendInput,
+        SetForegroundWindow, ShowWindow, INPUT, INPUT_KEYBOARD, INPUT_UNION, KEYBDINPUT,
+        KEYEVENTF_KEYUP, SW_RESTORE, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+    };
     // SAFETY: Win32 window focus, key state, and SendInput calls with valid structs.
     unsafe {
         if target_hwnd != 0 && IsWindow(target_hwnd) != 0 {
@@ -299,7 +315,8 @@ pub fn synthesize_ctrl_v(target_hwnd: isize) {
             };
             let target_tid = GetWindowThreadProcessId(target_hwnd, std::ptr::null_mut());
 
-            let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+            let attached_fg =
+                fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
             let attached_target = target_tid != 0
                 && target_tid != cur_tid
                 && target_tid != fg_tid
@@ -386,7 +403,10 @@ pub fn spawn_clipboard_watcher(
                 sentinel.poll_once(&eng).ok().flatten()
             };
             if let Some(report) = report_opt {
-                let _ = app.emit("gremlin://lexical-finding", ClipboardFindingEvent { report });
+                let _ = app.emit(
+                    "gremlin://lexical-finding",
+                    ClipboardFindingEvent { report },
+                );
             }
         });
 }

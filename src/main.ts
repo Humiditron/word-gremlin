@@ -296,12 +296,15 @@ async function bootstrap(): Promise<void> {
     stopHueCycle();
     if (themeColor.hue_cycle) {
       const cycleSecs = Math.max(10, Math.min(600, themeColor.cycle_seconds || 360));
-      const stepMs = Math.max(25, Math.round((cycleSecs * 1000) / 360));
+      const rawStepMs = Math.round((cycleSecs * 1000) / 360);
+      const stepMs = Math.max(50, rawStepMs);
+      const hueStep = Math.max(1, Math.round((360 * stepMs) / (cycleSecs * 1000)));
       liveCycleHue = ((Math.round(themeColor.hue) % 360) + 360) % 360;
       applyThemeColorVars(liveCycleHue, themeColor.saturation, themeColor.value);
       configDrawer.syncLiveHue(liveCycleHue);
       hueCycleTimer = window.setInterval(() => {
-        liveCycleHue = (liveCycleHue + 1) % 360;
+        if (configDrawer.isScrollingActive()) return;
+        liveCycleHue = (liveCycleHue + hueStep) % 360;
         applyThemeColorVars(liveCycleHue, themeColor.saturation, themeColor.value);
         configDrawer.syncLiveHue(liveCycleHue);
       }, stepMs);
@@ -425,6 +428,12 @@ async function bootstrap(): Promise<void> {
     onToggleContext: async (enabled: boolean) => {
       await invoke("set_chat_context", { enabled });
     },
+    onClearHistory: async () => {
+      await invoke("clear_chat_history");
+    },
+    onDeleteMessage: async (role: "user" | "gremlin", content: string) => {
+      await invoke("delete_chat_message", { role, content });
+    },
     onRadioControl: async (action: string, value?: string) => {
       try {
         const st = await invoke<RadioPlayerState>("radio_control", {
@@ -520,7 +529,7 @@ async function bootstrap(): Promise<void> {
       invoke<McpOverview>("remove_mcp_server", { name }),
     onSetStateFps: async (stateName: string, fps: number) => {
       animator.setSingleStateFps(stateName, fps);
-      animator.setState(stateName as never);
+      animator.setState(stateName as never, stateName === "idle" ? undefined : ("idle" as never));
       await invoke("save_state_fps", { stateName, fps });
     },
     onSaveThemeColor: async (settings: ThemeColorSettings, persist: boolean) => {
@@ -603,7 +612,7 @@ async function bootstrap(): Promise<void> {
       enabled: boolean,
       autoSpeak: boolean,
       voice: string,
-      speed?: number,
+      speed?: number | null,
       temperature?: number | null,
       samplerDecodeSteps?: number | null,
       noiseClamp?: number | null,

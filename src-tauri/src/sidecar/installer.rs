@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       installer.rs                        ||
+||  Abstract:   GGUF & llama.cpp installer.         ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use super::{validate_gguf_file, SidecarSupervisor};
 use crate::config::{resolve_data_dir, resolve_repo_root};
 use serde::{Deserialize, Serialize};
@@ -302,7 +313,7 @@ impl SidecarSupervisor {
                     }
                 }
             }
-            disk_entries.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+            disk_entries.sort_by_key(|a| a.0.to_ascii_lowercase());
             for (filename, size_bytes) in disk_entries {
                 let size_hint = if size_bytes >= 1_073_741_824 {
                     format!("{:.1} GB", size_bytes as f64 / 1_073_741_824.0)
@@ -427,8 +438,8 @@ impl SidecarSupervisor {
 
         let total_bytes = resp.content_length();
         let part = dest.with_extension("gguf.part");
-        let mut out = File::create(&part)
-            .map_err(|e| format!("Failed to create {}: {e}", part.display()))?;
+        let mut out =
+            File::create(&part).map_err(|e| format!("Failed to create {}: {e}", part.display()))?;
         let mut downloaded: u64 = 0;
         let mut last_emit = Instant::now();
 
@@ -531,17 +542,18 @@ impl SidecarSupervisor {
             .await
             .map_err(|e| format!("Failed to parse GitHub releases JSON: {e}"))?;
 
-        let find_asset_in = |assets: &[Value], matcher: &dyn Fn(&str) -> bool| -> Option<(String, String)> {
-            assets.iter().find_map(|a| {
-                let name = a.get("name").and_then(Value::as_str)?;
-                let url = a.get("browser_download_url").and_then(Value::as_str)?;
-                if matcher(name) {
-                    Some((name.to_string(), url.to_string()))
-                } else {
-                    None
-                }
-            })
-        };
+        let find_asset_in =
+            |assets: &[Value], matcher: &dyn Fn(&str) -> bool| -> Option<(String, String)> {
+                assets.iter().find_map(|a| {
+                    let name = a.get("name").and_then(Value::as_str)?;
+                    let url = a.get("browser_download_url").and_then(Value::as_str)?;
+                    if matcher(name) {
+                        Some((name.to_string(), url.to_string()))
+                    } else {
+                        None
+                    }
+                })
+            };
 
         let mut selected: Option<(String, Vec<(String, String)>)> = None;
         let mut checked_tags: Vec<String> = Vec::new();
@@ -638,7 +650,9 @@ impl SidecarSupervisor {
             if asset_name.ends_with(".zip") {
                 extract_zip_safely(&part, &dest_dir)?;
             } else {
-                return Err(format!("Unsupported archive format for {asset_name} (expected .zip)"));
+                return Err(format!(
+                    "Unsupported archive format for {asset_name} (expected .zip)"
+                ));
             }
             let _ = fs::remove_file(&part);
         }

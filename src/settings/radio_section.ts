@@ -37,7 +37,7 @@ export class RadioSection {
     this.autostartEl.checked = settings.autostart;
     this.squelchEl.checked = settings.squelch_on_speak ?? true;
     this.userEl.value = settings.username || "";
-    this.passEl.value = settings.password || "";
+    this.passEl.value = "";
     this.stationEl.value = settings.default_station || "";
 
     this.userEl.placeholder = settings.has_env_user
@@ -45,7 +45,9 @@ export class RadioSection {
       : "Pandora email / username";
     this.passEl.placeholder = settings.has_env_password
       ? "Using PANDORA_PASSWORD env var"
-      : "Pandora password";
+      : settings.has_password
+        ? "••••••••"
+        : "Pandora password";
 
     if (settings.running) {
       this.runningBadgeEl.textContent = "● Running";
@@ -71,25 +73,28 @@ export class RadioSection {
     });
 
     const userRow = document.createElement("div");
-    userRow.className = "config-input-row";
+    userRow.className = "config-row";
     this.userEl = document.createElement("input");
     this.userEl.type = "text";
+    this.userEl.className = "config-input";
     this.userEl.placeholder = "Pandora email / username";
     userRow.appendChild(this.userEl);
     body.appendChild(userRow);
 
     const passRow = document.createElement("div");
-    passRow.className = "config-input-row";
+    passRow.className = "config-row";
     this.passEl = document.createElement("input");
     this.passEl.type = "password";
+    this.passEl.className = "config-input";
     this.passEl.placeholder = "Pandora password";
     passRow.appendChild(this.passEl);
     body.appendChild(passRow);
 
     const stationRow = document.createElement("div");
-    stationRow.className = "config-input-row";
+    stationRow.className = "config-row";
     this.stationEl = document.createElement("input");
     this.stationEl.type = "text";
+    this.stationEl.className = "config-input";
     this.stationEl.placeholder = "Default station (optional)";
     stationRow.appendChild(this.stationEl);
     body.appendChild(stationRow);
@@ -151,6 +156,7 @@ export class RadioSection {
         this.statusEl.textContent = "Pandora core stopped";
       } catch (err) {
         this.statusEl.textContent = `Stop error: ${String(err)}`;
+        this.stopBtn.disabled = false;
       } finally {
         this.handlers.onLayoutChange?.();
       }
@@ -168,7 +174,7 @@ export class RadioSection {
     body.appendChild(saveRow);
 
     this.statusEl = document.createElement("div");
-    this.statusEl.className = "config-status-line";
+    this.statusEl.className = "config-status-text";
     this.statusEl.textContent = "Enter Pandora credentials & click Save";
     body.appendChild(this.statusEl);
   }

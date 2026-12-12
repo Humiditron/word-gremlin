@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       lexical.rs                          ||
+||  Abstract:   SymSpell, SQLite & Harper.          ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use harper_core::{
     linting::{LintGroup, LintKind, Linter, Suggestion},
     parsers::PlainEnglish,
@@ -91,7 +102,12 @@ impl LexicalEngine {
             .map_err(|e| format!("Failed to open {}: {e}", db_path.display()))?;
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))
-            .map_err(|e| format!("Dictionary database {} failed integrity check: {e}", db_path.display()))?;
+            .map_err(|e| {
+                format!(
+                    "Dictionary database {} failed integrity check: {e}",
+                    db_path.display()
+                )
+            })?;
         if count <= 0 {
             return Err(format!(
                 "Dictionary database {} has 0 entries. Rebuild with scripts/app_scripts/build_dict_db.py",
@@ -163,8 +179,12 @@ impl LexicalEngine {
         for line in raw.trim_start_matches('\u{feff}').lines() {
             let mut parts = line.split_whitespace();
             let Some(word) = parts.next() else { continue };
-            let Some(freq_str) = parts.next() else { continue };
-            let Ok(freq) = freq_str.parse::<i64>() else { continue };
+            let Some(freq_str) = parts.next() else {
+                continue;
+            };
+            let Ok(freq) = freq_str.parse::<i64>() else {
+                continue;
+            };
             let lower = word.trim_start_matches('\u{feff}').to_ascii_lowercase();
             word_freqs.insert(lower.clone(), freq);
 
@@ -196,7 +216,9 @@ impl LexicalEngine {
             || lower.starts_with("www.")
             || lower.starts_with("file://")
             || lower.starts_with('/')
-            || (trimmed.len() >= 3 && trimmed.as_bytes()[1] == b':' && trimmed.as_bytes()[2] == b'\\')
+            || (trimmed.len() >= 3
+                && trimmed.as_bytes()[1] == b':'
+                && trimmed.as_bytes()[2] == b'\\')
         {
             return true;
         }
@@ -208,8 +230,22 @@ impl LexicalEngine {
         }
 
         let code_markers = [
-            "=>", "::", "fn ", "let ", "const ", "import ", "export ", "#include", "println!",
-            "console.log", "SELECT ", "CREATE TABLE", "def ", "return ", "});", "</",
+            "=>",
+            "::",
+            "fn ",
+            "let ",
+            "const ",
+            "import ",
+            "export ",
+            "#include",
+            "println!",
+            "console.log",
+            "SELECT ",
+            "CREATE TABLE",
+            "def ",
+            "return ",
+            "});",
+            "</",
         ];
         if code_markers.iter().any(|m| trimmed.contains(m)) {
             return true;
@@ -218,7 +254,12 @@ impl LexicalEngine {
         let total_chars = trimmed.chars().count();
         let symbol_chars = trimmed
             .chars()
-            .filter(|c| matches!(c, '{' | '}' | '[' | ']' | '<' | '>' | ';' | '=' | '|' | '\\' | '/' | '$' | '@'))
+            .filter(|c| {
+                matches!(
+                    c,
+                    '{' | '}' | '[' | ']' | '<' | '>' | ';' | '=' | '|' | '\\' | '/' | '$' | '@'
+                )
+            })
             .count();
         total_chars > 0 && (symbol_chars * 100 / total_chars) > 15
     }
@@ -312,7 +353,8 @@ impl LexicalEngine {
         )
         .map_err(|e| format!("Failed to insert user word: {e}"))?;
 
-        self.symspell.load_dictionary_line(&format!("{clean} 50000"), 0, 1, " ");
+        self.symspell
+            .load_dictionary_line(&format!("{clean} 50000"), 0, 1, " ");
         self.user_words.insert(clean.clone());
         let (next_dict, next_linter) = build_harper_state(&self.user_words);
         self.harper_dict = next_dict;
@@ -498,7 +540,12 @@ impl LexicalEngine {
                 if let Some(best) = ranked.first() {
                     replacement = best.clone();
                     alternatives = ranked;
-                } else if orig.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
+                } else if orig
+                    .chars()
+                    .next()
+                    .map(|c| c.is_uppercase())
+                    .unwrap_or(false)
+                {
                     replacement = capitalize_first(&replacement);
                 }
             }
@@ -579,7 +626,11 @@ impl LexicalEngine {
     fn rank_spelling_candidates(&self, orig: &str, harper_extras: &[String]) -> Vec<String> {
         let lower = orig.to_ascii_lowercase();
         let orig_skel = phonetic_skeleton(&lower);
-        let preserve_cap = orig.chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
+        let preserve_cap = orig
+            .chars()
+            .next()
+            .map(|c| c.is_uppercase())
+            .unwrap_or(false);
 
         let mut seen = HashSet::new();
         let mut pool: Vec<String> = Vec::new();
@@ -644,7 +695,13 @@ impl LexicalEngine {
         scored
             .into_iter()
             .take(5)
-            .map(|(_, w)| if preserve_cap { capitalize_first(&w) } else { w })
+            .map(|(_, w)| {
+                if preserve_cap {
+                    capitalize_first(&w)
+                } else {
+                    w
+                }
+            })
             .collect()
     }
 }
@@ -695,7 +752,11 @@ fn phonetic_skeleton(word: &str) -> String {
     let mut mapped = String::with_capacity(bytes.len());
     for i in 0..bytes.len() {
         let ch = bytes[i] as char;
-        let prev = if i > 0 { Some(bytes[i - 1] as char) } else { None };
+        let prev = if i > 0 {
+            Some(bytes[i - 1] as char)
+        } else {
+            None
+        };
         let next = bytes.get(i + 1).map(|&b| b as char);
         let mapped_ch = match ch {
             'c' => {
@@ -802,7 +863,9 @@ mod tests {
     fn tier1_single_word_typo_and_latency() {
         let engine = test_engine();
         let _ = engine.inspect("warmup");
-        let report = engine.inspect("definately").expect("inspect should succeed");
+        let report = engine
+            .inspect("definately")
+            .expect("inspect should succeed");
         assert!(!report.skipped_as_noise);
         assert_eq!(report.tier_used, 1);
         assert_eq!(report.corrected, "definitely");
@@ -854,7 +917,9 @@ mod tests {
     #[test]
     fn noise_and_code_filter_rejects_code_and_urls() {
         assert!(LexicalEngine::is_noise_or_code("https://example.com/foo"));
-        assert!(LexicalEngine::is_noise_or_code(r#"fn main() { println!("hi"); }"#));
+        assert!(LexicalEngine::is_noise_or_code(
+            r#"fn main() { println!("hi"); }"#
+        ));
         assert!(LexicalEngine::is_noise_or_code(r#"{"key": "value"}"#));
         assert!(!LexicalEngine::is_noise_or_code("I recieve teh message."));
     }
@@ -865,14 +930,16 @@ mod tests {
         let report = engine
             .inspect("grammer fixes are kinda spotty.")
             .expect("inspect should succeed");
-        let first_word_issues: Vec<_> = report
-            .issues
-            .iter()
-            .filter(|i| i.start == 0)
-            .collect();
-        assert_eq!(first_word_issues.len(), 1, "Expected 1 merged issue at span 0");
+        let first_word_issues: Vec<_> = report.issues.iter().filter(|i| i.start == 0).collect();
+        assert_eq!(
+            first_word_issues.len(),
+            1,
+            "Expected 1 merged issue at span 0"
+        );
         assert!(
-            first_word_issues[0].suggestion.eq_ignore_ascii_case("grammar"),
+            first_word_issues[0]
+                .suggestion
+                .eq_ignore_ascii_case("grammar"),
             "Unexpected suggestion: {}",
             first_word_issues[0].suggestion
         );
@@ -884,7 +951,11 @@ mod tests {
         let swaer = engine.inspect("swaer").expect("inspect swaer");
         assert!(!swaer.issues.is_empty());
         assert!(
-            swaer.issues[0].alternatives.iter().take(3).any(|a| a == "swear"),
+            swaer.issues[0]
+                .alternatives
+                .iter()
+                .take(3)
+                .any(|a| a == "swear"),
             "Expected 'swear' in top 3 for 'swaer', got {:?}",
             swaer.issues[0].alternatives
         );
@@ -892,7 +963,10 @@ mod tests {
         let fonetik = engine.inspect("fonetik").expect("inspect fonetik");
         assert!(!fonetik.issues.is_empty());
         assert!(
-            fonetik.issues[0].alternatives.iter().any(|a| a == "phonetic"),
+            fonetik.issues[0]
+                .alternatives
+                .iter()
+                .any(|a| a == "phonetic"),
             "Expected 'phonetic' for 'fonetik', got {:?}",
             fonetik.issues[0].alternatives
         );

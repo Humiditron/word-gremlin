@@ -21,6 +21,8 @@ import type { ConfigHandlers } from "./ui_helpers";
 export class ConfigDrawer {
   private pinnedPos: [number, number] | null = null;
   private dragging = false;
+  private scrolling = false;
+  private scrollIdleTimer: number | null = null;
 
   private generalSection!: GeneralSection;
   private mcpSection!: McpSection;
@@ -72,6 +74,10 @@ export class ConfigDrawer {
 
   public isDragging(): boolean {
     return this.dragging;
+  }
+
+  public isScrollingActive(): boolean {
+    return this.scrolling;
   }
 
   public getExtraHitRects(): { x: number; y: number; width: number; height: number }[] {
@@ -149,6 +155,7 @@ export class ConfigDrawer {
   }
 
   public syncLiveHue(hue: number): void {
+    if (!this.isVisible() || this.scrolling) return;
     this.themeSection.syncLiveHue(hue);
   }
 
@@ -210,6 +217,21 @@ export class ConfigDrawer {
 
     const scrollBody = document.createElement("div");
     scrollBody.className = "config-scroll";
+    scrollBody.addEventListener(
+      "scroll",
+      () => {
+        this.scrolling = true;
+        this.generalSection.closeSkinPicker(false);
+        if (this.scrollIdleTimer !== null) {
+          window.clearTimeout(this.scrollIdleTimer);
+        }
+        this.scrollIdleTimer = window.setTimeout(() => {
+          this.scrolling = false;
+          this.scrollIdleTimer = null;
+        }, 180);
+      },
+      { passive: true },
+    );
 
     this.generalSection = new GeneralSection(this.handlers);
     this.mcpSection = new McpSection(this.handlers);

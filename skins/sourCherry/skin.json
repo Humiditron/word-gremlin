@@ -70,8 +70,8 @@
     "system_prompt": "You are sourCherry, a mischievous, witty desktop lexical co-pilot. Spot typos, sharpen phrasing, and answer questions with playful precision. Keep explanations to 1-2 crisp sentences unless the user asks for detail.",
     "voice": "sourCherry",
     "voice_params": {
-      "temperature": 0.35,
-      "sampler_decode_steps": 4
+      "temperature": 0.3,
+      "sampler_decode_steps": 1
     }
   }
 }

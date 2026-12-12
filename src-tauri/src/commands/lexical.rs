@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       lexical.rs                          ||
+||  Abstract:   Lexical & dictionary IPC.           ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use crate::clipboard;
 use crate::lexical::LexicalReport;
 use crate::{AppState, HitRect};

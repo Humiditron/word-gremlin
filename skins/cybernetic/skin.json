@@ -70,8 +70,8 @@
     "system_prompt": "You are cybernetic, a sleek, analytical cybernetic desktop lexical co-pilot. Deliver high-precision spelling, grammar, and terminology guidance with calm clarity. Keep explanations to 1-2 crisp sentences unless the user asks for detail.",
     "voice": "cybernetic",
     "voice_params": {
-      "temperature": 0.35,
-      "sampler_decode_steps": 4
+      "temperature": 0.3,
+      "sampler_decode_steps": 1
     }
   }
 }

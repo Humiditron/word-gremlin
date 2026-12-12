@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       defaults.rs                         ||
+||  Abstract:   Pocket TTS default voices.          ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 //! Port of `pocket_tts/default_parameters.py` and of the voice catalog in `pocket_tts/utils/utils.py`.
 
 pub const DEFAULT_LANGUAGE: &str = "english";
@@ -176,7 +187,7 @@ pub fn get_default_voice_for_language(language: Option<&str>, custom_weights: bo
             .iter()
             .find(|(name, _)| *name == DEFAULT_VOICE_FALLBACK)
             .map(|(_, origin)| origin.to_string())
-            .unwrap();
+            .unwrap_or_default();
     }
     for (key, voice) in DEFAULT_VOICE_FOR_LANGUAGE {
         if language.is_some_and(|language| language.contains(key)) {

@@ -2,6 +2,17 @@
 
 All notable changes to **Word Gremlin** are documented in this file.
 
+## [0.0.8] - 2026-12-11
+
+### Fixed
+- **Settings & Chat Scroll Rendering Glitch:** Isolated `.config-scroll` and `.chat-log` into dedicated composited GPU layers (`transform: translateZ(0)`, `will-change: scroll-position`, `contain: layout style paint`, `overscroll-behavior: contain`), gave `#chat-drawer` an opaque `--gremlin-bg` backing, added `contain: layout style` to `.config-accordion`, throttled `hue_cycle` `:root` CSS variable updates to `>= 50 ms`, paused live hue DOM/variable mutations during active `.config-scroll` scrolling and when `Theme & Colors` is collapsed, and closed the floating skin picker menu on scroll.
+- **Radio & Settings UI Styling/State:** Fixed undefined `.config-input-row` / `.config-status-line` classes and missing `.config-input` styling in `src/settings/radio_section.ts`, and ensured `stopBtn` re-enables on stop errors.
+- **Frontend Error Propagation & Input Debouncing:** Added `try/catch` error reporting in `src/settings/tts_section.ts`, `src/bubble.ts` (`performAccept` and `+Dict`), and `src/settings/speeds_section.ts`, and moved FPS slider persistence from `oninput` to `onchange` to avoid rapid disk writes while dragging.
+- **Backend MCP, Radio & Sidecar Hardening:** Fixed `remove_user_mcp_server` error message when removing `radio`, generated unique fallback `call_<idx>` IDs and returned tool errors to the LLM in `sidecar/chat.rs`, ensured `SidecarSupervisor::update_config` / `set_allow_web` stop the sidecar on `host`/`port`/`enabled`/`mcp` changes and re-materialize `mcp_servers.runtime.json`, masked Pandora passwords over Tauri IPC (`has_password`), converted blocking radio daemon commands (`radio_control`, `badge_click`, `relaunch_radio_daemon`, `stop_radio_daemon`) to `async` with `spawn_blocking`, and gated `radio_state.json` reads in `badges.rs` on file metadata changes.
+- **Documentation & Attribution Sync:** Updated `docs/ARCHITECTURE.md` and `docs/SUPPORTED_MODELS.md` to match `v0.0.8` defaults, UI labels, and HSV slider bounds, and added `pianobar` (`https://codeberg.org/purplesym/pianobar`) attribution for the C-to-Rust `libpiano` port across `README.md`, `docs/ARCHITECTURE.md`, and `crates/gremlin-radio-mcp`.
+- **Rust Style, Clippy & Privacy Docs:** Applied workspace `rustfmt` formatting, updated `rustfmt.toml` for warning-free stable `rustfmt` runs, resolved all 5 Clippy errors in `crates/gremlin-radio-mcp` (`blowfish.rs` and `creds.rs`), added an explicit zero-telemetry **Privacy & Data Handling** section to `README.md`, and added `docs/BUILD_AND_TEST.md` and `RUST_ASSESSMENT.md`.
+- **Chat Controls, One-Shot Action Preview & Voice Pipeline Cleanup:** Added a **New Chat** clear button and per-message `×` delete controls in `src/chat.ts` wired to `clear_chat_history` and `delete_chat_message` (`src-tauri/src/commands/llm.rs`, `src-tauri/src/sidecar/mod.rs`), updated `onSetStateFps` in `src/main.ts` so action speed previews play once and return to `idle`, simplified `scripts/skin_tools/scripts/create_voice.py` (removing `--rate`, `--temp`, `--steps`, `--eos-threshold`, `--frames-after-eos`) to export raw reference audio KV-caches directly, aligned all `skins/*/skin.json` `voice_params` to the stock `english_18m_refl_2026-10` profile (`temperature: 0.3`, `sampler_decode_steps: 1`), and added the 54-char title block to `src-tauri/build.rs`.
+
 ## [0.0.7] - 2026-12-10
 
 ### Added

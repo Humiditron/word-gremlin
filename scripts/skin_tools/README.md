@@ -49,7 +49,7 @@ scripts/skin_tools/
 ## Prerequisites & Environment
 
 * **Python 3** with `pillow` and `numpy` (plus `google-genai` / `requests` for generative skin scripts).
-* **`ffmpeg` & `ffprobe`** on `PATH` (for frame extraction in `gemini_video_state.py` and `--rate` tempo scaling in `create_voice.py`).
+* **`ffmpeg` & `ffprobe`** on `PATH` (for frame extraction in `gemini_video_state.py`).
 * **`uvx`** on `PATH` (used by `create_voice.py` to run `pocket-tts export-voice` / `generate`).
 * **`work/.env`** containing `GEMINI_API_KEY` and `AGNES_API_KEY` for Stages 1–2B (never commit `.env`).
 
@@ -133,16 +133,17 @@ Stitches numbered frame images in `[start..end]` left-to-right into a single hor
 
 ## Voice Authoring (`scripts/skin_tools/scripts/create_voice.py`)
 
-Exports a Kyutai Pocket TTS v4.0 `.safetensors` voice embedding from an audio clip (`.wav`, `.mp3`, `.flac`), with optional `ffmpeg` pitch-preserving tempo scaling (`--rate`) and demo WAV synthesis (`--demo`).
+Exports a Kyutai Pocket TTS v4.0 `.safetensors` voice KV-cache directly from a raw reference audio clip (`.wav`, `.mp3`, `.flac`), with optional stock-settings demo WAV synthesis (`--demo`).
 
-* **Options:** `--input <audio>` (required), `--skin <id>` or `--output <path>` (one required), `--language` (default `english_18m_refl_2026-10`), `--rate` (`0.5`–`2.0`), `--demo <wav>`, `--temp`, `--steps`, `--eos-threshold`, `--frames-after-eos`, `--demo-text`, `--dry-run`
+* **Options:** `--input <audio>` (required), `--skin <id>` or `--output <path>` (one required), `--language` (default `english_18m_refl_2026-10`), `--demo <wav>`, `--demo-text`, `--dry-run`
+* **Note:** `pocket-tts export-voice` encodes only the reference audio's KV-cache. Runtime generation settings (**Speed**, **Temperature**, **Decode Steps**, **Noise Clamp**, **EOS Threshold**) are configured in **Settings → Voice & TTS** or `skin.json`.
 * **Examples:**
   ```powershell
   # Export directly into skins/cybernetic/voice/cybernetic.safetensors
   python scripts/skin_tools/scripts/create_voice.py --input my_voice.wav --skin cybernetic
 
-  # Speed up 1.1x and synthesize a demo WAV with custom sampling parameters
-  python scripts/skin_tools/scripts/create_voice.py --input my_voice.wav --skin kitty --rate 1.1 --demo work/kitty_demo.wav --temp 0.25 --eos-threshold -5.5
+  # Export and synthesize a stock-settings preview WAV
+  python scripts/skin_tools/scripts/create_voice.py --input my_voice.wav --skin kitty --demo work/kitty_demo.wav
   ```
 
 ---

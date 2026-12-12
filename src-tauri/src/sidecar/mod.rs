@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       mod.rs                              ||
+||  Abstract:   Sidecar supervisor & logger.        ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 pub mod chat;
 pub mod installer;
 pub mod mcp;
@@ -114,16 +125,25 @@ impl SidecarSupervisor {
 
     pub fn update_config(&self, next: AppConfig) {
         self.allow_web.store(next.mcp.allow_web, Ordering::Relaxed);
-        let should_stop = if let Ok(mut guard) = self.config.lock() {
+        let (should_stop, snapshot) = if let Ok(mut guard) = self.config.lock() {
             let changed = guard.llm.provider != next.llm.provider
                 || guard.llm.model_filename != next.llm.model_filename
                 || guard.llm.active_backend != next.llm.active_backend
-                || guard.llm.ctx_size != next.llm.ctx_size;
-            *guard = next;
-            changed
+                || guard.llm.ctx_size != next.llm.ctx_size
+                || guard.llm.host != next.llm.host
+                || guard.llm.port != next.llm.port
+                || guard.llm.enabled != next.llm.enabled
+                || guard.mcp.enabled != next.mcp.enabled
+                || guard.mcp.allow_web != next.mcp.allow_web
+                || guard.mcp.disabled_servers != next.mcp.disabled_servers;
+            *guard = next.clone();
+            (changed, Some(next))
         } else {
-            false
+            (false, None)
         };
+        if let Some(cfg) = snapshot {
+            let _ = self.materialize_mcp_if_enabled(&cfg);
+        }
         if should_stop {
             self.stop();
         }
@@ -131,8 +151,14 @@ impl SidecarSupervisor {
 
     pub fn set_allow_web(&self, allow: bool) {
         self.allow_web.store(allow, Ordering::Relaxed);
-        if let Ok(mut guard) = self.config.lock() {
+        let snapshot = if let Ok(mut guard) = self.config.lock() {
             guard.mcp.allow_web = allow;
+            Some(guard.clone())
+        } else {
+            None
+        };
+        if let Some(cfg) = snapshot {
+            let _ = self.materialize_mcp_if_enabled(&cfg);
         }
     }
 
@@ -154,6 +180,17 @@ impl SidecarSupervisor {
     pub fn clear_chat_history(&self) {
         if let Ok(mut h) = self.chat_history.lock() {
             h.clear();
+        }
+    }
+
+    pub fn delete_chat_message(&self, role: &str, content: &str) {
+        if let Ok(mut h) = self.chat_history.lock() {
+            if let Some(pos) = h.iter().rposition(|(u, a)| match role {
+                "user" => u == content,
+                _ => a == content,
+            }) {
+                h.remove(pos);
+            }
         }
     }
 
@@ -257,10 +294,7 @@ pub(crate) fn make_tool_record(
         Ok(out) => (true, out.clone()),
         Err(err) => (false, err.clone()),
     };
-    let single_line: String = raw_preview
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let single_line: String = raw_preview.split_whitespace().collect::<Vec<_>>().join(" ");
     let output_preview = truncate_logically(&single_line, 180);
     ToolCallRecord {
         timestamp_ms,

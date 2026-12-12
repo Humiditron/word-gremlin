@@ -42,7 +42,16 @@ export class SpeedsSection {
         const nextFps = Number(slider.value);
         valEl.textContent = `${nextFps} fps`;
         this.stateFpsMap[st] = nextFps;
-        void this.handlers.onSetStateFps(st, nextFps);
+      };
+      slider.onchange = async () => {
+        const nextFps = Number(slider.value);
+        valEl.textContent = `${nextFps} fps`;
+        this.stateFpsMap[st] = nextFps;
+        try {
+          await this.handlers.onSetStateFps(st, nextFps);
+        } catch (err) {
+          console.error(`Failed to update FPS for ${st}:`, err);
+        }
       };
 
       row.appendChild(label);

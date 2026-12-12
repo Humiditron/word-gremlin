@@ -1,7 +1,19 @@
+/*
+######################################################
+||                                                  ||
+||  File:       creds.rs                            ||
+||  Abstract:   Encrypted player.hash store.        ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
+#[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const HASH_PREFIX: &str = "WGPH1";
@@ -53,7 +65,7 @@ fn compute_mac(secret: &[u8], salt: &[u8], cipher: &[u8]) -> String {
     hex::encode(h.finalize())
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn save_player_hash(data_dir: &Path, username: &str, password: &str) -> Result<(), String> {
     fs::create_dir_all(data_dir)
         .map_err(|e| format!("Failed to create {}: {e}", data_dir.display()))?;
@@ -62,8 +74,8 @@ pub fn save_player_hash(data_dir: &Path, username: &str, password: &str) -> Resu
         username: username.trim().to_string(),
         password: password.to_string(),
     };
-    let json = serde_json::to_vec(&creds)
-        .map_err(|e| format!("Failed serializing credentials: {e}"))?;
+    let json =
+        serde_json::to_vec(&creds).map_err(|e| format!("Failed serializing credentials: {e}"))?;
 
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -5,6 +5,7 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 ## Quick Navigation
 
 * [Architecture & Capabilities](#architecture--capabilities)
+* [Privacy & Data Handling](#privacy--data-handling)
 * [Prerequisites & First-Time Setup](#prerequisites--first-time-setup)
 * [Running & Packaging](#running--packaging)
 * [Using Word Gremlin](#using-word-gremlin)
@@ -15,7 +16,7 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 * [llama.cpp Prebuilt Releases (`llama-server` — CPU / Vulkan / CUDA / ROCm / SYCL / OpenVINO)](https://github.com/ggml-org/llama.cpp/releases)
 * [Kyutai Pocket TTS Models (Hugging Face)](https://huggingface.co/kyutai/pocket-tts)
 * [OpenRouter (Free / Remote LLM Provider)](https://openrouter.ai/)
-* Docs: [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [SUPPORTED_MODELS.md](docs/SUPPORTED_MODELS.md) · [SKIN_PIPELINE.md](docs/SKIN_PIPELINE.md) · [AGENTS.md](AGENTS.md)
+* Docs: [BUILD_AND_TEST.md](docs/BUILD_AND_TEST.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [SUPPORTED_MODELS.md](docs/SUPPORTED_MODELS.md) · [SKIN_PIPELINE.md](docs/SKIN_PIPELINE.md) · [AGENTS.md](AGENTS.md)
 * Skin Authoring & GIMP Plug-ins: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
 
 ## Architecture & Capabilities
@@ -40,6 +41,14 @@ Word Gremlin runs **local-first** with zero telemetry:
    - Includes **Auto-speak**, per-skin custom `.safetensors` voices, and runtime voice controls (**Speed** `0.5×–2.0×`, **Temperature**, **Decode Steps**, **Noise Clamp**, **EOS Threshold**).
 6. **Theme-Synced Overlay & Live HSV Hue Cycling:**
    - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 20`) and customizable in **Settings → Theme & Colors**.
+
+## Privacy & Data Handling
+
+Word Gremlin collects **zero data**—there is no telemetry, no analytics, and no crash or usage reporting:
+
+* **All Data Remains on Your Host:** Clipboard checks, your custom dictionary (`user_dictionary`), notes, configuration files, local `llama.cpp` models, and Pocket TTS audio synthesis stay strictly on your machine.
+* **Remote Traffic Only When Explicitly Configured:** With deterministic spellcheck, offline grammar (`harper-core`), Pocket TTS, and a local `llama-server`, Word Gremlin operates entirely offline. Data leaves your host only when you explicitly choose a **remote LLM API** (`openrouter`, `agnes`, or `gemini`) for chat/agent support, enable optional web MCP lookups (`allow_web`), stream Pandora radio, or download a model/backend.
+* **Passwords Are Protected & Never Logged:** Radio credentials are never written to plaintext config files or logs; they are stored locally in a salted, machine-bound, SHA-256 encrypted and MAC-authenticated `player.hash` file and masked in UI responses. Release packaging (`package_release.py`) also strips API keys automatically.
 
 ## Prerequisites & First-Time Setup
 
@@ -96,6 +105,9 @@ Pass `--zip` to also generate `release/WordGremlin-Portable.zip`, or `--include-
 cargo test --workspace
 npm run build
 ```
+
+## Acknowledgments & Attribution
+- **Pandora Radio Protocol (`crates/gremlin-radio-mcp`):** Pure-Rust port of the `libpiano` Pandora JSON API and Blowfish-ECB C implementation from [`pianobar`](https://codeberg.org/purplesym/pianobar).
 
 ## Contributors
 - **Humiditron**

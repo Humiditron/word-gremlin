@@ -106,7 +106,7 @@
     "quant": "q8_0",
     "skin_voices": {},
     "lang": "en",
-    "speed": 1.0,
+    "speed": null,
     "temperature": null,
     "sampler_decode_steps": null,
     "noise_clamp": null,

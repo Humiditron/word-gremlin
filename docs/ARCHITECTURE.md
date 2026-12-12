@@ -1,6 +1,6 @@
 # Word Gremlin Architecture Specification
 
-**Status:** Production Baseline (`0.0.6`)  
+**Status:** Production Baseline (`0.0.8`)  
 **Target Hardware:** CPU-Only or Entry GPU (`x86_64` Windows primary; Linux/macOS release matchers), 4 GB – 8 GB System RAM  
 
 ## 1. Architectural Vision & Hard Constraints
@@ -36,7 +36,7 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
 * **Built-in MCP Server (`crates/gremlin-mcp-tools/`):**
   * Rust stdio binary exposing `dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, plus `--allow-web`-gated `web_dict_lookup` and `wiki_lookup`.
 * **Pure-Rust Pandora Radio MCP (`crates/gremlin-radio-mcp/`) & State Watcher (`src-tauri/src/badges.rs`):**
-  * `gremlin-radio-mcp` implements `libpiano` (Blowfish-ECB + Pandora HTTPS JSON API) directly in Rust (`blowfish.rs`, `pandora.rs`, `creds.rs`) with encrypted `.word-gremlin/player.hash` credentials, a detached `--daemon` core (`127.0.0.1:<port>`), and a stdio MCP server exposing `radio_now_playing`, `radio_play_station`, `radio_skip`, `radio_rate`, `radio_playback`, and `radio_quit`.
+  * `gremlin-radio-mcp` implements a pure-Rust port of `libpiano` (Blowfish-ECB + Pandora HTTPS JSON API, adapted from [`pianobar`](https://codeberg.org/purplesym/pianobar)) (`blowfish.rs`, `pandora.rs`, `creds.rs`) with encrypted `.word-gremlin/player.hash` credentials, a detached `--daemon` core (`127.0.0.1:<port>`), and a stdio MCP server exposing `radio_now_playing`, `radio_play_station`, `radio_skip`, `radio_rate`, `radio_playback`, and `radio_quit`.
   * `badges.rs` watches `.word-gremlin/radio_state.json` (emitting `gremlin://radio-state`) and `.word-gremlin/badges/*.json` every 400 ms so both agent MCP calls and the extended chat-floor `<audio>` player (`src/chat.ts`) stay synchronized.
 
 ## 3. Repository Layout
@@ -44,15 +44,21 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
 ```text
 word-gremlin/
 ├── AGENTS.md
+├── CHANGELOG.md
 ├── README.md
+├── RELEASE_NOTES.md
 ├── config.default.json
 ├── mcp_servers.default.json
 ├── package.json
 ├── tsconfig.json
+├── crates/
+│   ├── gremlin-mcp-tools/
+│   └── gremlin-radio-mcp/
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── CONFIGURATION.md
-│   └── SKIN_PIPELINE.md
+│   ├── SKIN_PIPELINE.md
+│   └── SUPPORTED_MODELS.md
 ├── scripts/
 │   ├── app_scripts/
 │   │   ├── build_dict_db.py

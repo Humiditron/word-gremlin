@@ -1,10 +1,23 @@
+/*
+######################################################
+||                                                  ||
+||  File:       text.rs                             ||
+||  Abstract:   Pocket TTS sentence chunker.        ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 //! Port of `pocket_tts/models/text_chunking.py`: turning a text prompt into the chunks the model
 //! generates one at a time.
 //!
 //! The model is trained on single sentences, so long inputs are split on sentence boundaries and
 //! regrouped into chunks that fit `max_tokens`.
 
-use anyhow::{Result, bail};
+use crate::pocket_tts::config::Config;
+use crate::pocket_tts::tokenizer::Tokenizer;
+use anyhow::{bail, Result};
 use std::collections::{BTreeMap, HashSet};
 
 pub trait TextTokenizer {
@@ -12,13 +25,13 @@ pub trait TextTokenizer {
     fn decode(&self, tokens: &[u32]) -> Result<String>;
 }
 
-impl TextTokenizer for super::tokenizer::Tokenizer {
+impl TextTokenizer for Tokenizer {
     fn encode(&self, text: &str) -> Result<Vec<u32>> {
-        super::tokenizer::Tokenizer::encode(self, text)
+        Tokenizer::encode(self, text)
     }
 
     fn decode(&self, tokens: &[u32]) -> Result<String> {
-        super::tokenizer::Tokenizer::decode(self, tokens)
+        Tokenizer::decode(self, tokens)
     }
 }
 
@@ -33,15 +46,14 @@ pub struct TextOptions {
 }
 
 impl TextOptions {
-    pub fn from_config(config: &super::config::Config) -> Self {
+    pub fn from_config(config: &Config) -> Self {
         let replace_characters = config
             .replace_characters
             .iter()
-            .map(|(key, value)| {
-                (
-                    key.chars().next().unwrap(),
-                    value.clone().unwrap_or_default(),
-                )
+            .filter_map(|(key, value)| {
+                key.chars()
+                    .next()
+                    .map(|ch| (ch, value.clone().unwrap_or_default()))
             })
             .collect();
         Self {

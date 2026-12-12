@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       radio.rs                            ||
+||  Abstract:   Pandora radio & badge IPC.          ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use crate::badges::{read_active_badges, ExternalBadge};
 use crate::config::{resolve_data_dir, AppConfig};
 use crate::sidecar::mcp::resolve_radio_mcp_binary;
@@ -20,6 +31,7 @@ pub struct RadioSettings {
     pub provider: String,
     pub username: String,
     pub password: String,
+    pub has_password: bool,
     pub has_env_user: bool,
     pub has_env_password: bool,
     pub default_station: String,
@@ -97,11 +109,11 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn hex_decode(s: &str) -> Result<Vec<u8>, ()> {
     let bytes = s.as_bytes();
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(());
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let sub = std::str::from_utf8(pair).map_err(|_| ())?;
         let val = u8::from_str_radix(sub, 16).map_err(|_| ())?;
         out.push(val);
@@ -158,8 +170,8 @@ fn save_player_hash(data_dir: &Path, username: &str, password: &str) -> Result<(
         username: username.trim().to_string(),
         password: password.to_string(),
     };
-    let json = serde_json::to_vec(&creds)
-        .map_err(|e| format!("Failed serializing credentials: {e}"))?;
+    let json =
+        serde_json::to_vec(&creds).map_err(|e| format!("Failed serializing credentials: {e}"))?;
 
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -247,7 +259,8 @@ fn build_radio_settings(cfg: &AppConfig) -> RadioSettings {
         enabled: cfg.radio.enabled,
         provider: cfg.radio.provider.clone(),
         username: stored.username,
-        password: stored.password,
+        password: String::new(),
+        has_password: !stored.password.is_empty(),
         has_env_user,
         has_env_password,
         default_station: cfg.radio.default_station.clone(),
@@ -260,8 +273,8 @@ fn build_radio_settings(cfg: &AppConfig) -> RadioSettings {
 
 fn send_daemon_command(data_dir: &Path, command: &str) -> Result<String, String> {
     let port_file = data_dir.join("radio_daemon.port");
-    let port_str = fs::read_to_string(&port_file)
-        .map_err(|_| "Radio daemon is not running".to_string())?;
+    let port_str =
+        fs::read_to_string(&port_file).map_err(|_| "Radio daemon is not running".to_string())?;
     let port: u16 = port_str
         .trim()
         .parse()
@@ -379,7 +392,12 @@ pub fn save_radio_settings(
 
     state.sidecar.update_config(updated_cfg.clone());
     let data_dir = resolve_data_dir();
-    save_player_hash(&data_dir, &username, &password)?;
+    let effective_password = if password.is_empty() {
+        load_player_hash(&data_dir).password
+    } else {
+        password
+    };
+    save_player_hash(&data_dir, &username, &effective_password)?;
 
     if !enabled {
         stop_radio_daemon_if_running();
@@ -394,7 +412,7 @@ pub fn get_radio_state() -> RadioPlayerState {
 }
 
 #[tauri::command]
-pub fn radio_control(
+pub async fn radio_control(
     state: State<'_, AppState>,
     action: String,
     value: Option<String>,
@@ -402,8 +420,12 @@ pub fn radio_control(
     let data_dir = resolve_data_dir();
     let act = action.trim().to_ascii_lowercase();
     if act == "quit" || act == "stop" {
-        let _ = send_daemon_command(&data_dir, "QUIT");
-        return Ok(read_radio_state_file(&data_dir));
+        return tokio::task::spawn_blocking(move || {
+            let _ = send_daemon_command(&data_dir, "QUIT");
+            Ok(read_radio_state_file(&data_dir))
+        })
+        .await
+        .map_err(|e| format!("Radio control task failed: {e}"))?;
     }
 
     let cfg = state
@@ -411,7 +433,6 @@ pub fn radio_control(
         .lock()
         .map_err(|_| "Config mutex poisoned".to_string())?
         .clone();
-    spawn_radio_daemon_if_ready(&cfg)?;
 
     let cmd = match act.as_str() {
         "open" => "OPEN".to_string(),
@@ -432,8 +453,14 @@ pub fn radio_control(
         }
         other => return Err(format!("Unsupported radio action '{other}'")),
     };
-    send_daemon_command(&data_dir, &cmd)?;
-    Ok(read_radio_state_file(&data_dir))
+
+    tokio::task::spawn_blocking(move || {
+        spawn_radio_daemon_if_ready(&cfg)?;
+        send_daemon_command(&data_dir, &cmd)?;
+        Ok(read_radio_state_file(&data_dir))
+    })
+    .await
+    .map_err(|e| format!("Radio control task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -443,52 +470,65 @@ pub fn get_external_badges() -> Vec<ExternalBadge> {
 }
 
 #[tauri::command]
-pub fn badge_click(
+pub async fn badge_click(
     state: State<'_, AppState>,
     id: String,
     action: Option<String>,
 ) -> Result<(), String> {
     if id.trim() == "radio" {
-        let data_dir = resolve_data_dir();
-        if action.as_deref() == Some("skip") {
-            send_daemon_command(&data_dir, "NEXT")?;
-            return Ok(());
-        }
-        if let Ok(resp) = send_daemon_command(&data_dir, "TOGGLE") {
-            if resp == "OK" {
-                return Ok(());
-            }
-        }
         let cfg = state
             .config
             .lock()
             .map_err(|_| "Config mutex poisoned".to_string())?
             .clone();
-        spawn_radio_daemon_if_ready(&cfg)?;
+        tokio::task::spawn_blocking(move || {
+            let data_dir = resolve_data_dir();
+            if action.as_deref() == Some("skip") {
+                send_daemon_command(&data_dir, "NEXT")?;
+                return Ok(());
+            }
+            if let Ok(resp) = send_daemon_command(&data_dir, "TOGGLE") {
+                if resp == "OK" {
+                    return Ok(());
+                }
+            }
+            spawn_radio_daemon_if_ready(&cfg)
+        })
+        .await
+        .map_err(|e| format!("Badge click task failed: {e}"))??;
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn relaunch_radio_daemon(state: State<'_, AppState>) -> Result<RadioSettings, String> {
-    stop_radio_daemon_if_running();
-    std::thread::sleep(Duration::from_millis(200));
+pub async fn relaunch_radio_daemon(state: State<'_, AppState>) -> Result<RadioSettings, String> {
     let cfg = state
         .config
         .lock()
         .map_err(|_| "Config mutex poisoned".to_string())?
         .clone();
-    spawn_radio_daemon_if_ready(&cfg)?;
-    Ok(build_radio_settings(&cfg))
+    tokio::task::spawn_blocking(move || {
+        stop_radio_daemon_if_running();
+        std::thread::sleep(Duration::from_millis(200));
+        spawn_radio_daemon_if_ready(&cfg)?;
+        Ok(build_radio_settings(&cfg))
+    })
+    .await
+    .map_err(|e| format!("Radio relaunch task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn stop_radio_daemon(state: State<'_, AppState>) -> Result<RadioSettings, String> {
-    stop_radio_daemon_if_running();
-    std::thread::sleep(Duration::from_millis(120));
+pub async fn stop_radio_daemon(state: State<'_, AppState>) -> Result<RadioSettings, String> {
     let cfg = state
         .config
         .lock()
-        .map_err(|_| "Config mutex poisoned".to_string())?;
-    Ok(build_radio_settings(&cfg))
+        .map_err(|_| "Config mutex poisoned".to_string())?
+        .clone();
+    tokio::task::spawn_blocking(move || {
+        stop_radio_daemon_if_running();
+        std::thread::sleep(Duration::from_millis(120));
+        Ok(build_radio_settings(&cfg))
+    })
+    .await
+    .map_err(|e| format!("Radio stop task failed: {e}"))?
 }

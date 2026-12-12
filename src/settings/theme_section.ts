@@ -27,9 +27,12 @@ export class ThemeSection {
   };
 
   constructor(private handlers: ConfigHandlers) {
-    const { details, body } = makeCollapsibleSection("Theme & Colors", false, () =>
-      this.handlers.onLayoutChange?.(),
-    );
+    const { details, body } = makeCollapsibleSection("Theme & Colors", false, () => {
+      if (this.details.open) {
+        this.syncHueControlsOnly();
+      }
+      this.handlers.onLayoutChange?.();
+    });
     this.details = details;
     this.build(body);
   }
@@ -163,6 +166,12 @@ export class ThemeSection {
   public syncLiveHue(hue: number): void {
     const h = ((Math.round(hue) % 360) + 360) % 360;
     this.themeColorState.hue = h;
+    if (!this.details.open) return;
+    this.syncHueControlsOnly();
+  }
+
+  private syncHueControlsOnly(): void {
+    const h = this.themeColorState.hue;
     if (this.hueSliderEl) this.hueSliderEl.value = String(h);
     if (this.hueValEl) this.hueValEl.textContent = `${h}°`;
     this.syncThemeSwatch();

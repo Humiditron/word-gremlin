@@ -8,6 +8,8 @@ export interface ChatHandlers {
   onQuitApp?: () => Promise<void>;
   onRadioControl?: (action: string, value?: string) => Promise<void> | void;
   onToggleContext?: (enabled: boolean) => Promise<void> | void;
+  onClearHistory?: () => Promise<void> | void;
+  onDeleteMessage?: (role: "user" | "gremlin", text: string) => Promise<void> | void;
   onSpeak?: (text: string, sourceId?: string) => Promise<void>;
   onStopSpeak?: () => void;
   shouldAutoSpeak?: () => boolean;
@@ -145,6 +147,19 @@ export class ChatDrawer {
 
   public appendSystemNotice(text: string): void {
     this.appendMessage("gremlin", text);
+  }
+
+  public clearChat(): void {
+    if (this.activeSpeakId !== null) {
+      this.handlers.onStopSpeak?.();
+    }
+    this.speakButtons.clear();
+    this.logEl.innerHTML = "";
+    this.appendMessage(
+      "gremlin",
+      "Started a new chat. Copy text for instant deterministic checks, or ask me here (Ctrl+Shift+Space).",
+    );
+    void this.handlers.onClearHistory?.();
   }
 
   public setTtsStatus(status: TtsStatus): void {
@@ -401,9 +416,18 @@ export class ChatDrawer {
       this.handlers.onLayoutChange?.();
     };
 
+    const clearBtn = document.createElement("button");
+    clearBtn.className = "gremlin-btn chat-header-icon-btn";
+    clearBtn.type = "button";
+    clearBtn.appendChild(Icons.trash());
+    clearBtn.title = "New Chat (clear chat history)";
+    clearBtn.setAttribute("aria-label", "New Chat");
+    clearBtn.onclick = () => this.clearChat();
+
     headerBtns.appendChild(this.headerStopBtn);
     headerBtns.appendChild(this.radioHeaderBtn);
     headerBtns.appendChild(ctxBtn);
+    headerBtns.appendChild(clearBtn);
     headerBtns.appendChild(cfgBtn);
     headerBtns.appendChild(hideBtn);
 
@@ -626,6 +650,23 @@ export class ChatDrawer {
     const msgId = `chat-${++this.msgSeq}`;
     const div = document.createElement("div");
     div.className = `chat-msg ${role}`;
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "chat-msg-delete";
+    delBtn.textContent = "×";
+    delBtn.title = "Delete message";
+    delBtn.setAttribute("aria-label", "Delete message");
+    delBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      if (this.activeSpeakId === msgId) {
+        this.handlers.onStopSpeak?.();
+      }
+      this.speakButtons.delete(msgId);
+      div.remove();
+      void this.handlers.onDeleteMessage?.(role, text);
+    };
+    div.appendChild(delBtn);
     if (toolCalls && toolCalls.length > 0) {
       for (const tc of toolCalls) {
         const trace = document.createElement("div");

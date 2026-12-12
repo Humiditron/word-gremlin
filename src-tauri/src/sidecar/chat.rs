@@ -1,7 +1,18 @@
-use super::mcp::{
-    discover_all_mcp_tools, invoke_mcp_server_stdio_async, invoke_mcp_tool_stdio,
+/*
+######################################################
+||                                                  ||
+||  File:       chat.rs                             ||
+||  Abstract:   Chat completion & MCP loop.         ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
+use super::mcp::{discover_all_mcp_tools, invoke_mcp_server_stdio_async, invoke_mcp_tool_stdio};
+use super::{
+    log_tool_call, make_tool_record, ChatReply, RemoteModelInfo, SidecarSupervisor, ToolCallRecord,
 };
-use super::{log_tool_call, make_tool_record, ChatReply, RemoteModelInfo, SidecarSupervisor, ToolCallRecord};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Instant;
@@ -14,12 +25,7 @@ impl SidecarSupervisor {
         }
         let sys = "Correct spelling, phonetic typos, and grammar in the user's text. Preserve original intent, tone, and formatting. Reply with ONLY the corrected text, with no explanation or surrounding quotes.";
         let reply = self.complete_messages(trimmed, sys, false).await?;
-        let cleaned = reply
-            .content
-            .trim()
-            .trim_matches('"')
-            .trim()
-            .to_string();
+        let cleaned = reply.content.trim().trim_matches('"').trim().to_string();
         if cleaned.is_empty() {
             return Err("LLM returned an empty correction".to_string());
         }
@@ -90,10 +96,9 @@ impl SidecarSupervisor {
             None => None,
         };
         let url = match remote_cfg {
-            Some((_, remote)) => format!(
-                "{}/chat/completions",
-                remote.base_url.trim_end_matches('/')
-            ),
+            Some((_, remote)) => {
+                format!("{}/chat/completions", remote.base_url.trim_end_matches('/'))
+            }
             None => format!("{}/v1/chat/completions", self.endpoint_base()),
         };
         let max_tokens = match remote_cfg {
@@ -211,9 +216,7 @@ impl SidecarSupervisor {
                     let wait_hint = retry_after
                         .map(|r| format!(" (retry after: {r})"))
                         .unwrap_or_default();
-                    return Err(format!(
-                        "Rate limit reached (HTTP 429){wait_hint}: {txt}"
-                    ));
+                    return Err(format!("Rate limit reached (HTTP 429){wait_hint}: {txt}"));
                 }
                 if status == reqwest::StatusCode::NOT_FOUND
                     && remote_cfg.map(|(p, _)| p == "openrouter").unwrap_or(false)
@@ -284,8 +287,11 @@ impl SidecarSupervisor {
             used_mcp_tools = true;
             messages.push(msg.clone());
 
-            for tc in tool_calls {
-                let call_id = tc["id"].as_str().unwrap_or("call_1").to_string();
+            for (idx, tc) in tool_calls.iter().enumerate() {
+                let call_id = tc["id"]
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("call_{}", idx + 1));
                 let fn_name = tc["function"]["name"].as_str().unwrap_or("");
                 let parsed_args: Value = match &tc["function"]["arguments"] {
                     Value::String(raw_args) => {
@@ -294,7 +300,9 @@ impl SidecarSupervisor {
                             json!({})
                         } else {
                             serde_json::from_str(trimmed).map_err(|e| {
-                                format!("LLM emitted invalid JSON arguments for tool '{fn_name}': {e}")
+                                format!(
+                                    "LLM emitted invalid JSON arguments for tool '{fn_name}': {e}"
+                                )
                             })?
                         }
                     }
@@ -328,7 +336,10 @@ impl SidecarSupervisor {
                 );
                 log_tool_call(&rec);
                 recorded_calls.push(rec);
-                let tool_output = res?;
+                let tool_output = match res {
+                    Ok(out) => out,
+                    Err(err_msg) => format!("Tool error: {err_msg}"),
+                };
                 messages.push(json!({
                     "role": "tool",
                     "tool_call_id": call_id,
@@ -567,7 +578,12 @@ pub(crate) fn parse_direct_tool_intent(prompt: &str) -> Option<(String, Value)> 
         }
     }
 
-    for prefix in ["web dict lookup ", "web dict ", "online dict ", "web_dict_lookup "] {
+    for prefix in [
+        "web dict lookup ",
+        "web dict ",
+        "online dict ",
+        "web_dict_lookup ",
+    ] {
         if lower.starts_with(prefix) {
             let w = trimmed[prefix.len()..].trim();
             if !w.is_empty() {
@@ -576,9 +592,17 @@ pub(crate) fn parse_direct_tool_intent(prompt: &str) -> Option<(String, Value)> 
         }
     }
 
-    for prefix in ["dict lookup ", "dict ", "define ", "definition of ", "lookup "] {
+    for prefix in [
+        "dict lookup ",
+        "dict ",
+        "define ",
+        "definition of ",
+        "lookup ",
+    ] {
         if lower.starts_with(prefix) {
-            let w = trimmed[prefix.len()..].trim().trim_end_matches(['?', '.', '!']);
+            let w = trimmed[prefix.len()..]
+                .trim()
+                .trim_end_matches(['?', '.', '!']);
             if !w.is_empty() && !w.contains(' ') {
                 return Some(("dict_lookup".to_string(), json!({ "word": w })));
             }
@@ -617,14 +641,22 @@ pub(crate) fn parse_direct_tool_intent(prompt: &str) -> Option<(String, Value)> 
 
 pub(crate) fn validate_tool_call_args(fn_name: &str, args: &Value) -> Result<(), String> {
     if matches!(fn_name, "dict_lookup" | "web_dict_lookup" | "user_dict_add") {
-        let cur = args.get("word").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let cur = args
+            .get("word")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
         if cur.is_empty() || cur.eq_ignore_ascii_case("word") {
             return Err(format!(
                 "LLM emitted invalid or placeholder 'word' argument ('{cur}') for '{fn_name}'"
             ));
         }
     } else if fn_name == "wiki_lookup" {
-        let cur = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let cur = args
+            .get("query")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
         if cur.is_empty() || cur.eq_ignore_ascii_case("query") {
             return Err(format!(
                 "LLM emitted invalid or placeholder 'query' argument ('{cur}') for '{fn_name}'"

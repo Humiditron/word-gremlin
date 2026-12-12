@@ -1,4 +1,4 @@
-import type { TtsDownloadProgress, TtsStatus } from "../types";
+import type { TtsDownloadProgress, TtsParamOverrides, TtsStatus } from "../types";
 import {
   ConfigHandlers,
   hideProgressBar,
@@ -17,6 +17,7 @@ export class TtsSection {
   private ttsVoiceDescEl!: HTMLDivElement;
   private ttsLoadBtnEl!: HTMLButtonElement;
   private ttsTestBtnEl!: HTMLButtonElement;
+  private ttsResetBtnEl!: HTMLButtonElement;
   private ttsStatusEl!: HTMLDivElement;
   private ttsProgressTrackEl!: HTMLDivElement;
   private ttsProgressFillEl!: HTMLDivElement;
@@ -25,12 +26,21 @@ export class TtsSection {
   private speedValEl!: HTMLSpanElement;
   private tempSlider!: HTMLInputElement;
   private tempValEl!: HTMLSpanElement;
+  private stepsRow!: HTMLDivElement;
   private stepsSlider!: HTMLInputElement;
   private stepsValEl!: HTMLSpanElement;
   private noiseSlider!: HTMLInputElement;
   private noiseValEl!: HTMLSpanElement;
   private eosSlider!: HTMLInputElement;
   private eosValEl!: HTMLSpanElement;
+
+  private overrides: TtsParamOverrides = {
+    speed: false,
+    temperature: false,
+    sampler_decode_steps: false,
+    noise_clamp: false,
+    eos_threshold: false,
+  };
 
   constructor(private handlers: ConfigHandlers) {
     const { details, body } = makeCollapsibleSection("Voice & TTS (Pocket TTS 18M)", false, () =>
@@ -78,7 +88,10 @@ export class TtsSection {
       0.05,
       1.0,
       (v) => `${v.toFixed(2)}×`,
-      () => void this.persistTtsSettings(),
+      () => {
+        this.overrides.speed = true;
+        void this.persistTtsSettings();
+      },
     );
     this.speedSlider = speedRow.slider;
     this.speedValEl = speedRow.valEl;
@@ -89,9 +102,12 @@ export class TtsSection {
       0.0,
       1.5,
       0.05,
-      0.7,
+      0.3,
       (v) => v.toFixed(2),
-      () => void this.persistTtsSettings(),
+      () => {
+        this.overrides.temperature = true;
+        void this.persistTtsSettings();
+      },
     );
     this.tempSlider = tempRow.slider;
     this.tempValEl = tempRow.valEl;
@@ -102,10 +118,14 @@ export class TtsSection {
       1,
       20,
       1,
-      2,
+      1,
       (v) => String(Math.round(v)),
-      () => void this.persistTtsSettings(),
+      () => {
+        this.overrides.sampler_decode_steps = true;
+        void this.persistTtsSettings();
+      },
     );
+    this.stepsRow = stepsRow.row;
     this.stepsSlider = stepsRow.slider;
     this.stepsValEl = stepsRow.valEl;
 
@@ -115,9 +135,12 @@ export class TtsSection {
       0.0,
       5.0,
       0.1,
-      2.0,
-      (v) => v.toFixed(1),
-      () => void this.persistTtsSettings(),
+      0.0,
+      (v) => (v <= 0 ? "Off" : v.toFixed(1)),
+      (v) => {
+        this.overrides.noise_clamp = v > 0;
+        void this.persistTtsSettings();
+      },
     );
     this.noiseSlider = noiseRow.slider;
     this.noiseValEl = noiseRow.valEl;
@@ -128,9 +151,12 @@ export class TtsSection {
       -10.0,
       0.0,
       0.25,
-      -4.0,
+      -1.0,
       (v) => v.toFixed(2),
-      () => void this.persistTtsSettings(),
+      () => {
+        this.overrides.eos_threshold = true;
+        void this.persistTtsSettings();
+      },
     );
     this.eosSlider = eosRow.slider;
     this.eosValEl = eosRow.valEl;
@@ -164,8 +190,24 @@ export class TtsSection {
         this.ttsStatusEl.textContent = `Error: ${String(err)}`;
       }
     };
+    this.ttsResetBtnEl = document.createElement("button");
+    this.ttsResetBtnEl.className = "gremlin-btn";
+    this.ttsResetBtnEl.textContent = "Reset";
+    this.ttsResetBtnEl.title = "Reset runtime voice sliders to active skin/model defaults";
+    this.ttsResetBtnEl.disabled = true;
+    this.ttsResetBtnEl.onclick = () => {
+      this.overrides = {
+        speed: false,
+        temperature: false,
+        sampler_decode_steps: false,
+        noise_clamp: false,
+        eos_threshold: false,
+      };
+      void this.persistTtsSettings();
+    };
     ttsBtnRow.appendChild(this.ttsLoadBtnEl);
     ttsBtnRow.appendChild(this.ttsTestBtnEl);
+    ttsBtnRow.appendChild(this.ttsResetBtnEl);
     ttsSec.appendChild(ttsBtnRow);
 
     this.ttsStatusEl = document.createElement("div");
@@ -196,23 +238,39 @@ export class TtsSection {
     if (this.ttsEnabledInput) this.ttsEnabledInput.checked = status.enabled;
     if (this.ttsAutoSpeakInput) this.ttsAutoSpeakInput.checked = status.auto_speak;
 
+    this.overrides = { ...status.overrides };
+    if (this.ttsResetBtnEl) {
+      this.ttsResetBtnEl.disabled = !(
+        this.overrides.speed ||
+        this.overrides.temperature ||
+        this.overrides.sampler_decode_steps ||
+        this.overrides.noise_clamp ||
+        this.overrides.eos_threshold
+      );
+    }
+
     const spd = status.speed ?? 1.0;
     this.speedSlider.value = String(spd);
     this.speedValEl.textContent = `${spd.toFixed(2)}×`;
 
-    const tmp = status.temperature ?? 0.7;
+    const tmp = status.temperature ?? status.default_temperature ?? 0.3;
     this.tempSlider.value = String(tmp);
     this.tempValEl.textContent = tmp.toFixed(2);
 
-    const stp = status.sampler_decode_steps ?? 2;
+    const stp = status.supports_decode_steps ? (status.sampler_decode_steps ?? 1) : 1;
     this.stepsSlider.value = String(stp);
     this.stepsValEl.textContent = String(Math.round(stp));
+    this.stepsSlider.disabled = !status.supports_decode_steps;
+    this.stepsRow.classList.toggle("disabled", !status.supports_decode_steps);
+    this.stepsRow.title = status.supports_decode_steps
+      ? "Flow-matching decode steps (1–20)"
+      : `Fixed at 1 step for ${status.flow_type} models`;
 
-    const ns = status.noise_clamp ?? 2.0;
+    const ns = status.noise_clamp ?? 0.0;
     this.noiseSlider.value = String(ns);
-    this.noiseValEl.textContent = ns.toFixed(1);
+    this.noiseValEl.textContent = ns <= 0 ? "Off" : ns.toFixed(1);
 
-    const eos = status.eos_threshold ?? -4.0;
+    const eos = status.eos_threshold ?? status.default_eos_threshold ?? -1.0;
     this.eosSlider.value = String(eos);
     this.eosValEl.textContent = eos.toFixed(2);
 
@@ -280,16 +338,23 @@ export class TtsSection {
   }
 
   private async persistTtsSettings(): Promise<void> {
-    const next = await this.handlers.onSaveTtsSettings(
-      Boolean(this.ttsEnabledInput?.checked),
-      Boolean(this.ttsAutoSpeakInput?.checked),
-      this.ttsVoiceSelectEl?.value ?? "",
-      Number(this.speedSlider.value),
-      Number(this.tempSlider.value),
-      Math.round(Number(this.stepsSlider.value)),
-      Number(this.noiseSlider.value),
-      Number(this.eosSlider.value),
-    );
-    this.setTtsStatus(next);
+    try {
+      const noiseVal = Number(this.noiseSlider.value);
+      const next = await this.handlers.onSaveTtsSettings(
+        Boolean(this.ttsEnabledInput?.checked),
+        Boolean(this.ttsAutoSpeakInput?.checked),
+        this.ttsVoiceSelectEl?.value ?? "",
+        this.overrides.speed ? Number(this.speedSlider.value) : null,
+        this.overrides.temperature ? Number(this.tempSlider.value) : null,
+        this.overrides.sampler_decode_steps ? Math.round(Number(this.stepsSlider.value)) : null,
+        this.overrides.noise_clamp && noiseVal > 0 ? noiseVal : null,
+        this.overrides.eos_threshold ? Number(this.eosSlider.value) : null,
+      );
+      this.setTtsStatus(next);
+    } catch (err) {
+      if (this.ttsStatusEl) {
+        this.ttsStatusEl.textContent = `TTS error: ${String(err)}`;
+      }
+    }
   }
 }

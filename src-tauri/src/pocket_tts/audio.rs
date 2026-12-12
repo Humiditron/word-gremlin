@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       audio.rs                            ||
+||  Abstract:   Pocket TTS WAV audio helpers.       ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 //! Audio input and output: port of `pocket_tts/data/audio.py` and
 //! `pocket_tts/data/audio_utils.py`.
 

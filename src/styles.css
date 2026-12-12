@@ -83,6 +83,8 @@ canvas.gremlin-canvas:active {
   min-height: 140px;
   max-width: 90vw;
   max-height: 85vh;
+  isolation: isolate;
+  backface-visibility: hidden;
 }
 
 .hidden {
@@ -428,9 +430,14 @@ input[type="range"]:hover::-webkit-slider-thumb {
   overflow-y: scroll;
   overflow-x: hidden;
   overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding-right: 4px;
   padding-bottom: 6px;
   display: block;
+  transform: translateZ(0);
+  will-change: scroll-position;
+  contain: layout style paint;
 }
 
 .llm-subpanel {
@@ -501,6 +508,7 @@ input[type="range"]:hover::-webkit-slider-thumb {
   flex-direction: column;
   gap: 8px;
   overflow: hidden;
+  background: var(--gremlin-bg);
 }
 
 #chat-drawer:has(.chat-radio-player:not(.hidden)) {
@@ -751,20 +759,51 @@ input[type="range"]:hover::-webkit-slider-thumb {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding-right: 4px;
   user-select: text;
+  transform: translateZ(0);
+  will-change: scroll-position;
+  contain: layout style paint;
 }
 
 .chat-msg {
-  padding: 6px 8px;
+  position: relative;
+  padding: 6px 22px 6px 8px;
   border-radius: 5px;
   background: color-mix(in srgb, var(--gremlin-fg) 5%, transparent);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.chat-msg-delete {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  background: transparent;
+  border: none;
+  color: var(--gremlin-fg);
+  opacity: 0;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 1px 4px;
+  border-radius: 3px;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.chat-msg:hover .chat-msg-delete,
+.chat-msg:focus-within .chat-msg-delete {
+  opacity: 0.65;
+}
+
+.chat-msg-delete:hover {
+  opacity: 1;
+  color: var(--gremlin-accent);
 }
 
 .chat-msg.user {
@@ -1017,6 +1056,7 @@ input[type="range"]:hover::-webkit-slider-thumb {
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
+  contain: layout style;
 }
 
 .config-accordion-summary {
@@ -1186,4 +1226,9 @@ input[type="range"]:hover::-webkit-slider-thumb {
 }
 .chat-status-clickable:hover {
   border-color: var(--gremlin-accent);
+}
+
+.config-row.disabled {
+  opacity: 0.45;
+  pointer-events: none;
 }

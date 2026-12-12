@@ -1,23 +1,57 @@
+/*
+######################################################
+||                                                  ||
+||  File:       config.rs                           ||
+||  Abstract:   Pocket TTS YAML config loader.      ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 //! The YAML model configs of `pocket_tts/utils/config.py`, and their translation to the
 //! `config.json` schema of xn-ptts.
 //!
 //! The configs of the Python package are embedded in the binary; any other YAML file, local or
 //! remote, is read with the same schema, unknown fields being an error as with pydantic.
 
-use anyhow::{Context, Result, bail};
+use crate::pocket_tts::defaults::{DEFAULT_EOS_THRESHOLD, DEFAULT_LANGUAGE};
+use crate::pocket_tts::download::download_if_necessary;
+use anyhow::{bail, Context, Result};
 pub use ptts::flow_lm::FlowType;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
 pub const CONFIGS: &[(&str, &str)] = &[
     ("english", include_str!("configs/english.yaml")),
-    ("english_18m_2026-10", include_str!("configs/english_18m_2026-10.yaml")),
-    ("english_18m_refl_2026-10", include_str!("configs/english_18m_refl_2026-10.yaml")),
-    ("english_2m_2026-10", include_str!("configs/english_2m_2026-10.yaml")),
-    ("english_2m_refl_2026-10", include_str!("configs/english_2m_refl_2026-10.yaml")),
-    ("english_7m_2026-10", include_str!("configs/english_7m_2026-10.yaml")),
-    ("english_7m_refl_2026-10", include_str!("configs/english_7m_refl_2026-10.yaml")),
-    ("english_drifting_26-09", include_str!("configs/english_drifting_26-09.yaml")),
+    (
+        "english_18m_2026-10",
+        include_str!("configs/english_18m_2026-10.yaml"),
+    ),
+    (
+        "english_18m_refl_2026-10",
+        include_str!("configs/english_18m_refl_2026-10.yaml"),
+    ),
+    (
+        "english_2m_2026-10",
+        include_str!("configs/english_2m_2026-10.yaml"),
+    ),
+    (
+        "english_2m_refl_2026-10",
+        include_str!("configs/english_2m_refl_2026-10.yaml"),
+    ),
+    (
+        "english_7m_2026-10",
+        include_str!("configs/english_7m_2026-10.yaml"),
+    ),
+    (
+        "english_7m_refl_2026-10",
+        include_str!("configs/english_7m_refl_2026-10.yaml"),
+    ),
+    (
+        "english_drifting_26-09",
+        include_str!("configs/english_drifting_26-09.yaml"),
+    ),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -81,7 +115,10 @@ pub struct LookupTable {
 #[serde(deny_unknown_fields)]
 pub struct FlowLMConfig {
     /// Unused: the model always runs in float32 (or int8 with `--quantize`).
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "Deserialized from upstream YAML schema; model always runs in f32 or int8."
+    )]
     pub dtype: String,
     pub flow: FlowConfig,
     pub transformer: FlowLMTransformerConfig,
@@ -142,7 +179,10 @@ pub struct QuantizerConfig {
 #[serde(deny_unknown_fields)]
 pub struct MimiConfig {
     /// Unused: Mimi always runs in float32.
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "Deserialized from upstream YAML schema; Mimi always runs in f32."
+    )]
     pub dtype: String,
     pub sample_rate: usize,
     pub channels: usize,
@@ -218,7 +258,7 @@ fn default_temperature() -> f32 {
 }
 
 fn default_eos_threshold() -> f32 {
-    super::defaults::DEFAULT_EOS_THRESHOLD
+    DEFAULT_EOS_THRESHOLD
 }
 
 /// Where a config came from.
@@ -260,7 +300,7 @@ impl Config {
         }
         let (yaml, origin) = match config {
             None => {
-                let language = language.unwrap_or(super::defaults::DEFAULT_LANGUAGE);
+                let language = language.unwrap_or(DEFAULT_LANGUAGE);
                 let Some((_, yaml)) = CONFIGS.iter().find(|(name, _)| *name == language) else {
                     bail!(
                         "Config file not found: pocket_tts/config/{language}.yaml. Did you make a typo? Available languages: {:?}",
@@ -273,14 +313,14 @@ impl Config {
             Some(path) => {
                 // hf:// paths may carry a "@revision" suffix, strip it before checking the extension.
                 let suffix_source = if path.starts_with("hf://") {
-                    path.split('@').next().unwrap()
+                    path.split('@').next().unwrap_or(path)
                 } else {
                     path
                 };
                 if !(suffix_source.ends_with(".yaml") || suffix_source.ends_with(".yml")) {
                     bail!("Config should be a path to a YAML file ending with .yaml")
                 }
-                let local = super::download::download_if_necessary(path)?;
+                let local = download_if_necessary(path)?;
                 if !local.exists() {
                     bail!(
                         "Config file not found: {}. Did you make a typo?",
@@ -469,10 +509,7 @@ mod tests {
     #[test]
     fn the_eos_threshold_defaults_to_the_python_one() {
         let config = english_with("").unwrap();
-        assert_eq!(
-            config.default_eos_threshold,
-            crate::pocket_tts::defaults::DEFAULT_EOS_THRESHOLD
-        );
+        assert_eq!(config.default_eos_threshold, DEFAULT_EOS_THRESHOLD);
         let config = english_with("default_eos_threshold: -1.0").unwrap();
         assert_eq!(config.default_eos_threshold, -1.0);
     }

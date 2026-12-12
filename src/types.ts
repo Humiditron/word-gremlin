@@ -5,6 +5,15 @@ export interface SkinStateConfig {
   next?: string;
 }
 
+export interface SkinVoiceParams {
+  speed?: number | null;
+  temperature?: number | null;
+  sampler_decode_steps?: number | null;
+  noise_clamp?: number | null;
+  eos_threshold?: number | null;
+  frames_after_eos?: number | null;
+}
+
 export interface SkinManifest {
   schema_version: number;
   id: string;
@@ -22,6 +31,7 @@ export interface SkinManifest {
   persona: {
     system_prompt: string;
     voice?: string | null;
+    voice_params?: SkinVoiceParams | null;
   };
 }
 
@@ -200,12 +210,24 @@ export interface TtsVoiceOption {
   description: string;
 }
 
+export interface TtsParamOverrides {
+  speed: boolean;
+  temperature: boolean;
+  sampler_decode_steps: boolean;
+  noise_clamp: boolean;
+  eos_threshold: boolean;
+}
+
 export interface TtsStatus {
   enabled: boolean;
   auto_speak: boolean;
   loaded: boolean;
   model: string;
   quant: string;
+  flow_type: string;
+  supports_decode_steps: boolean;
+  default_temperature: number;
+  default_eos_threshold: number;
   active_skin: string;
   skin_default_voice: string | null;
   voice: string;
@@ -215,6 +237,7 @@ export interface TtsStatus {
   sampler_decode_steps: number | null;
   noise_clamp: number | null;
   eos_threshold: number | null;
+  overrides: TtsParamOverrides;
   voices: TtsVoiceOption[];
   error: string | null;
 }
@@ -249,6 +272,7 @@ export interface RadioSettings {
   provider: string;
   username: string;
   password: string;
+  has_password: boolean;
   has_env_user: boolean;
   has_env_password: boolean;
   default_station: string;

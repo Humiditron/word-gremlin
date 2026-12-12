@@ -1,5 +1,16 @@
+/*
+######################################################
+||                                                  ||
+||  File:       tts.rs                              ||
+||  Abstract:   TTS supervisor & WSOLA stretch.     ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 use crate::config::{resolve_data_dir, TtsConfig};
-use crate::pocket_tts::config::Config as PocketConfig;
+use crate::pocket_tts::config::{Config as PocketConfig, FlowType};
 use crate::pocket_tts::defaults;
 use crate::pocket_tts::model::{GenerationParams, LoadOptions, TtsModel, VoiceState};
 use crate::skins::SkinVoiceParams;
@@ -18,6 +29,15 @@ pub struct TtsVoiceOption {
     pub description: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TtsParamOverrides {
+    pub speed: bool,
+    pub temperature: bool,
+    pub sampler_decode_steps: bool,
+    pub noise_clamp: bool,
+    pub eos_threshold: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtsStatus {
     pub enabled: bool,
@@ -25,6 +45,10 @@ pub struct TtsStatus {
     pub loaded: bool,
     pub model: String,
     pub quant: String,
+    pub flow_type: String,
+    pub supports_decode_steps: bool,
+    pub default_temperature: f32,
+    pub default_eos_threshold: f32,
     pub active_skin: String,
     pub skin_default_voice: Option<String>,
     pub voice: String,
@@ -34,6 +58,7 @@ pub struct TtsStatus {
     pub sampler_decode_steps: Option<usize>,
     pub noise_clamp: Option<f32>,
     pub eos_threshold: Option<f32>,
+    pub overrides: TtsParamOverrides,
     pub voices: Vec<TtsVoiceOption>,
     pub error: Option<String>,
 }
@@ -57,7 +82,10 @@ pub enum TtsStreamEvent {
 type PcmChunkHandler<'a> = &'a mut (dyn FnMut(&[f32], u32) -> Result<(), String> + Send);
 
 enum PocketBackend {
-    Q8(TtsModel<xn::quantized::Q80F32>, HashMap<String, VoiceState<xn::quantized::Q80F32>>),
+    Q8(
+        TtsModel<xn::quantized::Q80F32>,
+        HashMap<String, VoiceState<xn::quantized::Q80F32>>,
+    ),
     F32(
         TtsModel<xn::Unquantized<f32, xn::CpuDevice>>,
         HashMap<String, VoiceState<xn::Unquantized<f32, xn::CpuDevice>>>,
@@ -109,7 +137,9 @@ impl PocketBackend {
                 if !cache.contains_key(voice_key) {
                     let state = model
                         .get_state_for_audio_prompt(voice_source, false)
-                        .map_err(|e| format!("Failed to load Pocket TTS voice '{voice_source}': {e:#}"))?;
+                        .map_err(|e| {
+                            format!("Failed to load Pocket TTS voice '{voice_source}': {e:#}")
+                        })?;
                     cache.insert(voice_key.to_string(), state);
                 }
                 let voice_state = cache
@@ -131,7 +161,9 @@ impl PocketBackend {
                 if !cache.contains_key(voice_key) {
                     let state = model
                         .get_state_for_audio_prompt(voice_source, false)
-                        .map_err(|e| format!("Failed to load Pocket TTS voice '{voice_source}': {e:#}"))?;
+                        .map_err(|e| {
+                            format!("Failed to load Pocket TTS voice '{voice_source}': {e:#}")
+                        })?;
                     cache.insert(voice_key.to_string(), state);
                 }
                 let voice_state = cache
@@ -261,61 +293,33 @@ impl TtsSupervisor {
         voice_params: Option<&SkinVoiceParams>,
         custom_voices: &[(String, PathBuf)],
     ) -> TtsStatus {
-        let override_voice = cfg
-            .skin_voices
-            .get(active_skin)
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        let effective_voice = cfg.resolve_voice(active_skin, skin_default_voice);
-        let skin_default = skin_default_voice
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
         let custom = discover_custom_voices(custom_voices);
         let voices = build_voice_options(&custom);
 
         let Ok(guard) = self.state.lock() else {
-            return TtsStatus {
-                enabled: cfg.enabled,
-                auto_speak: cfg.auto_speak,
-                loaded: false,
-                model: cfg.model.clone(),
-                quant: cfg.quant.clone(),
-                active_skin: active_skin.to_string(),
-                skin_default_voice: skin_default,
-                voice: override_voice,
-                effective_voice,
-                speed: cfg.speed.clamp(0.5, 2.0),
-                temperature: cfg.temperature.or_else(|| voice_params.and_then(|p| p.temperature)),
-                sampler_decode_steps: cfg.sampler_decode_steps.or_else(|| voice_params.and_then(|p| p.sampler_decode_steps)),
-                noise_clamp: cfg.noise_clamp.or_else(|| voice_params.and_then(|p| p.noise_clamp)),
-                eos_threshold: cfg.eos_threshold.or_else(|| voice_params.and_then(|p| p.eos_threshold)),
+            return build_status(
+                cfg,
+                active_skin,
+                skin_default_voice,
+                voice_params,
                 voices,
-                error: Some("TTS state lock poisoned".to_string()),
-            };
+                false,
+                Some("TTS state lock poisoned".to_string()),
+            );
         };
         let loaded = guard
             .as_ref()
             .map(|l| l.cache_key == cache_key_for(cfg, voice_params))
             .unwrap_or(false);
-        TtsStatus {
-            enabled: cfg.enabled,
-            auto_speak: cfg.auto_speak,
-            loaded,
-            model: cfg.model.clone(),
-            quant: cfg.quant.clone(),
-            active_skin: active_skin.to_string(),
-            skin_default_voice: skin_default,
-            voice: override_voice,
-            effective_voice,
-            speed: cfg.speed.clamp(0.5, 2.0),
-            temperature: cfg.temperature.or_else(|| voice_params.and_then(|p| p.temperature)),
-            sampler_decode_steps: cfg.sampler_decode_steps.or_else(|| voice_params.and_then(|p| p.sampler_decode_steps)),
-            noise_clamp: cfg.noise_clamp.or_else(|| voice_params.and_then(|p| p.noise_clamp)),
-            eos_threshold: cfg.eos_threshold.or_else(|| voice_params.and_then(|p| p.eos_threshold)),
+        build_status(
+            cfg,
+            active_skin,
+            skin_default_voice,
+            voice_params,
             voices,
-            error: None,
-        }
+            loaded,
+            None,
+        )
     }
 
     pub fn warmup(
@@ -333,34 +337,15 @@ impl TtsSupervisor {
             .map_err(|_| "TTS state lock poisoned".to_string())?;
         ensure_loaded(&mut guard, cfg, voice_params)?;
         let voices = build_voice_options(&custom);
-        let override_voice = cfg
-            .skin_voices
-            .get(active_skin)
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        let effective_voice = cfg.resolve_voice(active_skin, skin_default_voice);
-        let skin_default = skin_default_voice
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        Ok(TtsStatus {
-            enabled: cfg.enabled,
-            auto_speak: cfg.auto_speak,
-            loaded: true,
-            model: cfg.model.clone(),
-            quant: cfg.quant.clone(),
-            active_skin: active_skin.to_string(),
-            skin_default_voice: skin_default,
-            voice: override_voice,
-            effective_voice,
-            speed: cfg.speed.clamp(0.5, 2.0),
-            temperature: cfg.temperature.or_else(|| voice_params.and_then(|p| p.temperature)),
-            sampler_decode_steps: cfg.sampler_decode_steps.or_else(|| voice_params.and_then(|p| p.sampler_decode_steps)),
-            noise_clamp: cfg.noise_clamp.or_else(|| voice_params.and_then(|p| p.noise_clamp)),
-            eos_threshold: cfg.eos_threshold.or_else(|| voice_params.and_then(|p| p.eos_threshold)),
+        Ok(build_status(
+            cfg,
+            active_skin,
+            skin_default_voice,
+            voice_params,
             voices,
-            error: None,
-        })
+            true,
+            None,
+        ))
     }
 
     pub fn speak_wav_base64(
@@ -416,11 +401,13 @@ impl TtsSupervisor {
 
         let gen_params = generation_params_for(cfg, voice_params);
         let t0 = std::time::Instant::now();
-        let raw_pcm = loaded
-            .backend
-            .synthesize(&voice_key, &voice_source, &normalized, &gen_params)?;
+        let raw_pcm =
+            loaded
+                .backend
+                .synthesize(&voice_key, &voice_source, &normalized, &gen_params)?;
         let sample_rate = loaded.backend.sample_rate();
-        let pcm = apply_speed_stretch(&raw_pcm, cfg.speed, sample_rate)?;
+        let speed = effective_speed(cfg, voice_params);
+        let pcm = apply_speed_stretch(&raw_pcm, speed, sample_rate)?;
         let audio_secs = pcm.len() as f32 / sample_rate.max(1) as f32;
         eprintln!(
             "[TTS] synthesized {:.2}s audio in {}ms (voice={})",
@@ -432,7 +419,10 @@ impl TtsSupervisor {
         Ok(base64::engine::general_purpose::STANDARD.encode(wav))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Streaming synthesis requires explicit voice, skin, and callback parameters."
+    )]
     pub fn speak_stream(
         &self,
         text: &str,
@@ -492,6 +482,7 @@ impl TtsSupervisor {
         };
 
         let gen_params = generation_params_for(cfg, voice_params);
+        let speed = effective_speed(cfg, voice_params);
         let t0 = std::time::Instant::now();
         let mut seq = 0usize;
         let mut total_samples = 0usize;
@@ -510,7 +501,7 @@ impl TtsSupervisor {
                 if first_chunk_ms.is_none() {
                     first_chunk_ms = Some(t0.elapsed().as_millis());
                 }
-                let stretched = apply_speed_stretch(chunk_pcm, cfg.speed, sample_rate)?;
+                let stretched = apply_speed_stretch(chunk_pcm, speed, sample_rate)?;
                 total_samples += stretched.len();
                 let wav = encode_pcm_f32_to_wav(&stretched, sample_rate)?;
                 let wav_base64 = base64::engine::general_purpose::STANDARD.encode(wav);
@@ -555,11 +546,111 @@ impl TtsSupervisor {
     }
 }
 
-fn generation_params_for(cfg: &TtsConfig, voice_params: Option<&SkinVoiceParams>) -> GenerationParams {
+fn active_model_metadata(model: &str) -> (&'static str, bool, f32, f32) {
+    if let Ok((cfg, _)) = PocketConfig::load(Some(model.trim()), None) {
+        let (flow_name, supports_steps) = match cfg.flow_type() {
+            FlowType::Drifting => ("drifting", false),
+            FlowType::Pointwise => ("pointwise", false),
+            FlowType::Lsd => ("lsd", true),
+            FlowType::FlowMatching => ("flow_matching", true),
+        };
+        return (
+            flow_name,
+            supports_steps,
+            cfg.default_temperature,
+            cfg.default_eos_threshold,
+        );
+    }
+    ("drifting", false, 0.3, -1.0)
+}
+
+fn effective_speed(cfg: &TtsConfig, voice_params: Option<&SkinVoiceParams>) -> f32 {
+    let raw = cfg
+        .speed
+        .or_else(|| voice_params.and_then(|p| p.speed))
+        .unwrap_or(1.0);
+    if raw.is_finite() {
+        raw.clamp(0.5, 2.0)
+    } else {
+        1.0
+    }
+}
+
+fn build_status(
+    cfg: &TtsConfig,
+    active_skin: &str,
+    skin_default_voice: Option<&str>,
+    voice_params: Option<&SkinVoiceParams>,
+    voices: Vec<TtsVoiceOption>,
+    loaded: bool,
+    error: Option<String>,
+) -> TtsStatus {
+    let override_voice = cfg
+        .skin_voices
+        .get(active_skin)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let effective_voice = cfg.resolve_voice(active_skin, skin_default_voice);
+    let skin_default = skin_default_voice
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let (flow_type, supports_decode_steps, default_temperature, default_eos_threshold) =
+        active_model_metadata(&cfg.model);
+    let overrides = TtsParamOverrides {
+        speed: cfg.speed.is_some(),
+        temperature: cfg.temperature.is_some(),
+        sampler_decode_steps: cfg.sampler_decode_steps.is_some(),
+        noise_clamp: cfg.noise_clamp.is_some(),
+        eos_threshold: cfg.eos_threshold.is_some(),
+    };
+    TtsStatus {
+        enabled: cfg.enabled,
+        auto_speak: cfg.auto_speak,
+        loaded,
+        model: cfg.model.clone(),
+        quant: cfg.quant.clone(),
+        flow_type: flow_type.to_string(),
+        supports_decode_steps,
+        default_temperature,
+        default_eos_threshold,
+        active_skin: active_skin.to_string(),
+        skin_default_voice: skin_default,
+        voice: override_voice,
+        effective_voice,
+        speed: effective_speed(cfg, voice_params),
+        temperature: cfg
+            .temperature
+            .or_else(|| voice_params.and_then(|p| p.temperature)),
+        sampler_decode_steps: cfg
+            .sampler_decode_steps
+            .or_else(|| voice_params.and_then(|p| p.sampler_decode_steps)),
+        noise_clamp: cfg
+            .noise_clamp
+            .or_else(|| voice_params.and_then(|p| p.noise_clamp)),
+        eos_threshold: cfg
+            .eos_threshold
+            .or_else(|| voice_params.and_then(|p| p.eos_threshold)),
+        overrides,
+        voices,
+        error,
+    }
+}
+
+fn generation_params_for(
+    cfg: &TtsConfig,
+    voice_params: Option<&SkinVoiceParams>,
+) -> GenerationParams {
     GenerationParams {
-        temperature: cfg.temperature.or_else(|| voice_params.and_then(|p| p.temperature)),
-        noise_clamp: cfg.noise_clamp.or_else(|| voice_params.and_then(|p| p.noise_clamp)),
-        eos_threshold: cfg.eos_threshold.or_else(|| voice_params.and_then(|p| p.eos_threshold)),
+        temperature: cfg
+            .temperature
+            .or_else(|| voice_params.and_then(|p| p.temperature)),
+        noise_clamp: cfg
+            .noise_clamp
+            .or_else(|| voice_params.and_then(|p| p.noise_clamp)),
+        eos_threshold: cfg
+            .eos_threshold
+            .or_else(|| voice_params.and_then(|p| p.eos_threshold)),
         frames_after_eos: voice_params.and_then(|p| p.frames_after_eos),
     }
 }
@@ -664,7 +755,7 @@ fn apply_speed_stretch(pcm: &[f32], speed: f32, sample_rate: u32) -> Result<Vec<
     let sr = sample_rate.max(8_000) as usize;
     // ~24ms frame (even for exact 50% overlap), ~12ms output hop, +/-6ms search tolerance
     let mut frame_len = (sr * 24 / 1000).max(256);
-    if frame_len % 2 != 0 {
+    if !frame_len.is_multiple_of(2) {
         frame_len += 1;
     }
     let hop_out = frame_len / 2;
@@ -794,11 +885,15 @@ mod tests {
 
         let fast = apply_speed_stretch(&pcm, 1.5, sr).unwrap();
         assert!(fast.len() < pcm.len());
-        assert!(fast.iter().all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
+        assert!(fast
+            .iter()
+            .all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
 
         let slow = apply_speed_stretch(&pcm, 0.75, sr).unwrap();
         assert!(slow.len() > pcm.len());
-        assert!(slow.iter().all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
+        assert!(slow
+            .iter()
+            .all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
     }
 
     #[test]
@@ -810,7 +905,10 @@ mod tests {
         assert_eq!(&wav[8..12], b"WAVE");
         assert_eq!(&wav[12..16], b"fmt ");
         assert_eq!(&wav[36..40], b"data");
-        assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 24_000);
+        assert_eq!(
+            u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]),
+            24_000
+        );
         assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 10);
     }
 
@@ -829,6 +927,7 @@ mod tests {
         let mut cfg = TtsConfig::default();
         let k_none = cache_key_for(&cfg, None);
         let params = SkinVoiceParams {
+            speed: Some(1.1),
             temperature: Some(0.25),
             sampler_decode_steps: Some(4),
             noise_clamp: Some(1.0),
@@ -873,9 +972,31 @@ mod tests {
             cfg.resolve_voice("cybernetic", Some("SkinVoice")),
             "OverrideVoice"
         );
-        assert_eq!(
-            cfg.resolve_voice("kitty", Some("KittyVoice")),
-            "KittyVoice"
-        );
+        assert_eq!(cfg.resolve_voice("kitty", Some("KittyVoice")), "KittyVoice");
+    }
+
+    #[test]
+    fn model_metadata_and_speed_override_precedence() {
+        let (flow, supports_steps, def_temp, def_eos) =
+            active_model_metadata("english_18m_refl_2026-10");
+        assert_eq!(flow, "drifting");
+        assert!(!supports_steps);
+        assert!((def_temp - 0.3).abs() < 1e-6);
+        assert!((def_eos - (-1.0)).abs() < 1e-6);
+
+        let (flow_lsd, supports_lsd, _, _) = active_model_metadata("english");
+        assert_eq!(flow_lsd, "lsd");
+        assert!(supports_lsd);
+
+        let mut cfg = TtsConfig::default();
+        let skin_params = SkinVoiceParams {
+            speed: Some(1.15),
+            ..Default::default()
+        };
+        assert!((effective_speed(&cfg, None) - 1.0).abs() < 1e-6);
+        assert!((effective_speed(&cfg, Some(&skin_params)) - 1.15).abs() < 1e-6);
+
+        cfg.speed = Some(0.85);
+        assert!((effective_speed(&cfg, Some(&skin_params)) - 0.85).abs() < 1e-6);
     }
 }

@@ -341,9 +341,13 @@ export class DiffBubble {
               addBtn.onclick = async (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
-                await this.handlers.onAddWord(issue.original.trim());
-                enabled[idx] = false;
-                renderDiffContent();
+                try {
+                  await this.handlers.onAddWord(issue.original.trim());
+                  enabled[idx] = false;
+                  renderDiffContent();
+                } catch (err) {
+                  this.showAlert("Dictionary Update Failed", String(err));
+                }
               };
               chip.appendChild(addBtn);
             }
@@ -406,10 +410,15 @@ export class DiffBubble {
           this.handlers.onDismiss();
           return true;
         }
-        const finalCorrected = buildSelectedText();
-        await this.handlers.onAcceptFix(finalCorrected);
-        this.hide();
-        return true;
+        try {
+          const finalCorrected = buildSelectedText();
+          await this.handlers.onAcceptFix(finalCorrected);
+          this.hide();
+          return true;
+        } catch (err) {
+          this.showAlert("Accept Fix Failed", String(err));
+          return false;
+        }
       };
       this.acceptTrigger = performAccept;
       acceptBtn.onclick = () => void performAccept();
@@ -422,8 +431,12 @@ export class DiffBubble {
           dictBtn.className = "gremlin-btn";
           dictBtn.textContent = "+ Dict";
           dictBtn.onclick = async () => {
-            await this.handlers.onAddWord(firstWord);
-            this.hide();
+            try {
+              await this.handlers.onAddWord(firstWord);
+              this.hide();
+            } catch (err) {
+              this.showAlert("Dictionary Update Failed", String(err));
+            }
           };
           actions.appendChild(dictBtn);
         }
