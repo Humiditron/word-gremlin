@@ -416,8 +416,9 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), String> {
                     message: format!("Invalid radio command: {err}"),
                 };
                 if let Ok(json_line) = serde_json::to_string(&resp) {
-                    let _ = writeln!(writer, "{json_line}");
-                    let _ = writer.flush();
+                    if let Err(io_err) = writeln!(writer, "{json_line}").and_then(|()| writer.flush()) {
+                        eprintln!("[gremlin-radio-mcp] failed to write error response: {io_err}");
+                    }
                 }
                 continue;
             }
@@ -425,8 +426,9 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), String> {
         match engine.handle_command(cmd) {
             Ok(should_exit) => {
                 if let Ok(json_line) = serde_json::to_string(&DaemonResponse::Ok) {
-                    let _ = writeln!(writer, "{json_line}");
-                    let _ = writer.flush();
+                    if let Err(io_err) = writeln!(writer, "{json_line}").and_then(|()| writer.flush()) {
+                        eprintln!("[gremlin-radio-mcp] failed to write ok response: {io_err}");
+                    }
                 }
                 if should_exit {
                     break;
@@ -437,8 +439,9 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), String> {
                 engine.save_state();
                 let resp = DaemonResponse::Err { message: err };
                 if let Ok(json_line) = serde_json::to_string(&resp) {
-                    let _ = writeln!(writer, "{json_line}");
-                    let _ = writer.flush();
+                    if let Err(io_err) = writeln!(writer, "{json_line}").and_then(|()| writer.flush()) {
+                        eprintln!("[gremlin-radio-mcp] failed to write error response: {io_err}");
+                    }
                 }
             }
         }

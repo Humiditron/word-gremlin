@@ -19,6 +19,7 @@ use lexical::LexicalEngine;
 use serde::{Deserialize, Serialize};
 use sidecar::{spawn_idle_reaper, SidecarSupervisor};
 use skins::SkinManager;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{
@@ -80,6 +81,7 @@ pub(crate) struct HitRect {
 }
 
 pub(crate) struct AppState {
+    pub shutdown: Arc<AtomicBool>,
     pub config: Mutex<AppConfig>,
     pub lexical: Arc<Mutex<LexicalEngine>>,
     pub skins: Mutex<SkinManager>,
@@ -93,6 +95,7 @@ pub(crate) struct AppState {
 
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.shutdown.store(true, Ordering::Relaxed);
     state.sidecar.stop();
     commands::radio::stop_radio_daemon_if_running();
     if let Some(win) = app.get_webview_window("main") {
@@ -159,10 +162,12 @@ fn main() {
         None
     };
 
+    let shutdown = Arc::new(AtomicBool::new(false));
     let hit_rects = Arc::new(Mutex::new(Vec::new()));
     let is_dragging = Arc::new(Mutex::new(false));
 
     let app_state = AppState {
+        shutdown: Arc::clone(&shutdown),
         config: Mutex::new(cfg),
         lexical: lexical.clone(),
         skins,
@@ -275,12 +280,16 @@ fn main() {
                 }
                 let rects_ref = hit_rects.clone();
                 let drag_ref = is_dragging.clone();
-                let _ = std::thread::Builder::new()
+                let hittest_shutdown = Arc::clone(&shutdown);
+                if let Err(err) = std::thread::Builder::new()
                     .name("gremlin-hittest".to_string())
                     .spawn(move || {
                         let mut last_ignore: Option<bool> = None;
-                        loop {
+                        while !hittest_shutdown.load(Ordering::Relaxed) {
                             std::thread::sleep(Duration::from_millis(40));
+                            if hittest_shutdown.load(Ordering::Relaxed) {
+                                break;
+                            }
                             let dragging = drag_ref.lock().map(|g| *g).unwrap_or(false);
                             let should_ignore = if dragging {
                                 false
@@ -313,7 +322,10 @@ fn main() {
                                 let _ = main_win.set_ignore_cursor_events(should_ignore);
                             }
                         }
-                    });
+                    })
+                {
+                    tracing::warn!(error = %err, "Failed to spawn hittest thread");
+                }
             }
             if let Some(ref alert) = startup_alert {
                 let _ = handle.emit("gremlin://startup-alert", alert.clone());
@@ -382,7 +394,9 @@ fn main() {
                             if let Ok(mut cfg) = st.config.lock() {
                                 cfg.clipboard_watch = !cfg.clipboard_watch;
                                 st.clipboard.set_enabled(cfg.clipboard_watch);
-                                let _ = cfg.save();
+                                if let Err(err) = cfg.save() {
+                                    tracing::warn!(error = %err, "Failed to save config after toggling clipboard watch");
+                                }
                                 let _ = app_handle
                                     .emit("gremlin://clipboard-watch-changed", cfg.clipboard_watch);
                             }
@@ -395,6 +409,7 @@ fn main() {
                     }
                     "quit" => {
                         if let Some(st) = app_handle.try_state::<AppState>() {
+                            st.shutdown.store(true, Ordering::Relaxed);
                             st.sidecar.stop();
                         }
                         commands::radio::stop_radio_daemon_if_running();
@@ -436,8 +451,8 @@ fn main() {
                     }
                 });
             }
-            spawn_clipboard_watcher(handle, clipboard, lexical);
-            spawn_idle_reaper(sidecar.clone(), idle_ttl);
+            spawn_clipboard_watcher(handle, clipboard, lexical, Arc::clone(&shutdown));
+            spawn_idle_reaper(sidecar.clone(), idle_ttl, Arc::clone(&shutdown));
             Ok(())
         });
 
@@ -453,6 +468,7 @@ fn main() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<AppState>() {
+                state.shutdown.store(true, Ordering::Relaxed);
                 state.sidecar.stop();
             }
             commands::radio::stop_radio_daemon_if_running();

@@ -34,6 +34,7 @@ pub use self::process::validate_gguf_file;
 
 /// Errors returned by [`SidecarSupervisor`] configuration and lifecycle operations.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum SidecarError {
     #[error("sidecar lock poisoned: {0}")]
     LockPoisoned(&'static str),
@@ -113,6 +114,7 @@ pub struct SidecarSupervisor {
 }
 
 impl SidecarSupervisor {
+    #[must_use]
     pub fn new(config: AppConfig) -> Self {
         let allow_web = AtomicBool::new(config.mcp.allow_web);
         let http = reqwest::Client::builder()
@@ -267,7 +269,9 @@ pub(crate) fn log_tool_call(record: &ToolCallRecord) {
     let log_path = resolve_data_dir().join("mcp_tool_calls.log");
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {
         if let Ok(line) = serde_json::to_string(record) {
-            let _ = writeln!(f, "{line}");
+            if let Err(err) = writeln!(f, "{line}") {
+                tracing::warn!(error = %err, "Failed to write MCP tool call log");
+            }
         }
     }
 }
@@ -343,12 +347,19 @@ pub(crate) fn make_tool_record(
     }
 }
 
-pub fn spawn_idle_reaper(supervisor: Arc<SidecarSupervisor>, ttl_seconds: u64) {
+pub fn spawn_idle_reaper(
+    supervisor: Arc<SidecarSupervisor>,
+    ttl_seconds: u64,
+    shutdown: Arc<AtomicBool>,
+) {
     let ttl = Duration::from_secs(ttl_seconds.max(10));
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(5));
-        loop {
+        while !shutdown.load(Ordering::Relaxed) {
             interval.tick().await;
+            if shutdown.load(Ordering::Relaxed) {
+                break;
+            }
             supervisor.reap_if_idle(ttl);
         }
     });

@@ -22,18 +22,26 @@ const HASH_PREFIX: &str = "WGPH1";
 
 /// Errors returned when reading or writing encrypted `player.hash` credentials.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum CredsError {
+    /// Failed to create the parent directory for `player.hash`.
     #[error("failed to create credentials directory {path}: {source}")]
     CreateDir {
+        /// Directory path that could not be created.
         path: String,
+        /// Underlying I/O error.
         #[source]
         source: std::io::Error,
     },
+    /// Failed to serialize credentials to JSON.
     #[error("failed to serialize credentials: {0}")]
     Serialize(#[from] serde_json::Error),
+    /// Failed to write the encrypted `player.hash` file.
     #[error("failed to write credentials file {path}: {source}")]
     WriteFile {
+        /// File path that could not be written.
         path: String,
+        /// Underlying I/O error.
         #[source]
         source: std::io::Error,
     },
@@ -42,7 +50,9 @@ pub enum CredsError {
 /// Decrypted Pandora credentials stored in `player.hash`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct StoredCreds {
+    /// Account username or email address.
     pub username: String,
+    /// Account password.
     pub password: String,
 }
 

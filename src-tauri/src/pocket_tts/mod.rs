@@ -12,7 +12,7 @@
 //! Vendored MIT-licensed inference modules from Kyutai Labs `pocket-tts` v4.0.1
 //! (https://github.com/kyutai-labs/pocket-tts).
 
-#![allow(dead_code)]
+#![expect(dead_code, reason = "Vendored upstream Kyutai pocket-tts modules")]
 
 pub mod audio;
 pub mod config;

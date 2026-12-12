@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 /// Station metadata entry persisted in `radio_state.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct StationEntry {
+    /// Unique station identifier token.
     pub id: String,
+    /// Human-readable station name.
     pub name: String,
 }
 
@@ -24,22 +26,39 @@ pub struct StationEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RadioPlayerState {
+    /// Whether the radio daemon is currently active.
     pub active: bool,
+    /// Whether audio playback is active.
     pub playing: bool,
+    /// Whether playback is currently paused.
     pub paused: bool,
+    /// Current track title.
     pub title: String,
+    /// Current track artist.
     pub artist: String,
+    /// Current track album name.
     pub album: String,
+    /// Current station display name.
     pub station: String,
+    /// Current station identifier token.
     pub station_id: String,
+    /// URL to album artwork for the current track.
     pub artwork_url: String,
+    /// Audio stream URL for the current track.
     pub stream_url: String,
+    /// Track duration in seconds.
     pub duration_sec: u32,
+    /// Playback volume in `[0.0, 1.0]`.
     pub volume: f32,
+    /// Whether the current track has been marked loved.
     pub loved: bool,
+    /// Monotonically increasing sequence counter for track transitions.
     pub track_seq: u64,
+    /// Available stations for the authenticated account.
     pub available_stations: Vec<StationEntry>,
+    /// Most recent daemon error message, if any.
     pub last_error: Option<String>,
+    /// Unix epoch timestamp in milliseconds of the last state update.
     pub updated_at_ms: u64,
 }
 
@@ -71,19 +90,39 @@ impl Default for RadioPlayerState {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum DaemonCommand {
+    /// Health-check ping.
     Ping,
+    /// Shut down the radio daemon cleanly.
     Quit,
+    /// Open or refresh the station list and initial track.
     Open,
+    /// Resume or start playback.
     Play,
+    /// Pause playback.
     Pause,
+    /// Toggle play/pause state.
     Toggle,
+    /// Advance to the next track.
     Next,
+    /// Send positive feedback for the current track.
     Love,
+    /// Ban the current track and advance.
     Ban,
+    /// Temporarily snooze the current track and advance.
     Tired,
-    PlayStation { query: String },
-    SetVolume { volume: f32 },
+    /// Switch to a station matching `query`.
+    PlayStation {
+        /// Station name or ID query string.
+        query: String,
+    },
+    /// Set playback volume.
+    SetVolume {
+        /// Target volume level.
+        volume: f32,
+    },
+    /// Increase playback volume.
     VolumeUp,
+    /// Decrease playback volume.
     VolumeDown,
 }
 
@@ -91,8 +130,13 @@ pub enum DaemonCommand {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum DaemonResponse {
+    /// Command succeeded.
     Ok,
-    Err { message: String },
+    /// Command failed with an error message.
+    Err {
+        /// Human-readable failure description.
+        message: String,
+    },
 }
 
 #[cfg(test)]

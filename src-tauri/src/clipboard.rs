@@ -16,6 +16,7 @@ use arboard::Clipboard;
 use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -393,11 +394,16 @@ pub fn spawn_clipboard_watcher(
     app: AppHandle,
     sentinel: Arc<ClipboardSentinel>,
     engine: Arc<Mutex<LexicalEngine>>,
+    shutdown: Arc<AtomicBool>,
 ) {
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("gremlin-clipboard".to_string())
-        .spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(250));
+        .spawn(move || {
+            while !shutdown.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(250));
+                if shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
             let report_opt = {
                 let Ok(eng) = engine.lock() else {
                     continue;
@@ -418,7 +424,11 @@ pub fn spawn_clipboard_watcher(
                     tracing::warn!(error = %err, "Failed emitting lexical-finding event");
                 }
             }
-        });
+        }
+        })
+    {
+        tracing::warn!(error = %err, "Failed to spawn clipboard watcher thread");
+    }
 }
 
 #[cfg(all(test, windows, target_pointer_width = "64"))]

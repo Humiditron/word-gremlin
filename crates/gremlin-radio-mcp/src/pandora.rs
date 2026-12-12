@@ -27,6 +27,7 @@ const OUT_KEY: &[u8] = b"6#26FRL$ZWD";
 
 /// Errors returned by [`PandoraClient`] operations.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum PandoraError {
     #[error("Pandora auth token expired (code 1001)")]
     AuthExpired,
