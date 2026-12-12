@@ -412,24 +412,12 @@ fn default_radio_provider() -> String {
     "pandora".to_string()
 }
 
-fn default_radio_bin_dir() -> String {
-    ".word-gremlin/backends/pianobar".to_string()
-}
-
-fn default_radio_download_url() -> String {
-    "https://github.com/thedmd/pianobar-windows/releases/download/2022.10.09/pianobar-2022.10.09-x64.zip".to_string()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RadioConfig {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_radio_provider")]
     pub provider: String,
-    #[serde(default = "default_radio_bin_dir")]
-    pub bin_dir: String,
-    #[serde(default = "default_radio_download_url")]
-    pub download_url: String,
     #[serde(default)]
     pub default_station: String,
     #[serde(default)]
@@ -443,32 +431,9 @@ impl Default for RadioConfig {
         Self {
             enabled: false,
             provider: default_radio_provider(),
-            bin_dir: default_radio_bin_dir(),
-            download_url: default_radio_download_url(),
             default_station: String::new(),
             autostart: false,
             squelch_on_speak: true,
-        }
-    }
-}
-
-impl RadioConfig {
-    #[expect(
-        dead_code,
-        reason = "Retained for callers inspecting raw skin voice override entries."
-    )]
-    pub fn resolved_bin_dir(&self) -> PathBuf {
-        let trimmed = self.bin_dir.trim();
-        let raw = if trimmed.is_empty() {
-            default_radio_bin_dir()
-        } else {
-            trimmed.to_string()
-        };
-        let p = Path::new(&raw);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            resolve_repo_root().join(p)
         }
     }
 }
@@ -555,6 +520,31 @@ fn merge_json_values(base: &mut serde_json::Value, overlay: &serde_json::Value) 
     }
 }
 
+fn clean_json_float(val: &serde_json::Value) -> serde_json::Value {
+    match val {
+        serde_json::Value::Number(n) if n.is_f64() => {
+            if let Some(f) = n.as_f64() {
+                let rounded = (f * 1_000_000.0).round() / 1_000_000.0;
+                if let Some(clean_num) = serde_json::Number::from_f64(rounded) {
+                    return serde_json::Value::Number(clean_num);
+                }
+            }
+            val.clone()
+        }
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(clean_json_float).collect())
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                out.insert(k.clone(), clean_json_float(v));
+            }
+            serde_json::Value::Object(out)
+        }
+        _ => val.clone(),
+    }
+}
+
 fn diff_json_values(
     default_val: &serde_json::Value,
     current_val: &serde_json::Value,
@@ -563,6 +553,14 @@ fn diff_json_values(
         return None;
     }
     match (default_val, current_val) {
+        (serde_json::Value::Number(a), serde_json::Value::Number(b)) => {
+            if let (Some(fa), Some(fb)) = (a.as_f64(), b.as_f64()) {
+                if (fa - fb).abs() < 1e-6 {
+                    return None;
+                }
+            }
+            Some(clean_json_float(current_val))
+        }
         (serde_json::Value::Object(def_map), serde_json::Value::Object(cur_map)) => {
             let mut out = serde_json::Map::new();
             for (k, cur_v) in cur_map {
@@ -573,7 +571,7 @@ fn diff_json_values(
                         }
                     }
                     None => {
-                        out.insert(k.clone(), cur_v.clone());
+                        out.insert(k.clone(), clean_json_float(cur_v));
                     }
                 }
             }
@@ -583,7 +581,7 @@ fn diff_json_values(
                 Some(serde_json::Value::Object(out))
             }
         }
-        _ => Some(current_val.clone()),
+        _ => Some(clean_json_float(current_val)),
     }
 }
 
@@ -810,6 +808,14 @@ mod tests {
         assert_eq!(user_json["active_skin"], "cybernetic");
         assert_eq!(user_json["tts"]["enabled"], true);
         assert!(user_json.get("hotkey").is_none(), "unchanged keys omitted");
+        assert!(
+            user_json["llm"].get("top_p").is_none(),
+            "unchanged f32 defaults must not leak into config.user.json"
+        );
+        assert!(
+            user_json.get("radio").is_none(),
+            "legacy pianobar keys must not leak into config.user.json"
+        );
 
         let reloaded = AppConfig::load_with_user_overlay(&default_path, &user_path)
             .expect("merged config should load");
