@@ -155,6 +155,7 @@ pub struct ClipboardSentinel {
 
 impl ClipboardSentinel {
     /// Creates a new [`ClipboardSentinel`] initialized with the current OS clipboard sequence number.
+    #[cfg_attr(not(windows), allow(clippy::missing_const_for_fn))]
     #[must_use]
     pub fn new(enabled: bool) -> Self {
         Self {
