@@ -22,6 +22,7 @@ export class ChatDrawer {
   private handlers: ChatHandlers;
   private marqueeEl!: HTMLElement;
   private marqueeTrackEl!: HTMLElement;
+  private marqueeBadges: Array<{ text: string; title: string }> = [];
   private radioEl!: HTMLElement;
   private radioArtEl!: HTMLImageElement;
   private radioArtFallbackEl!: HTMLElement;
@@ -303,25 +304,29 @@ export class ChatDrawer {
       }
     }
 
+    const unchanged =
+      badges.length === this.marqueeBadges.length &&
+      badges.every(
+        (b, idx) =>
+          b.text === this.marqueeBadges[idx].text &&
+          b.title === this.marqueeBadges[idx].title,
+      );
+    if (unchanged) {
+      return;
+    }
+    this.marqueeBadges = badges;
     this.marqueeTrackEl.innerHTML = "";
-    const createGroup = (hidden: boolean): HTMLElement => {
-      const group = document.createElement("div");
-      group.className = "chat-badge-group";
-      if (hidden) {
-        group.setAttribute("aria-hidden", "true");
-      }
-      for (const b of badges) {
-        const pill = document.createElement("span");
-        pill.className = "chat-status";
-        pill.textContent = b.text;
-        pill.title = b.title;
-        group.appendChild(pill);
-      }
-      return group;
-    };
+    for (const b of badges) {
+      const pill = document.createElement("span");
+      pill.className = "chat-status";
+      pill.textContent = b.text;
+      pill.title = b.title;
+      this.marqueeTrackEl.appendChild(pill);
+    }
 
-    this.marqueeTrackEl.appendChild(createGroup(false));
-    this.marqueeTrackEl.appendChild(createGroup(true));
+    this.marqueeTrackEl.style.animation = "none";
+    void this.marqueeTrackEl.offsetWidth;
+    this.marqueeTrackEl.style.animation = "";
   }
 
   public async refreshStatus(): Promise<void> {

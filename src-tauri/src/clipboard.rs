@@ -141,11 +141,80 @@ const fn foreground_external_hwnd() -> WindowHandle {
     WindowHandle::NONE
 }
 
+const MIN_DOUBLE_COPY_MS: u64 = 120;
+const MAX_DOUBLE_COPY_MS: u64 = 2000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyAction {
+    Ignore,
+    SingleCopy,
+    DoubleCopy,
+}
+
 struct ClipboardState {
     last_hash: u64,
     last_seq: u32,
     last_copy_at: Option<Instant>,
     last_source_hwnd: WindowHandle,
+}
+
+fn classify_clipboard_update(
+    state: &mut ClipboardState,
+    seq: u32,
+    hash: u64,
+    now: Instant,
+) -> CopyAction {
+    let same_seq = seq != 0 && seq == state.last_seq;
+    let same_hash = hash == state.last_hash;
+
+    if same_seq || (seq == 0 && same_hash) {
+        return CopyAction::Ignore;
+    }
+
+    if same_hash {
+        if let Some(prev) = state.last_copy_at {
+            let elapsed = now.saturating_duration_since(prev);
+            if elapsed < Duration::from_millis(MIN_DOUBLE_COPY_MS) {
+                // Coalesce multi-format WM_CLIPBOARDUPDATE bursts from a single Ctrl+C
+                // without resetting last_copy_at, so an intentional fast 2nd Ctrl+C still works.
+                state.last_seq = seq;
+                return CopyAction::Ignore;
+            }
+            if elapsed <= Duration::from_millis(MAX_DOUBLE_COPY_MS) {
+                state.last_hash = hash;
+                state.last_seq = seq;
+                state.last_copy_at = None;
+                return CopyAction::DoubleCopy;
+            }
+        }
+    }
+
+    state.last_hash = hash;
+    state.last_seq = seq;
+    state.last_copy_at = Some(now);
+    CopyAction::SingleCopy
+}
+
+fn read_clipboard_text_with_retry() -> Result<Option<String>, ClipboardError> {
+    const MAX_ATTEMPTS: usize = 3;
+    const RETRY_DELAY_MS: u64 = 15;
+
+    for attempt in 0..MAX_ATTEMPTS {
+        match Clipboard::new() {
+            Ok(mut cb) => match cb.get_text() {
+                Ok(text) => return Ok(Some(text)),
+                Err(_) if attempt + 1 < MAX_ATTEMPTS => {
+                    std::thread::sleep(Duration::from_millis(RETRY_DELAY_MS));
+                }
+                Err(_) => return Ok(None),
+            },
+            Err(_) if attempt + 1 < MAX_ATTEMPTS => {
+                std::thread::sleep(Duration::from_millis(RETRY_DELAY_MS));
+            }
+            Err(err) => return Err(ClipboardError::Unavailable(err)),
+        }
+    }
+    Ok(None)
 }
 
 pub struct ClipboardSentinel {
@@ -231,44 +300,25 @@ impl ClipboardSentinel {
             }
         }
 
-        let text = {
-            let mut cb = Clipboard::new().map_err(ClipboardError::Unavailable)?;
-            if let Ok(t) = cb.get_text() {
-                t
-            } else {
-                if let Ok(mut guard) = self.state.lock() {
-                    guard.last_seq = seq;
-                }
-                return Ok(None);
-            }
+        let Some(text) = read_clipboard_text_with_retry()? else {
+            return Ok(None);
         };
         let h = hash_text(&text);
 
-        let is_double_copy = {
+        let action = {
             let mut guard = self.state.lock().map_err(|_| {
                 ClipboardError::LockPoisoned("Clipboard state lock poisoned".to_string())
             })?;
 
-            let same_seq = seq != 0 && seq == guard.last_seq;
-            let same_hash = h == guard.last_hash;
-
-            if same_seq || (seq == 0 && same_hash) {
+            let action = classify_clipboard_update(&mut guard, seq, h, Instant::now());
+            if action == CopyAction::Ignore {
                 return Ok(None);
             }
-
-            let double_copy = same_hash
-                && guard
-                    .last_copy_at
-                    .is_some_and(|t| t.elapsed() <= Duration::from_millis(2000));
-
-            guard.last_hash = h;
-            guard.last_seq = seq;
-            guard.last_copy_at = Some(Instant::now());
             let hwnd = foreground_external_hwnd();
             if hwnd.is_valid() {
                 guard.last_source_hwnd = hwnd;
             }
-            double_copy
+            action
         };
 
         let report = engine.inspect(&text)?;
@@ -280,7 +330,7 @@ impl ClipboardSentinel {
             return Ok(Some(report));
         }
 
-        if is_double_copy {
+        if action == CopyAction::DoubleCopy {
             return Ok(Some(report));
         }
 
@@ -771,12 +821,65 @@ pub fn spawn_clipboard_watcher(
     }
 }
 
-#[cfg(all(test, windows, target_pointer_width = "64"))]
+#[cfg(test)]
 mod tests {
-    use crate::clipboard::win_input::INPUT;
+    use super::{classify_clipboard_update, ClipboardState, CopyAction, WindowHandle};
+    use std::time::{Duration, Instant};
 
+    #[cfg(all(windows, target_pointer_width = "64"))]
     #[test]
     fn win32_input_struct_size_is_40_bytes() {
+        use crate::clipboard::win_input::INPUT;
         assert_eq!(std::mem::size_of::<INPUT>(), 40);
+    }
+
+    #[test]
+    fn single_copy_multi_format_burst_is_coalesced() {
+        let t0 = Instant::now();
+        let mut state = ClipboardState {
+            last_hash: 0,
+            last_seq: 10,
+            last_copy_at: None,
+            last_source_hwnd: WindowHandle::NONE,
+        };
+
+        assert_eq!(
+            classify_clipboard_update(&mut state, 11, 0xABCD, t0),
+            CopyAction::SingleCopy
+        );
+        // Same-hash multi-format burst 20ms later must be ignored, not treated as double Ctrl+C.
+        assert_eq!(
+            classify_clipboard_update(&mut state, 12, 0xABCD, t0 + Duration::from_millis(20)),
+            CopyAction::Ignore
+        );
+    }
+
+    #[test]
+    fn real_double_copy_triggers_after_debounce_and_resets() {
+        let t0 = Instant::now();
+        let mut state = ClipboardState {
+            last_hash: 0,
+            last_seq: 10,
+            last_copy_at: None,
+            last_source_hwnd: WindowHandle::NONE,
+        };
+
+        assert_eq!(
+            classify_clipboard_update(&mut state, 11, 0xABCD, t0),
+            CopyAction::SingleCopy
+        );
+        assert_eq!(
+            classify_clipboard_update(&mut state, 12, 0xABCD, t0 + Duration::from_millis(20)),
+            CopyAction::Ignore
+        );
+        assert_eq!(
+            classify_clipboard_update(&mut state, 13, 0xABCD, t0 + Duration::from_millis(220)),
+            CopyAction::DoubleCopy
+        );
+        // Follow-up burst after double copy resets back to SingleCopy instead of re-triggering.
+        assert_eq!(
+            classify_clipboard_update(&mut state, 14, 0xABCD, t0 + Duration::from_millis(240)),
+            CopyAction::SingleCopy
+        );
     }
 }

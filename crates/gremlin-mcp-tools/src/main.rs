@@ -238,6 +238,7 @@ fn ensure_dict_schema(conn: &Connection) -> Result<(), ToolError> {
 }
 
 fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError> {
+    const MAX_DISPLAY_SENSES: usize = 6;
     let word = args
         .get("word")
         .and_then(|v| v.as_str())
@@ -303,23 +304,41 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError
 
         let senses_val: Value =
             serde_json::from_str(&senses_json).unwrap_or(Value::Array(Vec::new()));
-        let mut def_parts = Vec::new();
+        let mut def_lines = Vec::new();
+        let mut total_senses = 0usize;
         if let Some(arr) = senses_val.as_array() {
-            for (idx, s) in arr.iter().enumerate() {
-                let gloss = s.get("gloss").and_then(|v| v.as_str()).unwrap_or("");
-                if !gloss.is_empty() {
-                    let s_pos = s.get("pos").and_then(|v| v.as_str()).unwrap_or("");
-                    if arr.len() > 1 && !s_pos.is_empty() {
-                        def_parts.push(format!("{}. [{s_pos}] {gloss}", idx + 1));
-                    } else if arr.len() > 1 {
-                        def_parts.push(format!("{}. {gloss}", idx + 1));
+            let non_empty: Vec<_> = arr
+                .iter()
+                .filter_map(|s| {
+                    let gloss = s.get("gloss").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if gloss.is_empty() {
+                        None
                     } else {
-                        def_parts.push(gloss.to_string());
+                        let s_pos = s.get("pos").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        Some((s_pos, gloss))
                     }
+                })
+                .collect();
+            total_senses = non_empty.len();
+            if total_senses == 1 {
+                def_lines.push(non_empty[0].1.to_string());
+            } else {
+                for (idx, (s_pos, gloss)) in non_empty.iter().take(MAX_DISPLAY_SENSES).enumerate() {
+                    if s_pos.is_empty() {
+                        def_lines.push(format!("{}. {gloss}", idx + 1));
+                    } else {
+                        def_lines.push(format!("{}. **[{s_pos}]** {gloss}", idx + 1));
+                    }
+                }
+                if total_senses > MAX_DISPLAY_SENSES {
+                    def_lines.push(format!(
+                        "*(+{} more senses)*",
+                        total_senses - MAX_DISPLAY_SENSES
+                    ));
                 }
             }
         }
-        let def = def_parts.join(" ");
+        let def_body = def_lines.join("\n");
 
         let thes_val: Value = serde_json::from_str(&thes_json).unwrap_or(Value::Null);
         let syn = thes_val
@@ -353,22 +372,39 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError
             })
             .unwrap_or_default();
 
-        let mut out = if hyph.is_empty() {
-            format!("{w} ({pos}) {ipa}\nDefinition: {def}")
-        } else {
-            format!("{w} [{hyph}] ({pos}) {ipa}\nDefinition: {def}")
-        };
+        let mut header = format!("### {w}");
+        if !hyph.trim().is_empty() {
+            let _ = write!(header, " `{}`", hyph.trim());
+        }
+        if !pos.trim().is_empty() {
+            let _ = write!(header, " *({})*", pos.trim());
+        }
+        if !ipa.trim().is_empty() {
+            let _ = write!(header, " `{}`", ipa.trim());
+        }
+
+        let mut out = header;
+        if !def_body.is_empty() {
+            let _ = write!(out, "\n\n{def_body}");
+        } else if total_senses == 0 {
+            let _ = write!(out, "\n\n*(No definition text)*");
+        }
+
+        let mut meta_lines = Vec::new();
         if !syn.is_empty() {
-            let _ = write!(out, "\nSynonyms: {syn}");
+            meta_lines.push(format!("- **Synonyms:** {syn}"));
         }
         if !ant.is_empty() {
-            let _ = write!(out, "\nAntonyms: {ant}");
+            meta_lines.push(format!("- **Antonyms:** {ant}"));
         }
         if !related.is_empty() {
-            let _ = write!(out, "\nRelated: {related}");
+            meta_lines.push(format!("- **Related:** {related}"));
         }
-        if !etym.is_empty() {
-            let _ = write!(out, "\nEtymology: {etym}");
+        if !etym.trim().is_empty() {
+            meta_lines.push(format!("- **Etymology:** {}", etym.trim()));
+        }
+        if !meta_lines.is_empty() {
+            let _ = write!(out, "\n\n{}", meta_lines.join("\n"));
         }
         Ok(Some(out))
     };
@@ -413,7 +449,7 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError
         let w: String = row.get(0).map_err(col_err)?;
         let pos: String = row.get(1).map_err(col_err)?;
         let def: String = row.get(2).map_err(col_err)?;
-        return Ok(format!("{w} ({pos}) [user_dictionary]\nDefinition: {def}"));
+        return Ok(format!("### {w} *({pos})* `user_dictionary`\n\n{def}"));
     }
 
     Err(ToolError::Parse(format!(
@@ -575,7 +611,7 @@ fn tool_notes_search(ctx: &ToolContext, args: &Value) -> Result<String, ToolErro
                 source,
             })?;
             if list_all || line.to_ascii_lowercase().contains(&query) {
-                matches.push(format!("{fname}:{}: {line}", idx + 1));
+                matches.push(format!("- {fname}:{}: {line}", idx + 1));
             }
         }
     }
@@ -604,14 +640,19 @@ fn parse_free_dict_json(val: &Value) -> Result<String, ToolError> {
         })
         .unwrap_or("");
 
-    let mut lines = vec![format!("{word} {phonetic}").trim().to_string()];
+    let header = if phonetic.trim().is_empty() {
+        format!("### {}", word.trim())
+    } else {
+        format!("### {} `{}`", word.trim(), phonetic.trim())
+    };
+    let mut lines = vec![header, String::new()];
     if let Some(meanings) = entry["meanings"].as_array() {
         for m in meanings.iter().take(3) {
             let pos = m["partOfSpeech"].as_str().unwrap_or("unknown");
             if let Some(defs) = m["definitions"].as_array() {
                 for d in defs.iter().take(2) {
                     if let Some(def_txt) = d["definition"].as_str() {
-                        lines.push(format!("- ({pos}) {def_txt}"));
+                        lines.push(format!("- **({pos})** {def_txt}"));
                     }
                 }
             }
@@ -830,7 +871,7 @@ async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, Too
         .await
         .map_err(|e| ToolError::Parse(format!("Invalid Wikipedia extract JSON: {e}")))?;
     if let Some((title, extract)) = parse_wiki_query_json(&val)? {
-        return Ok(format!("Wikipedia — {title}:\n{extract}"));
+        return Ok(format!("### Wikipedia — {title}\n\n{extract}"));
     }
     Err(ToolError::Parse(format!(
         "Wikipedia extract unavailable for '{canonical_title}'."

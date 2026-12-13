@@ -125,8 +125,9 @@ fn stdio_json_rpc_integration_all_four_tools() {
     let lookup_text = responses[2]["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or("");
+    assert!(lookup_text.contains("### gremlin"));
     assert!(lookup_text.contains("sprite"));
-    assert!(lookup_text.contains("Related: goblin"));
+    assert!(lookup_text.contains("**Related:** goblin"));
     assert_eq!(responses[3]["result"]["isError"], false);
     assert!(responses[4]["result"]["content"][0]["text"]
         .as_str()

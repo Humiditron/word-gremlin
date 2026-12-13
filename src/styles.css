@@ -547,10 +547,12 @@ input[type="range"]:hover::-webkit-slider-thumb {
 }
 
 .chat-badge-marquee {
+  position: relative;
   width: 100%;
   flex-shrink: 0;
   min-width: 0;
   overflow: hidden;
+  container-type: inline-size;
   cursor: pointer;
   padding-bottom: 4px;
   border-bottom: 1px solid color-mix(in srgb, var(--gremlin-border) 30%, transparent);
@@ -704,13 +706,22 @@ input[type="range"]:hover::-webkit-slider-thumb {
 .chat-badge-track {
   display: inline-flex;
   align-items: center;
+  gap: 8px;
   width: max-content;
+  white-space: nowrap;
   will-change: transform;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .chat-badge-track {
-    animation: chat-badge-marquee 14s linear infinite;
+    animation: chat-badge-marquee 12s linear infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-badge-marquee {
+    display: flex;
+    justify-content: center;
   }
 }
 
@@ -719,19 +730,12 @@ input[type="range"]:hover::-webkit-slider-thumb {
   animation-play-state: paused;
 }
 
-.chat-badge-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding-right: 18px;
-}
-
 @keyframes chat-badge-marquee {
   from {
-    transform: translateX(0);
+    transform: translateX(100cqi);
   }
   to {
-    transform: translateX(-50%);
+    transform: translateX(-100%);
   }
 }
 
