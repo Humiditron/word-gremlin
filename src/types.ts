@@ -1,8 +1,8 @@
 export interface SkinStateConfig {
-  sheet: string;
   frames: number;
   loop: boolean;
   next?: string;
+  pattern: string;
 }
 
 export interface SkinVoiceParams {
@@ -22,6 +22,8 @@ export interface SkinManifest {
   frame_width: number;
   frame_height: number;
   fps: number;
+  voice_bundled?: boolean;
+  theme_path?: string | null;
   states: Record<string, SkinStateConfig>;
   anchors: {
     mascot_origin: [number, number];
@@ -38,7 +40,7 @@ export interface SkinManifest {
 export interface LoadedSkin {
   manifest: SkinManifest;
   theme_css: string;
-  sprites_data_urls: Record<string, string>;
+  frame_urls: Record<string, string[]>;
 }
 
 export interface SkinPreview {
@@ -47,7 +49,7 @@ export interface SkinPreview {
   frame_width: number;
   frame_height: number;
   idle_frames: number;
-  idle_sheet_data_url: string;
+  idle_frame_url: string;
 }
 
 export interface ThemeColorSettings {

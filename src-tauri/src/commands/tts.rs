@@ -13,19 +13,33 @@
 
 use crate::config::TtsConfig;
 use crate::skins::SkinVoiceParams;
-use crate::tts::{SpeakContext, TtsError, TtsStatus, TtsStreamEvent};
+use crate::tts::{CustomVoiceSource, SpeakContext, TtsError, TtsStatus, TtsStreamEvent};
 use crate::AppState;
 use serde::Deserialize;
-use std::path::PathBuf;
 use tauri::State;
 
 type ActiveSkinVoiceInfo = (
     String,
     Option<String>,
     Option<SkinVoiceParams>,
-    Vec<(String, PathBuf)>,
+    Vec<(String, CustomVoiceSource)>,
     TtsConfig,
 );
+
+fn collect_skin_voice_sources(
+    mgr: &mut crate::skins::SkinManager,
+) -> Vec<(String, CustomVoiceSource)> {
+    let mut out = Vec::new();
+    for skin_id in mgr.discover_all_skin_voices() {
+        if let Ok(Some(bytes)) = mgr.load_skin_voice_bytes(&skin_id) {
+            out.push((
+                skin_id.clone(),
+                CustomVoiceSource::WgsBytes { skin_id, bytes },
+            ));
+        }
+    }
+    out
+}
 
 fn active_skin_voice_info(state: &AppState) -> Result<ActiveSkinVoiceInfo, String> {
     let (active_skin, tts_cfg) = {
@@ -36,14 +50,14 @@ fn active_skin_voice_info(state: &AppState) -> Result<ActiveSkinVoiceInfo, Strin
         (cfg.active_skin.clone(), cfg.tts.clone())
     };
     let (skin_default_voice, voice_params, custom_voices) = {
-        let mgr = state
+        let mut mgr = state
             .skins
             .lock()
             .map_err(|_| "SkinManager lock poisoned".to_string())?;
         let persona = mgr.load_skin(&active_skin).ok().map(|s| s.manifest.persona);
         let def = persona.as_ref().and_then(|p| p.voice.clone());
         let params = persona.and_then(|p| p.voice_params);
-        let custom = mgr.discover_all_skin_voices();
+        let custom = collect_skin_voice_sources(&mut mgr);
         (def, params, custom)
     };
     Ok((
@@ -141,14 +155,14 @@ pub fn save_tts_settings(
         (skin, cfg.tts.clone())
     };
     let (skin_default_voice, voice_params, custom_voices) = {
-        let mgr = state
+        let mut mgr = state
             .skins
             .lock()
             .map_err(|_| "SkinManager lock poisoned".to_string())?;
         let persona = mgr.load_skin(&active_skin).ok().map(|s| s.manifest.persona);
         let def = persona.as_ref().and_then(|p| p.voice.clone());
         let params = persona.and_then(|p| p.voice_params);
-        let custom = mgr.discover_all_skin_voices();
+        let custom = collect_skin_voice_sources(&mut mgr);
         (def, params, custom)
     };
     Ok(state.tts.status(

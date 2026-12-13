@@ -1,0 +1,12 @@
+{
+  "label": "04c — Channel 8/8/8 (8x8 Retro)",
+  "notes": "9-bit RGB333 with 8x8 Bayer at 0.95 strength; smooth tonal ramps with 512 colors.",
+  "mode": "channel",
+  "r_levels": 8,
+  "g_levels": 8,
+  "b_levels": 8,
+  "matrix": 8,
+  "strength": 0.95,
+  "linear_light": false,
+  "alpha_mode": "preserve"
+}

@@ -1,0 +1,9 @@
+{
+  "label": "08 — Palette 96 (8x8 Indexed)",
+  "notes": "96-color indexed target with 8x8 Bayer at 1.0 strength.",
+  "mode": "palette",
+  "colors": 96,
+  "matrix": 8,
+  "strength": 1.0,
+  "alpha_threshold": 128
+}

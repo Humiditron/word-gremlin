@@ -12,9 +12,9 @@ This specification defines how to generate, quantize, validate, and package pixe
 1. **Pixel-Native / Grid-Constrained Generation:**
    - Generate at a compact base resolution (`32x32` or `64x64`) or downscale cleanly via **nearest-neighbor** (`Resampling.NEAREST`) to the target frame grid.
    - Keep silhouettes expressive with a 1–2 px dark outline so the mascot stays legible over both light and dark desktop windows.
-2. **Deterministic Sprite-Sheet Assembly (`scripts/skin_tools/`):**
-   - Pack individual frames into horizontal PNG sprite strips (`width = frame_width * frames`, `height = frame_height`).
-   - Required/supported states: `idle` (loop), `blink`, `sniff`, `smug`, `thinking` (loop), `casting` (loop), `fixed`, `drag` (loop).
+2. **Deterministic Preprocessing & `.wgs` Packaging (`scripts/skin_tools/`):**
+   - Normalize per-action frame color/luminance via `normalize_sprites.py`, apply ordered Bayer dithering via `bayer_dither.py`, and pack into a `.wgs` binary skin archive via `pack_wgs.py`.
+   - Required states: `idle` (loop), `blink`, `sniff`, `smug`, `thinking` (loop), `casting` (loop), `fixed`, `drag` (loop).
 3. **Theme CSS (`theme.css`):**
    - Skins define `--gremlin-bg`, `--gremlin-fg`, `--gremlin-accent`, `--gremlin-border`, `--gremlin-danger`, and `--gremlin-ok` so all panels, sliders, and MCP controls adapt seamlessly (with optional live HSV Hue Cycle overlay).
 4. **Persona & Voice (`skin.json`):**
@@ -24,7 +24,7 @@ This specification defines how to generate, quantize, validate, and package pixe
 ## 3. Hard Validation Rules
 
 1. **Strict Nearest-Neighbor Scaling:** Never use bilinear, bicubic, or Lanczos resampling on pixel-art sprites.
-2. **Exact Strip Geometry:** Every sprite PNG must satisfy `image.width == frame_width * frames`, `image.height == frame_height`, and `RGBA` mode.
+2. **Exact Frame Geometry:** Every frame PNG in a `.wgs` skin must have identical `frame_width × frame_height` dimensions and use `RGBA` (`color_type=6`) or indexed palette + `tRNS` (`color_type=3`).
 3. **Alpha Halo Guardrail:** Snap pixels with `0 < alpha < 64` to `0` (transparent) to eliminate dirty fringe artifacts.
 4. **Offline Skin Validation:** Skin packs must load locally without external URLs, scripts inside `theme.css`, or unbounded frame counts (`frames <= 32`, dimensions in `32..=2048`).
 

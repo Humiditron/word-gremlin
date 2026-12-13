@@ -114,8 +114,8 @@ def verify_staged_release(out_dir: Path, ext: str) -> None:
 
     skins_dir = out_dir / "skins"
     for skin_id in ("gremlin", "kitty", "sourCherry", "cybernetic"):
-        if not (skins_dir / skin_id / "skin.json").is_file():
-            raise RuntimeError(f"Release verification failed: missing skin '{skin_id}'")
+        if not (skins_dir / f"{skin_id}.wgs").is_file():
+            raise RuntimeError(f"Release verification failed: missing skin '{skin_id}.wgs'")
 
     # Smoke-test staged gremlin-mcp-tools binary via JSON-RPC stdio
     mcp_bin = out_dir / f"gremlin-mcp-tools{ext}"
@@ -205,7 +205,10 @@ def main() -> int:
             if src.is_file():
                 shutil.copy2(src, out_dir / cfg_file)
 
-        shutil.copytree(repo_root / "skins", out_dir / "skins")
+        out_skins = out_dir / "skins"
+        out_skins.mkdir(parents=True, exist_ok=True)
+        for wgs_file in sorted((repo_root / "skins").glob("*.wgs")):
+            shutil.copy2(wgs_file, out_skins / wgs_file.name)
         out_scripts = out_dir / "scripts" / "app_scripts"
         out_scripts.mkdir(parents=True, exist_ok=True)
         for script_name in ("gremlin.py", "build_dict_db.py"):

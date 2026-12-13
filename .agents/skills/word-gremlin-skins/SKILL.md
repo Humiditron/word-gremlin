@@ -5,7 +5,8 @@ description: >-
   workflow: Gemini Nano Banana 2.1 Cel-Shaded Master -> Gemini Omni 1.2 Flash 720p
   green-screen clips -> Agnes 2.5 Flash 1K B&W -> extract.py difference matting ->
   clean GIF preview up to the mandatory manual GIMP 3 handoff stop (Alpha Level Clamp,
-  Pixellator-X9, Autocrop & Center, Export Layers by Group).
+  Autocrop & Center, Export Layers by Group) followed by normalize_sprites.py,
+  bayer_dither.py, and pack_wgs.py.
 ---
 
 # Word Gremlin Skins Pipeline (`word-gremlin-skins`)
@@ -27,7 +28,7 @@ graph TD;
     Vid --> ConfirmBW{"§2.1 Agnes B&W Confirm?"};
     ConfirmBW -- "YES" --> BW["2B/3. agnes_bw_matte.py: Agnes 1K B&W + extract.py + GIF"];
     BW --> HardStop["4. MANDATORY HARD STOP: Hand Off to GIMP 3"];
-    HardStop -. "Alpha Level Clamp -> Pixellator-X9 -> Autocrop -> Export -> scene_pipeline.py" .-> Final["skins/<skin_id>/"];
+    HardStop -. "Alpha Level Clamp -> Export -> normalize_sprites -> bayer_dither -> pack_wgs" .-> Final["skins/<skin_id>.wgs"];
 ```
 
 ### 1.2 Mandatory Guardrails (`AGENTS.md §2.1`)
@@ -52,15 +53,16 @@ scripts/skin_tools/
 │   ├── gemini_video_state.py             # Stage 2A: 720p green-screen clips + ffmpeg frames
 │   ├── agnes_bw_matte.py                 # Stage 2B/3: Agnes 1K B&W + extract.py + GIF/strip
 │   ├── extract.py                        # Two-pass B/W -> straight RGBA PNG
-│   ├── scene_pipeline.py                 # Post-handoff: normalize & stitch <action>.png
-│   ├── stitch.py                         # Post-handoff: horizontal strip stitcher
-│   └── create_voice.py                   # Pocket TTS .safetensors voice exporter
+│   ├── normalize_sprites.py            # Post-handoff Step 1: CIELAB frame normalization
+│   ├── bayer_dither.py                 # Post-handoff Step 2: ordered Bayer dithering
+│   ├── pack_wgs.py                     # Post-handoff Step 3: .wgs v1 binary packager
+│   ├── scene_pipeline.py               # Optional: normalize & stitch <action>.png
+│   └── create_voice.py                 # Pocket TTS .safetensors voice exporter
 └── gimp_plugins/
-    ├── install_gimp_plugins.py           # Installs all 4 GIMP 3.2 plug-ins
-    ├── wg-alpha-level-clamp/             # Alpha Level Clamp...
-    ├── pixellator-x9/                    # Pixellator-X9...
-    ├── wg-autocrop-center-groups/        # Autocrop & Center Group Layers...
-    └── wg-export-layers-by-group/        # Export Layers by Group...
+    ├── install_gimp_plugins.py         # Installs all 3 GIMP 3.2 plug-ins
+    ├── wg-alpha-level-clamp/           # Alpha Level Clamp...
+    ├── wg-autocrop-center-groups/      # Autocrop & Center Group Layers...
+    └── wg-export-layers-by-group/      # Export Layers by Group...
 
 work/
 ├── .env                                  # GEMINI_API_KEY & AGNES_API_KEY (gitignored, never print)
@@ -126,13 +128,14 @@ Each state uses its own short loop (`first_frame = last_frame = master_green.png
 
 ## 4. Post-Handoff Manual GIMP 3 Workflow (User-Owned)
 
-1. Install/update all 4 plug-ins anytime: `python scripts/skin_tools/gimp_plugins/install_gimp_plugins.py` (restart GIMP 3.2).
+1. Install/update all 3 plug-ins anytime: `python scripts/skin_tools/gimp_plugins/install_gimp_plugins.py` (restart GIMP 3.2).
 2. Open `assets/alphas/<state>/f1..fN.png` as layers inside named action folders (`1`..`N`).
 3. **Word Gremlin → Alpha Level Clamp...** (`wg-alpha-level-clamp`): Default `low=38`, `high=204`, `gamma=1.0`, `zero-rgb-when-transparent=True` — eliminates `extract.py` background haze and snaps semi-opaque interior regions to solid `255`.
-4. **Word Gremlin → Pixellator-X9...** (`pixellator-x9`): Quantize and pixelate against saved `.json`/`.gpl` palettes (`work/palettes/`).
-5. **Word Gremlin → Autocrop & Center Group Layers...** (`wg-autocrop-center-groups`): Trim transparent margins and center every frame.
-6. **Word Gremlin → Export Layers by Group...** (`wg-export-layers-by-group`): Export numbered PNGs to `assets/exports/<action>/1.png .. N.png`.
-7. **Stitch final sheets:**
+4. **Word Gremlin → Autocrop & Center Group Layers...** (`wg-autocrop-center-groups`): Optional — trim transparent margins and center every frame.
+5. **Word Gremlin → Export Layers by Group...** (`wg-export-layers-by-group`): Export numbered PNGs to `work/v3_stage/<skin_id>/sprites/<action>/`.
+6. **Normalize, Bayer-dither, and pack `.wgs`:**
    ```bash
-   python scripts/skin_tools/scripts/scene_pipeline.py "work/skins/<skin_id>/assets/exports" --out-dir "work/skins/<skin_id>/assets/v1" --direction rtl
+   python scripts/skin_tools/scripts/normalize_sprites.py work/v3_stage/<skin_id>/sprites <norm_dir>
+   python scripts/skin_tools/scripts/bayer_dither.py <norm_dir> <dither_dir> --mode channel --r-levels 32 --g-levels 32 --b-levels 32
+   python scripts/skin_tools/scripts/pack_wgs.py <staged_skin_dir> skins/<skin_id>.wgs
    ```

@@ -1,0 +1,9 @@
+{
+  "label": "10 — Palette 32 (4x4 Ultra-Compact)",
+  "notes": "32-color indexed PNG with 4x4 Bayer for minimum .wgs footprint.",
+  "mode": "palette",
+  "colors": 32,
+  "matrix": 4,
+  "strength": 1.0,
+  "alpha_threshold": 128
+}

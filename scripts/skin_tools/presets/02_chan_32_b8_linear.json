@@ -1,0 +1,12 @@
+{
+  "label": "02 — Channel 32/32/32 (8x8 Linear)",
+  "notes": "32/32/32 per-channel 8x8 Bayer in linear light for smoother shadow/midtone ramps.",
+  "mode": "channel",
+  "r_levels": 32,
+  "g_levels": 32,
+  "b_levels": 32,
+  "matrix": 8,
+  "strength": 1.0,
+  "linear_light": true,
+  "alpha_mode": "preserve"
+}

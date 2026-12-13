@@ -17,15 +17,19 @@ scripts/skin_tools/
 │   ├── gemini_video_state.py       # Stage 2A: Generate 720p green-screen clips + extract frames
 │   ├── agnes_bw_matte.py           # Stage 2B/3: Agnes 1K B&W passes + extract.py + GIF/strip preview
 │   ├── extract.py                  # Standalone two-pass White/Black difference matte -> RGBA PNG
-│   ├── scene_pipeline.py           # Post-GIMP: normalize exported frames & stitch <action>.png
-│   ├── stitch.py                   # Standalone horizontal sprite-sheet stitcher
-│   └── create_voice.py             # Export Kyutai Pocket TTS v4.0 .safetensors voice tensor
+│   ├── alpha_clamp.py                  # Post-GIMP Step 0: Clamp alpha haze & solidify interior body
+│   ├── normalize_sprites.py            # Post-GIMP Step 1: CIELAB color/brightness normalization
+│   ├── bayer_dither.py                 # Post-GIMP Step 2: Ordered Bayer dithering (channel or palette)
+│   ├── pack_wgs.py                     # Post-GIMP Step 3: Validate & pack .wgs binary skin archive
+│   ├── test_skin_pipeline.py           # A/B/C/D test harness (norm proof, alignment GIFs, Bayer matrix)
+│   ├── scene_pipeline.py               # Optional: normalize exported frames & stitch <action>.png
+│   └── create_voice.py                 # Export Kyutai Pocket TTS v4.0 .safetensors voice tensor
+├── presets/                            # Versioned Bayer JSON test presets (00..10)
 └── gimp_plugins/
-    ├── install_gimp_plugins.py     # Installer for all 4 GIMP 3.2 Python plug-ins
-    ├── wg-alpha-level-clamp/       # Alpha cleanup (remove haze / snap interior alpha)
-    ├── pixellator-x9/              # Palette-constrained pixelation & quantization
-    ├── wg-autocrop-center-groups/  # Autocrop & center frames across group layers
-    └── wg-export-layers-by-group/  # Batch-export numbered PNGs per action group
+    ├── install_gimp_plugins.py         # Installer for all 3 GIMP 3.2 Python plug-ins
+    ├── wg-alpha-level-clamp/           # Alpha cleanup (remove haze / snap interior alpha)
+    ├── wg-autocrop-center-groups/      # Autocrop & center frames across group layers
+    └── wg-export-layers-by-group/      # Batch-export numbered PNGs per action group
 ```
 
 ---
@@ -39,10 +43,14 @@ scripts/skin_tools/
 | [gemini_video_state.py](scripts/gemini_video_state.py) | Stage 2A (Skin) | Generates `720p` green-screen state videos (`gemini-omni-1.2-flash`) & extracts frames |
 | [agnes_bw_matte.py](scripts/agnes_bw_matte.py) | Stage 2B/3 (Skin) | Runs Agnes `1K` `#FFFFFF`/`#000000` passes, mattes via `extract.py`, builds GIFs |
 | [extract.py](scripts/extract.py) | Matting Utility | Computes straight RGBA PNG from White-bg + Black-bg image pair |
-| [scene_pipeline.py](scripts/scene_pipeline.py) | Post-GIMP (Skin) | Normalizes exported frame names and stitches horizontal `<action>.png` sheets |
-| [stitch.py](scripts/stitch.py) | Sprite Utility | Stitches numbered frame files (`[start..end]`) into a horizontal PNG strip |
+| [alpha_clamp.py](scripts/alpha_clamp.py) | Post-GIMP Step 0 | Clamps alpha haze (`<=38 -> 0`) and solidifies interior body (`>=204 -> 255`) |
+| [normalize_sprites.py](scripts/normalize_sprites.py) | Post-GIMP Step 1 | CIELAB color, brightness, and hue normalization across action frames |
+| [bayer_dither.py](scripts/bayer_dither.py) | Post-GIMP Step 2 | Ordered Bayer dithering (`--mode channel` or `--mode palette`) |
+| [pack_wgs.py](scripts/pack_wgs.py) | Post-GIMP Step 3 | Validates, optimizes, and packs `.wgs` binary skin archive (`--verify`) |
+| [test_skin_pipeline.py](scripts/test_skin_pipeline.py) | QA / A/B/C/D | Runs alpha clamp, normalization, alignment proof GIFs, and JSON Bayer presets (`--presets`) into `work/ab_tests/<skin>/` |
+| [scene_pipeline.py](scripts/scene_pipeline.py) | Optional Utility | Normalizes exported frame names and stitches horizontal `<action>.png` sheets |
 | [create_voice.py](scripts/create_voice.py) | Voice (TTS) | Exports `.safetensors` voice embeddings for Pocket TTS v4.0 (`--skin` or `--output`) |
-| [install_gimp_plugins.py](gimp_plugins/install_gimp_plugins.py) | Stage 4 (GIMP 3) | Installs all 4 Word Gremlin plug-ins into `%APPDATA%\GIMP\3.2\plug-ins` |
+| [install_gimp_plugins.py](gimp_plugins/install_gimp_plugins.py) | Stage 4 (GIMP 3) | Installs all 3 Word Gremlin plug-ins into `%APPDATA%\GIMP\3.2\plug-ins` |
 
 ---
 
@@ -111,22 +119,33 @@ Computes exact straight-alpha RGBA from a pair of images rendered over pure whit
   python scripts/skin_tools/scripts/extract.py white.png black.png out_rgba.png
   ```
 
-### 6. `scene_pipeline.py` — Post-GIMP Normalization & Action Stitching
-Normalizes exported frame filenames per action subfolder and stitches each action into a horizontal `<action>.png` sprite sheet.
+### 6. `normalize_sprites.py` — Post-GIMP Step 1: CIELAB Normalization
+Normalizes brightness, hue, and saturation across per-action frame directories (`sprites/<action>/*.png`) or horizontal sheets against a master reference frame.
 
-* **Options:** `-o / --out-dir <dir>`, `--direction {rtl,ltr}` (default `rtl`), `--dry-run`
+* **Options:** `--ref-action <name>`, `--ref-frame <idx>`, `--grid <N>`, `--max-delta-e <val>`, `--strength-l`, `--strength-ab`, `--strength-sat`, `--blur-sigma`, `--meter-mode {grid,global}`, `--on-low-match {error,global}`, `--debug-grid`
 * **Example:**
   ```powershell
-  python scripts/skin_tools/scripts/scene_pipeline.py "work/skins/cybernetic/assets/exports" --out-dir "work/skins/cybernetic/assets/v1" --direction rtl
+  python scripts/skin_tools/scripts/normalize_sprites.py work/v3_stage/sourCherry/sprites work/v3_stage/sourCherry/norm_sprites
   ```
 
-### 7. `stitch.py` — Standalone Horizontal Sprite Stitcher
-Stitches numbered frame images in `[start..end]` left-to-right into a single horizontal PNG strip.
+### 7. `bayer_dither.py` — Post-GIMP Step 2: Ordered Bayer Dithering
+Applies vectorized ordered Bayer dithering in either GIMP-style per-channel mode (`32/32/32` levels) or adaptive N-color indexed palette mode (`color_type=3` + `tRNS`), preserving 8-bit alpha (`--alpha-mode preserve`) and zeroing RGB on transparent pixels.
 
-* **Options:** `-o / --output <path>`, `--start`, `--end`, `--min-frames`, `--ext`, `--pad`
-* **Example:**
+* **Options:** `--mode {channel,palette}`, `--r-levels`, `--g-levels`, `--b-levels`, `--colors`, `--matrix {2,4,8}`, `--strength`, `--linear-light`, `--alpha-mode {preserve,levels}`, `--alpha-levels`, `--preset <json>`
+* **Examples:**
   ```powershell
-  python scripts/skin_tools/scripts/stitch.py work/skins/cybernetic/assets/exports/idle -o idle.png --start 1 --end 6
+  python scripts/skin_tools/scripts/bayer_dither.py work/v3_stage/sourCherry/norm_sprites work/v3_stage/sourCherry/dither_sprites --mode channel --r-levels 32 --g-levels 32 --b-levels 32
+  python scripts/skin_tools/scripts/bayer_dither.py work/v3_stage/sourCherry/norm_sprites work/v3_stage/sourCherry/dither_idx --mode palette --colors 96
+  ```
+
+### 8. `pack_wgs.py` — Post-GIMP Step 3: `.wgs` Archive Packager & Verifier
+Validates all 8 required states and uniform PNG frame dimensions (`color_type` 3 or 6), normalizes `manifest.json` (`schema_version: 2`), compresses frames/JSON/CSS with Zstd (keeping `voice.safetensors` uncompressed at 64-byte alignment), and packs `<skin_id>.wgs`.
+
+* **Options:** `--codec {raw,zstd}` (default `zstd`), `--verify <wgs_file>`
+* **Examples:**
+  ```powershell
+  python scripts/skin_tools/scripts/pack_wgs.py work/v3_stage/sourCherry skins/sourCherry.wgs
+  python scripts/skin_tools/scripts/pack_wgs.py --verify skins/sourCherry.wgs
   ```
 
 ---
@@ -151,7 +170,7 @@ Exports a Kyutai Pocket TTS v4.0 `.safetensors` voice KV-cache directly from a r
 ## GIMP 3 Plug-ins (`scripts/skin_tools/gimp_plugins/`)
 
 ### Installer (`install_gimp_plugins.py`)
-Copies all 4 plug-in folders into your GIMP 3.2 plug-ins directory (`%APPDATA%\GIMP\3.2\plug-ins` by default). Restart GIMP after running.
+Copies all 3 plug-in folders into your GIMP 3.2 plug-ins directory (`%APPDATA%\GIMP\3.2\plug-ins` by default). Restart GIMP after running.
 
 * **Options:** `--target-dir <path>`
 * **Example:**
@@ -161,6 +180,5 @@ Copies all 4 plug-in folders into your GIMP 3.2 plug-ins directory (`%APPDATA%\G
 
 ### Included Plug-ins (Stage 4 Workflow Order)
 1. **`wg-alpha-level-clamp`** (*Word Gremlin → Alpha Level Clamp...*): Clamps faint background haze (`low=38`) and snaps near-opaque interior pixels (`high=204`), zeroing RGB on transparent pixels.
-2. **`pixellator-x9`** (*Word Gremlin → Pixellator-X9...*): Quantizes and pixelates frames against saved `.json`/`.gpl` palettes.
-3. **`wg-autocrop-center-groups`** (*Word Gremlin → Autocrop & Center Group Layers...*): Trims transparent margins and centers frames consistently across layer groups.
-4. **`wg-export-layers-by-group`** (*Word Gremlin → Export Layers by Group...*): Exports each action group's layers as numbered PNGs (`1.png .. N.png`) ready for `scene_pipeline.py`.
+2. **`wg-autocrop-center-groups`** (*Word Gremlin → Autocrop & Center Group Layers...*): Optional helper to trim transparent margins and center frames consistently across layer groups.
+3. **`wg-export-layers-by-group`** (*Word Gremlin → Export Layers by Group...*): Exports each action group's layers as numbered PNGs (`1.png .. N.png`) for `normalize_sprites.py` -> `bayer_dither.py` -> `pack_wgs.py`.

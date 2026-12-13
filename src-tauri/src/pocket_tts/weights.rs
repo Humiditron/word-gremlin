@@ -16,8 +16,15 @@ use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const SPEAKER_SINK: &str = "flow_lm.condition_provider.conditioners.speaker_wavs.sink";
+
+#[derive(Debug, Clone)]
+enum Backing {
+    File(PathBuf),
+    Bytes(Arc<[u8]>),
+}
 
 /// Where a tensor sits in a safetensors file.
 #[derive(Debug, Clone)]
@@ -30,9 +37,39 @@ pub struct TensorInfo {
 
 /// The header of a safetensors file, read without loading the tensors.
 pub struct SafetensorsFile {
-    path: PathBuf,
+    backing: Backing,
     data_start: u64,
     pub tensors: HashMap<String, TensorInfo>,
+}
+
+fn parse_safetensors_header(header_bytes: &[u8], label: &str) -> Result<HashMap<String, TensorInfo>> {
+    let header: HashMap<String, serde_json::Value> = serde_json::from_slice(header_bytes)
+        .with_context(|| format!("{label} is not a safetensors file"))?;
+    let mut tensors = HashMap::new();
+    for (name, value) in header {
+        if name == "__metadata__" {
+            continue;
+        }
+        let info = (|| {
+            let dtype = value.get("dtype")?.as_str()?.to_string();
+            let shape = value
+                .get("shape")?
+                .as_array()?
+                .iter()
+                .map(|d| d.as_u64().map(|d| d as usize))
+                .collect::<Option<Vec<_>>>()?;
+            let offsets = value.get("data_offsets")?.as_array()?;
+            Some(TensorInfo {
+                dtype,
+                shape,
+                start: offsets.first()?.as_u64()?,
+                end: offsets.get(1)?.as_u64()?,
+            })
+        })()
+        .with_context(|| format!("bad entry {name} in {label}"))?;
+        tensors.insert(name, info);
+    }
+    Ok(tensors)
 }
 
 impl SafetensorsFile {
@@ -52,45 +89,56 @@ impl SafetensorsFile {
         }
         let mut header = vec![0u8; len as usize];
         file.read_exact(&mut header)?;
-        let header: HashMap<String, serde_json::Value> = serde_json::from_slice(&header)
-            .with_context(|| format!("{} is not a safetensors file", path.display()))?;
-        let mut tensors = HashMap::new();
-        for (name, value) in header {
-            if name == "__metadata__" {
-                continue;
-            }
-            let info = (|| {
-                let dtype = value.get("dtype")?.as_str()?.to_string();
-                let shape = value
-                    .get("shape")?
-                    .as_array()?
-                    .iter()
-                    .map(|d| d.as_u64().map(|d| d as usize))
-                    .collect::<Option<Vec<_>>>()?;
-                let offsets = value.get("data_offsets")?.as_array()?;
-                Some(TensorInfo {
-                    dtype,
-                    shape,
-                    start: offsets.first()?.as_u64()?,
-                    end: offsets.get(1)?.as_u64()?,
-                })
-            })()
-            .with_context(|| format!("bad entry {name} in {}", path.display()))?;
-            tensors.insert(name, info);
-        }
+        let label = path.display().to_string();
+        let tensors = parse_safetensors_header(&header, &label)?;
         Ok(Self {
-            path: path.to_path_buf(),
+            backing: Backing::File(path.to_path_buf()),
+            data_start: 8 + len,
+            tensors,
+        })
+    }
+
+    pub fn from_bytes(label: &str, data: Arc<[u8]>) -> Result<Self> {
+        const MAX_HEADER_BYTES: u64 = 100 * 1024 * 1024;
+        let file_len = data.len() as u64;
+        if file_len < 8 {
+            bail!("{label} is too short ({file_len} bytes) to be a safetensors file");
+        }
+        let len = u64::from_le_bytes(data[0..8].try_into().expect("8-byte slice"));
+        if len > MAX_HEADER_BYTES || 8u64.saturating_add(len) > file_len {
+            bail!(
+                "{label} has invalid safetensors header length ({len} bytes for {file_len}-byte buffer)"
+            );
+        }
+        let header_end = 8 + len as usize;
+        let tensors = parse_safetensors_header(&data[8..header_end], label)?;
+        Ok(Self {
+            backing: Backing::Bytes(data),
             data_start: 8 + len,
             tensors,
         })
     }
 
     fn read_bytes(&self, info: &TensorInfo) -> Result<Vec<u8>> {
-        let mut file = std::fs::File::open(&self.path)?;
-        file.seek(SeekFrom::Start(self.data_start + info.start))?;
-        let mut bytes = vec![0u8; (info.end - info.start) as usize];
-        file.read_exact(&mut bytes)?;
-        Ok(bytes)
+        let start = self.data_start + info.start;
+        let size = (info.end - info.start) as usize;
+        match &self.backing {
+            Backing::File(path) => {
+                let mut file = std::fs::File::open(path)?;
+                file.seek(SeekFrom::Start(start))?;
+                let mut bytes = vec![0u8; size];
+                file.read_exact(&mut bytes)?;
+                Ok(bytes)
+            }
+            Backing::Bytes(data) => {
+                let s = start as usize;
+                let e = s.checked_add(size).context("safetensors tensor offset overflow")?;
+                if e > data.len() {
+                    bail!("safetensors tensor slice ({s}..{e}) exceeds buffer length ({})", data.len());
+                }
+                Ok(data[s..e].to_vec())
+            }
+        }
     }
 
     /// A floating point tensor, converted to f32.

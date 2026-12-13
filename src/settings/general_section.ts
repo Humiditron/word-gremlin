@@ -345,9 +345,10 @@ export class GeneralSection {
       try {
         img = await new Promise<HTMLImageElement>((resolve, reject) => {
           const decoded = new Image();
+          decoded.crossOrigin = "anonymous";
           decoded.onload = () => resolve(decoded);
           decoded.onerror = () => reject(new Error(`Failed to decode idle preview for ${skinId}`));
-          decoded.src = preview!.idle_sheet_data_url;
+          decoded.src = preview!.idle_frame_url;
         });
         this.previewImageCache.set(skinId, img);
       } catch {

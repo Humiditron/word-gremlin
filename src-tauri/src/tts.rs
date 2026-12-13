@@ -153,6 +153,18 @@ enum PocketBackend {
     ),
 }
 
+#[derive(Debug, Clone)]
+pub enum CustomVoiceSource {
+    File(PathBuf),
+    WgsBytes { skin_id: String, bytes: Arc<[u8]> },
+}
+
+#[derive(Debug, Clone)]
+enum VoicePrompt {
+    AudioOrName(String),
+    SafetensorsBytes { label: String, bytes: Arc<[u8]> },
+}
+
 impl PocketBackend {
     const fn sample_rate(&self) -> SampleRateHz {
         match self {
@@ -164,7 +176,7 @@ impl PocketBackend {
     fn synthesize(
         &mut self,
         voice_key: &str,
-        voice_source: &str,
+        voice_prompt: &VoicePrompt,
         text: &str,
         params: &GenerationParams,
     ) -> Result<Vec<f32>, TtsError> {
@@ -172,7 +184,7 @@ impl PocketBackend {
         let mut pcm = Vec::new();
         self.synthesize_stream(
             voice_key,
-            voice_source,
+            voice_prompt,
             text,
             params,
             &stop,
@@ -187,7 +199,7 @@ impl PocketBackend {
     fn synthesize_stream(
         &mut self,
         voice_key: &str,
-        voice_source: &str,
+        voice_prompt: &VoicePrompt,
         text: &str,
         params: &GenerationParams,
         stop: &AtomicBool,
@@ -196,13 +208,19 @@ impl PocketBackend {
         match self {
             Self::Q8(model, cache) => {
                 if !cache.contains_key(voice_key) {
-                    let state = model
-                        .get_state_for_audio_prompt(voice_source, false)
-                        .map_err(|e| {
-                            TtsError::Backend(format!(
-                                "Failed to load Pocket TTS voice '{voice_source}': {e:#}"
-                            ))
-                        })?;
+                    let state = match voice_prompt {
+                        VoicePrompt::AudioOrName(src) => {
+                            model.get_state_for_audio_prompt(src, false)
+                        }
+                        VoicePrompt::SafetensorsBytes { label, bytes } => {
+                            model.import_state_from_bytes(label, Arc::clone(bytes))
+                        }
+                    }
+                    .map_err(|e| {
+                        TtsError::Backend(format!(
+                            "Failed to load Pocket TTS voice '{voice_key}': {e:#}"
+                        ))
+                    })?;
                     cache.insert(voice_key.to_string(), state);
                 }
                 let voice_state = cache.get(voice_key).ok_or_else(|| {
@@ -224,13 +242,19 @@ impl PocketBackend {
             }
             Self::F32(model, cache) => {
                 if !cache.contains_key(voice_key) {
-                    let state = model
-                        .get_state_for_audio_prompt(voice_source, false)
-                        .map_err(|e| {
-                            TtsError::Backend(format!(
-                                "Failed to load Pocket TTS voice '{voice_source}': {e:#}"
-                            ))
-                        })?;
+                    let state = match voice_prompt {
+                        VoicePrompt::AudioOrName(src) => {
+                            model.get_state_for_audio_prompt(src, false)
+                        }
+                        VoicePrompt::SafetensorsBytes { label, bytes } => {
+                            model.import_state_from_bytes(label, Arc::clone(bytes))
+                        }
+                    }
+                    .map_err(|e| {
+                        TtsError::Backend(format!(
+                            "Failed to load Pocket TTS voice '{voice_key}': {e:#}"
+                        ))
+                    })?;
                     cache.insert(voice_key.to_string(), state);
                 }
                 let voice_state = cache.get(voice_key).ok_or_else(|| {
@@ -274,14 +298,20 @@ pub struct TtsSupervisor {
 
 /// Merges skin-bundled `extra_voices` with global `.word-gremlin/voices/*.safetensors` files.
 #[must_use]
-pub fn discover_custom_voices(extra_voices: &[(String, PathBuf)]) -> Vec<(String, PathBuf)> {
+pub fn discover_custom_voices(
+    extra_voices: &[(String, CustomVoiceSource)],
+) -> Vec<(String, CustomVoiceSource)> {
     let mut merged = Vec::new();
     let mut seen = HashSet::new();
 
-    for (name, path) in extra_voices {
+    for (name, src) in extra_voices {
         let clean = name.trim();
-        if !clean.is_empty() && path.is_file() && seen.insert(clean.to_ascii_lowercase()) {
-            merged.push((clean.to_string(), path.clone()));
+        let valid = match src {
+            CustomVoiceSource::File(p) => p.is_file(),
+            CustomVoiceSource::WgsBytes { .. } => true,
+        };
+        if !clean.is_empty() && valid && seen.insert(clean.to_ascii_lowercase()) {
+            merged.push((clean.to_string(), CustomVoiceSource::clone(src)));
         }
     }
 
@@ -298,7 +328,7 @@ pub fn discover_custom_voices(extra_voices: &[(String, PathBuf)]) -> Vec<(String
                     if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
                         let clean = stem.trim();
                         if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
-                            merged.push((clean.to_string(), p));
+                            merged.push((clean.to_string(), CustomVoiceSource::File(p)));
                         }
                     }
                 }
@@ -310,7 +340,7 @@ pub fn discover_custom_voices(extra_voices: &[(String, PathBuf)]) -> Vec<(String
     merged
 }
 
-fn build_voice_options(custom: &[(String, PathBuf)]) -> Vec<TtsVoiceOption> {
+fn build_voice_options(custom: &[(String, CustomVoiceSource)]) -> Vec<TtsVoiceOption> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
@@ -339,13 +369,48 @@ fn build_voice_options(custom: &[(String, PathBuf)]) -> Vec<TtsVoiceOption> {
     out
 }
 
+fn resolve_voice_prompt(
+    cfg: &TtsConfig,
+    active_skin: &str,
+    skin_default_voice: Option<&str>,
+    custom: &[(String, CustomVoiceSource)],
+) -> (String, VoicePrompt) {
+    let target_voice = cfg.resolve_voice(active_skin, skin_default_voice);
+    if target_voice.is_empty() {
+        let def = get_default_voice_for_language(Some(cfg.model.trim()), false);
+        (format!("voice:{def}"), VoicePrompt::AudioOrName(def))
+    } else if let Some((_custom_name, src)) = custom
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(&target_voice))
+    {
+        match src {
+            CustomVoiceSource::File(path) => (
+                format!("custom:{}", path.display()),
+                VoicePrompt::AudioOrName(path.to_string_lossy().into_owned()),
+            ),
+            CustomVoiceSource::WgsBytes { skin_id, bytes } => (
+                format!("wgs:{skin_id}"),
+                VoicePrompt::SafetensorsBytes {
+                    label: format!("{skin_id}.wgs:voice.safetensors"),
+                    bytes: Arc::clone(bytes),
+                },
+            ),
+        }
+    } else {
+        (
+            format!("voice:{target_voice}"),
+            VoicePrompt::AudioOrName(target_voice),
+        )
+    }
+}
+
 /// Voice and skin synthesis parameters for [`TtsSupervisor::speak_stream`].
 pub struct SpeakContext<'a> {
     pub cfg: &'a TtsConfig,
     pub active_skin: &'a str,
     pub skin_default_voice: Option<&'a str>,
     pub voice_params: Option<&'a SkinVoiceParams>,
-    pub custom_voices: &'a [(String, PathBuf)],
+    pub custom_voices: &'a [(String, CustomVoiceSource)],
 }
 
 impl TtsSupervisor {
@@ -375,7 +440,7 @@ impl TtsSupervisor {
         active_skin: &str,
         skin_default_voice: Option<&str>,
         voice_params: Option<&SkinVoiceParams>,
-        custom_voices: &[(String, PathBuf)],
+        custom_voices: &[(String, CustomVoiceSource)],
     ) -> TtsStatus {
         let custom = discover_custom_voices(custom_voices);
         let voices = build_voice_options(&custom);
@@ -416,7 +481,7 @@ impl TtsSupervisor {
         active_skin: &str,
         skin_default_voice: Option<&str>,
         voice_params: Option<&SkinVoiceParams>,
-        custom_voices: &[(String, PathBuf)],
+        custom_voices: &[(String, CustomVoiceSource)],
     ) -> Result<TtsStatus, TtsError> {
         let custom = discover_custom_voices(custom_voices);
         let mut guard = self
@@ -449,7 +514,7 @@ impl TtsSupervisor {
         active_skin: &str,
         skin_default_voice: Option<&str>,
         voice_params: Option<&SkinVoiceParams>,
-        custom_voices: &[(String, PathBuf)],
+        custom_voices: &[(String, CustomVoiceSource)],
     ) -> Result<String, TtsError> {
         if !cfg.enabled {
             return Err(TtsError::Disabled);
@@ -475,28 +540,15 @@ impl TtsSupervisor {
             .as_mut()
             .ok_or_else(|| TtsError::Backend("TTS engine failed to remain loaded".to_string()))?;
 
-        let target_voice = cfg.resolve_voice(active_skin, skin_default_voice);
-        let (voice_key, voice_source) = if target_voice.is_empty() {
-            let def = get_default_voice_for_language(Some(cfg.model.trim()), false);
-            (format!("voice:{def}"), def)
-        } else if let Some((_custom_name, custom_path)) = custom
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(&target_voice))
-        {
-            (
-                format!("custom:{}", custom_path.display()),
-                custom_path.to_string_lossy().into_owned(),
-            )
-        } else {
-            (format!("voice:{target_voice}"), target_voice)
-        };
+        let (voice_key, voice_prompt) =
+            resolve_voice_prompt(cfg, active_skin, skin_default_voice, &custom);
 
         let gen_params = generation_params_for(cfg, voice_params);
         let t0 = std::time::Instant::now();
         let raw_pcm =
             loaded
                 .backend
-                .synthesize(&voice_key, &voice_source, &normalized, &gen_params)?;
+                .synthesize(&voice_key, &voice_prompt, &normalized, &gen_params)?;
         let sample_rate = loaded.backend.sample_rate();
         let speed = effective_speed(cfg, voice_params);
         let pcm = apply_speed_stretch(&raw_pcm, speed, sample_rate)?;
@@ -560,21 +612,8 @@ impl TtsSupervisor {
             .as_mut()
             .ok_or_else(|| TtsError::Backend("TTS engine failed to remain loaded".to_string()))?;
 
-        let target_voice = cfg.resolve_voice(active_skin, skin_default_voice);
-        let (voice_key, voice_source) = if target_voice.is_empty() {
-            let def = get_default_voice_for_language(Some(cfg.model.trim()), false);
-            (format!("voice:{def}"), def)
-        } else if let Some((_custom_name, custom_path)) = custom
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(&target_voice))
-        {
-            (
-                format!("custom:{}", custom_path.display()),
-                custom_path.to_string_lossy().into_owned(),
-            )
-        } else {
-            (format!("voice:{target_voice}"), target_voice)
-        };
+        let (voice_key, voice_prompt) =
+            resolve_voice_prompt(cfg, active_skin, skin_default_voice, &custom);
 
         let gen_params = generation_params_for(cfg, voice_params);
         let speed = effective_speed(cfg, voice_params);
@@ -585,7 +624,7 @@ impl TtsSupervisor {
 
         let synth_res = loaded.backend.synthesize_stream(
             &voice_key,
-            &voice_source,
+            &voice_prompt,
             &normalized,
             &gen_params,
             &stop,

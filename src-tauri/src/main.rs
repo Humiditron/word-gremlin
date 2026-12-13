@@ -42,6 +42,7 @@ mod pocket_tts;
 mod sidecar;
 mod skins;
 mod tts;
+mod wgs;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -87,7 +88,7 @@ pub(crate) struct AppState {
     pub shutdown: Arc<AtomicBool>,
     pub config: Mutex<AppConfig>,
     pub lexical: Arc<Mutex<LexicalEngine>>,
-    pub skins: Mutex<SkinManager>,
+    pub skins: Arc<Mutex<SkinManager>>,
     pub clipboard: Arc<ClipboardSentinel>,
     pub sidecar: Arc<SidecarSupervisor>,
     pub tts: Arc<tts::TtsSupervisor>,
@@ -330,7 +331,8 @@ fn main() {
             Some(e.to_string())
         }
     };
-    let skins = Mutex::new(SkinManager::new(resolve_skins_dirs()));
+    let skins = Arc::new(Mutex::new(SkinManager::new(resolve_skins_dirs())));
+    let skins_proto = Arc::clone(&skins);
     let hotkey = cfg.hotkey.clone();
     let accept_hotkey = cfg.accept_hotkey.clone();
     let accept_shortcut = accept_hotkey
@@ -361,6 +363,52 @@ fn main() {
     };
 
     let builder = tauri::Builder::default()
+        .register_uri_scheme_protocol("wgs", move |_ctx, request| {
+            let raw_path = request.uri().path().trim_start_matches('/');
+            let Some((skin_id, entry_path)) = raw_path.split_once('/') else {
+                return tauri::http::Response::builder()
+                    .status(400)
+                    .header("Content-Type", "text/plain; charset=utf-8")
+                    .body(b"Invalid wgs:// path; expected /<skin_id>/<entry>".to_vec())
+                    .unwrap_or_default();
+            };
+            let bytes_res = (|| -> Result<Vec<u8>, String> {
+                let mut mgr = skins_proto
+                    .lock()
+                    .map_err(|_| "SkinManager lock poisoned".to_string())?;
+                let archive = mgr.open_archive(skin_id).map_err(|e| e.to_string())?;
+                archive.read_entry(entry_path).map_err(|e| e.to_string())
+            })();
+            match bytes_res {
+                Ok(bytes) => {
+                    let ext = std::path::Path::new(entry_path)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("");
+                    let mime = if ext.eq_ignore_ascii_case("png") {
+                        "image/png"
+                    } else if ext.eq_ignore_ascii_case("css") {
+                        "text/css; charset=utf-8"
+                    } else if ext.eq_ignore_ascii_case("json") {
+                        "application/json"
+                    } else {
+                        "application/octet-stream"
+                    };
+                    tauri::http::Response::builder()
+                        .status(200)
+                        .header("Content-Type", mime)
+                        .header("Cache-Control", "no-store")
+                        .header("Access-Control-Allow-Origin", "*")
+                        .body(bytes)
+                        .unwrap_or_default()
+                }
+                Err(err) => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Content-Type", "text/plain; charset=utf-8")
+                    .body(err.into_bytes())
+                    .unwrap_or_default(),
+            }
+        })
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {

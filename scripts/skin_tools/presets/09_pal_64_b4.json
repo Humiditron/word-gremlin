@@ -1,0 +1,9 @@
+{
+  "label": "09 — Palette 64 (4x4 Indexed)",
+  "notes": "Compact 64-color indexed PNG with 4x4 Bayer at 0.95 strength.",
+  "mode": "palette",
+  "colors": 64,
+  "matrix": 4,
+  "strength": 0.95,
+  "alpha_threshold": 128
+}

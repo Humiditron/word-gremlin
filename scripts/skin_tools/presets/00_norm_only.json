@@ -1,0 +1,5 @@
+{
+  "label": "00 — Normalized Only (Control)",
+  "notes": "CIELAB-normalized RGBA without Bayer dithering; visual & size baseline.",
+  "skip_bayer": true
+}

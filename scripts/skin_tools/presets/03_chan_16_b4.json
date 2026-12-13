@@ -1,0 +1,12 @@
+{
+  "label": "03 — Channel 16/16/16 (4x4 sRGB)",
+  "notes": "12-bit RGB444 with 4x4 Bayer at 0.90 strength; crisper retro grain.",
+  "mode": "channel",
+  "r_levels": 16,
+  "g_levels": 16,
+  "b_levels": 16,
+  "matrix": 4,
+  "strength": 0.9,
+  "linear_light": false,
+  "alpha_mode": "preserve"
+}

@@ -38,7 +38,7 @@ pub fn get_active_skin(state: State<'_, AppState>) -> Result<LoadedSkin, String>
         .map_err(|_| "Config lock poisoned".to_string())?
         .active_skin
         .clone();
-    let mgr = state
+    let mut mgr = state
         .skins
         .lock()
         .map_err(|_| "SkinManager lock poisoned".to_string())?;
@@ -69,7 +69,7 @@ pub fn get_skin_preview(
     state: State<'_, AppState>,
     skin_id: String,
 ) -> Result<SkinPreview, String> {
-    let mgr = state
+    let mut mgr = state
         .skins
         .lock()
         .map_err(|_| "SkinManager lock poisoned".to_string())?;
@@ -83,11 +83,11 @@ pub fn get_skin_preview(
 /// Returns an error if the skin-manager or config mutex is poisoned, loading the skin fails, or saving config fails.
 #[tauri::command]
 pub fn reload_skin(state: State<'_, AppState>, skin_id: String) -> Result<LoadedSkin, String> {
-    let mgr = state
+    let mut mgr = state
         .skins
         .lock()
         .map_err(|_| "SkinManager lock poisoned".to_string())?;
-    let loaded = mgr.load_skin(&skin_id).map_err(|e| e.to_string())?;
+    let loaded = mgr.reload_skin(&skin_id).map_err(|e| e.to_string())?;
     let mut cfg = state
         .config
         .lock()

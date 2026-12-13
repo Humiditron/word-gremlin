@@ -12,7 +12,6 @@ from pathlib import Path
 PLUGINS = (
     "wg-autocrop-center-groups",
     "wg-export-layers-by-group",
-    "pixellator-x9",
     "wg-alpha-level-clamp",
 )
 

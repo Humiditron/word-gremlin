@@ -1,0 +1,12 @@
+{
+  "label": "04 — Channel 8/8/8 (2x2 Retro)",
+  "notes": "9-bit RGB333 with 2x2 Bayer; chunky classic pixel-art texture.",
+  "mode": "channel",
+  "r_levels": 8,
+  "g_levels": 8,
+  "b_levels": 8,
+  "matrix": 2,
+  "strength": 0.85,
+  "linear_light": false,
+  "alpha_mode": "preserve"
+}

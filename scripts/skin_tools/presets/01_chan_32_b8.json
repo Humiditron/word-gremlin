@@ -1,0 +1,12 @@
+{
+  "label": "01 — Channel 32/32/32 (8x8 sRGB)",
+  "notes": "GIMP cyber_girl equivalent: 32 levels per RGB channel, 8x8 Bayer, preserved alpha.",
+  "mode": "channel",
+  "r_levels": 32,
+  "g_levels": 32,
+  "b_levels": 32,
+  "matrix": 8,
+  "strength": 1.0,
+  "linear_light": false,
+  "alpha_mode": "preserve"
+}

@@ -14,7 +14,7 @@ export class SpriteAnimator {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private skin: LoadedSkin | null = null;
-  private images: Map<string, HTMLImageElement> = new Map();
+  private frames: Map<string, HTMLImageElement[]> = new Map();
   private state: GremlinState = "idle";
   private oneShotNext: GremlinState | null = null;
   private stateFps: Record<string, number> = {};
@@ -108,7 +108,31 @@ export class SpriteAnimator {
   }
 
   public async loadSkin(skin: LoadedSkin): Promise<void> {
+    const nextFrames: Map<string, HTMLImageElement[]> = new Map();
+    const loads: Promise<void>[] = [];
+    for (const [stateName, urls] of Object.entries(skin.frame_urls)) {
+      const stateImages: HTMLImageElement[] = new Array(urls.length);
+      nextFrames.set(stateName, stateImages);
+      urls.forEach((url, idx) => {
+        loads.push(
+          new Promise<void>((resolve, reject) => {
+            const img = new Image();
+            img.crossOrigin = "anonymous";
+            img.onload = () => {
+              stateImages[idx] = img;
+              resolve();
+            };
+            img.onerror = () =>
+              reject(new Error(`Failed to decode frame ${idx} for ${stateName} (${url})`));
+            img.src = url;
+          }),
+        );
+      });
+    }
+    await Promise.all(loads);
+
     this.skin = skin;
+    this.frames = nextFrames;
     this.canvas.width = skin.manifest.frame_width;
     this.canvas.height = skin.manifest.frame_height;
     this.ctx.imageSmoothingEnabled = false;
@@ -117,21 +141,9 @@ export class SpriteAnimator {
     const [ox, oy] = skin.manifest.anchors.mascot_origin;
     this.setOrigin(ox, oy);
 
-    this.images.clear();
-    const loads = Object.entries(skin.sprites_data_urls).map(
-      ([stateName, dataUrl]) =>
-        new Promise<void>((resolve, reject) => {
-          const img = new Image();
-          img.onload = () => {
-            this.images.set(stateName, img);
-            resolve();
-          };
-          img.onerror = () => reject(new Error(`Failed to decode sprite for ${stateName}`));
-          img.src = dataUrl;
-        }),
-    );
-    await Promise.all(loads);
     this.setState("idle");
+    this.lastTick = 0;
+    this.tick(performance.now());
     this.start();
   }
 
@@ -188,6 +200,7 @@ export class SpriteAnimator {
     }
     this.lastTick = performance.now();
     const loop = (now: number) => {
+      this.rafId = null;
       this.tick(now);
       this.rafId = requestAnimationFrame(loop);
     };
@@ -205,17 +218,23 @@ export class SpriteAnimator {
     }
     this.lastTick = now;
 
-    const stateCfg = this.skin.manifest.states[this.state] ?? this.skin.manifest.states["idle"];
-    const img = this.images.get(this.state) ?? this.images.get("idle");
-    if (!stateCfg || !img) {
-      return;
+    const stateCfg = this.skin.manifest.states[this.state];
+    const stateFrames = this.frames.get(this.state);
+    if (!stateCfg || !stateFrames || stateFrames.length === 0) {
+      throw new Error(`Missing animation state '${this.state}' in skin '${this.skin.manifest.id}'`);
+    }
+    const frameImg = stateFrames[this.frameIdx];
+    if (!frameImg) {
+      throw new Error(
+        `Missing frame ${this.frameIdx} for state '${this.state}' in skin '${this.skin.manifest.id}'`,
+      );
     }
 
     const fw = this.skin.manifest.frame_width;
     const fh = this.skin.manifest.frame_height;
     this.ctx.clearRect(0, 0, fw, fh);
     this.ctx.imageSmoothingEnabled = false;
-    this.ctx.drawImage(img, this.frameIdx * fw, 0, fw, fh, 0, 0, fw, fh);
+    this.ctx.drawImage(frameImg, 0, 0, fw, fh);
 
     this.frameIdx += 1;
     if (this.frameIdx >= stateCfg.frames) {

@@ -50,7 +50,7 @@ Placing the TOC at the end of the file allows single-pass streaming builders to 
 > 4. **Compression Rules:**
 		> * manifest.json and theme.css: Stored uncompressed (0) or Zstd-compressed (1).  
 		> * voice.safetensors: **Must** be stored uncompressed (0) so SafeTensors::deserialize can map tensor data directly from the memmap2 slice without heap allocation.  
-		> * frames `<action><index>.png`: Stored either as pre-optimized PNGs (0, via oxipng) or Zstd-compressed payloads (1).
+		> * frames `frames/<action>/<index:03>.png`: Stored as PNG (`color_type=3` indexed + `tRNS` or `color_type=6` RGBA), either uncompressed (0) or Zstd-compressed (1).
 
 ## **5. Table of Contents (TOC) Specification**
 
@@ -66,7 +66,7 @@ Starting at toc_offset, the TOC contains entry_count packed records with no inte
 | +0x04        | 4         | crc32        | u32    | IEEE CRC-32 checksum of the **uncompressed** payload bytes.                                |
 | +0x08        | 8         | data_offset  | u64    | Absolute byte offset in the .wgs file `(data_offset % 64 == 0)`.                           |
 | +0x10        | 8         | stored_size  | u64    | Byte length of the blob inside the .wgs file.                                              |
-| +0x18        | 8         | vheojuwc     | u64    | Uncompressed byte length (equals `stored_size` when `codec == 0`).                         |
+| +0x18        | 8         | uncompressed_size | u64    | Uncompressed byte length (equals `stored_size` when `codec == 0`).                    |
 
 ### **5.1 Virtual Path Rules**
 
@@ -76,82 +76,68 @@ Starting at toc_offset, the TOC contains entry_count packed records with no inte
 		> 1. theme.css (`kind = 2`)  
 		> 2. voice.safetensors (`kind = 3`, `codec = 0`)  
 		> 3. dict.zstd (`kind = 5`, `codec = 0`)  
-		> 4. `frames<action><index>.png` (`kind = 4`, zero-padded 3-digit index `000–999`)
+		> 4. `frames/<action>/<index:03>.png` (`kind = 4`, zero-padded 3-digit index `000–999`, PNG `color_type` 3 or 6)
 
 ## 
 
-## **6. manifest.json Schema (v1)**
+## **6. manifest.json Schema (v2)**
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "sourCherry",
-  "name": "Sour Cherry",
-  "author": "Matt",
-  "version": "1.0.0",
-  "frame_size": {
-    "width": 574,
-    "height": 574
+  "name": "sourCherry",
+  "author": "Word Gremlin Core",
+  "frame_width": 736,
+  "frame_height": 1312,
+  "fps": 8,
+  "voice_bundled": true,
+  "theme_path": "theme.css",
+  "states": {
+    "idle":     { "frames": 6, "loop": true,  "pattern": "frames/idle/{index:03}.png" },
+    "blink":    { "frames": 3, "loop": false, "next": "idle", "pattern": "frames/blink/{index:03}.png" },
+    "sniff":    { "frames": 4, "loop": false, "next": "idle", "pattern": "frames/sniff/{index:03}.png" },
+    "smug":     { "frames": 5, "loop": false, "next": "idle", "pattern": "frames/smug/{index:03}.png" },
+    "thinking": { "frames": 4, "loop": true,  "pattern": "frames/thinking/{index:03}.png" },
+    "casting":  { "frames": 6, "loop": true,  "pattern": "frames/casting/{index:03}.png" },
+    "fixed":    { "frames": 5, "loop": false, "next": "idle", "pattern": "frames/fixed/{index:03}.png" },
+    "drag":     { "frames": 2, "loop": true,  "pattern": "frames/drag/{index:03}.png" }
   },
-  "voice": {
-    "bundled": true,
-    "path": "voice.safetensors",
-    "fallback_voice": "alba"
+  "anchors": {
+    "mascot_origin": [320, 400],
+    "bubble_offset": [-260, -90],
+    "chat_offset": [-300, -380]
   },
-  "theme": {
-    "path": "theme.css"
-  },
-  "actions": {
-    "idle": {
-      "fps": 10,
-      "loop": true,
-      "frame_count": 12,
-      "pattern": "frames/idle/{index:03}.png"
-    },
-    "talk": {
-      "fps": 14,
-      "loop": true,
-      "frame_count": 8,
-      "pattern": "frames/talk/{index:03}.png",
-      "rms_threshold": 0.04
-    },
-    "think": {
-      "fps": 12,
-      "loop": true,
-      "frame_count": 6,
-      "pattern": "frames/think/{index:03}.png"
-    },
-    "alert": {
-      "fps": 15,
-      "loop": false,
-      "frame_count": 5,
-      "pattern": "frames/alert/{index:03}.png",
-      "next_action": "idle"
+  "persona": {
+    "system_prompt": "...",
+    "voice": "sourCherry",
+    "voice_params": {
+      "eos_threshold": -1.0,
+      "noise_clamp": 1.0,
+      "temperature": 0.35,
+      "sampler_decode_steps": 1
     }
   }
 }
 ```
 
-### **6.1 Action Resolution Rules**
+### **6.1 Strict State Validation Rules**
 
-> * **idle** is required in every valid manifest.json.  
-> * If the runtime triggers an action not defined in actions (e.g., think), the frontend falls back to idle.  
-> * When loop is false, playback holds on the final frame or transitions immediately to next_action (defaulting to "idle").
+> * All 8 required states (`idle`, `blink`, `sniff`, `smug`, `thinking`, `casting`, `fixed`, `drag`) **must** be present in `states` with `1..=32` frames each.
+> * Every frame PNG across all states **must** match `frame_width × frame_height` and use PNG `color_type` `3` (indexed + `tRNS`) or `6` (RGBA).
+> * Missing states, missing frames, or mismatched dimensions fail loudly on load (zero fallbacks).
 
 ## **7. theme.css Contract**
 
-`theme.css` is scoped via CSS custom properties on `:root` (or `[data-wg-skin=<id>]`) so switching `.wgs` skins updates the UI without requiring DOM teardown:
+`theme.css` defines Word Gremlin's `--gremlin-*` CSS custom properties on `:root` so switching `.wgs` skins updates the UI without requiring DOM teardown:
 
 ```css
 :root {
-  --wg-bg-primary:    #1e161a;
-  --wg-bg-secondary:  #2b1f25;
-  --wg-accent:        #e04f6d;
-  --wg-accent-muted:  #9e354b;
-  --wg-text-primary:  #f7eef0;
-  --wg-text-muted:    #bfa8ae;
-  --wg-border-color:  #4a333c;
-  --wg-border-radius: 10px;
+  --gremlin-bg:     #211616;
+  --gremlin-fg:     #f7f2f2;
+  --gremlin-accent: #e63232;
+  --gremlin-border: #a32121;
+  --gremlin-ok:     #ed2121;
 }
 ```
 
@@ -203,6 +189,6 @@ skins_src/
 
 **Build Steps:**
 
-> 1. Run `normalize_sprites.py` to output CIELAB-normalized, Bayer-dithered numbered PNGs into `frames<action><index>.png`.  
-> 2. Run `oxipng -o 4 --strip` safe on all PNG frames to minimize palette/IDAT size.  
-> 3. Run `pack_wgs.py skins_src/sourCherry dist/skins/sourCherry.wgs` to validate the manifest, pad all blobs to 64-byte alignment, compute CRC-32 checksums, and emit the final binary.
+> 1. Run `normalize_sprites.py` to align brightness, hue, and saturation across per-action frames into `000..NNN.png`.  
+> 2. Run `bayer_dither.py` to apply ordered Bayer dithering (`--mode channel` or `--mode palette`).  
+> 3. Run `pack_wgs.py <staged_skin_dir> skins/<skin_id>.wgs` to validate all states/dimensions, compress payloads, pad all blobs to 64-byte alignment, compute CRC-32 checksums, and emit the final binary.

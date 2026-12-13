@@ -2,31 +2,33 @@
 ######################################################
 ||                                                  ||
 ||  File:       skins.rs                            ||
-||  Abstract:   Hot-reloadable skin manager.        ||
-||  Date:       12/11/2026                          ||
+||  Abstract:   Hot-reloadable .wgs skin manager.   ||
+||  Date:       12/12/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */
 
-//! Mascot skin manifest loader and sprite-sheet discovery.
+//! Mascot `.wgs` skin archive discovery, strict validation, and URI routing.
 
+use crate::wgs::WgsArchive;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Arc;
 
-/// Errors produced when discovering, loading, or validating mascot skins.
+/// Errors produced when discovering, loading, or validating `.wgs` mascot skins.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SkinError {
     /// Skin identifier contains invalid path traversal characters.
     #[error("Invalid skin id: '{0}'")]
     InvalidSkinId(String),
-    /// Requested skin was not found in any configured search directory.
-    #[error("Skin '{0}' not found in search directories")]
+    /// Requested `.wgs` skin was not found in any configured search directory.
+    #[error("Skin '{0}.wgs' not found in search directories")]
     NotFound(String),
-    /// Filesystem I/O failure while reading or canonicalizing skin files.
+    /// Filesystem I/O failure while reading or mapping skin files.
     #[error("{context}: {source}")]
     Io {
         context: String,
@@ -40,22 +42,22 @@ pub enum SkinError {
         #[source]
         source: serde_json::Error,
     },
-    /// Skin manifest, sprite PNG, or `theme.css` validation failure.
+    /// Skin archive, manifest, sprite PNG, or `theme.css` validation failure.
     #[error("{0}")]
     Validation(String),
 }
 
-const REQUIRED_STATES: &[&str] = &[
+pub const REQUIRED_STATES: &[&str] = &[
     "idle", "blink", "sniff", "smug", "thinking", "casting", "fixed", "drag",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkinStateConfig {
-    pub sheet: String,
     pub frames: u32,
     #[serde(rename = "loop")]
     pub loop_anim: bool,
     pub next: Option<String>,
+    pub pattern: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +101,10 @@ pub struct SkinManifest {
     pub frame_width: u32,
     pub frame_height: u32,
     pub fps: u32,
+    #[serde(default)]
+    pub voice_bundled: bool,
+    #[serde(default)]
+    pub theme_path: Option<String>,
     pub states: HashMap<String, SkinStateConfig>,
     pub anchors: SkinAnchors,
     pub persona: SkinPersona,
@@ -108,7 +114,7 @@ pub struct SkinManifest {
 pub struct LoadedSkin {
     pub manifest: SkinManifest,
     pub theme_css: String,
-    pub sprites_data_urls: HashMap<String, String>,
+    pub frame_urls: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,12 +124,31 @@ pub struct SkinPreview {
     pub frame_width: u32,
     pub frame_height: u32,
     pub idle_frames: u32,
-    pub idle_sheet_data_url: String,
+    pub idle_frame_url: String,
+}
+
+/// Builds the platform-appropriate `wgs` custom-protocol URL for an archive entry.
+#[must_use]
+pub fn wgs_asset_url(skin_id: &str, entry_path: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!("http://wgs.localhost/{skin_id}/{entry_path}")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!("wgs://localhost/{skin_id}/{entry_path}")
+    }
+}
+
+/// Formats a `frames/<state>/{index:03}.png` pattern for frame `index`.
+#[must_use]
+pub fn resolve_frame_pattern(pattern: &str, index: u32) -> String {
+    pattern.replace("{index:03}", &format!("{index:03}"))
 }
 
 /// Inspect PNG IHDR header: returns `(width, height, color_type)`.
-/// `color_type == 6` is RGBA.
-fn parse_png_ihdr(bytes: &[u8]) -> Result<(u32, u32, u8), SkinError> {
+/// Valid skin `color_type`s are `3` (indexed + `tRNS`) and `6` (RGBA).
+pub fn parse_png_ihdr(bytes: &[u8]) -> Result<(u32, u32, u8), SkinError> {
     const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     if bytes.len() < 33 || &bytes[0..8] != PNG_SIG {
         return Err(SkinError::Validation("Invalid PNG signature".to_string()));
@@ -149,56 +174,24 @@ fn validate_theme_css(css: &str) -> Result<(), SkinError> {
     Ok(())
 }
 
-fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as usize;
-        let b1 = if chunk.len() > 1 {
-            chunk[1] as usize
-        } else {
-            0
-        };
-        let b2 = if chunk.len() > 2 {
-            chunk[2] as usize
-        } else {
-            0
-        };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[(n >> 18) & 0x3f] as char);
-        out.push(TABLE[(n >> 12) & 0x3f] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[(n >> 6) & 0x3f] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[n & 0x3f] as char
-        } else {
-            '='
-        });
+fn validate_skin_id(skin_id: &str) -> Result<(), SkinError> {
+    if skin_id.is_empty()
+        || skin_id.contains("..")
+        || skin_id.contains('/')
+        || skin_id.contains('\\')
+    {
+        return Err(SkinError::InvalidSkinId(skin_id.to_string()));
     }
-    out
+    Ok(())
 }
 
-/// Reads, validates, and base64-encodes all sprite sheets and theme CSS in `skin_dir`.
-///
-/// # Errors
-///
-/// Returns an error if `skin.json` or sprite files are missing/unreadable, dimensions or `fps` are out of bounds,
-/// required states are absent, `theme.css` contains disallowed external URLs, or path traversal is detected.
-pub fn load_and_validate_skin(skin_dir: &Path) -> Result<LoadedSkin, SkinError> {
-    let manifest_path = skin_dir.join("skin.json");
-    let raw_manifest = fs::read_to_string(&manifest_path).map_err(|source| SkinError::Io {
-        context: format!("Failed to read {}", manifest_path.display()),
-        source,
-    })?;
-    let mut manifest: SkinManifest =
-        serde_json::from_str(&raw_manifest).map_err(|source| SkinError::ManifestParse {
-            context: format!("Failed to parse {}", manifest_path.display()),
-            source,
-        })?;
-
+fn validate_manifest_basics(manifest: &SkinManifest) -> Result<(), SkinError> {
+    if manifest.schema_version != 2 {
+        return Err(SkinError::Validation(format!(
+            "Skin '{}' has unsupported schema_version {} (expected 2)",
+            manifest.id, manifest.schema_version
+        )));
+    }
     if !(32..=2048).contains(&manifest.frame_width) || !(32..=2048).contains(&manifest.frame_height)
     {
         return Err(SkinError::Validation(format!(
@@ -212,7 +205,6 @@ pub fn load_and_validate_skin(skin_dir: &Path) -> Result<LoadedSkin, SkinError> 
             manifest.fps
         )));
     }
-
     for req in REQUIRED_STATES {
         if !manifest.states.contains_key(*req) {
             return Err(SkinError::Validation(format!(
@@ -221,155 +213,45 @@ pub fn load_and_validate_skin(skin_dir: &Path) -> Result<LoadedSkin, SkinError> 
             )));
         }
     }
-
-    let css_path = skin_dir.join("theme.css");
-    let theme_css = if css_path.is_file() {
-        let css = fs::read_to_string(&css_path).map_err(|source| SkinError::Io {
-            context: format!("Failed to read {}", css_path.display()),
-            source,
-        })?;
-        validate_theme_css(&css)?;
-        css
-    } else {
-        String::new()
-    };
-
-    let canon_skin_dir = fs::canonicalize(skin_dir).map_err(|source| SkinError::Io {
-        context: format!("Failed to canonicalize {}", skin_dir.display()),
-        source,
-    })?;
-
-    let mut sprites_data_urls = HashMap::new();
-    for (state_name, state_cfg) in &manifest.states {
-        if state_cfg.frames == 0 || state_cfg.frames > 32 {
-            return Err(SkinError::Validation(format!(
-                "State '{state_name}' has invalid frame count {} (must be 1..=32)",
-                state_cfg.frames
-            )));
-        }
-        if state_cfg.sheet.contains("..")
-            || state_cfg.sheet.starts_with('/')
-            || state_cfg.sheet.contains(':')
-        {
-            return Err(SkinError::Validation(format!(
-                "State '{state_name}' sheet path '{}' contains invalid traversal",
-                state_cfg.sheet
-            )));
-        }
-
-        let sprite_path = canon_skin_dir.join(&state_cfg.sheet);
-        let canon_sprite = fs::canonicalize(&sprite_path).map_err(|source| SkinError::Io {
-            context: format!(
-                "Missing sprite for state '{state_name}' at {}",
-                sprite_path.display()
-            ),
-            source,
-        })?;
-        if !canon_sprite.starts_with(&canon_skin_dir) {
-            return Err(SkinError::Validation(format!(
-                "Sprite path for state '{state_name}' escapes skin directory"
-            )));
-        }
-
-        let bytes = fs::read(&canon_sprite).map_err(|source| SkinError::Io {
-            context: format!("Failed to read {}", canon_sprite.display()),
-            source,
-        })?;
-        let (w, h, color_type) = parse_png_ihdr(&bytes)?;
-
-        if color_type != 6 {
-            return Err(SkinError::Validation(format!(
-                "Sprite {} must use RGBA (color_type=6), got {color_type}",
-                canon_sprite.display()
-            )));
-        }
-        let expected_w = manifest.frame_width * state_cfg.frames;
-        if w != expected_w || h != manifest.frame_height {
-            return Err(SkinError::Validation(format!(
-                "Sprite {} dimensions {}x{} do not match expected {}x{}",
-                canon_sprite.display(),
-                w,
-                h,
-                expected_w,
-                manifest.frame_height
-            )));
-        }
-
-        let data_url = format!("data:image/png;base64,{}", encode_base64(&bytes));
-        sprites_data_urls.insert(state_name.clone(), data_url);
-    }
-
-    if manifest
-        .persona
-        .voice
-        .as_deref()
-        .map_or("", str::trim)
-        .is_empty()
-    {
-        let local_voices = discover_voice_files_in_dir(skin_dir);
-        if let Some((preferred, _)) = local_voices
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(&manifest.id))
-            .or_else(|| local_voices.first())
-        {
-            manifest.persona.voice = Some(preferred.clone());
-        }
-    }
-
-    Ok(LoadedSkin {
-        manifest,
-        theme_css,
-        sprites_data_urls,
-    })
+    Ok(())
 }
 
-fn discover_voice_files_in_dir(skin_dir: &Path) -> Vec<(String, PathBuf)> {
-    let mut found = Vec::new();
-    let voice_dir = skin_dir.join("voice");
-    if voice_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&voice_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file()
-                    && p.extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("safetensors"))
-                {
-                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                        let name = stem.trim().to_string();
-                        if !name.is_empty() {
-                            found.push((name, p));
-                        }
-                    }
-                }
-            }
-        }
+fn validate_frame_bytes(
+    vpath: &str,
+    bytes: &[u8],
+    expected_w: u32,
+    expected_h: u32,
+) -> Result<(), SkinError> {
+    let (w, h, color_type) = parse_png_ihdr(bytes)?;
+    if color_type != 3 && color_type != 6 {
+        return Err(SkinError::Validation(format!(
+            "Sprite {vpath} must use indexed (color_type=3) or RGBA (color_type=6), got {color_type}"
+        )));
     }
-    let single = skin_dir.join("voice.safetensors");
-    if single.is_file() {
-        if let Some(stem) = skin_dir.file_name().and_then(|s| s.to_str()) {
-            let name = stem.trim().to_string();
-            if !name.is_empty() && !found.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
-                found.push((name, single));
-            }
-        }
+    if w != expected_w || h != expected_h {
+        return Err(SkinError::Validation(format!(
+            "Sprite {vpath} dimensions {w}x{h} do not match expected {expected_w}x{expected_h}"
+        )));
     }
-    found.sort_by_key(|a| a.0.to_ascii_lowercase());
-    found
+    Ok(())
 }
 
 pub struct SkinManager {
     search_dirs: Vec<PathBuf>,
+    archives: HashMap<String, Arc<WgsArchive>>,
 }
 
 impl SkinManager {
-    /// Creates a [`SkinManager`] searching `search_dirs` in priority order.
+    /// Creates a [`SkinManager`] searching `search_dirs` in priority order for `*.wgs` archives.
     #[must_use]
-    pub const fn new(search_dirs: Vec<PathBuf>) -> Self {
-        Self { search_dirs }
+    pub fn new(search_dirs: Vec<PathBuf>) -> Self {
+        Self {
+            search_dirs,
+            archives: HashMap::new(),
+        }
     }
 
-    /// Lists all unique skin directory names containing a `skin.json` across search directories.
+    /// Lists all unique `.wgs` skin identifiers across configured search directories.
     #[must_use]
     pub fn list_skins(&self) -> Vec<String> {
         let mut ids = Vec::new();
@@ -377,10 +259,15 @@ impl SkinManager {
             if let Ok(entries) = fs::read_dir(dir) {
                 for entry in entries.flatten() {
                     let p = entry.path();
-                    if p.is_dir() && p.join("skin.json").is_file() {
-                        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                            if !ids.contains(&name.to_string()) {
-                                ids.push(name.to_string());
+                    if p.is_file()
+                        && p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("wgs"))
+                    {
+                        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                            let id = stem.to_string();
+                            if !ids.contains(&id) {
+                                ids.push(id);
                             }
                         }
                     }
@@ -391,173 +278,214 @@ impl SkinManager {
         ids
     }
 
-    /// Loads and validates `skin_id` from the first matching search directory.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `skin_id` contains path traversal characters, is not found, or fails validation.
-    pub fn load_skin(&self, skin_id: &str) -> Result<LoadedSkin, SkinError> {
-        if skin_id.contains("..") || skin_id.contains('/') || skin_id.contains('\\') {
-            return Err(SkinError::InvalidSkinId(skin_id.to_string()));
-        }
+    fn find_wgs_path(&self, skin_id: &str) -> Result<PathBuf, SkinError> {
+        validate_skin_id(skin_id)?;
+        let filename = format!("{skin_id}.wgs");
         for dir in &self.search_dirs {
-            let candidate = dir.join(skin_id);
-            if candidate.is_dir() && candidate.join("skin.json").is_file() {
-                return load_and_validate_skin(&candidate);
+            let candidate = dir.join(&filename);
+            if candidate.is_file() {
+                return Ok(candidate);
             }
         }
         Err(SkinError::NotFound(skin_id.to_string()))
     }
 
-    /// Discovers custom `.safetensors` voice files bundled inside `skin_id`.
-    #[must_use]
-    pub fn discover_skin_voice_files(&self, skin_id: &str) -> Vec<(String, PathBuf)> {
-        if skin_id.contains("..") || skin_id.contains('/') || skin_id.contains('\\') {
-            return Vec::new();
+    /// Opens (or returns cached) [`WgsArchive`] for `skin_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `skin_id` is invalid, missing, or fails `.wgs` validation.
+    pub fn open_archive(&mut self, skin_id: &str) -> Result<Arc<WgsArchive>, SkinError> {
+        validate_skin_id(skin_id)?;
+        if let Some(arch) = self.archives.get(skin_id) {
+            return Ok(Arc::clone(arch));
         }
-        for dir in &self.search_dirs {
-            let candidate = dir.join(skin_id);
-            if candidate.is_dir() && candidate.join("skin.json").is_file() {
-                return discover_voice_files_in_dir(&candidate);
-            }
-        }
-        Vec::new()
+        let path = self.find_wgs_path(skin_id)?;
+        let arch = Arc::new(WgsArchive::open(&path)?);
+        self.archives
+            .insert(skin_id.to_string(), Arc::clone(&arch));
+        Ok(arch)
     }
 
-    /// Discovers and deduplicates custom `.safetensors` voice files across all installed skins.
+    /// Evicts any cached archive for `skin_id` and re-opens it from disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `skin_id` is invalid, missing, or fails `.wgs` validation.
+    pub fn reload_archive(&mut self, skin_id: &str) -> Result<Arc<WgsArchive>, SkinError> {
+        validate_skin_id(skin_id)?;
+        self.archives.remove(skin_id);
+        self.open_archive(skin_id)
+    }
+
+    fn load_from_archive(
+        skin_id: &str,
+        archive: &WgsArchive,
+    ) -> Result<LoadedSkin, SkinError> {
+        let manifest_bytes = archive.read_entry("manifest.json")?;
+        let mut manifest: SkinManifest =
+            serde_json::from_slice(&manifest_bytes).map_err(|source| SkinError::ManifestParse {
+                context: format!("Failed to parse manifest.json in {skin_id}.wgs"),
+                source,
+            })?;
+        validate_manifest_basics(&manifest)?;
+
+        let theme_css = if archive.has_entry("theme.css") {
+            let css_bytes = archive.read_entry("theme.css")?;
+            let css = String::from_utf8(css_bytes).map_err(|e| {
+                SkinError::Validation(format!("theme.css in {skin_id}.wgs is not valid UTF-8: {e}"))
+            })?;
+            validate_theme_css(&css)?;
+            css
+        } else {
+            String::new()
+        };
+
+        let mut frame_urls = HashMap::with_capacity(manifest.states.len());
+        for (state_name, state_cfg) in &manifest.states {
+            if state_cfg.frames == 0 || state_cfg.frames > 32 {
+                return Err(SkinError::Validation(format!(
+                    "State '{state_name}' has invalid frame count {} (must be 1..=32)",
+                    state_cfg.frames
+                )));
+            }
+            let mut urls = Vec::with_capacity(state_cfg.frames as usize);
+            for idx in 0..state_cfg.frames {
+                let vpath = resolve_frame_pattern(&state_cfg.pattern, idx);
+                let png_bytes = archive.read_entry(&vpath)?;
+                validate_frame_bytes(
+                    &vpath,
+                    &png_bytes,
+                    manifest.frame_width,
+                    manifest.frame_height,
+                )?;
+                urls.push(wgs_asset_url(skin_id, &vpath));
+            }
+            frame_urls.insert(state_name.clone(), urls);
+        }
+
+        if manifest
+            .persona
+            .voice
+            .as_deref()
+            .map_or("", str::trim)
+            .is_empty()
+            && archive.has_entry("voice.safetensors")
+        {
+            manifest.persona.voice = Some(manifest.id.clone());
+        }
+        manifest.voice_bundled = archive.has_entry("voice.safetensors");
+
+        Ok(LoadedSkin {
+            manifest,
+            theme_css,
+            frame_urls,
+        })
+    }
+
+    /// Loads, validates, and returns `skin_id` from its `.wgs` archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `skin_id` is invalid, missing, or fails validation.
+    pub fn load_skin(&mut self, skin_id: &str) -> Result<LoadedSkin, SkinError> {
+        let archive = self.open_archive(skin_id)?;
+        Self::load_from_archive(skin_id, &archive)
+    }
+
+    /// Evicts any cached archive for `skin_id`, reloads from disk, and validates it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `skin_id` is invalid, missing, or fails validation.
+    pub fn reload_skin(&mut self, skin_id: &str) -> Result<LoadedSkin, SkinError> {
+        let archive = self.reload_archive(skin_id)?;
+        Self::load_from_archive(skin_id, &archive)
+    }
+
+    /// Loads lightweight metadata and the first `idle` frame URL for `skin_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `skin_id` is invalid/missing or fails `idle` frame validation.
+    pub fn load_skin_preview(&mut self, skin_id: &str) -> Result<SkinPreview, SkinError> {
+        let archive = self.open_archive(skin_id)?;
+        let manifest_bytes = archive.read_entry("manifest.json")?;
+        let manifest: SkinManifest =
+            serde_json::from_slice(&manifest_bytes).map_err(|source| SkinError::ManifestParse {
+                context: format!("Failed to parse manifest.json in {skin_id}.wgs"),
+                source,
+            })?;
+        validate_manifest_basics(&manifest)?;
+
+        let idle_cfg = manifest.states.get("idle").ok_or_else(|| {
+            SkinError::Validation(format!("Skin '{}' missing required state 'idle'", manifest.id))
+        })?;
+        if idle_cfg.frames == 0 || idle_cfg.frames > 32 {
+            return Err(SkinError::Validation(format!(
+                "State 'idle' has invalid frame count {} (must be 1..=32)",
+                idle_cfg.frames
+            )));
+        }
+
+        let first_vpath = resolve_frame_pattern(&idle_cfg.pattern, 0);
+        let first_bytes = archive.read_entry(&first_vpath)?;
+        validate_frame_bytes(
+            &first_vpath,
+            &first_bytes,
+            manifest.frame_width,
+            manifest.frame_height,
+        )?;
+
+        Ok(SkinPreview {
+            id: manifest.id,
+            name: manifest.name,
+            frame_width: manifest.frame_width,
+            frame_height: manifest.frame_height,
+            idle_frames: idle_cfg.frames,
+            idle_frame_url: wgs_asset_url(skin_id, &first_vpath),
+        })
+    }
+
+    /// Returns zero-copy-verified `voice.safetensors` bytes for `skin_id`, if bundled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `skin_id` cannot be opened or its `voice.safetensors` fails CRC-32.
+    pub fn load_skin_voice_bytes(&mut self, skin_id: &str) -> Result<Option<Arc<[u8]>>, SkinError> {
+        let archive = self.open_archive(skin_id)?;
+        if !archive.has_entry("voice.safetensors") {
+            return Ok(None);
+        }
+        let slice = archive.raw_slice("voice.safetensors")?;
+        Ok(Some(Arc::from(slice)))
+    }
+
+    /// Lists all unique skin voice names bundled inside discovered `.wgs` archives.
     #[must_use]
-    pub fn discover_all_skin_voices(&self) -> Vec<(String, PathBuf)> {
-        let mut all = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+    pub fn discover_all_skin_voices(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
         for skin_id in self.list_skins() {
-            for (name, path) in self.discover_skin_voice_files(&skin_id) {
-                if seen.insert(name.to_ascii_lowercase()) {
-                    all.push((name, path));
+            if let Ok(arch) = self.open_archive(&skin_id) {
+                if arch.has_entry("voice.safetensors") && seen.insert(skin_id.to_ascii_lowercase()) {
+                    out.push(skin_id);
                 }
             }
         }
-        all
-    }
-
-    /// Loads lightweight manifest metadata and the `idle` sprite sheet preview for `skin_id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `skin_id` is invalid or missing, or if the `idle` sprite sheet fails validation.
-    pub fn load_skin_preview(&self, skin_id: &str) -> Result<SkinPreview, SkinError> {
-        if skin_id.contains("..") || skin_id.contains('/') || skin_id.contains('\\') {
-            return Err(SkinError::InvalidSkinId(skin_id.to_string()));
-        }
-        for dir in &self.search_dirs {
-            let skin_dir = dir.join(skin_id);
-            let manifest_path = skin_dir.join("skin.json");
-            if !(skin_dir.is_dir() && manifest_path.is_file()) {
-                continue;
-            }
-            let raw_manifest =
-                fs::read_to_string(&manifest_path).map_err(|source| SkinError::Io {
-                    context: format!("Failed to read {}", manifest_path.display()),
-                    source,
-                })?;
-            let manifest: SkinManifest =
-                serde_json::from_str(&raw_manifest).map_err(|source| SkinError::ManifestParse {
-                    context: format!("Failed to parse {}", manifest_path.display()),
-                    source,
-                })?;
-
-            let idle_cfg = manifest.states.get("idle").ok_or_else(|| {
-                SkinError::Validation(format!(
-                    "Skin '{}' missing required state 'idle'",
-                    manifest.id
-                ))
-            })?;
-            if idle_cfg.frames == 0 || idle_cfg.frames > 32 {
-                return Err(SkinError::Validation(format!(
-                    "State 'idle' has invalid frame count {} (must be 1..=32)",
-                    idle_cfg.frames
-                )));
-            }
-            if idle_cfg.sheet.contains("..")
-                || idle_cfg.sheet.starts_with('/')
-                || idle_cfg.sheet.contains(':')
-            {
-                return Err(SkinError::Validation(format!(
-                    "State 'idle' sheet path '{}' contains invalid traversal",
-                    idle_cfg.sheet
-                )));
-            }
-
-            let canon_skin_dir = fs::canonicalize(&skin_dir).map_err(|source| SkinError::Io {
-                context: format!("Failed to canonicalize {}", skin_dir.display()),
-                source,
-            })?;
-            let sprite_path = canon_skin_dir.join(&idle_cfg.sheet);
-            let canon_sprite = fs::canonicalize(&sprite_path).map_err(|source| SkinError::Io {
-                context: format!(
-                    "Missing idle sprite for skin '{}' at {}",
-                    manifest.id,
-                    sprite_path.display()
-                ),
-                source,
-            })?;
-            if !canon_sprite.starts_with(&canon_skin_dir) {
-                return Err(SkinError::Validation(
-                    "Sprite path for state 'idle' escapes skin directory".to_string(),
-                ));
-            }
-
-            let bytes = fs::read(&canon_sprite).map_err(|source| SkinError::Io {
-                context: format!("Failed to read {}", canon_sprite.display()),
-                source,
-            })?;
-            let (w, h, color_type) = parse_png_ihdr(&bytes)?;
-            if color_type != 6 {
-                return Err(SkinError::Validation(format!(
-                    "Sprite {} must use RGBA (color_type=6), got {color_type}",
-                    canon_sprite.display()
-                )));
-            }
-            let expected_w = manifest.frame_width * idle_cfg.frames;
-            if w != expected_w || h != manifest.frame_height {
-                return Err(SkinError::Validation(format!(
-                    "Sprite {} dimensions {}x{} do not match expected {}x{}",
-                    canon_sprite.display(),
-                    w,
-                    h,
-                    expected_w,
-                    manifest.frame_height
-                )));
-            }
-
-            return Ok(SkinPreview {
-                id: manifest.id,
-                name: manifest.name,
-                frame_width: manifest.frame_width,
-                frame_height: manifest.frame_height,
-                idle_frames: idle_cfg.frames,
-                idle_sheet_data_url: format!("data:image/png;base64,{}", encode_base64(&bytes)),
-            });
-        }
-        Err(SkinError::NotFound(skin_id.to_string()))
+        out.sort_by_key(|a| a.to_ascii_lowercase());
+        out
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wgs::{
+        crc32_ieee, CODEC_RAW, CODEC_ZSTD, FLAG_HAS_THEME_CSS, FLAG_HAS_VOICE, KIND_CSS,
+        KIND_FRAME, KIND_MANIFEST, KIND_SAFETENSORS, WGS_ALIGNMENT, WGS_MAGIC,
+    };
     use tempfile::TempDir;
-
-    fn crc32_ieee(data: &[u8]) -> u32 {
-        let mut crc = 0xFFFF_FFFFu32;
-        for &b in data {
-            crc ^= u32::from(b);
-            for _ in 0..8 {
-                let mask = (crc & 1).wrapping_neg();
-                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-            }
-        }
-        !crc
-    }
 
     fn adler32(data: &[u8]) -> u32 {
         let mut a = 1u32;
@@ -582,25 +510,31 @@ mod tests {
     fn make_synthetic_png(width: u32, height: u32, color_type: u8) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
-
         let mut ihdr = Vec::with_capacity(13);
         ihdr.extend_from_slice(&width.to_be_bytes());
         ihdr.extend_from_slice(&height.to_be_bytes());
-        ihdr.push(8); // bit depth
+        ihdr.push(8);
         ihdr.push(color_type);
-        ihdr.push(0); // compression
-        ihdr.push(0); // filter
-        ihdr.push(0); // interlace
+        ihdr.push(0);
+        ihdr.push(0);
+        ihdr.push(0);
         push_png_chunk(&mut out, *b"IHDR", &ihdr);
-
-        let bpp = if color_type == 6 { 4usize } else { 3usize };
+        if color_type == 3 {
+            push_png_chunk(&mut out, *b"PLTE", &[0, 0, 0, 255, 255, 255]);
+            push_png_chunk(&mut out, *b"tRNS", &[0]);
+        }
+        let bpp = match color_type {
+            6 => 4usize,
+            3 => 1usize,
+            _ => 3usize,
+        };
         let row_bytes = 1 + (width as usize) * bpp;
         let raw = vec![0u8; row_bytes * (height as usize)];
         let mut zlib = Vec::with_capacity(raw.len() + 11);
         zlib.push(0x78);
         zlib.push(0x01);
         let len = raw.len() as u16;
-        zlib.push(0x01); // final stored block
+        zlib.push(0x01);
         zlib.extend_from_slice(&len.to_le_bytes());
         zlib.extend_from_slice(&(!len).to_le_bytes());
         zlib.extend_from_slice(&raw);
@@ -610,54 +544,44 @@ mod tests {
         out
     }
 
-    fn write_synthetic_skin(
-        root: &Path,
+    fn write_synthetic_wgs(
+        dir: &std::path::Path,
         skin_id: &str,
         frame_w: u32,
         frame_h: u32,
         include_states: &[&str],
-        voice_file: Option<&str>,
+        color_type: u8,
+        include_voice: bool,
     ) {
-        let skin_dir = root.join(skin_id);
-        fs::create_dir_all(&skin_dir).expect("mkdir skin_dir");
-
         let mut states = HashMap::new();
+        let mut entries: Vec<(String, u8, u8, Vec<u8>)> = Vec::new();
+
         for &st in include_states {
-            let sheet_name = format!("{st}.png");
-            let png = make_synthetic_png(frame_w * 2, frame_h, 6);
-            fs::write(skin_dir.join(&sheet_name), png).expect("write png");
             states.insert(
                 st.to_string(),
                 SkinStateConfig {
-                    sheet: sheet_name,
                     frames: 2,
                     loop_anim: st == "idle",
                     next: (st != "idle").then(|| "idle".to_string()),
+                    pattern: format!("frames/{st}/{{index:03}}.png"),
                 },
             );
-        }
-
-        let voice_name = voice_file.map(|vf| {
-            Path::new(vf)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(skin_id)
-                .to_string()
-        });
-        if let Some(vf) = voice_file {
-            let voice_dir = skin_dir.join("voice");
-            fs::create_dir_all(&voice_dir).expect("mkdir voice_dir");
-            fs::write(voice_dir.join(vf), b"synthetic-voice").expect("write voice");
+            for idx in 0..2 {
+                let png = make_synthetic_png(frame_w, frame_h, color_type);
+                entries.push((format!("frames/{st}/{idx:03}.png"), CODEC_ZSTD, KIND_FRAME, png));
+            }
         }
 
         let manifest = SkinManifest {
-            schema_version: 1,
+            schema_version: 2,
             id: skin_id.to_string(),
             name: format!("Synthetic {skin_id}"),
             author: "Test".to_string(),
             frame_width: frame_w,
             frame_height: frame_h,
             fps: 8,
+            voice_bundled: include_voice,
+            theme_path: Some("theme.css".to_string()),
             states,
             anchors: SkinAnchors {
                 mascot_origin: [16, 16],
@@ -666,75 +590,118 @@ mod tests {
             },
             persona: SkinPersona {
                 system_prompt: "You are a helpful test mascot.".to_string(),
-                voice: voice_name,
+                voice: include_voice.then(|| skin_id.to_string()),
                 voice_params: None,
             },
         };
-        fs::write(
-            skin_dir.join("skin.json"),
-            serde_json::to_string_pretty(&manifest).expect("serialize manifest"),
-        )
-        .expect("write skin.json");
-        fs::write(skin_dir.join("theme.css"), ":root { --gremlin-bg: #111; }")
-            .expect("write theme.css");
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).expect("manifest json");
+        entries.insert(
+            0,
+            ("manifest.json".to_string(), CODEC_RAW, KIND_MANIFEST, manifest_bytes),
+        );
+        entries.insert(
+            1,
+            (
+                "theme.css".to_string(),
+                CODEC_RAW,
+                KIND_CSS,
+                b":root { --gremlin-bg: #111; }".to_vec(),
+            ),
+        );
+        let mut flags = FLAG_HAS_THEME_CSS;
+        if include_voice {
+            flags |= FLAG_HAS_VOICE;
+            entries.insert(
+                2,
+                (
+                    "voice.safetensors".to_string(),
+                    CODEC_RAW,
+                    KIND_SAFETENSORS,
+                    b"synthetic-voice".to_vec(),
+                ),
+            );
+        }
+
+        let mut out = vec![0u8; WGS_ALIGNMENT as usize];
+        let mut toc = Vec::new();
+        for (vpath, codec, kind, raw) in &entries {
+            while !(out.len() as u64).is_multiple_of(WGS_ALIGNMENT) {
+                out.push(0);
+            }
+            let data_offset = out.len() as u64;
+            let stored = if *codec == CODEC_ZSTD {
+                zstd::bulk::compress(raw, 3).expect("zstd")
+            } else {
+                raw.clone()
+            };
+            let crc = crc32_ieee(raw);
+            out.extend_from_slice(&stored);
+            let pb = vpath.as_bytes();
+            toc.extend_from_slice(&(pb.len() as u16).to_le_bytes());
+            toc.extend_from_slice(pb);
+            toc.push(*codec);
+            toc.push(*kind);
+            toc.extend_from_slice(&0u16.to_le_bytes());
+            toc.extend_from_slice(&crc.to_le_bytes());
+            toc.extend_from_slice(&data_offset.to_le_bytes());
+            toc.extend_from_slice(&(stored.len() as u64).to_le_bytes());
+            toc.extend_from_slice(&(raw.len() as u64).to_le_bytes());
+        }
+        let toc_offset = out.len() as u64;
+        let toc_length = toc.len() as u64;
+        out.extend_from_slice(&toc);
+        out[0..8].copy_from_slice(WGS_MAGIC);
+        out[8..12].copy_from_slice(&flags.to_le_bytes());
+        out[12..16].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+        out[16..24].copy_from_slice(&toc_offset.to_le_bytes());
+        out[24..32].copy_from_slice(&toc_length.to_le_bytes());
+
+        fs::write(dir.join(format!("{skin_id}.wgs")), out).expect("write wgs");
     }
 
     #[test]
-    fn loads_validates_lists_and_previews_synthetic_skins() {
+    fn loads_validates_lists_and_previews_wgs_skins() {
         let dir1 = TempDir::new().expect("tempdir 1");
         let dir2 = TempDir::new().expect("tempdir 2");
 
-        write_synthetic_skin(
-            dir1.path(),
-            "alpha",
-            32,
-            48,
-            REQUIRED_STATES,
-            Some("alpha.safetensors"),
-        );
-        write_synthetic_skin(dir2.path(), "beta", 64, 64, REQUIRED_STATES, None);
+        write_synthetic_wgs(dir1.path(), "alpha", 32, 48, REQUIRED_STATES, 6, true);
+        write_synthetic_wgs(dir2.path(), "beta", 64, 64, REQUIRED_STATES, 3, false);
 
-        let mgr = SkinManager::new(vec![dir1.path().to_path_buf(), dir2.path().to_path_buf()]);
-        let skins = mgr.list_skins();
-        assert_eq!(skins, vec!["alpha".to_string(), "beta".to_string()]);
+        let mut mgr = SkinManager::new(vec![dir1.path().to_path_buf(), dir2.path().to_path_buf()]);
+        assert_eq!(
+            mgr.list_skins(),
+            vec!["alpha".to_string(), "beta".to_string()]
+        );
 
         let loaded = mgr.load_skin("alpha").expect("alpha should load");
         assert_eq!(loaded.manifest.id, "alpha");
-        assert_eq!(loaded.sprites_data_urls.len(), REQUIRED_STATES.len());
-        assert!(loaded.sprites_data_urls["idle"].starts_with("data:image/png;base64,"));
+        assert_eq!(loaded.frame_urls.len(), REQUIRED_STATES.len());
+        assert_eq!(loaded.frame_urls["idle"].len(), 2);
+
+        let beta = mgr.load_skin("beta").expect("beta indexed PNG should load");
+        assert_eq!(beta.manifest.frame_width, 64);
 
         let preview = mgr.load_skin_preview("beta").expect("beta preview");
         assert_eq!(preview.id, "beta");
         assert_eq!(preview.idle_frames, 2);
-        assert!(preview
-            .idle_sheet_data_url
-            .starts_with("data:image/png;base64,"));
+        assert!(preview.idle_frame_url.contains("/beta/frames/idle/000.png"));
 
         let voices = mgr.discover_all_skin_voices();
-        assert_eq!(voices.len(), 1);
-        assert_eq!(voices[0].0, "alpha");
+        assert_eq!(voices, vec!["alpha".to_string()]);
+        let vbytes = mgr
+            .load_skin_voice_bytes("alpha")
+            .expect("voice bytes")
+            .expect("some voice");
+        assert_eq!(&*vbytes, b"synthetic-voice");
     }
 
     #[test]
-    fn rejects_missing_state_bad_dimensions_non_rgba_and_traversal() {
+    fn rejects_missing_state_bad_color_type_and_traversal() {
         let dir = TempDir::new().expect("tempdir");
-        write_synthetic_skin(dir.path(), "missing_drag", 32, 32, &["idle"], None);
+        write_synthetic_wgs(dir.path(), "missing_drag", 32, 32, &["idle"], 6, false);
+        write_synthetic_wgs(dir.path(), "rgb_only", 32, 32, REQUIRED_STATES, 2, false);
 
-        write_synthetic_skin(dir.path(), "bad_dim", 32, 32, REQUIRED_STATES, None);
-        fs::write(
-            dir.path().join("bad_dim").join("idle.png"),
-            make_synthetic_png(31, 32, 6),
-        )
-        .expect("overwrite bad_dim idle");
-
-        write_synthetic_skin(dir.path(), "rgb_only", 32, 32, REQUIRED_STATES, None);
-        fs::write(
-            dir.path().join("rgb_only").join("idle.png"),
-            make_synthetic_png(64, 32, 2),
-        )
-        .expect("overwrite rgb_only idle");
-
-        let mgr = SkinManager::new(vec![dir.path().to_path_buf()]);
+        let mut mgr = SkinManager::new(vec![dir.path().to_path_buf()]);
         assert!(matches!(
             mgr.load_skin("../escape"),
             Err(SkinError::InvalidSkinId(_))
@@ -745,10 +712,6 @@ mod tests {
         ));
         assert!(matches!(
             mgr.load_skin("missing_drag"),
-            Err(SkinError::Validation(_))
-        ));
-        assert!(matches!(
-            mgr.load_skin("bad_dim"),
             Err(SkinError::Validation(_))
         ));
         assert!(matches!(

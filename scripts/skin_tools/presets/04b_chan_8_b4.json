@@ -1,0 +1,12 @@
+{
+  "label": "04b — Channel 8/8/8 (4x4 Retro)",
+  "notes": "9-bit RGB333 with 4x4 Bayer at 0.90 strength; balanced mid-grain retro.",
+  "mode": "channel",
+  "r_levels": 8,
+  "g_levels": 8,
+  "b_levels": 8,
+  "matrix": 4,
+  "strength": 0.9,
+  "linear_light": false,
+  "alpha_mode": "preserve"
+}

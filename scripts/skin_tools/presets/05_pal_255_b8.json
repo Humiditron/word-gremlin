@@ -1,0 +1,9 @@
+{
+  "label": "05 — Palette 255 (8x8 Indexed)",
+  "notes": "Max-color 8-bit indexed PNG (color_type=3 + tRNS), 8x8 Bayer at 0.75 strength.",
+  "mode": "palette",
+  "colors": 255,
+  "matrix": 8,
+  "strength": 0.75,
+  "alpha_threshold": 128
+}
