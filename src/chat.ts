@@ -1,3 +1,4 @@
+import MarkdownIt from "markdown-it-ts";
 import { Icons } from "./icons";
 import type { ChatReply, RadioPlayerState, SidecarStatus, ToolCallRecord, TtsStatus } from "./types";
 
@@ -735,117 +736,26 @@ export class ChatDrawer {
   }
 }
 
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+const chatMarkdown = new MarkdownIt({
+  html: false,
+  linkify: true,
+  breaks: true,
+});
 
-function renderInlineMarkdown(raw: string): string {
-  const escaped = escapeHtml(raw);
-  const codeSpans: string[] = [];
-  let withCode = escaped.replace(/`([^`\n]+)`/g, (_m, code: string) => {
-    const idx = codeSpans.length;
-    codeSpans.push(`<code class="chat-md-code">${code}</code>`);
-    return `\u0000CODE${idx}\u0000`;
-  });
+chatMarkdown.validateLink = (url: string): boolean => /^https?:\/\//i.test(url.trim());
 
-  withCode = withCode.replace(
-    /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
-    (_m, label: string, url: string) =>
-      `<a class="chat-md-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`,
-  );
-  withCode = withCode.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  withCode = withCode.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
-  withCode = withCode.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+const defaultLinkOpen = chatMarkdown.renderer.rules.link_open;
+chatMarkdown.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+  tokens[idx].attrSet("target", "_blank");
+  tokens[idx].attrSet("rel", "noopener noreferrer");
+  return defaultLinkOpen
+    ? defaultLinkOpen(tokens, idx, options, env, self)
+    : self.renderToken(tokens, idx, options);
+};
 
-  return withCode.replace(/\u0000CODE(\d+)\u0000/g, (_m, idx: string) => codeSpans[Number(idx)] ?? "");
-}
-
-function renderMarkdown(text: string): DocumentFragment {
-  const frag = document.createDocumentFragment();
-  const segments = text.split(/```/);
-
-  for (let segIdx = 0; segIdx < segments.length; segIdx++) {
-    const seg = segments[segIdx];
-    if (segIdx % 2 === 1) {
-      const firstNl = seg.indexOf("\n");
-      const codeBody = firstNl >= 0 ? seg.slice(firstNl + 1) : seg;
-      const pre = document.createElement("pre");
-      pre.className = "chat-md-pre";
-      const code = document.createElement("code");
-      code.textContent = codeBody.replace(/\n$/, "");
-      pre.appendChild(code);
-      frag.appendChild(pre);
-      continue;
-    }
-
-    const lines = seg.split(/\r?\n/);
-    let i = 0;
-    while (i < lines.length) {
-      const line = lines[i];
-      const trimmed = line.trim();
-      if (!trimmed) {
-        i++;
-        continue;
-      }
-
-      const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
-      if (heading) {
-        const h = document.createElement("div");
-        h.className = "chat-md-h";
-        h.innerHTML = renderInlineMarkdown(heading[2]);
-        frag.appendChild(h);
-        i++;
-        continue;
-      }
-
-      if (/^[-*]\s+/.test(trimmed)) {
-        const ul = document.createElement("ul");
-        ul.className = "chat-md-list";
-        while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
-          const li = document.createElement("li");
-          li.innerHTML = renderInlineMarkdown(lines[i].trim().replace(/^[-*]\s+/, ""));
-          ul.appendChild(li);
-          i++;
-        }
-        frag.appendChild(ul);
-        continue;
-      }
-
-      if (/^\d+\.\s+/.test(trimmed)) {
-        const ol = document.createElement("ol");
-        ol.className = "chat-md-list";
-        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
-          const li = document.createElement("li");
-          li.innerHTML = renderInlineMarkdown(lines[i].trim().replace(/^\d+\.\s+/, ""));
-          ol.appendChild(li);
-          i++;
-        }
-        frag.appendChild(ol);
-        continue;
-      }
-
-      const paraLines: string[] = [];
-      while (
-        i < lines.length &&
-        lines[i].trim() !== "" &&
-        !/^(#{1,3})\s+/.test(lines[i].trim()) &&
-        !/^[-*]\s+/.test(lines[i].trim()) &&
-        !/^\d+\.\s+/.test(lines[i].trim())
-      ) {
-        paraLines.push(lines[i].trim());
-        i++;
-      }
-      const p = document.createElement("p");
-      p.className = "chat-md-p";
-      p.innerHTML = paraLines.map((l) => renderInlineMarkdown(l)).join("<br>");
-      frag.appendChild(p);
-    }
-  }
-
-  return frag;
+function renderMarkdown(text: string): HTMLElement {
+  const container = document.createElement("div");
+  container.className = "chat-md";
+  container.innerHTML = chatMarkdown.render(text);
+  return container;
 }

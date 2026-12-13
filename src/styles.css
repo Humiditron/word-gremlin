@@ -826,30 +826,41 @@ input[type="range"]:hover::-webkit-slider-thumb {
   line-height: 1.42;
 }
 
-.chat-md-p {
-  margin: 0 0 6px;
+.chat-md > :first-child {
+  margin-top: 0;
 }
 
-.chat-md-p:last-child {
+.chat-md > :last-child {
   margin-bottom: 0;
 }
 
-.chat-md-h {
+.chat-md p {
+  margin: 0 0 6px;
+}
+
+.chat-md h1,
+.chat-md h2,
+.chat-md h3,
+.chat-md h4,
+.chat-md h5,
+.chat-md h6 {
   margin: 4px 0;
+  font-size: 12px;
   font-weight: 700;
   color: var(--gremlin-accent);
 }
 
-.chat-md-list {
+.chat-md ul,
+.chat-md ol {
   margin: 4px 0 6px;
   padding-left: 16px;
 }
 
-.chat-md-list:last-child {
-  margin-bottom: 0;
+.chat-md li {
+  margin: 1px 0;
 }
 
-.chat-md-code {
+.chat-md code {
   padding: 1px 4px;
   border-radius: 3px;
   background: color-mix(in srgb, var(--gremlin-bg) 72%, #000);
@@ -858,7 +869,7 @@ input[type="range"]:hover::-webkit-slider-thumb {
   font-size: 11px;
 }
 
-.chat-md-pre {
+.chat-md pre {
   margin: 4px 0 6px;
   padding: 6px 8px;
   border-radius: 4px;
@@ -870,13 +881,61 @@ input[type="range"]:hover::-webkit-slider-thumb {
   white-space: pre;
 }
 
-.chat-md-pre:last-child {
+.chat-md pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.chat-md blockquote {
+  margin: 4px 0 6px;
+  padding: 4px 8px;
+  border-left: 3px solid var(--gremlin-accent);
+  border-radius: 0 4px 4px 0;
+  background: color-mix(in srgb, var(--gremlin-fg) 6%, transparent);
+  color: color-mix(in srgb, var(--gremlin-fg) 88%, transparent);
+}
+
+.chat-md blockquote > :first-child {
+  margin-top: 0;
+}
+
+.chat-md blockquote > :last-child {
   margin-bottom: 0;
 }
 
-.chat-md-link {
+.chat-md a {
   color: var(--gremlin-accent);
   text-decoration: underline;
+}
+
+.chat-md hr {
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--gremlin-border) 45%, transparent);
+  margin: 6px 0;
+}
+
+.chat-md table {
+  border-collapse: collapse;
+  margin: 4px 0 6px;
+  font-size: 11px;
+  width: 100%;
+}
+
+.chat-md th,
+.chat-md td {
+  border: 1px solid color-mix(in srgb, var(--gremlin-border) 45%, transparent);
+  padding: 2px 6px;
+  text-align: left;
+}
+
+.chat-md th {
+  color: var(--gremlin-accent);
+  background: color-mix(in srgb, var(--gremlin-bg) 72%, #000);
+}
+
+.chat-md del {
+  opacity: 0.7;
 }
 
 .chat-tool-trace {

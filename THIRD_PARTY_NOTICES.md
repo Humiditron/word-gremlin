@@ -69,6 +69,7 @@ Dependency manifests (`Cargo.lock` and `package-lock.json`) were vetted for lice
 
 ### Frontend (`npm`) Dependencies
 * **`@tauri-apps/api`**, **`@tauri-apps/cli`** (`MIT OR Apache-2.0`)
+* **`markdown-it-ts`** (`MIT`, <https://github.com/Simon-He95/markdown-it-ts>) — Chat Markdown parser/renderer (with `mdurl`, `linkify-it`, `punycode.js` (`MIT`) and `entities` (`BSD-2-Clause`)).
 * **`typescript`** (`Apache-2.0`)
 * **`vite`** (`MIT`)
 * **`source-map-js`** (`BSD-3-Clause`)

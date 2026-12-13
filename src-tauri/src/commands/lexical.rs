@@ -48,13 +48,15 @@ pub fn accept_fix(
         .clipboard
         .apply_fix(&corrected)
         .map_err(|e| e.to_string())?;
+    if target_hwnd.is_valid() {
+        let main_win = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let _ = main_win.set_ignore_cursor_events(true);
+            let _ = clipboard::restore_foreground_window(target_hwnd);
+        });
+    }
     let auto_paste = state.config.lock().is_ok_and(|c| c.auto_paste_on_accept);
     if auto_paste {
-        if target_hwnd.is_valid() {
-            let _ = window.run_on_main_thread(move || {
-                let _ = clipboard::restore_foreground_window(target_hwnd);
-            });
-        }
         let shutdown = Arc::clone(&state.shutdown);
         if let Ok(handle) = std::thread::Builder::new()
             .name("gremlin-autopaste".to_string())

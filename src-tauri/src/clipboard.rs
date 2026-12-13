@@ -419,6 +419,7 @@ mod win_input {
         pub fn GetForegroundWindow() -> isize;
         pub fn SetForegroundWindow(hwnd: isize) -> i32;
         pub fn BringWindowToTop(hwnd: isize) -> i32;
+        pub fn SwitchToThisWindow(hwnd: isize, f_alt_tab: i32);
         pub fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
         pub fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
         pub fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
@@ -447,7 +448,8 @@ pub fn restore_foreground_window(target_hwnd: WindowHandle) -> bool {
     use win_input::{
         AllowSetForegroundWindow, AttachThreadInput, BringWindowToTop, GetCurrentThreadId,
         GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, PeekMessageW,
-        SetForegroundWindow, ShowWindow, ASFW_ANY, MSG, PM_NOREMOVE, SW_RESTORE,
+        SetForegroundWindow, ShowWindow, SwitchToThisWindow, ASFW_ANY, MSG, PM_NOREMOVE,
+        SW_RESTORE,
     };
     let raw_hwnd = target_hwnd.as_raw();
     if !target_hwnd.is_valid() {
@@ -503,7 +505,17 @@ pub fn restore_foreground_window(target_hwnd: WindowHandle) -> bool {
             let _ = AttachThreadInput(cur_tid, fg_tid, 0);
         }
 
-        GetForegroundWindow() == raw_hwnd
+        let mut focused = GetForegroundWindow() == raw_hwnd;
+        if !focused {
+            SwitchToThisWindow(raw_hwnd, 1);
+            focused = GetForegroundWindow() == raw_hwnd;
+        }
+        tracing::debug!(
+            target_hwnd = format_args!("{raw_hwnd:#x}"),
+            focused,
+            "restore_foreground_window completed"
+        );
+        focused
     }
 }
 
