@@ -1,0 +1,208 @@
+# **Word Gremlin Skin Archive Specification (.wgs v1)**
+
+**Format Extension:** .wgs **MIME Type:** `application/vnd.word-gremlin-skin` **Endianness:** `Little-Endian (LE)` throughout **Alignment:** 64-byte boundaries for all payload blobs (required for zero-copy safetensors and SIMD/memory-mapped reads)
+
+## **1. Design Goals & Constraints**
+
+> 1. **Atomic Portability:** Bundle character frames, skin metadata (`manifest.json`), UI theme styles (`theme.css`), and optional Pocket TTS voice weights (`voice.safetensors`) into a single distributable file.  
+> 2. **Zero-Copy Runtime:** Support memmap2 mapping in Rust so safetensors voice buffers and uncompressed PNG slices are served directly from memory without heap copies or temporary disk extraction.  
+> 3. **Configurable Compression:** Support uncompressed raw slices (0) for instant zero-copy WebView2 PNG decoding and Zstd-compressed blobs (1) for solid/dictionary-compressed assets.  
+> 4. **Strict Validation:** Reject malformed headers, out-of-bounds offsets, overlapping regions, or unaligned tensor blobs before exposing any slice to the renderer or audio worker.
+
+## **2. Binary File Layout**
+
+A .wgs file consists of three contiguous regions:
+
+```
++-------------------------------------------------------------------+
+| 1. FILE HEADER (32 bytes, fixed at offset 0x00)                   |
++-------------------------------------------------------------------+
+| 2. PAYLOAD REGION (64-byte aligned blobs + zero-byte padding)     |
++-------------------------------------------------------------------+
+| 3. TABLE OF CONTENTS (TOC) (variable length, placed at EOF)       |
++-------------------------------------------------------------------+
+```
+
+Placing the TOC at the end of the file allows single-pass streaming builders to write aligned payload blobs sequentially while accumulating TOC entries in memory, then flush the TOC and patch the 32-byte header at offset 0x00.
+
+## **3. Header Specification (32 Bytes)**
+
+| Offset | Size | Field        | Type      | Description                                                                      |
+|:------ |:---- |:------------ |:--------- |:-------------------------------------------------------------------------------- |
+| 0x00   | 8    | magic        | [u8; 8]   | ASCII magic + version: 57 47 53 4B 49 4E 00 01 ("WGSKIN0x01")                    |
+| 0x08   | 4    | flags        | u32       | Bitfield (see Section 3.1). Reserved bits must be 0.                             |
+| 0x0C   | 4    | entry_count  | u32       | Total number of entries in the TOC (must be &ge; 1).                             |
+| 0x10   | 8    | toc_offset   | u64       | Byte offset from start of file to the first byte of the TOC.                     |
+| 0x18   | 8    | toc_length   | u64       | Total byte length of the TOC section (toc_offset + toc_length == file_size).     |
+
+### **3.1 flags Bitfield**
+
+> * **Bit 0 (0x0000_0001):** `HAS_VOICE — 1` if voice.safetensors is included in the archive; 0 otherwise.  
+> * **Bit 1 (0x0000_0002):** `HAS_THEME_CSS — 1` if theme.css is included; 0 otherwise.  
+> * **Bit 2 (0x0000_0004):** `HAS_ZSTD_DICT — 1` if a shared Zstd dictionary (dict.zstd) is included for frame decompression; 0 otherwise.  
+> * **Bits 3–31:** Reserved (must be 0).
+
+## **4. Payload Region & Alignment Rules**
+
+> 1. **First Payload Offset:** Begins immediately after the 32-byte header, padded with `0x00` bytes to offset `0x40` (64 bytes).  
+> 2. **Blob Alignment:** Every payload entry's data_offset **must** satisfy `data_offset % 64 == 0`.  
+> 3. **Padding:** Any gap between prev_offset + prev_stored_size and the next 64-byte boundary must be zero-filled (`0x00`).  
+> 4. **Compression Rules:**
+		> * manifest.json and theme.css: Stored uncompressed (0) or Zstd-compressed (1).  
+		> * voice.safetensors: **Must** be stored uncompressed (0) so SafeTensors::deserialize can map tensor data directly from the memmap2 slice without heap allocation.  
+		> * frames `<action><index>.png`: Stored either as pre-optimized PNGs (0, via oxipng) or Zstd-compressed payloads (1).
+
+## **5. Table of Contents (TOC) Specification**
+
+Starting at toc_offset, the TOC contains entry_count packed records with no inter-record padding:
+
+| Offset (Rel) | Size      | Field        | Type   | Description                                                                                |
+|:------------ |:--------- |:------------ |:------ |:------------------------------------------------------------------------------------------ |
+| 0x00         | 2         | path_len     | u16    | Byte length of path (must be `1.. = 256`).                                                    |
+| 0x02         | path_len  | path         | [u8]   | Normalized UTF-8 forward-slash virtual path (e.g., `"frames/idle/000.png"`).               |
+| +0x00        | 1         | codec        | u8     | `0 = RawUncompressed`, `1 = Zstd standard`, `2 = Zstd with dict.zstd`.                     |
+| +0x01        | 1         | kind         | u8     | Asset type tag: `1 = Manifest`, `2 = CSS`, `3 = Safetensors`, `4 = Frame`, `5 = ZstdDict`. |
+| +0x02        | 2         | reserved     | u16    | Must be 0.                                                                                 |
+| +0x04        | 4         | crc32        | u32    | IEEE CRC-32 checksum of the **uncompressed** payload bytes.                                |
+| +0x08        | 8         | data_offset  | u64    | Absolute byte offset in the .wgs file `(data_offset % 64 == 0)`.                           |
+| +0x10        | 8         | stored_size  | u64    | Byte length of the blob inside the .wgs file.                                              |
+| +0x18        | 8         | vheojuwc     | u64    | Uncompressed byte length (equals `stored_size` when `codec == 0`).                         |
+
+### **5.1 Virtual Path Rules**
+
+> * Paths must use / separators, contain no leading, no .. traversal segments, and no Windows drive prefixes.  
+> * **Required path:** manifest.json (kind = 1).  
+> * **Standard optional paths:**
+		> 1. theme.css (`kind = 2`)  
+		> 2. voice.safetensors (`kind = 3`, `codec = 0`)  
+		> 3. dict.zstd (`kind = 5`, `codec = 0`)  
+		> 4. `frames<action><index>.png` (`kind = 4`, zero-padded 3-digit index `000–999`)
+
+## 
+
+## **6. manifest.json Schema (v1)**
+
+```json
+{
+  "schema_version": 1,
+  "id": "sourCherry",
+  "name": "Sour Cherry",
+  "author": "Matt",
+  "version": "1.0.0",
+  "frame_size": {
+    "width": 574,
+    "height": 574
+  },
+  "voice": {
+    "bundled": true,
+    "path": "voice.safetensors",
+    "fallback_voice": "alba"
+  },
+  "theme": {
+    "path": "theme.css"
+  },
+  "actions": {
+    "idle": {
+      "fps": 10,
+      "loop": true,
+      "frame_count": 12,
+      "pattern": "frames/idle/{index:03}.png"
+    },
+    "talk": {
+      "fps": 14,
+      "loop": true,
+      "frame_count": 8,
+      "pattern": "frames/talk/{index:03}.png",
+      "rms_threshold": 0.04
+    },
+    "think": {
+      "fps": 12,
+      "loop": true,
+      "frame_count": 6,
+      "pattern": "frames/think/{index:03}.png"
+    },
+    "alert": {
+      "fps": 15,
+      "loop": false,
+      "frame_count": 5,
+      "pattern": "frames/alert/{index:03}.png",
+      "next_action": "idle"
+    }
+  }
+}
+```
+
+### **6.1 Action Resolution Rules**
+
+> * **idle** is required in every valid manifest.json.  
+> * If the runtime triggers an action not defined in actions (e.g., think), the frontend falls back to idle.  
+> * When loop is false, playback holds on the final frame or transitions immediately to next_action (defaulting to "idle").
+
+## **7. theme.css Contract**
+
+`theme.css` is scoped via CSS custom properties on `:root` (or `[data-wg-skin=<id>]`) so switching `.wgs` skins updates the UI without requiring DOM teardown:
+
+```css
+:root {
+  --wg-bg-primary:    #1e161a;
+  --wg-bg-secondary:  #2b1f25;
+  --wg-accent:        #e04f6d;
+  --wg-accent-muted:  #9e354b;
+  --wg-text-primary:  #f7eef0;
+  --wg-text-muted:    #bfa8ae;
+  --wg-border-color:  #4a333c;
+  --wg-border-radius: 10px;
+}
+```
+
+## **8. Runtime Architecture & Validation Rules**
+
+### **8.1 Rust Loader Validation (WgsArchive::open)**
+
+When opening a .wgs file via memmap2::Mmap:
+
+> 1. Verify `file.len() >= 64` and `magic == b"WGSKIN0x01"`.  
+> 2. Verify `toc_offset.checked_add(toc_length)` == `Some(file.len() as u64)` and `toc_offset >= 64`.  
+> 3. Parse entry_count records; reject duplicate paths, invalid UTF-8, path traversal (..), or trailing unread TOC bytes.  
+> 4. For every TOC entry:
+		> * Assert `data_offset % 64 == 0`.  
+		> * Assert `data_offset.checked_add(stored_size) <= Some(toc_offset)`.  
+		> * If `kind == 3` (Safetensors), assert `codec == 0`.
+
+> 5. Verify manifest.json exists, parses cleanly, and every referenced frame path (0..frame_count) exists in the TOC.  
+> 6. Verify crc32 lazily on first read (or eagerly on load—a 5 MB skin hashes in ~4 ms).
+
+### **8.2 Tauri URI Scheme Routing (wgs://)**
+
+> * Register wgs as a custom URI scheme in src-tauri:
+> * `wgs://active/manifest.json` `-->` Content-Type: `application/json`  
+> * `wgs://active/theme.css` `-->` Content-Type: `text/css`  
+> * `wgs://active/frames/<action>/<index>.png` `-->` `Content-Type: image/png`
+> * When the user switches skins in Rust:
+		> 1. Swap the Arc <WgsArchive> inside Tauri's managed state.  
+		> 2. If `voice.bundled == true`, pass `archive.slice("voice.safetensors")`? directly to the Pocket TTS worker to hot-swap the active speaker embedding.  
+		> 3. Emit a `skin://changed` Tauri event with { id, manifest } so the frontend swaps `<link id="wg-skin-css"" href="wgs://active/theme.css?v=<id>">` and preloads the new idle frame URLs.
+
+## **9. Build Pipeline Integration (pack_wgs.py)**
+
+Recommended staging directory layout before packing:
+
+```
+skins_src/
+  sourCherry/
+    manifest.json
+    theme.css
+    voice.safetensors      # optional
+    frames/
+      idle/
+        000.png
+        001.png
+      talk/
+        000.png
+```
+
+**Build Steps:**
+
+> 1. Run `normalize_sprites.py` to output CIELAB-normalized, Bayer-dithered numbered PNGs into `frames<action><index>.png`.  
+> 2. Run `oxipng -o 4 --strip` safe on all PNG frames to minimize palette/IDAT size.  
+> 3. Run `pack_wgs.py skins_src/sourCherry dist/skins/sourCherry.wgs` to validate the manifest, pad all blobs to 64-byte alignment, compute CRC-32 checksums, and emit the final binary.
