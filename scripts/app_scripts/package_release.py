@@ -253,7 +253,15 @@ def main() -> int:
         print(f"\nPortable release ready at: {out_dir}")
 
         if args.zip:
-            zip_base = out_dir.parent / out_dir.name
+            pkg_version = str(
+                json.loads((repo_root / "package.json").read_text(encoding="utf-8")).get("version", "")
+            ).strip()
+            zip_stem = (
+                f"WordGremlin-v{pkg_version}-Portable"
+                if out_dir.name == "WordGremlin-Portable" and pkg_version
+                else out_dir.name
+            )
+            zip_base = out_dir.parent / zip_stem
             archive_path = shutil.make_archive(str(zip_base), "zip", root_dir=out_dir.parent, base_dir=out_dir.name)
             print(f"Created zip archive: {archive_path}")
 
