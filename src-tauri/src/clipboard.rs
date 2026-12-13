@@ -63,7 +63,7 @@ fn clipboard_sequence_number() -> u32 {
 }
 
 #[cfg(not(windows))]
-fn clipboard_sequence_number() -> u32 {
+const fn clipboard_sequence_number() -> u32 {
     0
 }
 
@@ -79,7 +79,7 @@ fn clipboard_has_unicode_text() -> bool {
 }
 
 #[cfg(not(windows))]
-fn clipboard_has_unicode_text() -> bool {
+const fn clipboard_has_unicode_text() -> bool {
     true
 }
 
@@ -93,6 +93,7 @@ impl WindowHandle {
     pub const NONE: Self = Self(0);
 
     /// Wraps a raw OS window handle value.
+    #[cfg_attr(not(windows), allow(dead_code))]
     #[must_use]
     pub const fn new(raw: isize) -> Self {
         Self(raw)
@@ -105,6 +106,7 @@ impl WindowHandle {
     }
 
     /// Returns the underlying raw `isize` handle.
+    #[cfg_attr(not(windows), allow(dead_code))]
     #[must_use]
     pub const fn as_raw(self) -> isize {
         self.0
@@ -135,7 +137,7 @@ fn foreground_external_hwnd() -> WindowHandle {
 }
 
 #[cfg(not(windows))]
-fn foreground_external_hwnd() -> WindowHandle {
+const fn foreground_external_hwnd() -> WindowHandle {
     WindowHandle::NONE
 }
 
@@ -453,7 +455,7 @@ pub fn synthesize_ctrl_v(target_hwnd: WindowHandle) {
 
 /// No-op stub for `synthesize_ctrl_v` on non-Windows targets.
 #[cfg(not(windows))]
-pub fn synthesize_ctrl_v(_target_hwnd: WindowHandle) {}
+pub const fn synthesize_ctrl_v(_target_hwnd: WindowHandle) {}
 
 #[cfg(windows)]
 static CLIPBOARD_LISTENER_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -477,7 +479,7 @@ pub fn signal_clipboard_shutdown() {
 
 /// No-op shutdown signal for non-Windows targets.
 #[cfg(not(windows))]
-pub fn signal_clipboard_shutdown() {}
+pub const fn signal_clipboard_shutdown() {}
 
 #[cfg(windows)]
 mod win_listener {

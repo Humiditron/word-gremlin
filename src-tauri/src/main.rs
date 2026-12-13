@@ -71,7 +71,7 @@ fn virtual_screen_bounds() -> Option<(i32, i32, u32, u32)> {
 }
 
 #[cfg(not(windows))]
-fn virtual_screen_bounds() -> Option<(i32, i32, u32, u32)> {
+const fn virtual_screen_bounds() -> Option<(i32, i32, u32, u32)> {
     None
 }
 
@@ -260,11 +260,13 @@ fn compute_should_ignore(
     }
 }
 
+#[cfg_attr(not(windows), allow(clippy::missing_const_for_fn))]
 pub(crate) fn notify_hittest_update() {
     #[cfg(windows)]
     win_hittest::notify_update();
 }
 
+#[cfg_attr(not(windows), allow(clippy::missing_const_for_fn))]
 pub(crate) fn signal_hittest_shutdown() {
     #[cfg(windows)]
     win_hittest::signal_shutdown();
