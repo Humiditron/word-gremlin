@@ -27,11 +27,11 @@ pub trait TextTokenizer {
 
 impl TextTokenizer for Tokenizer {
     fn encode(&self, text: &str) -> Result<Vec<u32>> {
-        Tokenizer::encode(self, text)
+        Self::encode(self, text)
     }
 
     fn decode(&self, tokens: &[u32]) -> Result<String> {
-        Tokenizer::decode(self, tokens)
+        Self::decode(self, tokens)
     }
 }
 
@@ -370,7 +370,7 @@ pub fn split_into_best_sentences(
         chunks.push(current_chunk.trim().to_string());
     }
 
-    for chunk in chunks.iter() {
+    for chunk in &chunks {
         let nb_tokens = tokenizer.encode(chunk.trim())?.len();
         if nb_tokens > max_tokens {
             let preview: String = chunk.chars().take(50).collect();
@@ -386,7 +386,7 @@ pub fn split_into_best_sentences(
 mod tests {
     use super::*;
 
-    /// One token per character, with a leading space marker like SentencePiece.
+    /// One token per character, with a leading space marker like `SentencePiece`.
     struct CharTokenizer;
 
     impl TextTokenizer for CharTokenizer {

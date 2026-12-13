@@ -19,8 +19,9 @@ use lexical::LexicalEngine;
 use serde::{Deserialize, Serialize};
 use sidecar::{spawn_idle_reaper, SidecarSupervisor};
 use skins::SkinManager;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(not(windows))]
 use std::time::Duration;
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
@@ -93,9 +94,185 @@ pub(crate) struct AppState {
     pub is_dragging: Arc<Mutex<bool>>,
 }
 
+#[cfg(windows)]
+mod win_hittest {
+    use super::{Arc, AtomicBool, AtomicU32, HitRect, Mutex, Ordering};
+
+    const WH_MOUSE_LL: i32 = 14;
+    const WM_QUIT: u32 = 0x0012;
+    pub const WM_APP_HITTEST_CHECK: u32 = 0x8001;
+
+    static HITTEST_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+    static HITTEST_PENDING: AtomicBool = AtomicBool::new(false);
+
+    #[repr(C)]
+    struct POINT {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct MSG {
+        hwnd: isize,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt: POINT,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+        fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowsHookExW(
+            id_hook: i32,
+            lpfn: unsafe extern "system" fn(i32, usize, isize) -> isize,
+            h_mod: isize,
+            dw_thread_id: u32,
+        ) -> isize;
+        fn UnhookWindowsHookEx(hhk: isize) -> i32;
+        fn CallNextHookEx(hhk: isize, n_code: i32, w_param: usize, l_param: isize) -> isize;
+        fn PostThreadMessageW(id_thread: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
+        fn GetMessageW(
+            lp_msg: *mut MSG,
+            hwnd: isize,
+            w_msg_filter_min: u32,
+            w_msg_filter_max: u32,
+        ) -> i32;
+    }
+
+    unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: usize, lparam: isize) -> isize {
+        if code >= 0 && !HITTEST_PENDING.swap(true, Ordering::AcqRel) {
+            let tid = HITTEST_THREAD_ID.load(Ordering::Acquire);
+            if tid != 0 {
+                // SAFETY: Posting WM_APP_HITTEST_CHECK to our dedicated hittest thread.
+                unsafe {
+                    let _ = PostThreadMessageW(tid, WM_APP_HITTEST_CHECK, 0, 0);
+                }
+            }
+        }
+        // SAFETY: Always forward to the next low-level mouse hook immediately.
+        unsafe { CallNextHookEx(0, code, wparam, lparam) }
+    }
+
+    pub fn notify_update() {
+        if !HITTEST_PENDING.swap(true, Ordering::AcqRel) {
+            let tid = HITTEST_THREAD_ID.load(Ordering::Acquire);
+            if tid != 0 {
+                // SAFETY: Posting WM_APP_HITTEST_CHECK to our dedicated hittest thread.
+                unsafe {
+                    let _ = PostThreadMessageW(tid, WM_APP_HITTEST_CHECK, 0, 0);
+                }
+            }
+        }
+    }
+
+    pub fn signal_shutdown() {
+        let tid = HITTEST_THREAD_ID.swap(0, Ordering::AcqRel);
+        if tid != 0 {
+            // SAFETY: Posting WM_QUIT to exit GetMessageW on the hittest thread.
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_QUIT, 0, 0);
+            }
+        }
+    }
+
+    pub fn run_loop(
+        main_win: tauri::WebviewWindow,
+        rects_ref: Arc<Mutex<Vec<HitRect>>>,
+        drag_ref: Arc<Mutex<bool>>,
+        shutdown: Arc<AtomicBool>,
+    ) {
+        // SAFETY: Installs WH_MOUSE_LL on this thread and pumps GetMessageW until WM_QUIT.
+        unsafe {
+            let tid = GetCurrentThreadId();
+            HITTEST_THREAD_ID.store(tid, Ordering::Release);
+            let h_mod = GetModuleHandleW(std::ptr::null());
+            let hook = SetWindowsHookExW(WH_MOUSE_LL, mouse_hook_proc, h_mod, 0);
+            if hook == 0 {
+                tracing::warn!("SetWindowsHookExW(WH_MOUSE_LL) failed; hittest inactive");
+                HITTEST_THREAD_ID.store(0, Ordering::Release);
+                return;
+            }
+            if shutdown.load(Ordering::Relaxed) {
+                signal_shutdown();
+            } else {
+                let _ = PostThreadMessageW(tid, WM_APP_HITTEST_CHECK, 0, 0);
+            }
+
+            let mut last_ignore: Option<bool> = None;
+            let mut msg = std::mem::zeroed::<MSG>();
+            while GetMessageW(&raw mut msg, 0, 0, 0) > 0 {
+                if shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                if msg.message == WM_APP_HITTEST_CHECK {
+                    HITTEST_PENDING.store(false, Ordering::Release);
+                    let should_ignore =
+                        super::compute_should_ignore(&main_win, &rects_ref, &drag_ref);
+                    if last_ignore != Some(should_ignore) {
+                        last_ignore = Some(should_ignore);
+                        let _ = main_win.set_ignore_cursor_events(should_ignore);
+                    }
+                }
+            }
+            let _ = UnhookWindowsHookEx(hook);
+            HITTEST_THREAD_ID.store(0, Ordering::Release);
+        }
+    }
+}
+
+fn compute_should_ignore(
+    main_win: &tauri::WebviewWindow,
+    rects_ref: &Mutex<Vec<HitRect>>,
+    drag_ref: &Mutex<bool>,
+) -> bool {
+    let dragging = drag_ref.lock().is_ok_and(|g| *g);
+    if dragging {
+        return false;
+    }
+    if let (Ok(cursor), Ok(win_pos), Ok(scale)) = (
+        main_win.cursor_position(),
+        main_win.inner_position(),
+        main_win.scale_factor(),
+    ) {
+        let lx = (cursor.x - f64::from(win_pos.x)) / scale;
+        let ly = (cursor.y - f64::from(win_pos.y)) / scale;
+        let inside = rects_ref.lock().is_ok_and(|rects| {
+            rects.iter().any(|r| {
+                let pad = 6.0;
+                lx >= (r.x - pad)
+                    && lx <= (r.x + r.width + pad)
+                    && ly >= (r.y - pad)
+                    && ly <= (r.y + r.height + pad)
+            })
+        });
+        !inside
+    } else {
+        false
+    }
+}
+
+pub(crate) fn notify_hittest_update() {
+    #[cfg(windows)]
+    win_hittest::notify_update();
+}
+
+pub(crate) fn signal_hittest_shutdown() {
+    #[cfg(windows)]
+    win_hittest::signal_shutdown();
+}
+
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.shutdown.store(true, Ordering::Relaxed);
+    clipboard::signal_clipboard_shutdown();
+    signal_hittest_shutdown();
     state.sidecar.stop();
     commands::radio::stop_radio_daemon_if_running();
     if let Some(win) = app.get_webview_window("main") {
@@ -107,7 +284,7 @@ fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), Str
 }
 
 fn main() {
-    let _log_guard = logging::init_tracing();
+    let log_guard = logging::init_tracing();
 
     if std::env::var_os("RAYON_NUM_THREADS").is_none() {
         let phys = num_cpus::get_physical();
@@ -125,7 +302,7 @@ fn main() {
         Ok(c) => c,
         Err(e) => {
             tracing::error!("Fatal config error (refusing fallback): {e}");
-            drop(_log_guard);
+            drop(log_guard);
             std::process::exit(1);
         }
     };
@@ -134,7 +311,7 @@ fn main() {
         Ok(eng) => Arc::new(Mutex::new(eng)),
         Err(e) => {
             tracing::error!("Fatal LexicalEngine initialization error: {e}");
-            drop(_log_guard);
+            drop(log_guard);
             std::process::exit(1);
         }
     };
@@ -146,7 +323,7 @@ fn main() {
         Ok(_) => None,
         Err(e) => {
             tracing::warn!("Sidecar preflight failed: {e}");
-            Some(e)
+            Some(e.to_string())
         }
     };
     let skins = Mutex::new(SkinManager::new(resolve_skins_dirs()));
@@ -260,7 +437,7 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let tts_dl_handle = app.handle().clone();
-            pocket_tts::download::set_progress_listener(move |prog| {
+            pocket_tts::set_progress_listener(move |prog| {
                 let _ = tts_dl_handle.emit("gremlin://tts-download-progress", prog);
             });
             if let Some(main_win) = app.get_webview_window("main") {
@@ -284,42 +461,24 @@ fn main() {
                 if let Err(err) = std::thread::Builder::new()
                     .name("gremlin-hittest".to_string())
                     .spawn(move || {
-                        let mut last_ignore: Option<bool> = None;
-                        while !hittest_shutdown.load(Ordering::Relaxed) {
-                            std::thread::sleep(Duration::from_millis(40));
-                            if hittest_shutdown.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            let dragging = drag_ref.lock().map(|g| *g).unwrap_or(false);
-                            let should_ignore = if dragging {
-                                false
-                            } else if let (Ok(cursor), Ok(win_pos), Ok(scale)) = (
-                                main_win.cursor_position(),
-                                main_win.inner_position(),
-                                main_win.scale_factor(),
-                            ) {
-                                let lx = (cursor.x - win_pos.x as f64) / scale;
-                                let ly = (cursor.y - win_pos.y as f64) / scale;
-                                let inside = rects_ref
-                                    .lock()
-                                    .map(|rects| {
-                                        rects.iter().any(|r| {
-                                            let pad = 6.0;
-                                            lx >= (r.x - pad)
-                                                && lx <= (r.x + r.width + pad)
-                                                && ly >= (r.y - pad)
-                                                && ly <= (r.y + r.height + pad)
-                                        })
-                                    })
-                                    .unwrap_or(false);
-                                !inside
-                            } else {
-                                false
-                            };
-
-                            if last_ignore != Some(should_ignore) {
-                                last_ignore = Some(should_ignore);
-                                let _ = main_win.set_ignore_cursor_events(should_ignore);
+                        #[cfg(windows)]
+                        {
+                            win_hittest::run_loop(main_win, rects_ref, drag_ref, hittest_shutdown);
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let mut last_ignore: Option<bool> = None;
+                            while !hittest_shutdown.load(Ordering::Relaxed) {
+                                std::thread::sleep(Duration::from_millis(40));
+                                if hittest_shutdown.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let should_ignore =
+                                    compute_should_ignore(&main_win, &rects_ref, &drag_ref);
+                                if last_ignore != Some(should_ignore) {
+                                    last_ignore = Some(should_ignore);
+                                    let _ = main_win.set_ignore_cursor_events(should_ignore);
+                                }
                             }
                         }
                     })
@@ -412,6 +571,8 @@ fn main() {
                             st.shutdown.store(true, Ordering::Relaxed);
                             st.sidecar.stop();
                         }
+                        clipboard::signal_clipboard_shutdown();
+                        signal_hittest_shutdown();
                         commands::radio::stop_radio_daemon_if_running();
                         if let Some(w) = app_handle.get_webview_window("main") {
                             let _ = w.close();
@@ -443,7 +604,7 @@ fn main() {
             let _ = tray_builder.build(app)?;
             let badges_dir = config::resolve_data_dir().join("badges");
             let _ = std::fs::create_dir_all(&badges_dir);
-            badges::spawn_badge_watcher(handle.clone(), badges_dir);
+            badges::spawn_badge_watcher(handle.clone(), badges_dir, Arc::clone(&shutdown));
             if let Some(radio_cfg) = radio_autostart_cfg {
                 std::thread::spawn(move || {
                     if let Err(e) = commands::radio::spawn_radio_daemon_if_ready(&radio_cfg) {
@@ -460,17 +621,19 @@ fn main() {
         Ok(a) => a,
         Err(e) => {
             tracing::error!("Failed to build Tauri application: {e}");
-            drop(_log_guard);
+            drop(log_guard);
             std::process::exit(1);
         }
     };
 
     app.run(|app_handle, event| {
-        if let tauri::RunEvent::Exit = event {
+        if matches!(event, tauri::RunEvent::Exit) {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.shutdown.store(true, Ordering::Relaxed);
                 state.sidecar.stop();
             }
+            clipboard::signal_clipboard_shutdown();
+            signal_hittest_shutdown();
             commands::radio::stop_radio_daemon_if_running();
         }
     });

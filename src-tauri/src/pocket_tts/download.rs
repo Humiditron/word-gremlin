@@ -31,6 +31,20 @@ pub struct TtsDownloadProgress {
     pub done: bool,
 }
 
+pub trait ProgressSink: Send + Sync {
+    fn emit(&self, progress: TtsDownloadProgress);
+}
+
+struct GlobalProgressSink;
+
+impl ProgressSink for GlobalProgressSink {
+    fn emit(&self, progress: TtsDownloadProgress) {
+        if let Some(listener) = PROGRESS_LISTENER.get() {
+            listener(progress);
+        }
+    }
+}
+
 type ProgressListener = Arc<dyn Fn(TtsDownloadProgress) + Send + Sync>;
 static PROGRESS_LISTENER: OnceLock<ProgressListener> = OnceLock::new();
 
@@ -38,24 +52,24 @@ pub fn set_progress_listener(f: impl Fn(TtsDownloadProgress) + Send + Sync + 'st
     let _ = PROGRESS_LISTENER.set(Arc::new(f));
 }
 
-fn emit_progress(prog: TtsDownloadProgress) {
-    if let Some(listener) = PROGRESS_LISTENER.get() {
-        listener(prog);
-    }
-}
-
 struct HfProgressBridge {
     filename: String,
     last_emit: Mutex<Instant>,
     seen_bytes: AtomicBool,
+    sink: Arc<dyn ProgressSink>,
 }
 
 impl HfProgressBridge {
     fn new(filename: String) -> Self {
+        Self::with_sink(filename, Arc::new(GlobalProgressSink))
+    }
+
+    fn with_sink(filename: String, sink: Arc<dyn ProgressSink>) -> Self {
         Self {
             filename,
-            last_emit: Mutex::new(Instant::now() - Duration::from_secs(1)),
+            last_emit: Mutex::new(Instant::now().checked_sub(Duration::from_secs(1)).unwrap()),
             seen_bytes: AtomicBool::new(false),
+            sink,
         }
     }
 }
@@ -78,7 +92,7 @@ impl ProgressHandler for HfProgressBridge {
                 if f.status == FileStatus::Complete {
                     if self.seen_bytes.load(Ordering::Relaxed) || f.total_bytes > 0 {
                         let total = (f.total_bytes > 0).then_some(f.total_bytes);
-                        emit_progress(TtsDownloadProgress {
+                        self.sink.emit(TtsDownloadProgress {
                             filename: self.filename.clone(),
                             downloaded_bytes: f.bytes_completed.max(f.total_bytes),
                             total_bytes: total,
@@ -92,14 +106,17 @@ impl ProgressHandler for HfProgressBridge {
                     return;
                 }
                 self.seen_bytes.store(true, Ordering::Relaxed);
-                let mut last = self.last_emit.lock().unwrap_or_else(|e| e.into_inner());
+                let mut last = self
+                    .last_emit
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if last.elapsed() < Duration::from_millis(80) {
                     return;
                 }
                 *last = Instant::now();
                 let total = (f.total_bytes > 0).then_some(f.total_bytes);
                 let percent = total.map(|t| ((f.bytes_completed * 100) / t).min(100) as u8);
-                emit_progress(TtsDownloadProgress {
+                self.sink.emit(TtsDownloadProgress {
                     filename: self.filename.clone(),
                     downloaded_bytes: f.bytes_completed,
                     total_bytes: total,
@@ -116,14 +133,17 @@ impl ProgressHandler for HfProgressBridge {
                     return;
                 }
                 self.seen_bytes.store(true, Ordering::Relaxed);
-                let mut last = self.last_emit.lock().unwrap_or_else(|e| e.into_inner());
+                let mut last = self
+                    .last_emit
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if last.elapsed() < Duration::from_millis(80) {
                     return;
                 }
                 *last = Instant::now();
                 let total = (*total_bytes > 0).then_some(*total_bytes);
                 let percent = total.map(|t| ((*bytes_completed * 100) / t).min(100) as u8);
-                emit_progress(TtsDownloadProgress {
+                self.sink.emit(TtsDownloadProgress {
                     filename: self.filename.clone(),
                     downloaded_bytes: *bytes_completed,
                     total_bytes: total,
@@ -132,7 +152,7 @@ impl ProgressHandler for HfProgressBridge {
                 });
             }
             DownloadEvent::Complete if self.seen_bytes.load(Ordering::Relaxed) => {
-                emit_progress(TtsDownloadProgress {
+                self.sink.emit(TtsDownloadProgress {
                     filename: self.filename.clone(),
                     downloaded_bytes: 0,
                     total_bytes: None,
@@ -210,11 +230,14 @@ fn download_url(url: &str) -> Result<PathBuf> {
         .map(|ext| format!(".{}", ext.to_string_lossy()))
         .unwrap_or_default();
     let digest = Sha256::digest(url.as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in &digest {
+        let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{b:02x}"));
+    }
     let cached_file = cache_directory()?.join(format!("{hex}{suffix}"));
     if !cached_file.exists() {
         let response = reqwest::blocking::get(url)
-            .and_then(|r| r.error_for_status())
+            .and_then(reqwest::blocking::Response::error_for_status)
             .with_context(|| format!("cannot download {url}"))?;
         let bytes = response
             .bytes()
@@ -245,5 +268,77 @@ mod tests {
             ("user/repo", "config.yaml".to_string(), None)
         );
         assert!(split_hf_path("user/repo").is_err());
+    }
+
+    struct RecordingSink {
+        events: Mutex<Vec<TtsDownloadProgress>>,
+    }
+
+    impl RecordingSink {
+        fn new() -> Self {
+            Self {
+                events: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ProgressSink for RecordingSink {
+        fn emit(&self, progress: TtsDownloadProgress) {
+            self.events.lock().expect("lock events").push(progress);
+        }
+    }
+
+    #[test]
+    fn progress_bridge_throttles_and_emits_completion() {
+        use hf_hub::progress::FileProgress;
+
+        let sink = Arc::new(RecordingSink::new());
+        let bridge = HfProgressBridge::with_sink("model.safetensors".to_string(), sink.clone());
+
+        // Zero-byte progress event is ignored
+        bridge.on_progress(&ProgressEvent::Download(DownloadEvent::Progress {
+            files: vec![FileProgress {
+                filename: "model.safetensors".to_string(),
+                bytes_completed: 0,
+                total_bytes: 1000,
+                status: FileStatus::InProgress,
+            }],
+        }));
+        assert!(sink.events.lock().expect("lock").is_empty());
+
+        // First non-zero progress emits immediately; immediate follow-up is throttled
+        bridge.on_progress(&ProgressEvent::Download(DownloadEvent::Progress {
+            files: vec![FileProgress {
+                filename: "model.safetensors".to_string(),
+                bytes_completed: 250,
+                total_bytes: 1000,
+                status: FileStatus::InProgress,
+            }],
+        }));
+        bridge.on_progress(&ProgressEvent::Download(DownloadEvent::Progress {
+            files: vec![FileProgress {
+                filename: "model.safetensors".to_string(),
+                bytes_completed: 500,
+                total_bytes: 1000,
+                status: FileStatus::InProgress,
+            }],
+        }));
+        assert_eq!(sink.events.lock().expect("lock").len(), 1);
+        assert_eq!(sink.events.lock().expect("lock")[0].percent, Some(25));
+        assert!(!sink.events.lock().expect("lock")[0].done);
+
+        // Complete event emits done=true and percent=100
+        bridge.on_progress(&ProgressEvent::Download(DownloadEvent::Progress {
+            files: vec![FileProgress {
+                filename: "model.safetensors".to_string(),
+                bytes_completed: 1000,
+                total_bytes: 1000,
+                status: FileStatus::Complete,
+            }],
+        }));
+        let events = sink.events.lock().expect("lock");
+        assert_eq!(events.len(), 2);
+        assert!(events[1].done);
+        assert_eq!(events[1].percent, Some(100));
     }
 }

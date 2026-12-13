@@ -117,8 +117,7 @@ pub fn save_player_hash(data_dir: &Path, username: &str, password: &str) -> Resu
 
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_nanos());
     let mut salt_h = Sha256::new();
     salt_h.update(nanos.to_le_bytes());
     salt_h.update(std::process::id().to_le_bytes());
@@ -142,6 +141,7 @@ pub fn save_player_hash(data_dir: &Path, username: &str, password: &str) -> Resu
 }
 
 /// Loads and verifies `<data_dir>/player.hash`, returning empty credentials if missing or invalid.
+#[must_use]
 pub fn load_player_hash(data_dir: &Path) -> StoredCreds {
     let path = data_dir.join("player.hash");
     let Ok(raw) = fs::read_to_string(&path) else {
@@ -166,6 +166,7 @@ pub fn load_player_hash(data_dir: &Path) -> StoredCreds {
 }
 
 /// Resolves effective Pandora credentials with `PANDORA_USER` / `PANDORA_PASSWORD` env precedence.
+#[must_use]
 pub fn resolve_credentials(data_dir: &Path) -> (String, String, bool, bool) {
     let stored = load_player_hash(data_dir);
     let env_user = std::env::var("PANDORA_USER")
@@ -195,8 +196,7 @@ mod tests {
     fn round_trip_player_hash() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_nanos());
         let dir = std::env::temp_dir().join(format!("wg_creds_test_{nanos}"));
         save_player_hash(&dir, "alice@example.com", "s3cr3t!").unwrap();
         let raw = std::fs::read_to_string(dir.join("player.hash")).unwrap();
@@ -206,5 +206,26 @@ mod tests {
         assert_eq!(loaded.username, "alice@example.com");
         assert_eq!(loaded.password, "s3cr3t!");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[allow(clippy::pedantic, clippy::nursery)]
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+        use tempfile::TempDir;
+
+        proptest! {
+            #[test]
+            fn prop_player_hash_utf8_round_trip(
+                user in ".*",
+                pass in ".*",
+            ) {
+                let dir = TempDir::new().expect("tempdir");
+                save_player_hash(dir.path(), &user, &pass).expect("save_player_hash");
+                let loaded = load_player_hash(dir.path());
+                prop_assert_eq!(loaded.username, user.trim());
+                prop_assert_eq!(loaded.password, pass);
+            }
+        }
     }
 }

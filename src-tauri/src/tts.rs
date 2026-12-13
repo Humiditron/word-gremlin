@@ -12,9 +12,10 @@
 //! Local Pocket TTS runtime manager and streaming WAV chunker.
 
 use crate::config::{resolve_data_dir, TtsConfig};
-use crate::pocket_tts::config::{Config as PocketConfig, FlowType};
-use crate::pocket_tts::defaults;
-use crate::pocket_tts::model::{GenerationParams, LoadOptions, TtsModel, VoiceState};
+use crate::pocket_tts::{
+    get_default_voice_for_language, predefined_voice_names, FlowType, GenerationParams,
+    LoadOptions, PocketConfig, TtsModel, VoiceState, MAX_TOKEN_PER_CHUNK,
+};
 use crate::skins::SkinVoiceParams;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -81,7 +82,65 @@ pub enum TtsStreamEvent {
     },
 }
 
-type PcmChunkHandler<'a> = &'a mut (dyn FnMut(&[f32], u32) -> Result<(), String> + Send);
+/// Errors returned by Pocket TTS loading, voice resolution, synthesis, and streaming.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum TtsError {
+    /// TTS is disabled in configuration.
+    #[error("TTS is disabled in Settings -> Voice & TTS")]
+    Disabled,
+    /// Input text was empty after trimming/normalization.
+    #[error("Nothing to speak")]
+    EmptyInput,
+    /// Internal TTS state mutex was poisoned.
+    #[error("{0}")]
+    LockPoisoned(String),
+    /// Invalid or unsupported TTS configuration.
+    #[error("{0}")]
+    Config(String),
+    /// Model loading, voice loading, or audio synthesis failure.
+    #[error("{0}")]
+    Backend(String),
+    /// Streaming event callback failure.
+    #[error("{0}")]
+    StreamCallback(String),
+}
+
+/// Validated audio sample rate in Hz (`>= 8000`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SampleRateHz(u32);
+
+impl SampleRateHz {
+    /// Creates a [`SampleRateHz`] if `hz` is at least `8_000`.
+    #[allow(dead_code)]
+    #[must_use]
+    pub const fn new(hz: u32) -> Option<Self> {
+        if hz < 8_000 {
+            None
+        } else {
+            Some(Self(hz))
+        }
+    }
+
+    /// Creates a [`SampleRateHz`] clamped to at least `8_000` Hz.
+    #[must_use]
+    pub const fn new_clamped(hz: u32) -> Self {
+        if hz < 8_000 {
+            Self(8_000)
+        } else {
+            Self(hz)
+        }
+    }
+
+    /// Returns the underlying sample rate in Hz.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+type PcmChunkHandler<'a> = &'a mut (dyn FnMut(&[f32], SampleRateHz) -> Result<(), TtsError> + Send);
 
 enum PocketBackend {
     Q8(
@@ -95,10 +154,10 @@ enum PocketBackend {
 }
 
 impl PocketBackend {
-    fn sample_rate(&self) -> u32 {
+    const fn sample_rate(&self) -> SampleRateHz {
         match self {
-            Self::Q8(m, _) => m.sample_rate() as u32,
-            Self::F32(m, _) => m.sample_rate() as u32,
+            Self::Q8(m, _) => SampleRateHz::new_clamped(m.sample_rate() as u32),
+            Self::F32(m, _) => SampleRateHz::new_clamped(m.sample_rate() as u32),
         }
     }
 
@@ -108,7 +167,7 @@ impl PocketBackend {
         voice_source: &str,
         text: &str,
         params: &GenerationParams,
-    ) -> Result<Vec<f32>, String> {
+    ) -> Result<Vec<f32>, TtsError> {
         let stop = AtomicBool::new(false);
         let mut pcm = Vec::new();
         self.synthesize_stream(
@@ -133,55 +192,63 @@ impl PocketBackend {
         params: &GenerationParams,
         stop: &AtomicBool,
         on_chunk: PcmChunkHandler<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), TtsError> {
         match self {
             Self::Q8(model, cache) => {
                 if !cache.contains_key(voice_key) {
                     let state = model
                         .get_state_for_audio_prompt(voice_source, false)
                         .map_err(|e| {
-                            format!("Failed to load Pocket TTS voice '{voice_source}': {e:#}")
+                            TtsError::Backend(format!(
+                                "Failed to load Pocket TTS voice '{voice_source}': {e:#}"
+                            ))
                         })?;
                     cache.insert(voice_key.to_string(), state);
                 }
-                let voice_state = cache
-                    .get(voice_key)
-                    .ok_or_else(|| "Voice state missing after load".to_string())?;
-                let sr = model.sample_rate() as u32;
+                let voice_state = cache.get(voice_key).ok_or_else(|| {
+                    TtsError::Backend("Voice state missing after load".to_string())
+                })?;
+                let sr = SampleRateHz::new_clamped(model.sample_rate() as u32);
                 model
                     .generate_audio_stream_with_params(
                         voice_state,
                         text,
-                        defaults::MAX_TOKEN_PER_CHUNK,
+                        MAX_TOKEN_PER_CHUNK,
                         params,
                         stop,
                         &mut |chunk| on_chunk(chunk, sr).map_err(anyhow::Error::msg),
                     )
-                    .map_err(|e| format!("Pocket TTS synthesis failed: {e:#}"))?;
+                    .map_err(|e| {
+                        TtsError::Backend(format!("Pocket TTS synthesis failed: {e:#}"))
+                    })?;
             }
             Self::F32(model, cache) => {
                 if !cache.contains_key(voice_key) {
                     let state = model
                         .get_state_for_audio_prompt(voice_source, false)
                         .map_err(|e| {
-                            format!("Failed to load Pocket TTS voice '{voice_source}': {e:#}")
+                            TtsError::Backend(format!(
+                                "Failed to load Pocket TTS voice '{voice_source}': {e:#}"
+                            ))
                         })?;
                     cache.insert(voice_key.to_string(), state);
                 }
-                let voice_state = cache
-                    .get(voice_key)
-                    .ok_or_else(|| "Voice state missing after load".to_string())?;
-                let sr = model.sample_rate() as u32;
+                let voice_state = cache.get(voice_key).ok_or_else(|| {
+                    TtsError::Backend("Voice state missing after load".to_string())
+                })?;
+                let sr = SampleRateHz::new_clamped(model.sample_rate() as u32);
                 model
                     .generate_audio_stream_with_params(
                         voice_state,
                         text,
-                        defaults::MAX_TOKEN_PER_CHUNK,
+                        MAX_TOKEN_PER_CHUNK,
                         params,
                         stop,
                         &mut |chunk| on_chunk(chunk, sr).map_err(anyhow::Error::msg),
                     )
-                    .map_err(|e| format!("Pocket TTS synthesis failed: {e:#}"))?;
+                    .map_err(|e| {
+                        TtsError::Backend(format!("Pocket TTS synthesis failed: {e:#}"))
+                    })?;
             }
         }
         Ok(())
@@ -205,6 +272,8 @@ pub struct TtsSupervisor {
     active_stop: Mutex<Option<Arc<AtomicBool>>>,
 }
 
+/// Merges skin-bundled `extra_voices` with global `.word-gremlin/voices/*.safetensors` files.
+#[must_use]
 pub fn discover_custom_voices(extra_voices: &[(String, PathBuf)]) -> Vec<(String, PathBuf)> {
     let mut merged = Vec::new();
     let mut seen = HashSet::new();
@@ -224,8 +293,7 @@ pub fn discover_custom_voices(extra_voices: &[(String, PathBuf)]) -> Vec<(String
                 if p.is_file()
                     && p.extension()
                         .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("safetensors"))
-                        .unwrap_or(false)
+                        .is_some_and(|e| e.eq_ignore_ascii_case("safetensors"))
                 {
                     if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
                         let clean = stem.trim();
@@ -256,7 +324,7 @@ fn build_voice_options(custom: &[(String, PathBuf)]) -> Vec<TtsVoiceOption> {
         }
     }
 
-    let mut builtin: Vec<&str> = defaults::predefined_voice_names();
+    let mut builtin: Vec<&str> = predefined_voice_names();
     builtin.sort_by_key(|a| a.to_ascii_lowercase());
     for name in builtin {
         if seen.insert(name.to_ascii_lowercase()) {
@@ -281,13 +349,16 @@ pub struct SpeakContext<'a> {
 }
 
 impl TtsSupervisor {
-    pub fn new() -> Self {
+    /// Creates an unloaded [`TtsSupervisor`] with no active synthesis cancellation flag.
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             state: Mutex::new(None),
             active_stop: Mutex::new(None),
         }
     }
 
+    /// Signals any in-flight streaming TTS synthesis to stop.
     pub fn stop_active(&self) {
         if let Ok(guard) = self.active_stop.lock() {
             if let Some(flag) = guard.as_ref() {
@@ -296,6 +367,8 @@ impl TtsSupervisor {
         }
     }
 
+    /// Returns the current Pocket TTS readiness, active voice, and available voice options.
+    #[must_use]
     pub fn status(
         &self,
         cfg: &TtsConfig,
@@ -320,8 +393,7 @@ impl TtsSupervisor {
         };
         let loaded = guard
             .as_ref()
-            .map(|l| l.cache_key == cache_key_for(cfg, voice_params))
-            .unwrap_or(false);
+            .is_some_and(|l| l.cache_key == cache_key_for(cfg, voice_params));
         build_status(
             cfg,
             active_skin,
@@ -333,6 +405,11 @@ impl TtsSupervisor {
         )
     }
 
+    /// Ensures the Pocket TTS model and voice embeddings are loaded for `cfg` and returns updated status.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the TTS state mutex is poisoned or loading/initializing the Pocket TTS backend fails.
     pub fn warmup(
         &self,
         cfg: &TtsConfig,
@@ -340,12 +417,12 @@ impl TtsSupervisor {
         skin_default_voice: Option<&str>,
         voice_params: Option<&SkinVoiceParams>,
         custom_voices: &[(String, PathBuf)],
-    ) -> Result<TtsStatus, String> {
+    ) -> Result<TtsStatus, TtsError> {
         let custom = discover_custom_voices(custom_voices);
         let mut guard = self
             .state
             .lock()
-            .map_err(|_| "TTS state lock poisoned".to_string())?;
+            .map_err(|_| TtsError::LockPoisoned("TTS state lock poisoned".to_string()))?;
         ensure_loaded(&mut guard, cfg, voice_params)?;
         let voices = build_voice_options(&custom);
         Ok(build_status(
@@ -359,6 +436,12 @@ impl TtsSupervisor {
         ))
     }
 
+    /// Synthesizes `text` to PCM audio, applies speed stretching, and returns a base64-encoded WAV string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if TTS is disabled, `text` is empty after normalization, the state mutex is poisoned,
+    /// loading the backend fails, synthesis fails, or WAV encoding fails.
     pub fn speak_wav_base64(
         &self,
         text: &str,
@@ -367,47 +450,45 @@ impl TtsSupervisor {
         skin_default_voice: Option<&str>,
         voice_params: Option<&SkinVoiceParams>,
         custom_voices: &[(String, PathBuf)],
-    ) -> Result<String, String> {
+    ) -> Result<String, TtsError> {
         if !cfg.enabled {
-            return Err("TTS is disabled in Settings -> Voice & TTS".to_string());
+            return Err(TtsError::Disabled);
         }
         let clean = text.trim();
         if clean.is_empty() {
-            return Err("Nothing to speak".to_string());
+            return Err(TtsError::EmptyInput);
         }
 
         let normalized = normalize_tts_text(clean);
         if normalized.is_empty() {
-            return Err("Nothing to speak".to_string());
+            return Err(TtsError::EmptyInput);
         }
 
         let custom = discover_custom_voices(custom_voices);
         let mut guard = self
             .state
             .lock()
-            .map_err(|_| "TTS state lock poisoned".to_string())?;
+            .map_err(|_| TtsError::LockPoisoned("TTS state lock poisoned".to_string()))?;
         ensure_loaded(&mut guard, cfg, voice_params)?;
 
         let loaded = guard
             .as_mut()
-            .ok_or_else(|| "TTS engine failed to remain loaded".to_string())?;
+            .ok_or_else(|| TtsError::Backend("TTS engine failed to remain loaded".to_string()))?;
 
         let target_voice = cfg.resolve_voice(active_skin, skin_default_voice);
-        let (voice_key, voice_source) = if !target_voice.is_empty() {
-            if let Some((_custom_name, custom_path)) = custom
-                .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(&target_voice))
-            {
-                (
-                    format!("custom:{}", custom_path.display()),
-                    custom_path.to_string_lossy().into_owned(),
-                )
-            } else {
-                (format!("voice:{target_voice}"), target_voice)
-            }
-        } else {
-            let def = defaults::get_default_voice_for_language(Some(cfg.model.trim()), false);
+        let (voice_key, voice_source) = if target_voice.is_empty() {
+            let def = get_default_voice_for_language(Some(cfg.model.trim()), false);
             (format!("voice:{def}"), def)
+        } else if let Some((_custom_name, custom_path)) = custom
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(&target_voice))
+        {
+            (
+                format!("custom:{}", custom_path.display()),
+                custom_path.to_string_lossy().into_owned(),
+            )
+        } else {
+            (format!("voice:{target_voice}"), target_voice)
         };
 
         let gen_params = generation_params_for(cfg, voice_params);
@@ -419,7 +500,7 @@ impl TtsSupervisor {
         let sample_rate = loaded.backend.sample_rate();
         let speed = effective_speed(cfg, voice_params);
         let pcm = apply_speed_stretch(&raw_pcm, speed, sample_rate)?;
-        let audio_secs = pcm.len() as f32 / sample_rate.max(1) as f32;
+        let audio_secs = pcm.len() as f32 / sample_rate.get() as f32;
         tracing::info!(
             audio_secs = format_args!("{audio_secs:.2}"),
             elapsed_ms = t0.elapsed().as_millis(),
@@ -430,12 +511,18 @@ impl TtsSupervisor {
         Ok(base64::engine::general_purpose::STANDARD.encode(wav))
     }
 
+    /// Streams synthesized Pocket TTS audio chunks for `text` to `on_event`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if TTS is disabled, `text` is empty after normalization, the state mutex is poisoned,
+    /// loading or synthesis fails, or `on_event` returns an error.
     pub fn speak_stream(
         &self,
         text: &str,
         ctx: &SpeakContext<'_>,
-        mut on_event: impl FnMut(TtsStreamEvent) -> Result<(), String> + Send,
-    ) -> Result<(), String> {
+        mut on_event: impl FnMut(TtsStreamEvent) -> Result<(), TtsError> + Send,
+    ) -> Result<(), TtsError> {
         let SpeakContext {
             cfg,
             active_skin,
@@ -444,16 +531,16 @@ impl TtsSupervisor {
             custom_voices,
         } = *ctx;
         if !cfg.enabled {
-            return Err("TTS is disabled in Settings -> Voice & TTS".to_string());
+            return Err(TtsError::Disabled);
         }
         let clean = text.trim();
         if clean.is_empty() {
-            return Err("Nothing to speak".to_string());
+            return Err(TtsError::EmptyInput);
         }
 
         let normalized = normalize_tts_text(clean);
         if normalized.is_empty() {
-            return Err("Nothing to speak".to_string());
+            return Err(TtsError::EmptyInput);
         }
 
         self.stop_active();
@@ -466,29 +553,27 @@ impl TtsSupervisor {
         let mut guard = self
             .state
             .lock()
-            .map_err(|_| "TTS state lock poisoned".to_string())?;
+            .map_err(|_| TtsError::LockPoisoned("TTS state lock poisoned".to_string()))?;
         ensure_loaded(&mut guard, cfg, voice_params)?;
 
         let loaded = guard
             .as_mut()
-            .ok_or_else(|| "TTS engine failed to remain loaded".to_string())?;
+            .ok_or_else(|| TtsError::Backend("TTS engine failed to remain loaded".to_string()))?;
 
         let target_voice = cfg.resolve_voice(active_skin, skin_default_voice);
-        let (voice_key, voice_source) = if !target_voice.is_empty() {
-            if let Some((_custom_name, custom_path)) = custom
-                .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(&target_voice))
-            {
-                (
-                    format!("custom:{}", custom_path.display()),
-                    custom_path.to_string_lossy().into_owned(),
-                )
-            } else {
-                (format!("voice:{target_voice}"), target_voice)
-            }
-        } else {
-            let def = defaults::get_default_voice_for_language(Some(cfg.model.trim()), false);
+        let (voice_key, voice_source) = if target_voice.is_empty() {
+            let def = get_default_voice_for_language(Some(cfg.model.trim()), false);
             (format!("voice:{def}"), def)
+        } else if let Some((_custom_name, custom_path)) = custom
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(&target_voice))
+        {
+            (
+                format!("custom:{}", custom_path.display()),
+                custom_path.to_string_lossy().into_owned(),
+            )
+        } else {
+            (format!("voice:{target_voice}"), target_voice)
         };
 
         let gen_params = generation_params_for(cfg, voice_params);
@@ -517,7 +602,7 @@ impl TtsSupervisor {
                 let wav_base64 = base64::engine::general_purpose::STANDARD.encode(wav);
                 on_event(TtsStreamEvent::Chunk {
                     seq,
-                    sample_rate,
+                    sample_rate: sample_rate.get(),
                     wav_base64,
                 })?;
                 seq += 1;
@@ -534,14 +619,14 @@ impl TtsSupervisor {
 
         synth_res?;
 
-        let sample_rate = loaded.backend.sample_rate().max(1);
-        let total_audio_secs = total_samples as f32 / sample_rate as f32;
+        let sample_rate = loaded.backend.sample_rate();
+        let total_audio_secs = total_samples as f32 / sample_rate.get() as f32;
         let elapsed_ms = t0.elapsed().as_millis() as u64;
         tracing::info!(
             audio_secs = format_args!("{total_audio_secs:.2}"),
             chunks = seq,
             elapsed_ms,
-            ttfa_ms = first_chunk_ms.unwrap_or(elapsed_ms as u128),
+            ttfa_ms = first_chunk_ms.unwrap_or_else(|| u128::from(elapsed_ms)),
             cancelled,
             voice = %voice_key,
             "Streamed TTS audio"
@@ -675,13 +760,13 @@ fn cache_key_for(cfg: &TtsConfig, voice_params: Option<&SkinVoiceParams>) -> Tts
     }
 }
 
-fn use_q8_quant(raw: &str) -> Result<bool, String> {
+fn use_q8_quant(raw: &str) -> Result<bool, TtsError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "q8" | "q8_0" | "int8" => Ok(true),
         "f32" | "float32" => Ok(false),
-        other => Err(format!(
+        other => Err(TtsError::Config(format!(
             "Unsupported tts.quant '{other}' for Pocket TTS v4.0 (expected 'q8_0' or 'f32')"
-        )),
+        ))),
     }
 }
 
@@ -689,37 +774,45 @@ fn ensure_loaded(
     slot: &mut Option<LoadedTts>,
     cfg: &TtsConfig,
     voice_params: Option<&SkinVoiceParams>,
-) -> Result<(), String> {
+) -> Result<(), TtsError> {
     let key = cache_key_for(cfg, voice_params);
-    if slot.as_ref().map(|l| l.cache_key == key).unwrap_or(false) {
+    if slot.as_ref().is_some_and(|l| l.cache_key == key) {
         return Ok(());
     }
 
     let model = key.model.as_str();
     if model.is_empty() {
-        return Err("tts.model must not be empty".to_string());
+        return Err(TtsError::Config("tts.model must not be empty".to_string()));
     }
     if model.starts_with("hf://gradium/phonon") {
-        return Err(format!(
+        return Err(TtsError::Config(format!(
             "Legacy Phonon model '{model}' is no longer supported; set tts.model to 'english_18m_refl_2026-10' in config.default.json"
-        ));
+        )));
     }
     let quantize = use_q8_quant(&key.quant)?;
 
-    let (config, origin) = PocketConfig::load(Some(model), None)
-        .map_err(|e| format!("Failed to load Pocket TTS config '{model}': {e:#}"))?;
+    let (config, origin) = PocketConfig::load(Some(model), None).map_err(|e| {
+        TtsError::Backend(format!("Failed to load Pocket TTS config '{model}': {e:#}"))
+    })?;
     let mut opts = LoadOptions::default();
     if let Some(steps) = key.sampler_decode_steps {
         opts.sampler_decode_steps = steps;
     }
 
     let backend = if quantize {
-        let m = TtsModel::<xn::quantized::Q80F32>::load(config, origin, &opts)
-            .map_err(|e| format!("Failed to load Pocket TTS model '{model}' (q8_0): {e:#}"))?;
+        let m = TtsModel::<xn::quantized::Q80F32>::load(config, origin, &opts).map_err(|e| {
+            TtsError::Backend(format!(
+                "Failed to load Pocket TTS model '{model}' (q8_0): {e:#}"
+            ))
+        })?;
         PocketBackend::Q8(m, HashMap::new())
     } else {
         let m = TtsModel::<xn::Unquantized<f32, xn::CpuDevice>>::load(config, origin, &opts)
-            .map_err(|e| format!("Failed to load Pocket TTS model '{model}' (f32): {e:#}"))?;
+            .map_err(|e| {
+                TtsError::Backend(format!(
+                    "Failed to load Pocket TTS model '{model}' (f32): {e:#}"
+                ))
+            })?;
         PocketBackend::F32(m, HashMap::new())
     };
 
@@ -756,13 +849,17 @@ fn normalize_tts_text(raw: &str) -> String {
 
 /// Speech-optimized WSOLA (Waveform Similarity Overlap-Add) time-stretching.
 /// Preserves pitch without STFT phase-vocoder hollowness or echo artifacts.
-fn apply_speed_stretch(pcm: &[f32], speed: f32, sample_rate: u32) -> Result<Vec<f32>, String> {
+fn apply_speed_stretch(
+    pcm: &[f32],
+    speed: f32,
+    sample_rate: SampleRateHz,
+) -> Result<Vec<f32>, TtsError> {
     let rate = if speed.is_finite() {
-        speed.clamp(0.5, 2.0) as f64
+        f64::from(speed.clamp(0.5, 2.0))
     } else {
         1.0
     };
-    let sr = sample_rate.max(8_000) as usize;
+    let sr = sample_rate.get() as usize;
     // ~24ms frame (even for exact 50% overlap), ~12ms output hop, +/-6ms search tolerance
     let mut frame_len = (sr * 24 / 1000).max(256);
     if !frame_len.is_multiple_of(2) {
@@ -789,7 +886,7 @@ fn apply_speed_stretch(pcm: &[f32], speed: f32, sample_rate: u32) -> Result<Vec<
 
     // Seed first frame directly at input offset 0
     for i in 0..frame_len {
-        out[i] += pcm[i] * window[i];
+        out[i] = pcm[i].mul_add(window[i], out[i]);
         norm[i] += window[i];
     }
 
@@ -818,8 +915,8 @@ fn apply_speed_stretch(pcm: &[f32], speed: f32, sample_rate: u32) -> Result<Vec<
             while i < hop_out {
                 let target = out[out_pos + i];
                 let sample = pcm[cand + i];
-                dot += target * sample;
-                energy_in += sample * sample;
+                dot = target.mul_add(sample, dot);
+                energy_in = sample.mul_add(sample, energy_in);
                 i += 2;
             }
             let score = dot / energy_in.sqrt();
@@ -830,12 +927,12 @@ fn apply_speed_stretch(pcm: &[f32], speed: f32, sample_rate: u32) -> Result<Vec<
         }
 
         for i in 0..frame_len {
-            out[out_pos + i] += pcm[best_in + i] * window[i];
+            out[out_pos + i] = pcm[best_in + i].mul_add(window[i], out[out_pos + i]);
             norm[out_pos + i] += window[i];
         }
 
         out_pos += hop_out;
-        in_pos_f += (hop_out as f64) * rate;
+        in_pos_f = (hop_out as f64).mul_add(rate, in_pos_f);
     }
 
     let final_len = out_pos.min(out.len());
@@ -853,7 +950,16 @@ fn apply_speed_stretch(pcm: &[f32], speed: f32, sample_rate: u32) -> Result<Vec<
     Ok(result)
 }
 
-pub fn encode_pcm_f32_to_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> {
+/// Encodes mono `f32` PCM samples at `sample_rate` Hz into a 16-bit PCM WAV byte buffer.
+///
+/// # Errors
+///
+/// Currently infallible; returns `Result` for symmetry with the audio encoding pipeline.
+pub fn encode_pcm_f32_to_wav(
+    samples: &[f32],
+    sample_rate: SampleRateHz,
+) -> Result<Vec<u8>, TtsError> {
+    let sr = sample_rate.get();
     let data_len = (samples.len() * 2) as u32;
     let riff_len = 36u32.saturating_add(data_len);
     let mut wav = Vec::with_capacity(44 + samples.len() * 2);
@@ -865,8 +971,8 @@ pub fn encode_pcm_f32_to_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8
     wav.extend_from_slice(&16u32.to_le_bytes());
     wav.extend_from_slice(&1u16.to_le_bytes());
     wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&sample_rate.to_le_bytes());
-    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&sr.to_le_bytes());
+    wav.extend_from_slice(&(sr * 2).to_le_bytes());
     wav.extend_from_slice(&2u16.to_le_bytes());
     wav.extend_from_slice(&16u16.to_le_bytes());
     wav.extend_from_slice(b"data");
@@ -885,10 +991,12 @@ mod tests {
 
     #[test]
     fn wsola_speed_stretch_preserves_bounds_and_scales_duration() {
-        let sr = 24_000u32;
+        let sr = SampleRateHz::new_clamped(24_000);
         // 0.5s of 220 Hz sine wave
         let pcm: Vec<f32> = (0..12_000)
-            .map(|i| (2.0 * std::f32::consts::PI * 220.0 * (i as f32) / (sr as f32)).sin() * 0.5)
+            .map(|i| {
+                (2.0 * std::f32::consts::PI * 220.0 * (i as f32) / (sr.get() as f32)).sin() * 0.5
+            })
             .collect();
         let unity = apply_speed_stretch(&pcm, 1.0, sr).unwrap();
         assert_eq!(unity.len(), pcm.len());
@@ -909,7 +1017,8 @@ mod tests {
     #[test]
     fn encode_pcm_f32_to_wav_produces_valid_header() {
         let samples = vec![0.0f32, 0.5, -0.5, 1.0, -1.0];
-        let wav = encode_pcm_f32_to_wav(&samples, 24_000).expect("wav encode should succeed");
+        let wav = encode_pcm_f32_to_wav(&samples, SampleRateHz::new_clamped(24_000))
+            .expect("wav encode should succeed");
         assert_eq!(wav.len(), 44 + samples.len() * 2);
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
@@ -929,7 +1038,7 @@ mod tests {
         let err = sup
             .speak_wav_base64("Hello world", &cfg, "cybernetic", None, None, &[])
             .expect_err("disabled TTS must fail loudly");
-        assert!(err.contains("disabled"));
+        assert!(err.to_string().contains("disabled"));
     }
 
     #[test]
@@ -946,7 +1055,7 @@ mod tests {
         };
         let k_set = cache_key_for(&cfg, Some(&params));
 
-        let mut params_diff_skin = params.clone();
+        let mut params_diff_skin = params;
         params_diff_skin.temperature = Some(0.45);
         params_diff_skin.noise_clamp = Some(0.8);
         params_diff_skin.eos_threshold = None;

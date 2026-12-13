@@ -9,7 +9,7 @@
 ######################################################
 */
 
-//! Port of `pocket_tts/modules/text_conditioner.py`: a SentencePiece `.model` or a Hugging Face
+//! Port of `pocket_tts/modules/text_conditioner.py`: a `SentencePiece` `.model` or a Hugging Face
 //! `tokenizer.json`, picked from the config's `tokenizer` field or the file's suffix.
 
 use crate::pocket_tts::download::download_if_necessary;
@@ -25,11 +25,10 @@ impl Tokenizer {
     pub fn load(n_bins: usize, tokenizer_path: &str, kind: &str) -> Result<Self> {
         let is_json = kind == "tokenizers"
             || kind == "json"
-            || tokenizer_path
-                .split('@')
-                .next()
-                .unwrap_or(tokenizer_path)
-                .ends_with(".json");
+            || std::path::Path::new(tokenizer_path.split('@').next().unwrap_or(tokenizer_path))
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"));
         let local_path = download_if_necessary(tokenizer_path)?;
         if is_json {
             log::info!("Loading tokenizers json from {tokenizer_path}");

@@ -30,4 +30,4 @@ Based on `RUST_ASSESSMENT.md` and the fixes already applied (`deny.toml`, CI gat
 
 ## Optimal Enhancements and Preferred Formatting
 
-* see `dcos\WGS_SKIN_BIN_FORMAL_SPEC.md` for more details about the portable skin format.
+* see `docs/WGS_SKIN_BIN_FORMAL_SPEC.md` for more details about the portable skin format.

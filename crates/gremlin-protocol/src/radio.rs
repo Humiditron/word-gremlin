@@ -192,4 +192,47 @@ mod tests {
         let decoded: RadioPlayerState = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded.available_stations.len(), 1);
     }
+
+    #[allow(clippy::pedantic, clippy::nursery)]
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn prop_daemon_command_json_round_trip(
+                station in ".*",
+                volume in 0.0f32..=1.0f32,
+            ) {
+                let cmds = vec![
+                    DaemonCommand::Ping,
+                    DaemonCommand::Open,
+                    DaemonCommand::Play,
+                    DaemonCommand::Pause,
+                    DaemonCommand::Toggle,
+                    DaemonCommand::Next,
+                    DaemonCommand::Love,
+                    DaemonCommand::Ban,
+                    DaemonCommand::Tired,
+                    DaemonCommand::Quit,
+                    DaemonCommand::PlayStation { query: station },
+                    DaemonCommand::SetVolume { volume },
+                ];
+                for cmd in cmds {
+                    let s = serde_json::to_string(&cmd).expect("serialize cmd");
+                    let back: DaemonCommand = serde_json::from_str(&s).expect("deserialize cmd");
+                    prop_assert_eq!(back, cmd);
+                }
+            }
+
+            #[test]
+            fn prop_daemon_response_json_round_trip(msg in ".*") {
+                for resp in [DaemonResponse::Ok, DaemonResponse::Err { message: msg }] {
+                    let s = serde_json::to_string(&resp).expect("serialize resp");
+                    let back: DaemonResponse = serde_json::from_str(&s).expect("deserialize resp");
+                    prop_assert_eq!(back, resp);
+                }
+            }
+        }
+    }
 }

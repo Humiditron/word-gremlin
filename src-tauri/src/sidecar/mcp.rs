@@ -12,7 +12,7 @@
 //! Persistent stdio MCP session pool, tool discovery, and invocation.
 
 use crate::config::{resolve_data_dir, resolve_repo_root, AppConfig};
-use crate::sidecar::{silent_command, SidecarSupervisor};
+use crate::sidecar::{silent_command, SidecarError, SidecarSupervisor};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -65,17 +65,26 @@ struct ChildSession {
 }
 
 impl ChildSession {
-    fn spawn_and_initialize(cmd: &str, args: &[String]) -> Result<Self, String> {
+    fn spawn_and_initialize(cmd: &str, args: &[String]) -> Result<Self, SidecarError> {
         let mut child = silent_command(cmd)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("Failed to spawn MCP server {cmd}: {e}"))?;
+            .map_err(|source| SidecarError::Io {
+                context: format!("Failed to spawn MCP server {cmd}"),
+                source,
+            })?;
 
-        let stdin = child.stdin.take().ok_or("Failed to open MCP stdin")?;
-        let stdout = child.stdout.take().ok_or("Failed to open MCP stdout")?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| SidecarError::Mcp("Failed to open MCP stdin".to_string()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| SidecarError::Mcp("Failed to open MCP stdout".to_string()))?;
 
         let mut session = Self {
             child,
@@ -125,12 +134,18 @@ impl ChildSession {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    fn write_json_line(&mut self, msg: &Value) -> Result<(), String> {
-        writeln!(self.stdin, "{msg}").map_err(|e| e.to_string())?;
-        self.stdin.flush().map_err(|e| e.to_string())
+    fn write_json_line(&mut self, msg: &Value) -> Result<(), SidecarError> {
+        writeln!(self.stdin, "{msg}").map_err(|source| SidecarError::Io {
+            context: "Failed to write MCP JSON-RPC line".to_string(),
+            source,
+        })?;
+        self.stdin.flush().map_err(|source| SidecarError::Io {
+            context: "Failed to flush MCP stdin".to_string(),
+            source,
+        })
     }
 
-    fn request(&mut self, method: &str, params: Option<Value>) -> Result<Value, String> {
+    fn request(&mut self, method: &str, params: Option<Value>) -> Result<Value, SidecarError> {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         let mut req = json!({
@@ -167,6 +182,7 @@ pub struct McpSessionPool {
 
 impl McpSessionPool {
     /// Creates an empty [`McpSessionPool`].
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -175,7 +191,7 @@ impl McpSessionPool {
         &self,
         cmd: &str,
         args: &[String],
-    ) -> Result<Arc<Mutex<Option<ChildSession>>>, String> {
+    ) -> Result<Arc<Mutex<Option<ChildSession>>>, SidecarError> {
         let key = SessionKey {
             cmd: cmd.to_string(),
             args: args.to_vec(),
@@ -183,7 +199,7 @@ impl McpSessionPool {
         let mut map = self
             .sessions
             .lock()
-            .map_err(|_| "MCP session pool lock poisoned".to_string())?;
+            .map_err(|_| SidecarError::LockPoisoned("mcp_session_pool"))?;
         Ok(map
             .entry(key)
             .or_insert_with(|| Arc::new(Mutex::new(None)))
@@ -192,17 +208,22 @@ impl McpSessionPool {
 
     /// Sends a JSON-RPC request to a warm MCP child session, lazily spawning and
     /// transparently respawning once if an existing child crashed or closed stdout.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session pool mutex is poisoned, spawning or initializing the child process fails,
+    /// or the JSON-RPC exchange fails on both attempts.
     pub fn request(
         &self,
         cmd: &str,
         args: &[String],
         method: &str,
         params: Option<Value>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, SidecarError> {
         let slot = self.slot_for(cmd, args)?;
         let mut guard = slot
             .lock()
-            .map_err(|_| "MCP server session lock poisoned".to_string())?;
+            .map_err(|_| SidecarError::LockPoisoned("mcp_server_session"))?;
 
         if let Some(sess) = guard.as_mut() {
             if !sess.is_alive() {
@@ -237,7 +258,11 @@ impl McpSessionPool {
     }
 
     /// Lists tools exposed by the MCP server using its pooled stdio session.
-    pub fn list_tools(&self, cmd: &str, args: &[String]) -> Result<Vec<Value>, String> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if sending the `tools/list` JSON-RPC request fails.
+    pub fn list_tools(&self, cmd: &str, args: &[String]) -> Result<Vec<Value>, SidecarError> {
         let resp = self.request(cmd, args, "tools/list", None)?;
         Ok(resp["result"]["tools"]
             .as_array()
@@ -246,13 +271,17 @@ impl McpSessionPool {
     }
 
     /// Invokes a tool on the MCP server using its pooled stdio session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the `tools/call` JSON-RPC request fails or the server reports an error result.
     pub fn invoke_tool(
         &self,
         cmd: &str,
         args: &[String],
         tool_name: &str,
         tool_args: &Value,
-    ) -> Result<String, String> {
+    ) -> Result<String, SidecarError> {
         let resp = self.request(
             cmd,
             args,
@@ -263,17 +292,21 @@ impl McpSessionPool {
     }
 
     /// Async wrapper around [`McpSessionPool::invoke_tool`] running on `spawn_blocking`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the blocking task panics or [`McpSessionPool::invoke_tool`] fails.
     pub async fn invoke_tool_async(
         self: &Arc<Self>,
         cmd: String,
         args: Vec<String>,
         tool_name: String,
         tool_args: Value,
-    ) -> Result<String, String> {
+    ) -> Result<String, SidecarError> {
         let pool = Arc::clone(self);
         tokio::task::spawn_blocking(move || pool.invoke_tool(&cmd, &args, &tool_name, &tool_args))
             .await
-            .map_err(|e| format!("MCP tool task failed: {e}"))?
+            .map_err(|e| SidecarError::TaskJoin(format!("MCP tool task failed: {e}")))?
     }
 
     /// Terminates all active MCP child sessions and clears the pool.
@@ -308,8 +341,7 @@ impl McpSessionPool {
             };
             let should_reap = guard
                 .as_ref()
-                .map(|sess| sess.last_used.elapsed() >= ttl)
-                .unwrap_or(false);
+                .is_some_and(|sess| sess.last_used.elapsed() >= ttl);
             if should_reap && guard.take().is_some() {
                 tracing::debug!(command = %key.cmd, "Reaped idle MCP stdio session");
                 reaped += 1;
@@ -319,6 +351,8 @@ impl McpSessionPool {
     }
 }
 
+/// Resolves a helper binary by `bin_stem` next to the current executable or in `target/{release,debug}`.
+#[must_use]
 pub fn resolve_binary_by_name(bin_stem: &str) -> Option<PathBuf> {
     let bin_name = if cfg!(windows) {
         format!("{bin_stem}.exe")
@@ -341,34 +375,45 @@ pub fn resolve_binary_by_name(bin_stem: &str) -> Option<PathBuf> {
     candidates.into_iter().find(|c| c.is_file())
 }
 
+/// Resolves the `gremlin-radio-mcp` executable path, if present.
+#[must_use]
 pub fn resolve_radio_mcp_binary() -> Option<PathBuf> {
     resolve_binary_by_name("gremlin-radio-mcp")
 }
 
+/// Resolves the `gremlin-mcp-tools` executable path, if present.
+#[must_use]
 pub fn resolve_mcp_tools_binary() -> Option<PathBuf> {
     resolve_binary_by_name("gremlin-mcp-tools")
 }
 
+/// Returns the path to `.word-gremlin/mcp_servers.user.json`.
+#[must_use]
 pub fn user_mcp_config_path() -> PathBuf {
     resolve_data_dir().join("mcp_servers.user.json")
 }
 
-fn load_merged_mcp_config(template_path: &Path) -> Result<Value, String> {
-    let raw = fs::read_to_string(template_path)
-        .map_err(|e| format!("Failed to read MCP config {}: {e}", template_path.display()))?;
+fn load_merged_mcp_config(template_path: &Path) -> Result<Value, SidecarError> {
+    let raw = fs::read_to_string(template_path).map_err(|source| SidecarError::Io {
+        context: format!("Failed to read MCP config {}", template_path.display()),
+        source,
+    })?;
     let mut cfg: Value = serde_json::from_str(&raw).map_err(|e| {
-        format!(
+        SidecarError::Json(format!(
             "Failed to parse MCP config {}: {e}",
             template_path.display()
-        )
+        ))
     })?;
 
     let user_path = user_mcp_config_path();
     if user_path.is_file() {
-        let user_raw = fs::read_to_string(&user_path)
-            .map_err(|e| format!("Failed to read {}: {e}", user_path.display()))?;
-        let user_val: Value = serde_json::from_str(&user_raw)
-            .map_err(|e| format!("Failed to parse {}: {e}", user_path.display()))?;
+        let user_raw = fs::read_to_string(&user_path).map_err(|source| SidecarError::Io {
+            context: format!("Failed to read {}", user_path.display()),
+            source,
+        })?;
+        let user_val: Value = serde_json::from_str(&user_raw).map_err(|e| {
+            SidecarError::Json(format!("Failed to parse {}: {e}", user_path.display()))
+        })?;
         if let (Some(base_servers), Some(user_servers)) = (
             cfg.get_mut("mcpServers").and_then(|v| v.as_object_mut()),
             user_val.get("mcpServers").and_then(|v| v.as_object()),
@@ -383,24 +428,30 @@ fn load_merged_mcp_config(template_path: &Path) -> Result<Value, String> {
 
 /// Materialize `mcp_servers.runtime.json` with resolved `gremlin-mcp-tools` binary, `${USER_DATA_DIR}`,
 /// `--allow-web` if enabled, and filtering out disabled servers.
+///
+/// # Errors
+///
+/// Returns an error if reading/parsing templates, resolving built-in binaries, or writing the runtime config fails.
 pub fn materialize_mcp_config_filtered(
     template_path: &Path,
     data_dir: &Path,
     out_path: &Path,
     allow_web: bool,
     disabled_servers: &[String],
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, SidecarError> {
     let mut cfg = load_merged_mcp_config(template_path)?;
 
     let mcp_bin = resolve_mcp_tools_binary().ok_or_else(|| {
-        "gremlin-mcp-tools binary not found in target/{release,debug} or alongside executable. Run: cargo build -p gremlin-mcp-tools".to_string()
+        SidecarError::NotFound(
+            "gremlin-mcp-tools binary not found in target/{release,debug} or alongside executable. Run: cargo build -p gremlin-mcp-tools".to_string(),
+        )
     })?;
-    let mcp_bin_str = mcp_bin
-        .to_str()
-        .ok_or_else(|| "MCP binary path is not valid UTF-8".to_string())?;
+    let mcp_bin_str = mcp_bin.to_str().ok_or_else(|| {
+        SidecarError::InvalidInput("MCP binary path is not valid UTF-8".to_string())
+    })?;
     let data_dir_str = data_dir
         .to_str()
-        .ok_or_else(|| "Data dir path is not valid UTF-8".to_string())?
+        .ok_or_else(|| SidecarError::InvalidInput("Data dir path is not valid UTF-8".to_string()))?
         .to_string();
 
     if let Some(servers) = cfg.get_mut("mcpServers").and_then(|v| v.as_object_mut()) {
@@ -443,9 +494,11 @@ pub fn materialize_mcp_config_filtered(
         let _ = fs::create_dir_all(parent);
     }
     let rendered = serde_json::to_string_pretty(&cfg)
-        .map_err(|e| format!("Failed to serialize runtime MCP config: {e}"))?;
-    fs::write(out_path, rendered)
-        .map_err(|e| format!("Failed to write {}: {e}", out_path.display()))?;
+        .map_err(|e| SidecarError::Json(format!("Failed to serialize runtime MCP config: {e}")))?;
+    fs::write(out_path, rendered).map_err(|source| SidecarError::Io {
+        context: format!("Failed to write {}", out_path.display()),
+        source,
+    })?;
     Ok(out_path.to_path_buf())
 }
 
@@ -453,16 +506,16 @@ impl SidecarSupervisor {
     pub(crate) fn materialize_mcp_if_enabled(
         &self,
         cfg: &AppConfig,
-    ) -> Result<Option<PathBuf>, String> {
+    ) -> Result<Option<PathBuf>, SidecarError> {
         if !cfg.mcp.enabled {
             return Ok(None);
         }
         let template = resolve_repo_root().join(&cfg.mcp.config_path);
         if !template.is_file() {
-            return Err(format!(
+            return Err(SidecarError::NotFound(format!(
                 "MCP enabled in config, but template not found at {}",
                 template.display()
-            ));
+            )));
         }
         let data_dir = resolve_data_dir();
         let runtime_out = data_dir.join("mcp_servers.runtime.json");
@@ -483,19 +536,30 @@ impl SidecarSupervisor {
         )?))
     }
 
-    pub async fn inspect_mcp_overview(&self) -> Result<McpOverview, String> {
+    /// Inspects built-in and user-configured MCP servers and discovers their available tools.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if reading config fails, the MCP template config is missing or malformed,
+    /// or the blocking inspection task panics.
+    pub async fn inspect_mcp_overview(&self) -> Result<McpOverview, SidecarError> {
         let cfg = self.config_snapshot()?;
         let template_path = resolve_repo_root().join(&cfg.mcp.config_path);
         if !template_path.is_file() {
-            return Err(format!(
+            return Err(SidecarError::NotFound(format!(
                 "MCP template config not found at {}",
                 template_path.display()
-            ));
+            )));
         }
         let val = load_merged_mcp_config(&template_path)?;
         let servers = val["mcpServers"]
             .as_object()
-            .ok_or_else(|| format!("Missing 'mcpServers' object in {}", template_path.display()))?
+            .ok_or_else(|| {
+                SidecarError::Json(format!(
+                    "Missing 'mcpServers' object in {}",
+                    template_path.display()
+                ))
+            })?
             .clone();
 
         let data_dir_str = resolve_data_dir().to_string_lossy().to_string();
@@ -524,7 +588,7 @@ impl SidecarSupervisor {
 
                 for item in &mut args {
                     if item == "${USER_DATA_DIR}" {
-                        *item = data_dir_str.clone();
+                        item.clone_from(&data_dir_str);
                     }
                 }
                 let resolved_cmd = if name == "gremlin_tools" {
@@ -532,9 +596,9 @@ impl SidecarSupervisor {
                     if !args.iter().any(|a| a == "--allow-web") {
                         args.push("--allow-web".to_string());
                     }
-                    mcp_bin.clone().unwrap_or(raw_cmd.clone())
+                    mcp_bin.clone().unwrap_or_else(|| raw_cmd.clone())
                 } else if name == "radio" {
-                    radio_bin.clone().unwrap_or(raw_cmd.clone())
+                    radio_bin.clone().unwrap_or_else(|| raw_cmd.clone())
                 } else {
                     raw_cmd.clone()
                 };
@@ -564,7 +628,7 @@ impl SidecarSupervisor {
                             .collect();
                         (mapped, None)
                     }
-                    Err(e) => (Vec::new(), Some(e)),
+                    Err(e) => (Vec::new(), Some(e.to_string())),
                 };
 
                 let info = McpServerInfo {
@@ -592,16 +656,21 @@ impl SidecarSupervisor {
             })
         })
         .await
-        .map_err(|e| format!("MCP inspection task failed: {e}"))?
+        .map_err(|e| SidecarError::TaskJoin(format!("MCP inspection task failed: {e}")))?
     }
 }
 
+/// Adds or updates a user-configured stdio MCP server entry in `mcp_servers.user.json`.
+///
+/// # Errors
+///
+/// Returns an error if `name` is invalid or reserved, `command` is empty, or reading/writing `mcp_servers.user.json` fails.
 pub fn add_user_mcp_server(
     _cfg: &AppConfig,
     name: &str,
     command: &str,
     args: Vec<String>,
-) -> Result<(), String> {
+) -> Result<(), SidecarError> {
     let clean_name = name.trim();
     if clean_name.is_empty()
         || (clean_name.eq_ignore_ascii_case("gremlin_tools")
@@ -610,28 +679,38 @@ pub fn add_user_mcp_server(
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     {
-        return Err(format!(
+        return Err(SidecarError::InvalidInput(format!(
             "Invalid server name '{name}': use alphanumeric, '_' or '-', and not 'gremlin_tools'"
-        ));
+        )));
     }
     let clean_cmd = command.trim();
     if clean_cmd.is_empty() {
-        return Err("MCP server command cannot be empty".to_string());
+        return Err(SidecarError::InvalidInput(
+            "MCP server command cannot be empty".to_string(),
+        ));
     }
 
     let user_path = user_mcp_config_path();
     let mut val: Value = if user_path.is_file() {
-        let raw = fs::read_to_string(&user_path)
-            .map_err(|e| format!("Failed to read {}: {e}", user_path.display()))?;
-        serde_json::from_str(&raw)
-            .map_err(|e| format!("Failed to parse {}: {e}", user_path.display()))?
+        let raw = fs::read_to_string(&user_path).map_err(|source| SidecarError::Io {
+            context: format!("Failed to read {}", user_path.display()),
+            source,
+        })?;
+        serde_json::from_str(&raw).map_err(|e| {
+            SidecarError::Json(format!("Failed to parse {}: {e}", user_path.display()))
+        })?
     } else {
         json!({ "mcpServers": {} })
     };
     let servers = val
         .get_mut("mcpServers")
         .and_then(|v| v.as_object_mut())
-        .ok_or_else(|| format!("Missing 'mcpServers' object in {}", user_path.display()))?;
+        .ok_or_else(|| {
+            SidecarError::Json(format!(
+                "Missing 'mcpServers' object in {}",
+                user_path.display()
+            ))
+        })?;
     servers.insert(
         clean_name.to_string(),
         json!({
@@ -640,40 +719,65 @@ pub fn add_user_mcp_server(
         }),
     );
     if let Some(parent) = user_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|source| SidecarError::Io {
+            context: format!("Failed to create {}", parent.display()),
+            source,
+        })?;
     }
     let rendered = serde_json::to_string_pretty(&val)
-        .map_err(|e| format!("Failed to serialize MCP config: {e}"))?;
-    fs::write(&user_path, format!("{rendered}\n"))
-        .map_err(|e| format!("Failed to write {}: {e}", user_path.display()))
+        .map_err(|e| SidecarError::Json(format!("Failed to serialize MCP config: {e}")))?;
+    fs::write(&user_path, format!("{rendered}\n")).map_err(|source| SidecarError::Io {
+        context: format!("Failed to write {}", user_path.display()),
+        source,
+    })
 }
 
-pub fn remove_user_mcp_server(_cfg: &AppConfig, name: &str) -> Result<(), String> {
+/// Removes a user-configured MCP server entry from `mcp_servers.user.json`.
+///
+/// # Errors
+///
+/// Returns an error if `name` is a built-in server, `mcp_servers.user.json` does not exist or lacks `name`,
+/// or reading/writing the file fails.
+pub fn remove_user_mcp_server(_cfg: &AppConfig, name: &str) -> Result<(), SidecarError> {
     let clean_name = name.trim();
     if clean_name.eq_ignore_ascii_case("gremlin_tools") || clean_name.eq_ignore_ascii_case("radio")
     {
-        return Err(format!("Built-in '{clean_name}' server cannot be removed"));
+        return Err(SidecarError::InvalidInput(format!(
+            "Built-in '{clean_name}' server cannot be removed"
+        )));
     }
     let user_path = user_mcp_config_path();
     if !user_path.is_file() {
-        return Err(format!("MCP server '{clean_name}' not found"));
+        return Err(SidecarError::NotFound(format!(
+            "MCP server '{clean_name}' not found"
+        )));
     }
-    let raw = fs::read_to_string(&user_path)
-        .map_err(|e| format!("Failed to read {}: {e}", user_path.display()))?;
+    let raw = fs::read_to_string(&user_path).map_err(|source| SidecarError::Io {
+        context: format!("Failed to read {}", user_path.display()),
+        source,
+    })?;
     let mut val: Value = serde_json::from_str(&raw)
-        .map_err(|e| format!("Failed to parse {}: {e}", user_path.display()))?;
+        .map_err(|e| SidecarError::Json(format!("Failed to parse {}: {e}", user_path.display())))?;
     let servers = val
         .get_mut("mcpServers")
         .and_then(|v| v.as_object_mut())
-        .ok_or_else(|| format!("Missing 'mcpServers' object in {}", user_path.display()))?;
+        .ok_or_else(|| {
+            SidecarError::Json(format!(
+                "Missing 'mcpServers' object in {}",
+                user_path.display()
+            ))
+        })?;
     if servers.remove(clean_name).is_none() {
-        return Err(format!("MCP server '{clean_name}' not found"));
+        return Err(SidecarError::NotFound(format!(
+            "MCP server '{clean_name}' not found"
+        )));
     }
     let rendered = serde_json::to_string_pretty(&val)
-        .map_err(|e| format!("Failed to serialize MCP config: {e}"))?;
-    fs::write(&user_path, format!("{rendered}\n"))
-        .map_err(|e| format!("Failed to write {}: {e}", user_path.display()))
+        .map_err(|e| SidecarError::Json(format!("Failed to serialize MCP config: {e}")))?;
+    fs::write(&user_path, format!("{rendered}\n")).map_err(|source| SidecarError::Io {
+        context: format!("Failed to write {}", user_path.display()),
+        source,
+    })
 }
 
 pub type McpToolRoutes = HashMap<String, (String, Vec<String>)>;
@@ -681,37 +785,48 @@ pub type DiscoveredMcpTools = (Value, McpToolRoutes, Vec<(String, String)>);
 
 /// Discover enabled tools across all enabled stdio MCP servers in `mcp_servers.runtime.json`
 /// using the persistent [`McpSessionPool`].
+///
+/// # Errors
+///
+/// Returns an error if the blocking task panics, `mcp_servers.runtime.json` is missing or malformed,
+/// or querying `tools/list` on any enabled server fails.
 pub async fn discover_all_mcp_tools_with_pool(
     cfg: &AppConfig,
     pool: &Arc<McpSessionPool>,
-) -> Result<DiscoveredMcpTools, String> {
+) -> Result<DiscoveredMcpTools, SidecarError> {
     let cfg_clone = cfg.clone();
     let pool_clone = Arc::clone(pool);
     tokio::task::spawn_blocking(move || discover_all_mcp_tools_sync(&cfg_clone, &pool_clone))
         .await
-        .map_err(|e| format!("MCP tool discovery task failed: {e}"))?
+        .map_err(|e| SidecarError::TaskJoin(format!("MCP tool discovery task failed: {e}")))?
 }
 
 fn discover_all_mcp_tools_sync(
     cfg: &AppConfig,
     pool: &McpSessionPool,
-) -> Result<DiscoveredMcpTools, String> {
+) -> Result<DiscoveredMcpTools, SidecarError> {
     let data_dir = resolve_data_dir();
     let runtime_cfg = data_dir.join("mcp_servers.runtime.json");
     if !runtime_cfg.is_file() {
-        return Err(format!(
+        return Err(SidecarError::NotFound(format!(
             "Required runtime MCP config not found at {}",
             runtime_cfg.display()
-        ));
+        )));
     }
 
-    let raw = fs::read_to_string(&runtime_cfg)
-        .map_err(|e| format!("Failed to read {}: {e}", runtime_cfg.display()))?;
-    let val: Value = serde_json::from_str(&raw)
-        .map_err(|e| format!("Failed to parse {}: {e}", runtime_cfg.display()))?;
-    let servers = val["mcpServers"]
-        .as_object()
-        .ok_or_else(|| format!("Missing 'mcpServers' object in {}", runtime_cfg.display()))?;
+    let raw = fs::read_to_string(&runtime_cfg).map_err(|source| SidecarError::Io {
+        context: format!("Failed to read {}", runtime_cfg.display()),
+        source,
+    })?;
+    let val: Value = serde_json::from_str(&raw).map_err(|e| {
+        SidecarError::Json(format!("Failed to parse {}: {e}", runtime_cfg.display()))
+    })?;
+    let servers = val["mcpServers"].as_object().ok_or_else(|| {
+        SidecarError::Json(format!(
+            "Missing 'mcpServers' object in {}",
+            runtime_cfg.display()
+        ))
+    })?;
 
     let mut routes = HashMap::new();
     let mut openai_tools = Vec::new();
@@ -721,9 +836,9 @@ fn discover_all_mcp_tools_sync(
         if !cfg.mcp.is_server_enabled(name) {
             continue;
         }
-        let cmd = srv["command"]
-            .as_str()
-            .ok_or_else(|| format!("MCP server '{name}' missing 'command' string"))?;
+        let cmd = srv["command"].as_str().ok_or_else(|| {
+            SidecarError::Json(format!("MCP server '{name}' missing 'command' string"))
+        })?;
         let args: Vec<String> = srv["args"]
             .as_array()
             .map(|a| {
@@ -759,11 +874,16 @@ fn discover_all_mcp_tools_sync(
 fn read_json_rpc_response_by_id<R: BufRead>(
     reader: &mut R,
     expected_id: u64,
-) -> Result<Value, String> {
+) -> Result<Value, SidecarError> {
     let mut line = String::new();
     loop {
         line.clear();
-        let bytes = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        let bytes = reader
+            .read_line(&mut line)
+            .map_err(|source| SidecarError::Io {
+                context: "Failed reading MCP stdout".to_string(),
+                source,
+            })?;
         if bytes == 0 {
             break;
         }
@@ -778,45 +898,49 @@ fn read_json_rpc_response_by_id<R: BufRead>(
             return Ok(val);
         }
     }
-    Err(format!(
+    Err(SidecarError::Mcp(format!(
         "MCP server closed stdout before returning JSON-RPC response id={expected_id}"
-    ))
+    )))
 }
 
-fn extract_tool_call_result(resp: &Value, tool_name: &str) -> Result<String, String> {
+fn extract_tool_call_result(resp: &Value, tool_name: &str) -> Result<String, SidecarError> {
     if let Some(err_obj) = resp.get("error").filter(|v| !v.is_null()) {
         let msg = err_obj["message"]
             .as_str()
             .unwrap_or("JSON-RPC error")
             .to_string();
-        return Err(msg);
+        return Err(SidecarError::Mcp(msg));
     }
     let text = resp["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or("")
         .to_string();
     if resp["result"]["isError"].as_bool() == Some(true) {
-        return Err(if text.is_empty() {
+        return Err(SidecarError::Mcp(if text.is_empty() {
             format!("MCP tool '{tool_name}' failed")
         } else {
             text
-        });
+        }));
     }
     Ok(text)
 }
 
 /// Invokes a built-in `gremlin-mcp-tools` tool using the persistent [`McpSessionPool`].
+///
+/// # Errors
+///
+/// Returns an error if `gremlin-mcp-tools` cannot be located or its path is non-UTF-8, or if the tool invocation fails.
 pub fn invoke_mcp_tool_with_pool(
     pool: &McpSessionPool,
     tool_name: &str,
     args: &Value,
     allow_web: bool,
-) -> Result<String, String> {
+) -> Result<String, SidecarError> {
     let bin = resolve_mcp_tools_binary()
-        .ok_or_else(|| "gremlin-mcp-tools binary not found".to_string())?;
-    let bin_str = bin
-        .to_str()
-        .ok_or_else(|| "gremlin-mcp-tools path is not valid UTF-8".to_string())?;
+        .ok_or_else(|| SidecarError::NotFound("gremlin-mcp-tools binary not found".to_string()))?;
+    let bin_str = bin.to_str().ok_or_else(|| {
+        SidecarError::InvalidInput("gremlin-mcp-tools path is not valid UTF-8".to_string())
+    })?;
     let data_dir = resolve_data_dir();
     let mut cli_args = vec![
         "--data-dir".to_string(),
@@ -871,7 +995,9 @@ mod tests {
             }
         });
         assert_eq!(
-            extract_tool_call_result(&err, "demo").unwrap_err(),
+            extract_tool_call_result(&err, "demo")
+                .unwrap_err()
+                .to_string(),
             "bad input"
         );
     }

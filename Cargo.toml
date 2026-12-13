@@ -9,6 +9,7 @@ members = [
 
 [workspace.package]
 rust-version = "1.88"
+license = "MIT"
 
 [workspace.lints.rust]
 unknown_lints = "deny"
@@ -17,6 +18,24 @@ unused_must_use = "deny"
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+module_name_repetitions = "allow"
+too_many_lines = "allow"
+struct_excessive_bools = "allow"
+missing_panics_doc = "allow"
+significant_drop_tightening = "allow"
+option_if_let_else = "allow"
+needless_pass_by_value = "allow"
+unnecessary_wraps = "allow"
+unreadable_literal = "allow"
+upper_case_acronyms = "allow"
+similar_names = "allow"
+struct_field_names = "allow"
 
 [profile.dev.package.harper-core]
 opt-level = 2

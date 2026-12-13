@@ -13,7 +13,8 @@
 
 use crate::config::{resolve_data_dir, AppConfig};
 use crate::sidecar::{
-    silent_command, RunningSidecar, SidecarPreflight, SidecarStatus, SidecarSupervisor,
+    silent_command, RunningSidecar, SidecarError, SidecarPreflight, SidecarStatus,
+    SidecarSupervisor,
 };
 use std::fs::{self, File};
 use std::io::Read;
@@ -24,69 +25,96 @@ use std::time::{Duration, Instant};
 const GGUF_MAGIC: &[u8; 4] = b"GGUF";
 
 /// Validate that a file exists, is at least 1 MB, and begins with GGUF magic bytes.
-pub fn validate_gguf_file(path: &Path) -> Result<(), String> {
-    let meta = fs::metadata(path)
-        .map_err(|e| format!("Model file {} not accessible: {e}", path.display()))?;
+///
+/// # Errors
+///
+/// Returns an error if `path` cannot be opened/read, is smaller than 1 MB, or lacks the `GGUF` header.
+pub fn validate_gguf_file(path: &Path) -> Result<(), SidecarError> {
+    let meta = fs::metadata(path).map_err(|source| SidecarError::Io {
+        context: format!("Model file {} not accessible", path.display()),
+        source,
+    })?;
     if meta.len() < 1_000_000 {
-        return Err(format!(
+        return Err(SidecarError::InvalidInput(format!(
             "Model file {} is too small ({} bytes) to be a valid GGUF",
             path.display(),
             meta.len()
-        ));
+        )));
     }
-    let mut f =
-        File::open(path).map_err(|e| format!("Failed to open model {}: {e}", path.display()))?;
+    let mut f = File::open(path).map_err(|source| SidecarError::Io {
+        context: format!("Failed to open model {}", path.display()),
+        source,
+    })?;
     let mut magic = [0u8; 4];
     f.read_exact(&mut magic)
-        .map_err(|e| format!("Failed to read GGUF header from {}: {e}", path.display()))?;
+        .map_err(|source| SidecarError::Io {
+            context: format!("Failed to read GGUF header from {}", path.display()),
+            source,
+        })?;
     if &magic != GGUF_MAGIC {
-        return Err(format!(
+        return Err(SidecarError::InvalidInput(format!(
             "Invalid GGUF magic bytes in {}: expected GGUF",
             path.display()
-        ));
+        )));
     }
     Ok(())
 }
 
 /// Resolve `server_exe`, `n_gpu_layers`, and `models_dir` strictly from `AppConfig.llm` (or env override).
-pub fn resolve_server_from_app_config(cfg: &AppConfig) -> Result<(PathBuf, u32, PathBuf), String> {
+///
+/// # Errors
+///
+/// Returns an error if `active_backend` is missing or the resolved `llama-server` executable or `models_dir` does not exist.
+pub fn resolve_server_from_app_config(
+    cfg: &AppConfig,
+) -> Result<(PathBuf, u32, PathBuf), SidecarError> {
     let (server_exe, n_gpu_layers) = cfg.llm.resolved_server_exe()?;
     if !server_exe.is_file() {
-        return Err(format!(
+        return Err(SidecarError::NotFound(format!(
             "Configured llama-server for backend '{}' not found at: {}",
             cfg.llm.active_backend,
             server_exe.display()
-        ));
+        )));
     }
     let models_dir = cfg.llm.resolved_models_dir();
     if !models_dir.is_dir() {
-        return Err(format!(
+        return Err(SidecarError::NotFound(format!(
             "Configured llm.models_dir not found at: {}",
             models_dir.display()
-        ));
+        )));
     }
     Ok((server_exe, n_gpu_layers, models_dir))
 }
 
 /// Resolve the exact configured `.gguf` model in `models_dir` without falling back to other models.
+///
+/// # Errors
+///
+/// Returns an error if the model file is missing or fails [`validate_gguf_file`].
 pub fn resolve_exact_model_path(
     models_dir: &Path,
     configured_filename: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, SidecarError> {
     let model_path = models_dir.join(configured_filename);
     if !model_path.is_file() {
-        return Err(format!(
+        return Err(SidecarError::NotFound(format!(
             "Configured model '{}' missing at {}. Download or select a model in Settings -> LLM & Models.",
             configured_filename,
             model_path.display()
-        ));
+        )));
     }
     validate_gguf_file(&model_path)?;
     Ok(model_path)
 }
 
 impl SidecarSupervisor {
-    pub fn preflight_check(&self) -> Result<SidecarPreflight, String> {
+    /// Validates the active LLM provider configuration and materializes runtime MCP config if enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if reading config fails, remote credentials/URL/model are invalid,
+    /// local backend/model paths are missing or invalid, or `llm.provider` is unknown.
+    pub fn preflight_check(&self) -> Result<SidecarPreflight, SidecarError> {
         let cfg = self.config_snapshot()?;
         let mcp_config_path = self.materialize_mcp_if_enabled(&cfg)?;
 
@@ -94,12 +122,14 @@ impl SidecarSupervisor {
             let _ = remote.resolve_api_key()?;
             let base = remote.base_url.trim();
             if !(base.starts_with("http://") || base.starts_with("https://")) {
-                return Err(format!(
+                return Err(SidecarError::InvalidInput(format!(
                     "Invalid llm.{prov_name}.base_url '{base}': must start with http:// or https://"
-                ));
+                )));
             }
             if remote.model.trim().is_empty() {
-                return Err(format!("llm.{prov_name}.model must not be empty"));
+                return Err(SidecarError::InvalidInput(format!(
+                    "llm.{prov_name}.model must not be empty"
+                )));
             }
             return Ok(SidecarPreflight {
                 server_exe: PathBuf::new(),
@@ -120,12 +150,13 @@ impl SidecarSupervisor {
             });
         }
 
-        Err(format!(
+        Err(SidecarError::InvalidInput(format!(
             "Unknown llm.provider '{}' (expected 'local', 'openrouter', 'agnes', or 'gemini')",
             cfg.llm.provider.trim().to_ascii_lowercase()
-        ))
+        )))
     }
 
+    /// Updates the `last_active` timestamp on the running `llama-server` child, if any.
     pub fn touch_activity(&self) {
         if let Ok(mut guard) = self.state.lock() {
             if let Some(running) = guard.as_mut() {
@@ -134,6 +165,7 @@ impl SidecarSupervisor {
         }
     }
 
+    /// Probes the local `llama-server` `/health` endpoint and returns `true` when it responds with 2xx.
     pub async fn check_health(&self) -> bool {
         let url = format!("{}/health", self.endpoint_base());
         match self
@@ -148,6 +180,7 @@ impl SidecarSupervisor {
         }
     }
 
+    /// Returns the current [`SidecarStatus`], including process liveness, health, and preflight state.
     pub async fn status(&self) -> SidecarStatus {
         let cfg = match self.config_snapshot() {
             Ok(c) => c,
@@ -159,7 +192,7 @@ impl SidecarSupervisor {
                     endpoint: String::new(),
                     idle_seconds: None,
                     preflight_ok: false,
-                    preflight_error: Some(e),
+                    preflight_error: Some(e.to_string()),
                 }
             }
         };
@@ -173,24 +206,21 @@ impl SidecarSupervisor {
                 endpoint: remote.base_url.trim_end_matches('/').to_string(),
                 idle_seconds: None,
                 preflight_ok: ok,
-                preflight_error: preflight.err(),
+                preflight_error: preflight.err().map(|e| e.to_string()),
             };
         }
 
         let (running, model_name, idle_seconds) = {
-            let mut guard = match self.state.lock() {
-                Ok(g) => g,
-                Err(_) => {
-                    return SidecarStatus {
-                        running: false,
-                        healthy: false,
-                        model_name: cfg.llm.model_filename.clone(),
-                        endpoint: self.endpoint_base(),
-                        idle_seconds: None,
-                        preflight_ok: preflight.is_ok(),
-                        preflight_error: preflight.err(),
-                    };
-                }
+            let Ok(mut guard) = self.state.lock() else {
+                return SidecarStatus {
+                    running: false,
+                    healthy: false,
+                    model_name: cfg.llm.model_filename.clone(),
+                    endpoint: self.endpoint_base(),
+                    idle_seconds: None,
+                    preflight_ok: preflight.is_ok(),
+                    preflight_error: preflight.err().map(|e| e.to_string()),
+                };
             };
             if let Some(ref mut proc_state) = *guard {
                 match proc_state.child.try_wait() {
@@ -222,14 +252,22 @@ impl SidecarSupervisor {
             endpoint: self.endpoint_base(),
             idle_seconds,
             preflight_ok: preflight.is_ok(),
-            preflight_error: preflight.err(),
+            preflight_error: preflight.err().map(|e| e.to_string()),
         }
     }
 
-    pub async fn ensure_started(&self) -> Result<(), String> {
+    /// Ensures the active LLM provider is ready, lazily spawning `llama-server` and waiting for `/health` if local.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if LLM inference is disabled, preflight fails, spawning `llama-server` fails,
+    /// the child exits prematurely, or `/health` does not succeed within 30 seconds.
+    pub async fn ensure_started(&self) -> Result<(), SidecarError> {
         let cfg = self.config_snapshot()?;
         if !cfg.llm.enabled {
-            return Err("LLM inference is disabled in config".to_string());
+            return Err(SidecarError::Disabled(
+                "LLM inference is disabled in config".to_string(),
+            ));
         }
         if cfg.llm.active_remote_config().is_some() {
             let _ = self.preflight_check()?;
@@ -249,11 +287,14 @@ impl SidecarSupervisor {
             .to_string();
 
         let log_path = resolve_data_dir().join("llama-server.log");
-        let log_file = File::create(&log_path)
-            .map_err(|e| format!("Failed to create {}: {e}", log_path.display()))?;
-        let err_file = log_file
-            .try_clone()
-            .map_err(|e| format!("Failed to clone log handle: {e}"))?;
+        let log_file = File::create(&log_path).map_err(|source| SidecarError::Io {
+            context: format!("Failed to create {}", log_path.display()),
+            source,
+        })?;
+        let err_file = log_file.try_clone().map_err(|source| SidecarError::Io {
+            context: "Failed to clone log handle".to_string(),
+            source,
+        })?;
 
         let mut cmd = silent_command(&preflight.server_exe);
         cmd.arg("--host")
@@ -274,15 +315,16 @@ impl SidecarSupervisor {
             cmd.arg("--mcp-servers-config").arg(mcp_cfg);
         }
 
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to spawn llama-server: {e}"))?;
+        let child = cmd.spawn().map_err(|source| SidecarError::Io {
+            context: "Failed to spawn llama-server".to_string(),
+            source,
+        })?;
 
         {
             let mut guard = self
                 .state
                 .lock()
-                .map_err(|_| "Sidecar state lock poisoned".to_string())?;
+                .map_err(|_| SidecarError::LockPoisoned("state"))?;
             *guard = Some(RunningSidecar {
                 child,
                 last_active: Instant::now(),
@@ -305,10 +347,10 @@ impl SidecarSupervisor {
                             .rev()
                             .collect::<Vec<_>>()
                             .join(" | ");
-                        return Err(format!(
+                        return Err(SidecarError::Process(format!(
                             "llama-server exited ({status}) on port {}: {tail}",
                             cfg.llm.port
-                        ));
+                        )));
                     }
                 }
             }
@@ -320,12 +362,13 @@ impl SidecarSupervisor {
         }
 
         self.stop();
-        Err(format!(
+        Err(SidecarError::Process(format!(
             "llama-server did not become healthy within 30 seconds (see {})",
             log_path.display()
-        ))
+        )))
     }
 
+    /// Terminates any running `llama-server` child process and closes all pooled MCP stdio sessions.
     pub fn stop(&self) {
         if let Ok(mut guard) = self.state.lock() {
             if let Some(mut running) = guard.take() {
@@ -336,6 +379,7 @@ impl SidecarSupervisor {
         self.mcp_pool.close_all();
     }
 
+    /// Terminates the `llama-server` child and idle MCP sessions if they have been idle for at least `ttl`.
     pub fn reap_if_idle(&self, ttl: Duration) -> bool {
         let mut reaped_sidecar = false;
         if let Ok(mut guard) = self.state.lock() {
@@ -352,5 +396,64 @@ impl SidecarSupervisor {
         }
         let reaped_mcp = self.mcp_pool.reap_idle(ttl) > 0;
         reaped_sidecar || reaped_mcp
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use tempfile::TempDir;
+
+    #[test]
+    fn validate_gguf_file_checks_magic_and_size() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let missing = dir.path().join("missing.gguf");
+        assert!(matches!(
+            validate_gguf_file(&missing),
+            Err(SidecarError::Io { .. })
+        ));
+
+        let truncated = dir.path().join("tiny.gguf");
+        fs::write(&truncated, b"GG").expect("write tiny");
+        assert!(matches!(
+            validate_gguf_file(&truncated),
+            Err(SidecarError::InvalidInput(_))
+        ));
+
+        let bad_magic = dir.path().join("bad.gguf");
+        let mut bad_bytes = b"NOT_".to_vec();
+        bad_bytes.resize(1_000_000, 0);
+        fs::write(&bad_magic, bad_bytes).expect("write bad");
+        assert!(matches!(
+            validate_gguf_file(&bad_magic),
+            Err(SidecarError::InvalidInput(_))
+        ));
+
+        let valid = dir.path().join("ok.gguf");
+        let mut bytes = b"GGUF".to_vec();
+        bytes.resize(1_000_000, 0);
+        fs::write(&valid, bytes).expect("write valid");
+        validate_gguf_file(&valid).expect("valid gguf header should pass");
+    }
+
+    #[tokio::test]
+    async fn preflight_and_ensure_started_fail_when_disabled_or_unknown_provider() {
+        let mut cfg = AppConfig::load(None).expect("load default config");
+        cfg.llm.enabled = false;
+        let sup = SidecarSupervisor::new(cfg.clone());
+        assert!(matches!(
+            sup.ensure_started().await,
+            Err(SidecarError::Disabled(_))
+        ));
+
+        cfg.llm.enabled = true;
+        cfg.llm.provider = "unknown_provider".to_string();
+        let sup2 = SidecarSupervisor::new(cfg);
+        assert!(matches!(
+            sup2.preflight_check(),
+            Err(SidecarError::InvalidInput(_))
+        ));
     }
 }

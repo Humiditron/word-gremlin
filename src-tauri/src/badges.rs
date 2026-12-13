@@ -15,7 +15,8 @@ use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
@@ -47,8 +48,7 @@ pub struct ExternalBadge {
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 pub fn read_active_badges(badges_dir: &Path) -> Vec<ExternalBadge> {
@@ -140,13 +140,13 @@ fn is_relevant_path(path: &Path, badges_dir: &Path, radio_state_path: Option<&Pa
     path.starts_with(badges_dir)
 }
 
-pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf) {
+/// Spawns the event-driven badge and radio-state file watcher thread until `shutdown` is set.
+pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf, shutdown: Arc<AtomicBool>) {
     let _ = fs::create_dir_all(&badges_dir);
     let radio_state_path = badges_dir.parent().map(|p| p.join("radio_state.json"));
     let watch_root = badges_dir
         .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| badges_dir.clone());
+        .map_or_else(|| badges_dir.clone(), Path::to_path_buf);
 
     let _ = std::thread::Builder::new()
         .name("gremlin-badge-watcher".to_string())
@@ -167,8 +167,11 @@ pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf) {
                         error = %err,
                         "Failed to initialize filesystem watcher; falling back to 500ms polling"
                     );
-                    loop {
+                    while !shutdown.load(Ordering::Relaxed) {
                         std::thread::sleep(Duration::from_millis(500));
+                        if shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
                         emit_if_changed(
                             &app,
                             &badges_dir,
@@ -176,6 +179,7 @@ pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf) {
                             &mut snapshots,
                         );
                     }
+                    return;
                 }
             };
 
@@ -185,8 +189,11 @@ pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf) {
                     error = %err,
                     "Failed to watch data directory; falling back to 500ms polling"
                 );
-                loop {
+                while !shutdown.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(500));
+                    if shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
                     emit_if_changed(
                         &app,
                         &badges_dir,
@@ -194,11 +201,17 @@ pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf) {
                         &mut snapshots,
                     );
                 }
+                return;
             }
 
             tracing::info!(path = %watch_root.display(), "Started event-driven badge & radio watcher");
 
-            while let Ok(first_res) = rx.recv() {
+            while !shutdown.load(Ordering::Relaxed) {
+                let first_res = match rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(ev) => ev,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
                 let mut should_check = match first_res {
                     Ok(ev) => ev
                         .paths
@@ -211,7 +224,10 @@ pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf) {
                 };
 
                 let deadline = Instant::now() + DEBOUNCE_WINDOW;
-                while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                while !shutdown.load(Ordering::Relaxed) {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
                     match rx.recv_timeout(remaining) {
                         Ok(Ok(ev)) => {
                             if ev.paths.iter().any(|p| {
@@ -227,7 +243,7 @@ pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf) {
                     }
                 }
 
-                if should_check {
+                if should_check && !shutdown.load(Ordering::Relaxed) {
                     emit_if_changed(
                         &app,
                         &badges_dir,
@@ -289,7 +305,7 @@ mod tests {
         fs::write(&badge_path, serde_json::to_string(&inactive).unwrap()).unwrap();
 
         let list_after = read_active_badges(&dir);
-        assert!(list_after.is_empty());
+        assert_eq!(list_after, [] as [ExternalBadge; 0]);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -13,10 +13,47 @@
 
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
+use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
+
+/// Errors returned by built-in `gremlin-mcp-tools` handlers.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum ToolError {
+    /// Invalid or missing tool argument.
+    #[error("{0}")]
+    InvalidInput(String),
+    /// Path traversal outside the allowed notes directory was rejected.
+    #[error("{0}")]
+    PathTraversal(String),
+    /// Web-backed tool was invoked while `allow_web` is disabled.
+    #[error("Web lookup is disabled (mcp.allow_web = false in config.default.json)")]
+    WebDisabled,
+    /// Filesystem I/O failure.
+    #[error("{context}: {source}")]
+    Io {
+        context: String,
+        #[source]
+        source: std::io::Error,
+    },
+    /// SQLite database failure.
+    #[error("{context}: {source}")]
+    Sqlite {
+        context: String,
+        #[source]
+        source: rusqlite::Error,
+    },
+    /// HTTP client or upstream API failure.
+    #[error("{0}")]
+    Http(String),
+    /// JSON or response parsing failure.
+    #[error("{0}")]
+    Parse(String),
+}
 
 #[derive(Debug, Clone)]
 pub struct ToolContext {
@@ -25,17 +62,23 @@ pub struct ToolContext {
 }
 
 impl ToolContext {
-    pub fn new(data_dir: PathBuf, allow_web: bool) -> Self {
+    /// Creates a [`ToolContext`] rooted at `data_dir` with optional `allow_web` gating.
+    #[must_use]
+    pub const fn new(data_dir: PathBuf, allow_web: bool) -> Self {
         Self {
             data_dir,
             allow_web,
         }
     }
 
+    /// Returns the path to `dict.db` inside `self.data_dir`.
+    #[must_use]
     pub fn dict_db_path(&self) -> PathBuf {
         self.data_dir.join("dict.db")
     }
 
+    /// Returns the path to the `notes/` subdirectory inside `self.data_dir`.
+    #[must_use]
     pub fn notes_dir(&self) -> PathBuf {
         self.data_dir.join("notes")
     }
@@ -74,7 +117,12 @@ fn parse_cli_args(args: &[String]) -> (PathBuf, bool) {
 
 /// Validate a note filename strictly to prevent path traversal outside `<data_dir>/notes/`.
 /// Strips an optional leading `notes/` or `notes\` prefix that LLMs sometimes include.
-pub fn resolve_safe_note_path(notes_dir: &Path, filename: &str) -> Result<PathBuf, String> {
+///
+/// # Errors
+///
+/// Returns an error if `filename` is empty, contains path traversal sequences or separators,
+/// or resolves outside `notes_dir`.
+pub fn resolve_safe_note_path(notes_dir: &Path, filename: &str) -> Result<PathBuf, ToolError> {
     let mut trimmed = filename.trim();
     if let Some(rest) = trimmed
         .strip_prefix("notes/")
@@ -83,7 +131,9 @@ pub fn resolve_safe_note_path(notes_dir: &Path, filename: &str) -> Result<PathBu
         trimmed = rest.trim();
     }
     if trimmed.is_empty() {
-        return Err("Note filename cannot be empty".to_string());
+        return Err(ToolError::InvalidInput(
+            "Note filename cannot be empty".to_string(),
+        ));
     }
     if trimmed.contains("..")
         || trimmed.contains('/')
@@ -92,44 +142,54 @@ pub fn resolve_safe_note_path(notes_dir: &Path, filename: &str) -> Result<PathBu
         || trimmed.contains('\0')
         || trimmed.starts_with('.')
     {
-        return Err(format!(
+        return Err(ToolError::PathTraversal(format!(
             "Path traversal or invalid filename rejected: '{filename}'"
-        ));
+        )));
     }
 
     let valid_chars = trimmed
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.');
-    if !valid_chars || !(trimmed.ends_with(".md") || trimmed.ends_with(".txt")) {
-        return Err(format!(
+    let is_supported_ext = Path::new(trimmed)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt"));
+    if !valid_chars || !is_supported_ext {
+        return Err(ToolError::InvalidInput(format!(
             "Invalid note filename '{filename}': must be alphanumeric/._- and end with .md or .txt"
-        ));
+        )));
     }
 
-    fs::create_dir_all(notes_dir).map_err(|e| {
-        format!(
-            "Failed to create notes directory {}: {e}",
-            notes_dir.display()
-        )
+    fs::create_dir_all(notes_dir).map_err(|source| ToolError::Io {
+        context: format!("Failed to create notes directory {}", notes_dir.display()),
+        source,
     })?;
-    let canon_dir = fs::canonicalize(notes_dir)
-        .map_err(|e| format!("Failed to canonicalize notes directory: {e}"))?;
+    let canon_dir = fs::canonicalize(notes_dir).map_err(|source| ToolError::Io {
+        context: "Failed to canonicalize notes directory".to_string(),
+        source,
+    })?;
     let candidate = canon_dir.join(trimmed);
 
     if candidate.exists() {
-        let canon_file = fs::canonicalize(&candidate)
-            .map_err(|e| format!("Failed to canonicalize note path: {e}"))?;
+        let canon_file = fs::canonicalize(&candidate).map_err(|source| ToolError::Io {
+            context: "Failed to canonicalize note path".to_string(),
+            source,
+        })?;
         if !canon_file.starts_with(&canon_dir) {
-            return Err("Path traversal outside notes directory rejected".to_string());
+            return Err(ToolError::PathTraversal(
+                "Path traversal outside notes directory rejected".to_string(),
+            ));
         }
     } else if candidate.parent() != Some(canon_dir.as_path()) {
-        return Err("Path traversal outside notes directory rejected".to_string());
+        return Err(ToolError::PathTraversal(
+            "Path traversal outside notes directory rejected".to_string(),
+        ));
     }
 
     Ok(candidate)
 }
 
-fn ensure_dict_schema(conn: &Connection) -> Result<(), String> {
+fn ensure_dict_schema(conn: &Connection) -> Result<(), ToolError> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS lexicon (
             word TEXT PRIMARY KEY,
@@ -141,7 +201,10 @@ fn ensure_dict_schema(conn: &Connection) -> Result<(), String> {
         ) WITHOUT ROWID",
         [],
     )
-    .map_err(|e| format!("Failed to ensure lexicon table: {e}"))?;
+    .map_err(|source| ToolError::Sqlite {
+        context: "Failed to ensure lexicon table".to_string(),
+        source,
+    })?;
     conn.execute(
         "CREATE TABLE IF NOT EXISTS entries (
             word TEXT PRIMARY KEY,
@@ -154,7 +217,10 @@ fn ensure_dict_schema(conn: &Connection) -> Result<(), String> {
         ) WITHOUT ROWID",
         [],
     )
-    .map_err(|e| format!("Failed to ensure entries table: {e}"))?;
+    .map_err(|source| ToolError::Sqlite {
+        context: "Failed to ensure entries table".to_string(),
+        source,
+    })?;
     conn.execute(
         "CREATE TABLE IF NOT EXISTS user_dictionary (
             word TEXT PRIMARY KEY,
@@ -164,56 +230,79 @@ fn ensure_dict_schema(conn: &Connection) -> Result<(), String> {
         ) WITHOUT ROWID",
         [],
     )
-    .map_err(|e| format!("Failed to ensure user_dictionary table: {e}"))?;
+    .map_err(|source| ToolError::Sqlite {
+        context: "Failed to ensure user_dictionary table".to_string(),
+        source,
+    })?;
     Ok(())
 }
 
-fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
+fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError> {
     let word = args
         .get("word")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Missing required string parameter 'word'".to_string())?;
+        .ok_or_else(|| {
+            ToolError::InvalidInput("Missing required string parameter 'word'".to_string())
+        })?;
 
     let db_path = ctx.dict_db_path();
     if !db_path.is_file() {
         if ctx.data_dir.join("dict.db.zst").is_file() {
-            return Err(
-                "Dictionary database is still unpacking on first launch; please retry in a moment."
+            return Err(ToolError::Io {
+                context: "Dictionary database is still unpacking on first launch; please retry in a moment."
                     .to_string(),
-            );
+                source: std::io::Error::new(std::io::ErrorKind::WouldBlock, "dict.db unpacking"),
+            });
         }
-        return Err(format!(
-            "Dictionary database not found at {}",
-            db_path.display()
-        ));
+        return Err(ToolError::Io {
+            context: format!("Dictionary database not found at {}", db_path.display()),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "dict.db not found"),
+        });
     }
-    let conn = Connection::open(&db_path)
-        .map_err(|e| format!("Failed to open {}: {e}", db_path.display()))?;
+    let conn = Connection::open(&db_path).map_err(|source| ToolError::Sqlite {
+        context: format!("Failed to open {}", db_path.display()),
+        source,
+    })?;
     ensure_dict_schema(&conn)?;
 
-    let query_entry = |lookup_key: &str| -> Result<Option<String>, String> {
+    let query_entry = |lookup_key: &str| -> Result<Option<String>, ToolError> {
         let mut stmt = conn
             .prepare(
                 "SELECT word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology FROM entries WHERE word = ?1",
             )
-            .map_err(|e| format!("Query prepare failed: {e}"))?;
+            .map_err(|source| ToolError::Sqlite {
+                context: "Query prepare failed".to_string(),
+                source,
+            })?;
         let mut rows = stmt
             .query(params![lookup_key])
-            .map_err(|e| format!("Query failed: {e}"))?;
-        let Some(row) = rows.next().map_err(|e| format!("Row read failed: {e}"))? else {
+            .map_err(|source| ToolError::Sqlite {
+                context: "Query failed".to_string(),
+                source,
+            })?;
+        let Some(row) = rows.next().map_err(|source| ToolError::Sqlite {
+            context: "Row read failed".to_string(),
+            source,
+        })?
+        else {
             return Ok(None);
         };
-        let w: String = row.get(0).map_err(|e| e.to_string())?;
-        let pos: String = row.get(1).map_err(|e| e.to_string())?;
-        let ipa: String = row.get(2).map_err(|e| e.to_string())?;
-        let hyph: String = row.get(3).map_err(|e| e.to_string())?;
-        let senses_json: String = row.get(4).map_err(|e| e.to_string())?;
-        let thes_json: String = row.get(5).map_err(|e| e.to_string())?;
-        let etym: String = row.get(6).map_err(|e| e.to_string())?;
+        let col_err = |source| ToolError::Sqlite {
+            context: "Row column error".to_string(),
+            source,
+        };
+        let w: String = row.get(0).map_err(col_err)?;
+        let pos: String = row.get(1).map_err(col_err)?;
+        let ipa: String = row.get(2).map_err(col_err)?;
+        let hyph: String = row.get(3).map_err(col_err)?;
+        let senses_json: String = row.get(4).map_err(col_err)?;
+        let thes_json: String = row.get(5).map_err(col_err)?;
+        let etym: String = row.get(6).map_err(col_err)?;
 
-        let senses_val: Value = serde_json::from_str(&senses_json).unwrap_or(Value::Array(Vec::new()));
+        let senses_val: Value =
+            serde_json::from_str(&senses_json).unwrap_or(Value::Array(Vec::new()));
         let mut def_parts = Vec::new();
         if let Some(arr) = senses_val.as_array() {
             for (idx, s) in arr.iter().enumerate() {
@@ -270,16 +359,16 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
             format!("{w} [{hyph}] ({pos}) {ipa}\nDefinition: {def}")
         };
         if !syn.is_empty() {
-            out.push_str(&format!("\nSynonyms: {syn}"));
+            let _ = write!(out, "\nSynonyms: {syn}");
         }
         if !ant.is_empty() {
-            out.push_str(&format!("\nAntonyms: {ant}"));
+            let _ = write!(out, "\nAntonyms: {ant}");
         }
         if !related.is_empty() {
-            out.push_str(&format!("\nRelated: {related}"));
+            let _ = write!(out, "\nRelated: {related}");
         }
         if !etym.is_empty() {
-            out.push_str(&format!("\nEtymology: {etym}"));
+            let _ = write!(out, "\nEtymology: {etym}");
         }
         Ok(Some(out))
     };
@@ -302,34 +391,48 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
 
     let mut ustmt = conn
         .prepare("SELECT word, pos, definition FROM user_dictionary WHERE word = ?1")
-        .map_err(|e| format!("User query prepare failed: {e}"))?;
+        .map_err(|source| ToolError::Sqlite {
+            context: "User query prepare failed".to_string(),
+            source,
+        })?;
     let mut urows = ustmt
         .query(params![word])
-        .map_err(|e| format!("User query failed: {e}"))?;
+        .map_err(|source| ToolError::Sqlite {
+            context: "User query failed".to_string(),
+            source,
+        })?;
 
-    if let Some(row) = urows.next().map_err(|e| format!("Row read failed: {e}"))? {
-        let w: String = row.get(0).map_err(|e| e.to_string())?;
-        let pos: String = row.get(1).map_err(|e| e.to_string())?;
-        let def: String = row.get(2).map_err(|e| e.to_string())?;
+    if let Some(row) = urows.next().map_err(|source| ToolError::Sqlite {
+        context: "Row read failed".to_string(),
+        source,
+    })? {
+        let col_err = |source| ToolError::Sqlite {
+            context: "Row column error".to_string(),
+            source,
+        };
+        let w: String = row.get(0).map_err(col_err)?;
+        let pos: String = row.get(1).map_err(col_err)?;
+        let def: String = row.get(2).map_err(col_err)?;
         return Ok(format!("{w} ({pos}) [user_dictionary]\nDefinition: {def}"));
     }
 
-    Err(format!(
+    Err(ToolError::Parse(format!(
         "No dictionary entry found in local dict.db for '{word}'."
-    ))
+    )))
 }
 
-fn tool_user_dict_add(ctx: &ToolContext, args: &Value) -> Result<String, String> {
-    let raw_word = args
-        .get("word")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "Missing required string parameter 'word'".to_string())?;
+fn tool_user_dict_add(ctx: &ToolContext, args: &Value) -> Result<String, ToolError> {
+    let raw_word = args.get("word").and_then(|v| v.as_str()).ok_or_else(|| {
+        ToolError::InvalidInput("Missing required string parameter 'word'".to_string())
+    })?;
     let clean = raw_word.trim().to_ascii_lowercase();
     if clean.len() < 2
         || clean.len() > 48
         || !clean.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
     {
-        return Err(format!("Invalid dictionary word: '{raw_word}'"));
+        return Err(ToolError::InvalidInput(format!(
+            "Invalid dictionary word: '{raw_word}'"
+        )));
     }
 
     let pos = args
@@ -343,44 +446,60 @@ fn tool_user_dict_add(ctx: &ToolContext, args: &Value) -> Result<String, String>
         .unwrap_or("User-added custom term")
         .trim();
 
-    fs::create_dir_all(&ctx.data_dir)
-        .map_err(|e| format!("Failed to create data dir {}: {e}", ctx.data_dir.display()))?;
-    let conn =
-        Connection::open(ctx.dict_db_path()).map_err(|e| format!("Failed to open dict.db: {e}"))?;
+    fs::create_dir_all(&ctx.data_dir).map_err(|source| ToolError::Io {
+        context: format!("Failed to create data dir {}", ctx.data_dir.display()),
+        source,
+    })?;
+    let conn = Connection::open(ctx.dict_db_path()).map_err(|source| ToolError::Sqlite {
+        context: "Failed to open dict.db".to_string(),
+        source,
+    })?;
     ensure_dict_schema(&conn)?;
 
     conn.execute(
         "INSERT OR REPLACE INTO user_dictionary (word, pos, definition) VALUES (?1, ?2, ?3)",
         params![clean, pos, definition],
     )
-    .map_err(|e| format!("Failed to insert into user_dictionary: {e}"))?;
+    .map_err(|source| ToolError::Sqlite {
+        context: "Failed to insert into user_dictionary".to_string(),
+        source,
+    })?;
 
     Ok(format!("Added '{clean}' ({pos}) to user dictionary."))
 }
 
-fn tool_notes_append(ctx: &ToolContext, args: &Value) -> Result<String, String> {
+fn tool_notes_append(ctx: &ToolContext, args: &Value) -> Result<String, ToolError> {
     let filename = args
         .get("filename")
         .and_then(|v| v.as_str())
-        .map(|s| s.trim())
+        .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "*")
         .unwrap_or("scratchpad.md");
     let content = args
         .get("content")
         .and_then(|v| v.as_str())
-        .map(|s| s.trim())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Missing required non-empty string parameter 'content'".to_string())?;
+        .ok_or_else(|| {
+            ToolError::InvalidInput(
+                "Missing required non-empty string parameter 'content'".to_string(),
+            )
+        })?;
 
     let target = resolve_safe_note_path(&ctx.notes_dir(), filename)?;
     let mut f = OpenOptions::new()
         .create(true)
         .append(true)
         .open(&target)
-        .map_err(|e| format!("Failed to open note {}: {e}", target.display()))?;
+        .map_err(|source| ToolError::Io {
+            context: format!("Failed to open note {}", target.display()),
+            source,
+        })?;
 
-    writeln!(f, "- {content}")
-        .map_err(|e| format!("Failed to write note {}: {e}", target.display()))?;
+    writeln!(f, "- {content}").map_err(|source| ToolError::Io {
+        context: format!("Failed to write note {}", target.display()),
+        source,
+    })?;
 
     Ok(format!(
         "Appended note entry to {} ({} bytes).",
@@ -389,7 +508,7 @@ fn tool_notes_append(ctx: &ToolContext, args: &Value) -> Result<String, String> 
     ))
 }
 
-fn tool_notes_search(ctx: &ToolContext, args: &Value) -> Result<String, String> {
+fn tool_notes_search(ctx: &ToolContext, args: &Value) -> Result<String, ToolError> {
     let query = args
         .get("query")
         .and_then(|v| v.as_str())
@@ -401,7 +520,7 @@ fn tool_notes_search(ctx: &ToolContext, args: &Value) -> Result<String, String> 
     let explicit_file = args
         .get("filename")
         .and_then(|v| v.as_str())
-        .map(|s| s.trim())
+        .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "*")
         .map(|f| resolve_safe_note_path(&notes_dir, f))
         .transpose()?;
@@ -414,10 +533,15 @@ fn tool_notes_search(ctx: &ToolContext, args: &Value) -> Result<String, String> 
         vec![path]
     } else {
         let mut list = Vec::new();
-        let entries =
-            fs::read_dir(&notes_dir).map_err(|e| format!("Failed to read notes dir: {e}"))?;
+        let entries = fs::read_dir(&notes_dir).map_err(|source| ToolError::Io {
+            context: "Failed to read notes dir".to_string(),
+            source,
+        })?;
         for entry in entries {
-            let entry = entry.map_err(|e| format!("Dir entry error: {e}"))?;
+            let entry = entry.map_err(|source| ToolError::Io {
+                context: "Dir entry error".to_string(),
+                source,
+            })?;
             let path = entry.path();
             if path.is_file() {
                 if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
@@ -436,15 +560,20 @@ fn tool_notes_search(ctx: &ToolContext, args: &Value) -> Result<String, String> 
         if !path.is_file() {
             continue;
         }
-        let file = fs::File::open(&path)
-            .map_err(|e| format!("Failed to open note {}: {e}", path.display()))?;
+        let file = fs::File::open(&path).map_err(|source| ToolError::Io {
+            context: format!("Failed to open note {}", path.display()),
+            source,
+        })?;
         let fname = path
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("note.md");
         let reader = BufReader::new(file);
         for (idx, line_res) in reader.lines().enumerate() {
-            let line = line_res.map_err(|e| format!("Line read error: {e}"))?;
+            let line = line_res.map_err(|source| ToolError::Io {
+                context: "Line read error".to_string(),
+                source,
+            })?;
             if list_all || line.to_ascii_lowercase().contains(&query) {
                 matches.push(format!("{fname}:{}: {line}", idx + 1));
             }
@@ -458,13 +587,13 @@ fn tool_notes_search(ctx: &ToolContext, args: &Value) -> Result<String, String> 
     }
 }
 
-fn parse_free_dict_json(val: &Value) -> Result<String, String> {
+fn parse_free_dict_json(val: &Value) -> Result<String, ToolError> {
     let arr = val
         .as_array()
-        .ok_or_else(|| "No dictionary entries found".to_string())?;
+        .ok_or_else(|| ToolError::Parse("No dictionary entries found".to_string()))?;
     let entry = arr
         .first()
-        .ok_or_else(|| "Empty dictionary response".to_string())?;
+        .ok_or_else(|| ToolError::Parse("Empty dictionary response".to_string()))?;
     let word = entry["word"].as_str().unwrap_or("");
     let phonetic = entry["phonetic"]
         .as_str()
@@ -514,8 +643,7 @@ fn truncate_logically(text: &str, max_chars: usize) -> String {
     let byte_limit = trimmed
         .char_indices()
         .nth(max_chars)
-        .map(|(idx, _)| idx)
-        .unwrap_or(trimmed.len());
+        .map_or(trimmed.len(), |(idx, _)| idx);
     let prefix = &trimmed[..byte_limit];
 
     let mut last_sentence_end = None;
@@ -523,11 +651,7 @@ fn truncate_logically(text: &str, max_chars: usize) -> String {
     for (i, ch) in prefix.char_indices() {
         if matches!(ch, '.' | '!' | '?') {
             let next_idx = i + ch.len_utf8();
-            if next_idx == prefix.len()
-                || bytes
-                    .get(next_idx)
-                    .map(|b| b.is_ascii_whitespace())
-                    .unwrap_or(false)
+            if next_idx == prefix.len() || bytes.get(next_idx).is_some_and(u8::is_ascii_whitespace)
             {
                 last_sentence_end = Some(next_idx);
             }
@@ -549,14 +673,14 @@ fn truncate_logically(text: &str, max_chars: usize) -> String {
     format!("{prefix}…")
 }
 
-fn parse_wiki_query_json(val: &Value) -> Result<Option<(String, String)>, String> {
+fn parse_wiki_query_json(val: &Value) -> Result<Option<(String, String)>, ToolError> {
     if let Some(err) = val.get("error") {
         let info = err["info"].as_str().unwrap_or("MediaWiki API error");
-        return Err(info.to_string());
+        return Err(ToolError::Parse(info.to_string()));
     }
     let pages = val["query"]["pages"]
         .as_array()
-        .ok_or_else(|| "Invalid MediaWiki query response".to_string())?;
+        .ok_or_else(|| ToolError::Parse("Invalid MediaWiki query response".to_string()))?;
     let Some(page) = pages.first() else {
         return Ok(None);
     };
@@ -572,18 +696,18 @@ fn parse_wiki_query_json(val: &Value) -> Result<Option<(String, String)>, String
     Ok(Some((title, clipped)))
 }
 
-async fn tool_web_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
+async fn tool_web_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError> {
     if !ctx.allow_web {
-        return Err(
-            "Web lookup is disabled (mcp.allow_web = false in config.default.json)".to_string(),
-        );
+        return Err(ToolError::WebDisabled);
     }
     let word = args
         .get("word")
         .and_then(|v| v.as_str())
-        .map(|s| s.trim())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Missing required string parameter 'word'".to_string())?;
+        .ok_or_else(|| {
+            ToolError::InvalidInput("Missing required string parameter 'word'".to_string())
+        })?;
 
     let client = reqwest::Client::builder()
         .user_agent(concat!(
@@ -593,41 +717,41 @@ async fn tool_web_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String,
         ))
         .timeout(std::time::Duration::from_secs(10))
         .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+        .map_err(|e| ToolError::Http(format!("HTTP client error: {e}")))?;
 
     let url = format!("https://api.dictionaryapi.dev/api/v2/entries/en/{word}");
     let resp = client
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("Free Dictionary API request failed: {e}"))?;
+        .map_err(|e| ToolError::Http(format!("Free Dictionary API request failed: {e}")))?;
 
     if !resp.status().is_success() {
-        return Err(format!(
+        return Err(ToolError::Http(format!(
             "Free Dictionary API lookup failed for '{word}' (HTTP {}).",
             resp.status()
-        ));
+        )));
     }
     let val: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Invalid Free Dictionary API JSON: {e}"))?;
+        .map_err(|e| ToolError::Parse(format!("Invalid Free Dictionary API JSON: {e}")))?;
     parse_free_dict_json(&val)
 }
 
-async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, String> {
+async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError> {
     if !ctx.allow_web {
-        return Err(
-            "Web lookup is disabled (mcp.allow_web = false in config.default.json)".to_string(),
-        );
+        return Err(ToolError::WebDisabled);
     }
     let query = args
         .get("query")
         .and_then(|v| v.as_str())
         .or_else(|| args.get("title").and_then(|v| v.as_str()))
-        .map(|s| s.trim())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Missing required string parameter 'query'".to_string())?;
+        .ok_or_else(|| {
+            ToolError::InvalidInput("Missing required string parameter 'query'".to_string())
+        })?;
 
     let client = reqwest::Client::builder()
         .user_agent(concat!(
@@ -637,7 +761,7 @@ async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, Str
         ))
         .timeout(std::time::Duration::from_secs(10))
         .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+        .map_err(|e| ToolError::Http(format!("HTTP client error: {e}")))?;
 
     // Stage 1: Resolve canonical article title via MediaWiki search API
     let search_resp = client
@@ -652,30 +776,30 @@ async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, Str
         ])
         .send()
         .await
-        .map_err(|e| format!("Wikipedia search request failed: {e}"))?;
+        .map_err(|e| ToolError::Http(format!("Wikipedia search request failed: {e}")))?;
 
     if !search_resp.status().is_success() {
-        return Err(format!(
+        return Err(ToolError::Http(format!(
             "Wikipedia search failed for '{query}' (HTTP {}).",
             search_resp.status()
-        ));
+        )));
     }
     let search_val: Value = search_resp
         .json()
         .await
-        .map_err(|e| format!("Invalid Wikipedia search JSON: {e}"))?;
+        .map_err(|e| ToolError::Parse(format!("Invalid Wikipedia search JSON: {e}")))?;
     if let Some(err) = search_val.get("error") {
         let info = err["info"].as_str().unwrap_or("MediaWiki API error");
-        return Err(info.to_string());
+        return Err(ToolError::Parse(info.to_string()));
     }
     let canonical_title = search_val["query"]["search"][0]["title"]
         .as_str()
         .unwrap_or("")
         .trim();
     if canonical_title.is_empty() {
-        return Err(format!(
+        return Err(ToolError::Parse(format!(
             "Wikipedia lookup failed for '{query}': no matching article found."
-        ));
+        )));
     }
 
     // Stage 2: Fetch plain-text intro extract for the canonical title
@@ -693,24 +817,24 @@ async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, Str
         ])
         .send()
         .await
-        .map_err(|e| format!("Wikipedia extract request failed: {e}"))?;
+        .map_err(|e| ToolError::Http(format!("Wikipedia extract request failed: {e}")))?;
 
     if !resp.status().is_success() {
-        return Err(format!(
+        return Err(ToolError::Http(format!(
             "Wikipedia extract failed for '{canonical_title}' (HTTP {}).",
             resp.status()
-        ));
+        )));
     }
     let val: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Invalid Wikipedia extract JSON: {e}"))?;
+        .map_err(|e| ToolError::Parse(format!("Invalid Wikipedia extract JSON: {e}")))?;
     if let Some((title, extract)) = parse_wiki_query_json(&val)? {
         return Ok(format!("Wikipedia — {title}:\n{extract}"));
     }
-    Err(format!(
+    Err(ToolError::Parse(format!(
         "Wikipedia extract unavailable for '{canonical_title}'."
-    ))
+    )))
 }
 
 fn tools_list_payload(allow_web: bool) -> Value {
@@ -793,6 +917,7 @@ fn tools_list_payload(allow_web: bool) -> Value {
     json!({ "tools": tools })
 }
 
+/// Parses and dispatches a single JSON-RPC 2.0 request line, returning `None` for notifications.
 pub async fn handle_json_rpc_request(ctx: &ToolContext, raw: &str) -> Option<Value> {
     let req: Value = match serde_json::from_str(raw) {
         Ok(v) => v,
@@ -846,7 +971,9 @@ pub async fn handle_json_rpc_request(ctx: &ToolContext, raw: &str) -> Option<Val
                 "notes_search" => tool_notes_search(ctx, args),
                 "web_dict_lookup" => tool_web_dict_lookup(ctx, args).await,
                 "wiki_lookup" => tool_wiki_lookup(ctx, args).await,
-                _ => Err(format!("Unknown tool: '{tool_name}'")),
+                _ => Err(ToolError::InvalidInput(format!(
+                    "Unknown tool: '{tool_name}'"
+                ))),
             };
 
             match tool_res {
@@ -862,7 +989,7 @@ pub async fn handle_json_rpc_request(ctx: &ToolContext, raw: &str) -> Option<Val
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
-                        "content": [{ "type": "text", "text": err_msg }],
+                        "content": [{ "type": "text", "text": err_msg.to_string() }],
                         "isError": true
                     }
                 }),

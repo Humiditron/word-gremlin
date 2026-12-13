@@ -10,16 +10,23 @@
 */
 
 //! Vendored MIT-licensed inference modules from Kyutai Labs `pocket-tts` v4.0.1
-//! (https://github.com/kyutai-labs/pocket-tts).
+//! (<https://github.com/kyutai-labs/pocket-tts>).
 
 #![expect(dead_code, reason = "Vendored upstream Kyutai pocket-tts modules")]
 
-pub mod audio;
-pub mod config;
-pub mod defaults;
-pub mod download;
-pub mod model;
-pub mod rng;
-pub mod text;
-pub mod tokenizer;
-pub mod weights;
+mod audio;
+mod config;
+mod defaults;
+mod download;
+mod model;
+mod rng;
+mod text;
+mod tokenizer;
+mod weights;
+
+pub use self::config::{Config as PocketConfig, FlowType};
+pub use self::defaults::{
+    get_default_voice_for_language, predefined_voice_names, MAX_TOKEN_PER_CHUNK,
+};
+pub use self::download::set_progress_listener;
+pub use self::model::{GenerationParams, LoadOptions, TtsModel, VoiceState};

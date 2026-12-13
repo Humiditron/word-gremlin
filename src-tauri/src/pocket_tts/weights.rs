@@ -37,11 +37,19 @@ pub struct SafetensorsFile {
 
 impl SafetensorsFile {
     pub fn open(path: &Path) -> Result<Self> {
+        const MAX_HEADER_BYTES: u64 = 100 * 1024 * 1024;
         let mut file =
             std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+        let file_len = file.metadata()?.len();
         let mut len = [0u8; 8];
         file.read_exact(&mut len)?;
         let len = u64::from_le_bytes(len);
+        if len > MAX_HEADER_BYTES || 8u64.saturating_add(len) > file_len {
+            bail!(
+                "{} has invalid safetensors header length ({len} bytes for {file_len}-byte file)",
+                path.display()
+            );
+        }
         let mut header = vec![0u8; len as usize];
         file.read_exact(&mut header)?;
         let header: HashMap<String, serde_json::Value> = serde_json::from_slice(&header)
@@ -113,7 +121,7 @@ impl SafetensorsFile {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|b| i32::from_le_bytes(*b) as i64)
+                .map(|b| i64::from(i32::from_le_bytes(*b)))
                 .collect(),
             other => bail!("tensor {name} has dtype {other}, expected an integer"),
         })
@@ -132,7 +140,7 @@ pub fn bytes_to_f32(dtype: &str, bytes: &[u8]) -> Result<Vec<f32>> {
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|b| f32::from_bits((u16::from_le_bytes([b[0], b[1]]) as u32) << 16))
+            .map(|b| f32::from_bits(u32::from(u16::from_le_bytes([b[0], b[1]])) << 16))
             .collect(),
         "F16" => bytes
             .as_chunks::<2>()
@@ -256,4 +264,63 @@ pub fn load(files: &WeightFiles) -> Result<Weights> {
     let vb = xn::nn::VB::load_with_key_map(&paths, xn::CPU, key_map)
         .with_context(|| format!("cannot load the weights in {paths:?}"))?;
     Ok(Weights { vb: vb.root() })
+}
+
+#[cfg(test)]
+#[allow(clippy::pedantic, clippy::nursery)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use tempfile::TempDir;
+
+    fn build_safetensors_bytes(tensor_name: &str, values: &[f32]) -> Vec<u8> {
+        let byte_len = values.len() * 4;
+        let header = serde_json::json!({
+            tensor_name: {
+                "dtype": "F32",
+                "shape": [values.len()],
+                "data_offsets": [0, byte_len],
+            }
+        })
+        .to_string();
+        let header_bytes = header.as_bytes();
+        let mut out = Vec::with_capacity(8 + header_bytes.len() + byte_len);
+        out.extend_from_slice(&(header_bytes.len() as u64).to_le_bytes());
+        out.extend_from_slice(header_bytes);
+        for &v in values {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    proptest! {
+        #[test]
+        fn prop_safetensors_f32_round_trip(
+            name in "[a-zA-Z_][a-zA-Z0-9_.]{0,24}",
+            values in proptest::collection::vec(proptest::num::f32::NORMAL, 1..=32),
+        ) {
+            let dir = TempDir::new().expect("tempdir");
+            let path = dir.path().join("test.safetensors");
+            let bytes = build_safetensors_bytes(&name, &values);
+            std::fs::write(&path, bytes).expect("write safetensors");
+
+            let sf = SafetensorsFile::open(&path).expect("open safetensors");
+            let (read_back, shape) = sf.read_f32(&name).expect("read_f32");
+            prop_assert_eq!(shape, vec![values.len()]);
+            prop_assert_eq!(read_back.len(), values.len());
+            for (a, b) in read_back.iter().zip(values.iter()) {
+                prop_assert_eq!(a.to_bits(), b.to_bits());
+            }
+        }
+
+        #[test]
+        fn prop_safetensors_open_never_panics_on_corrupt_bytes(
+            raw in proptest::collection::vec(any::<u8>(), 0..=256),
+        ) {
+            let dir = TempDir::new().expect("tempdir");
+            let path = dir.path().join("fuzz.safetensors");
+            std::fs::write(&path, raw).expect("write fuzz bytes");
+            let _ = SafetensorsFile::open(&path);
+        }
+    }
 }

@@ -12,7 +12,7 @@
 //! GGUF model and `llama.cpp` sidecar binary installer.
 
 use crate::config::{resolve_data_dir, resolve_repo_root};
-use crate::sidecar::{validate_gguf_file, SidecarSupervisor};
+use crate::sidecar::{validate_gguf_file, SidecarError, SidecarSupervisor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, File};
@@ -59,6 +59,8 @@ pub struct BackendPreset {
 }
 
 impl BackendPreset {
+    /// Returns whether a GitHub release asset `name` matches this backend preset on the current OS.
+    #[must_use]
     pub fn matches_asset(&self, name: &str) -> bool {
         if name.starts_with(self.asset_prefix)
             && name.contains(self.asset_contains)
@@ -202,36 +204,47 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
     },
 ];
 
-pub(crate) fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let file = File::open(zip_path)
-        .map_err(|e| format!("Failed to open archive {}: {e}", zip_path.display()))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| format!("Invalid zip archive {}: {e}", zip_path.display()))?;
+pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), SidecarError> {
+    let file = File::open(zip_path).map_err(|source| SidecarError::Io {
+        context: format!("Failed to open archive {}", zip_path.display()),
+        source,
+    })?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| {
+        SidecarError::Zip(format!("Invalid zip archive {}: {e}", zip_path.display()))
+    })?;
 
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
-            .map_err(|e| format!("Failed reading zip entry {i}: {e}"))?;
-        let Some(rel_path) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
-            return Err(format!(
+            .map_err(|e| SidecarError::Zip(format!("Failed reading zip entry {i}: {e}")))?;
+        let Some(rel_path) = entry.enclosed_name() else {
+            return Err(SidecarError::Zip(format!(
                 "Unsafe path traversal entry '{}' in {}",
                 entry.name(),
                 zip_path.display()
-            ));
+            )));
         };
         let out_path = dest_dir.join(&rel_path);
         if entry.is_dir() {
-            fs::create_dir_all(&out_path)
-                .map_err(|e| format!("Failed to create dir {}: {e}", out_path.display()))?;
+            fs::create_dir_all(&out_path).map_err(|source| SidecarError::Io {
+                context: format!("Failed to create dir {}", out_path.display()),
+                source,
+            })?;
         } else {
             if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
+                fs::create_dir_all(parent).map_err(|source| SidecarError::Io {
+                    context: format!("Failed to create dir {}", parent.display()),
+                    source,
+                })?;
             }
-            let mut out_file = File::create(&out_path)
-                .map_err(|e| format!("Failed to create {}: {e}", out_path.display()))?;
-            std::io::copy(&mut entry, &mut out_file)
-                .map_err(|e| format!("Failed extracting {}: {e}", out_path.display()))?;
+            let mut out_file = File::create(&out_path).map_err(|source| SidecarError::Io {
+                context: format!("Failed to create {}", out_path.display()),
+                source,
+            })?;
+            std::io::copy(&mut entry, &mut out_file).map_err(|source| SidecarError::Io {
+                context: format!("Failed extracting {}", out_path.display()),
+                source,
+            })?;
         }
     }
     Ok(())
@@ -262,7 +275,12 @@ fn find_llama_server_exe(dest_dir: &Path) -> Option<PathBuf> {
 }
 
 impl SidecarSupervisor {
-    pub fn list_model_profiles(&self) -> Result<Vec<ModelProfileStatus>, String> {
+    /// Lists all curated local GGUF model profiles along with download and active status.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if reading the sidecar configuration fails.
+    pub fn list_model_profiles(&self) -> Result<Vec<ModelProfileStatus>, SidecarError> {
         let cfg = self.config_snapshot()?;
         let models_dir = cfg.llm.resolved_models_dir();
         let active_backend = cfg.llm.active_backend.clone();
@@ -299,8 +317,11 @@ impl SidecarSupervisor {
                         continue;
                     };
                     let filename = name_os.to_string_lossy().to_string();
-                    let lower = filename.to_ascii_lowercase();
-                    if !lower.ends_with(".gguf") || lower.ends_with(".gguf.part") {
+                    let is_gguf = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+                    if !is_gguf {
                         continue;
                     }
                     if MODEL_PROFILES
@@ -310,7 +331,7 @@ impl SidecarSupervisor {
                         continue;
                     }
                     if validate_gguf_file(&path).is_ok() {
-                        let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                        let size_bytes = fs::metadata(&path).map_or(0, |m| m.len());
                         disk_entries.push((filename, size_bytes));
                     }
                 }
@@ -357,18 +378,26 @@ impl SidecarSupervisor {
         Ok(list)
     }
 
+    /// Downloads (if missing) and verifies a curated GGUF model profile, emitting progress events to `app`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `model_key` contains invalid path characters or is unknown, creating the models directory fails,
+    /// the HTTP download or stream fails, or GGUF header verification fails.
     pub async fn download_model_profile(
         &self,
         model_key: &str,
         app: &AppHandle,
-    ) -> Result<String, String> {
+    ) -> Result<String, SidecarError> {
         let clean_key = model_key.trim();
         if clean_key.is_empty()
             || clean_key.contains('/')
             || clean_key.contains('\\')
             || clean_key.contains("..")
         {
-            return Err(format!("Invalid model identifier '{model_key}'"));
+            return Err(SidecarError::InvalidInput(format!(
+                "Invalid model identifier '{model_key}'"
+            )));
         }
 
         let cfg = self.config_snapshot()?;
@@ -386,7 +415,7 @@ impl SidecarSupervisor {
                     ModelDownloadProgress {
                         key: clean_key.to_string(),
                         filename: clean_key.to_string(),
-                        downloaded_bytes: fs::metadata(&disk_path).map(|m| m.len()).unwrap_or(0),
+                        downloaded_bytes: fs::metadata(&disk_path).map_or(0, |m| m.len()),
                         total_bytes: None,
                         percent: Some(100),
                         done: true,
@@ -394,14 +423,16 @@ impl SidecarSupervisor {
                 );
                 return Ok(clean_key.to_string());
             }
-            return Err(format!(
+            return Err(SidecarError::NotFound(format!(
                 "Model '{clean_key}' is not a baked-in model and was not found in {}",
                 models_dir.display()
-            ));
+            )));
         };
 
-        fs::create_dir_all(&models_dir)
-            .map_err(|e| format!("Failed to create models dir {}: {e}", models_dir.display()))?;
+        fs::create_dir_all(&models_dir).map_err(|source| SidecarError::Io {
+            context: format!("Failed to create models dir {}", models_dir.display()),
+            source,
+        })?;
 
         let dest = models_dir.join(profile.filename);
         if validate_gguf_file(&dest).is_ok() {
@@ -410,7 +441,7 @@ impl SidecarSupervisor {
                 ModelDownloadProgress {
                     key: profile.key.to_string(),
                     filename: profile.filename.to_string(),
-                    downloaded_bytes: fs::metadata(&dest).map(|m| m.len()).unwrap_or(0),
+                    downloaded_bytes: fs::metadata(&dest).map_or(0, |m| m.len()),
                     total_bytes: None,
                     percent: Some(100),
                     done: true,
@@ -422,36 +453,43 @@ impl SidecarSupervisor {
         let dl_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .build()
-            .map_err(|e| format!("Failed to create download client: {e}"))?;
+            .map_err(|e| SidecarError::Http(format!("Failed to create download client: {e}")))?;
         let mut resp = dl_client
             .get(profile.url)
             .header("User-Agent", "word-gremlin/0.1")
             .send()
             .await
-            .map_err(|e| format!("Failed to download {}: {e}", profile.filename))?;
+            .map_err(|e| {
+                SidecarError::Http(format!("Failed to download {}: {e}", profile.filename))
+            })?;
 
         if !resp.status().is_success() {
-            return Err(format!(
+            return Err(SidecarError::Http(format!(
                 "Model download failed with HTTP {} for {}",
                 resp.status(),
                 profile.url
-            ));
+            )));
         }
 
         let total_bytes = resp.content_length();
         let part = dest.with_extension("gguf.part");
-        let mut out =
-            File::create(&part).map_err(|e| format!("Failed to create {}: {e}", part.display()))?;
+        let mut out = File::create(&part).map_err(|source| SidecarError::Io {
+            context: format!("Failed to create {}", part.display()),
+            source,
+        })?;
         let mut downloaded: u64 = 0;
         let mut last_emit = Instant::now();
 
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("Stream error downloading {}: {e}", profile.filename))?
-        {
-            out.write_all(&chunk)
-                .map_err(|e| format!("Disk write error on {}: {e}", part.display()))?;
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            SidecarError::Http(format!(
+                "Stream error downloading {}: {e}",
+                profile.filename
+            ))
+        })? {
+            out.write_all(&chunk).map_err(|source| SidecarError::Io {
+                context: format!("Disk write error on {}", part.display()),
+                source,
+            })?;
             downloaded += chunk.len() as u64;
             if last_emit.elapsed() >= Duration::from_millis(250) {
                 last_emit = Instant::now();
@@ -471,20 +509,25 @@ impl SidecarSupervisor {
                 );
             }
         }
-        out.flush()
-            .map_err(|e| format!("Failed to flush {}: {e}", part.display()))?;
+        out.flush().map_err(|source| SidecarError::Io {
+            context: format!("Failed to flush {}", part.display()),
+            source,
+        })?;
         drop(out);
 
         if let Err(e) = validate_gguf_file(&part) {
             let _ = fs::remove_file(&part);
-            return Err(format!("Downloaded file failed GGUF verification: {e}"));
+            return Err(SidecarError::InvalidInput(format!(
+                "Downloaded file failed GGUF verification: {e}"
+            )));
         }
-        fs::rename(&part, &dest).map_err(|e| {
-            format!(
-                "Failed to finalize model {} -> {}: {e}",
+        fs::rename(&part, &dest).map_err(|source| SidecarError::Io {
+            context: format!(
+                "Failed to finalize model {} -> {}",
                 part.display(),
                 dest.display()
-            )
+            ),
+            source,
         })?;
 
         let _ = app.emit(
@@ -501,21 +544,29 @@ impl SidecarSupervisor {
         Ok(profile.filename.to_string())
     }
 
+    /// Downloads and extracts a `llama.cpp` release archive for `backend_name` and returns `(server_exe, n_gpu_layers, tag)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `backend_name` is unknown, querying GitHub releases or downloading the archive fails,
+    /// ZIP extraction fails, or `llama-server` is missing from the extracted archive.
     pub async fn install_llama_backend(
         &self,
         backend_name: &str,
         app: &AppHandle,
-    ) -> Result<(String, u32, String), String> {
+    ) -> Result<(String, u32, String), SidecarError> {
         let clean_name = backend_name.trim();
         let preset = BACKEND_PRESETS
             .iter()
             .find(|p| p.name == clean_name)
-            .ok_or_else(|| format!("Unknown installable backend '{backend_name}'"))?;
+            .ok_or_else(|| {
+                SidecarError::InvalidInput(format!("Unknown installable backend '{backend_name}'"))
+            })?;
 
         let api_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .build()
-            .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+            .map_err(|e| SidecarError::Http(format!("Failed to create HTTP client: {e}")))?;
 
         let mut req = api_client
             .get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15")
@@ -531,18 +582,17 @@ impl SidecarSupervisor {
         let release_resp = req
             .send()
             .await
-            .map_err(|e| format!("Failed to query llama.cpp releases: {e}"))?;
+            .map_err(|e| SidecarError::Http(format!("Failed to query llama.cpp releases: {e}")))?;
         if !release_resp.status().is_success() {
-            return Err(format!(
+            return Err(SidecarError::Http(format!(
                 "GitHub releases API returned HTTP {}",
                 release_resp.status()
-            ));
+            )));
         }
 
-        let releases_json: Vec<Value> = release_resp
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse GitHub releases JSON: {e}"))?;
+        let releases_json: Vec<Value> = release_resp.json().await.map_err(|e| {
+            SidecarError::Json(format!("Failed to parse GitHub releases JSON: {e}"))
+        })?;
 
         let find_asset_in =
             |assets: &[Value], matcher: &dyn Fn(&str) -> bool| -> Option<(String, String)> {
@@ -589,16 +639,18 @@ impl SidecarSupervisor {
         }
 
         let (tag_name, downloads) = selected.ok_or_else(|| {
-            format!(
+            SidecarError::NotFound(format!(
                 "No matching asset found for backend '{}' in recent llama.cpp releases ({})",
                 preset.name,
                 checked_tags.join(", ")
-            )
+            ))
         })?;
 
         let dest_dir = resolve_data_dir().join("backends").join(preset.name);
-        fs::create_dir_all(&dest_dir)
-            .map_err(|e| format!("Failed to create backend dir {}: {e}", dest_dir.display()))?;
+        fs::create_dir_all(&dest_dir).map_err(|source| SidecarError::Io {
+            context: format!("Failed to create backend dir {}", dest_dir.display()),
+            source,
+        })?;
 
         for (asset_name, asset_url) in downloads {
             let part = dest_dir.join(format!("{asset_name}.part"));
@@ -607,25 +659,27 @@ impl SidecarSupervisor {
                 .header("User-Agent", "word-gremlin/0.1")
                 .send()
                 .await
-                .map_err(|e| format!("Failed to download {asset_name}: {e}"))?;
+                .map_err(|e| SidecarError::Http(format!("Failed to download {asset_name}: {e}")))?;
             if !resp.status().is_success() {
-                return Err(format!(
+                return Err(SidecarError::Http(format!(
                     "Backend download failed with HTTP {} for {asset_url}",
                     resp.status()
-                ));
+                )));
             }
             let total_bytes = resp.content_length();
-            let mut out = File::create(&part)
-                .map_err(|e| format!("Failed to create {}: {e}", part.display()))?;
+            let mut out = File::create(&part).map_err(|source| SidecarError::Io {
+                context: format!("Failed to create {}", part.display()),
+                source,
+            })?;
             let mut downloaded: u64 = 0;
             let mut last_emit = Instant::now();
-            while let Some(chunk) = resp
-                .chunk()
-                .await
-                .map_err(|e| format!("Stream error downloading {asset_name}: {e}"))?
-            {
-                out.write_all(&chunk)
-                    .map_err(|e| format!("Disk write error on {}: {e}", part.display()))?;
+            while let Some(chunk) = resp.chunk().await.map_err(|e| {
+                SidecarError::Http(format!("Stream error downloading {asset_name}: {e}"))
+            })? {
+                out.write_all(&chunk).map_err(|source| SidecarError::Io {
+                    context: format!("Disk write error on {}", part.display()),
+                    source,
+                })?;
                 downloaded += chunk.len() as u64;
                 if last_emit.elapsed() >= Duration::from_millis(250) {
                     last_emit = Instant::now();
@@ -645,26 +699,31 @@ impl SidecarSupervisor {
                     );
                 }
             }
-            out.flush()
-                .map_err(|e| format!("Failed to flush {}: {e}", part.display()))?;
+            out.flush().map_err(|source| SidecarError::Io {
+                context: format!("Failed to flush {}", part.display()),
+                source,
+            })?;
             drop(out);
 
-            if asset_name.ends_with(".zip") {
+            if Path::new(&asset_name)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            {
                 extract_zip_safely(&part, &dest_dir)?;
             } else {
-                return Err(format!(
+                return Err(SidecarError::Zip(format!(
                     "Unsupported archive format for {asset_name} (expected .zip)"
-                ));
+                )));
             }
             let _ = fs::remove_file(&part);
         }
 
         let server_exe = find_llama_server_exe(&dest_dir).ok_or_else(|| {
-            format!(
+            SidecarError::NotFound(format!(
                 "Extracted backend '{}' into {} but llama-server was not found",
                 preset.name,
                 dest_dir.display()
-            )
+            ))
         })?;
 
         let repo_root = resolve_repo_root();
@@ -685,5 +744,58 @@ impl SidecarSupervisor {
             },
         );
         Ok((server_exe_str, preset.n_gpu_layers, tag_name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::TempDir;
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = fs::File::create(path).expect("create zip");
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, data) in entries {
+            zip.start_file(*name, opts).expect("start_file");
+            zip.write_all(data).expect("write_all");
+        }
+        zip.finish().expect("finish zip");
+    }
+
+    #[test]
+    fn backend_presets_non_empty_and_extract_zip_safely_works() {
+        assert!(!BACKEND_PRESETS.is_empty());
+
+        let dir = TempDir::new().expect("tempdir");
+        let zip_path = dir.path().join("ok.zip");
+        let out_dir = dir.path().join("out");
+        write_zip(&zip_path, &[("bin/hello.txt", b"world")]);
+
+        extract_zip_safely(&zip_path, &out_dir).expect("safe zip should extract");
+        assert_eq!(
+            fs::read_to_string(out_dir.join("bin/hello.txt")).expect("read extracted"),
+            "world"
+        );
+    }
+
+    #[test]
+    fn extract_zip_safely_rejects_traversal_and_corrupt_archive() {
+        let dir = TempDir::new().expect("tempdir");
+        let bad_zip = dir.path().join("traversal.zip");
+        let out_dir = dir.path().join("out");
+        write_zip(&bad_zip, &[("../evil.txt", b"nope")]);
+        assert!(matches!(
+            extract_zip_safely(&bad_zip, &out_dir),
+            Err(SidecarError::Zip(_))
+        ));
+
+        let corrupt = dir.path().join("corrupt.zip");
+        fs::write(&corrupt, b"not a zip archive").expect("write corrupt");
+        assert!(matches!(
+            extract_zip_safely(&corrupt, &out_dir),
+            Err(SidecarError::Zip(_))
+        ));
     }
 }

@@ -16,24 +16,33 @@ use crate::lexical::LexicalReport;
 use crate::{AppState, HitRect};
 use tauri::{State, WebviewWindow};
 
+/// Runs Tier 1 + Tier 2 lexical inspection on `text` and returns a spellcheck/grammar report.
+///
+/// # Errors
+///
+/// Returns an error if the lexical engine mutex is poisoned or inspection fails.
 #[tauri::command]
 pub fn inspect_text(state: State<'_, AppState>, text: String) -> Result<LexicalReport, String> {
     let engine = state
         .lexical
         .lock()
         .map_err(|_| "Lexical lock poisoned".to_string())?;
-    engine.inspect(&text)
+    engine.inspect(&text).map_err(|e| e.to_string())
 }
 
+/// Applies `corrected` text to the system clipboard and optionally triggers an auto-paste.
+///
+/// # Errors
+///
+/// Returns an error if writing the corrected text to the clipboard fails.
 #[tauri::command]
 pub fn accept_fix(state: State<'_, AppState>, corrected: String) -> Result<(), String> {
     let target_hwnd = state.clipboard.last_source_hwnd();
-    state.clipboard.apply_fix(&corrected)?;
-    let auto_paste = state
-        .config
-        .lock()
-        .map(|c| c.auto_paste_on_accept)
-        .unwrap_or(false);
+    state
+        .clipboard
+        .apply_fix(&corrected)
+        .map_err(|e| e.to_string())?;
+    let auto_paste = state.config.lock().is_ok_and(|c| c.auto_paste_on_accept);
     if auto_paste {
         std::thread::spawn(move || {
             clipboard::synthesize_ctrl_v(target_hwnd);
@@ -42,6 +51,11 @@ pub fn accept_fix(state: State<'_, AppState>, corrected: String) -> Result<(), S
     Ok(())
 }
 
+/// Returns whether background clipboard watching is currently enabled in configuration.
+///
+/// # Errors
+///
+/// Returns an error if the application config mutex is poisoned.
 #[tauri::command]
 pub fn get_clipboard_watch(state: State<'_, AppState>) -> Result<bool, String> {
     let cfg = state
@@ -51,6 +65,11 @@ pub fn get_clipboard_watch(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(cfg.clipboard_watch)
 }
 
+/// Enables or disables background clipboard watching and persists the setting.
+///
+/// # Errors
+///
+/// Returns an error if the application config mutex is poisoned or saving config fails.
 #[tauri::command]
 pub fn set_clipboard_watch(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
     state.clipboard.set_enabled(enabled);
@@ -59,10 +78,15 @@ pub fn set_clipboard_watch(state: State<'_, AppState>, enabled: bool) -> Result<
         .lock()
         .map_err(|_| "Config lock poisoned".to_string())?;
     cfg.clipboard_watch = enabled;
-    cfg.save()?;
+    cfg.save().map_err(|e| e.to_string())?;
     Ok(enabled)
 }
 
+/// Returns whether auto-paste on accepting a lexical fix is enabled in configuration.
+///
+/// # Errors
+///
+/// Returns an error if the application config mutex is poisoned.
 #[tauri::command]
 pub fn get_auto_paste(state: State<'_, AppState>) -> Result<bool, String> {
     let cfg = state
@@ -72,6 +96,11 @@ pub fn get_auto_paste(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(cfg.auto_paste_on_accept)
 }
 
+/// Enables or disables auto-paste on accepting a lexical fix and persists the setting.
+///
+/// # Errors
+///
+/// Returns an error if the application config mutex is poisoned or saving config fails.
 #[tauri::command]
 pub fn set_auto_paste(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
     let mut cfg = state
@@ -79,10 +108,15 @@ pub fn set_auto_paste(state: State<'_, AppState>, enabled: bool) -> Result<bool,
         .lock()
         .map_err(|_| "Config lock poisoned".to_string())?;
     cfg.auto_paste_on_accept = enabled;
-    cfg.save()?;
+    cfg.save().map_err(|e| e.to_string())?;
     Ok(enabled)
 }
 
+/// Returns the configured speech-bubble auto-hide timeout in seconds (clamped to `0..=60`).
+///
+/// # Errors
+///
+/// Returns an error if the application config mutex is poisoned.
 #[tauri::command]
 pub fn get_bubble_auto_hide(state: State<'_, AppState>) -> Result<u32, String> {
     let cfg = state
@@ -92,6 +126,11 @@ pub fn get_bubble_auto_hide(state: State<'_, AppState>) -> Result<u32, String> {
     Ok(cfg.bubble_auto_hide_seconds.min(60))
 }
 
+/// Clamps `seconds` to `0..=60`, updates the bubble auto-hide timeout, and persists config.
+///
+/// # Errors
+///
+/// Returns an error if the application config mutex is poisoned or saving config fails.
 #[tauri::command]
 pub fn save_bubble_auto_hide(state: State<'_, AppState>, seconds: u32) -> Result<u32, String> {
     let clamped = seconds.min(60);
@@ -100,19 +139,31 @@ pub fn save_bubble_auto_hide(state: State<'_, AppState>, seconds: u32) -> Result
         .lock()
         .map_err(|_| "Config lock poisoned".to_string())?;
     cfg.bubble_auto_hide_seconds = clamped;
-    cfg.save()?;
+    cfg.save().map_err(|e| e.to_string())?;
     Ok(clamped)
 }
 
+/// Adds a user-approved `word` to the persistent SQLite user dictionary.
+///
+/// # Errors
+///
+/// Returns an error if the lexical engine mutex is poisoned or updating the dictionary fails.
 #[tauri::command]
 pub fn add_user_word(state: State<'_, AppState>, word: String) -> Result<(), String> {
     let mut engine = state
         .lexical
         .lock()
         .map_err(|_| "Lexical lock poisoned".to_string())?;
-    engine.add_user_word(&word, "custom", "User-approved word")
+    engine
+        .add_user_word(&word, "custom", "User-approved word")
+        .map_err(|e| e.to_string())
 }
 
+/// Toggles OS cursor click-through on the overlay `window`.
+///
+/// # Errors
+///
+/// Returns an error if Tauri fails to update `set_ignore_cursor_events` on the window.
 #[tauri::command]
 pub fn set_click_through(window: WebviewWindow, ignore: bool) -> Result<(), String> {
     window
@@ -120,6 +171,11 @@ pub fn set_click_through(window: WebviewWindow, ignore: bool) -> Result<(), Stri
         .map_err(|e| format!("Failed to toggle cursor click-through: {e}"))
 }
 
+/// Updates the interactive hit-test rectangles and drag state used by the overlay cursor loop.
+///
+/// # Errors
+///
+/// Currently infallible; returns `Result` to satisfy the Tauri command signature.
 #[tauri::command]
 pub fn update_hit_region(
     state: State<'_, AppState>,
@@ -132,5 +188,6 @@ pub fn update_hit_region(
     if let Ok(mut drag_guard) = state.is_dragging.lock() {
         *drag_guard = dragging;
     }
+    crate::notify_hittest_update();
     Ok(())
 }

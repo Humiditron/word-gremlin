@@ -11,35 +11,78 @@
 
 //! Sidecar LLM supervisor, MCP tool-call logging, and idle reaper.
 
-use crate::config::{resolve_data_dir, AppConfig};
+use crate::config::{resolve_data_dir, AppConfig, IdleSeconds};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs::OpenOptions;
+use std::future::Future;
 use std::io::Write;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
+use tracing::Instrument;
 
-pub mod chat;
-pub mod installer;
-pub mod mcp;
-pub mod process;
+mod chat;
+mod installer;
+mod mcp;
+mod process;
 
 pub use self::installer::{ModelProfileStatus, BACKEND_PRESETS};
-pub use self::mcp::{add_user_mcp_server, remove_user_mcp_server, McpOverview, McpSessionPool};
+pub use self::mcp::{
+    add_user_mcp_server, remove_user_mcp_server, resolve_radio_mcp_binary, McpOverview,
+    McpSessionPool,
+};
 pub use self::process::validate_gguf_file;
 
-/// Errors returned by [`SidecarSupervisor`] configuration and lifecycle operations.
+/// Errors returned by [`SidecarSupervisor`] configuration, process, MCP, and LLM operations.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SidecarError {
+    /// Sidecar mutex was poisoned.
     #[error("sidecar lock poisoned: {0}")]
     LockPoisoned(&'static str),
-    #[error("failed to materialize MCP runtime config: {0}")]
-    McpMaterialize(String),
+    /// Configuration error propagated from `config.rs`.
+    #[error(transparent)]
+    Config(#[from] crate::config::ConfigError),
+    /// Feature is disabled in configuration.
+    #[error("{0}")]
+    Disabled(String),
+    /// Invalid user or model argument.
+    #[error("{0}")]
+    InvalidInput(String),
+    /// Required binary, model, or configuration file was not found.
+    #[error("{0}")]
+    NotFound(String),
+    /// Filesystem I/O failure.
+    #[error("{context}: {source}")]
+    Io {
+        context: String,
+        #[source]
+        source: std::io::Error,
+    },
+    /// JSON parsing or serialization failure.
+    #[error("{0}")]
+    Json(String),
+    /// HTTP client or upstream API failure.
+    #[error("{0}")]
+    Http(String),
+    /// Local `llama-server` process or health-check failure.
+    #[error("{0}")]
+    Process(String),
+    /// MCP stdio session or tool execution failure.
+    #[error("{0}")]
+    Mcp(String),
+    /// ZIP archive extraction failure.
+    #[error("{0}")]
+    Zip(String),
+    /// Tokio blocking task join failure.
+    #[error("{0}")]
+    TaskJoin(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,10 +140,190 @@ pub struct ChatReply {
     pub resolved_model: Option<String>,
 }
 
-pub(crate) struct RunningSidecar {
+pub struct RunningSidecar {
     pub child: Child,
     pub last_active: Instant,
     pub model_name: String,
+}
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub struct LlmHttpResponse {
+    pub status: reqwest::StatusCode,
+    pub retry_after: Option<String>,
+    pub content_type: String,
+    pub body: String,
+}
+
+pub trait LlmTransport: Send + Sync {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        extra_headers: &'a HashMap<String, String>,
+        body: &'a Value,
+    ) -> BoxFuture<'a, Result<LlmHttpResponse, SidecarError>>;
+
+    fn get_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        extra_headers: &'a HashMap<String, String>,
+    ) -> BoxFuture<'a, Result<LlmHttpResponse, SidecarError>>;
+}
+
+pub trait McpExecutor: Send + Sync {
+    fn discover_tools<'a>(
+        &'a self,
+        cfg: &'a AppConfig,
+    ) -> BoxFuture<'a, Result<mcp::DiscoveredMcpTools, SidecarError>>;
+
+    fn invoke_direct<'a>(
+        &'a self,
+        tool_name: &'a str,
+        args: &'a Value,
+        allow_web: bool,
+    ) -> BoxFuture<'a, Result<String, SidecarError>>;
+
+    fn invoke_routed(
+        &self,
+        cmd: String,
+        cmd_args: Vec<String>,
+        tool_name: String,
+        tool_args: Value,
+        turn: usize,
+    ) -> BoxFuture<'_, Result<String, SidecarError>>;
+}
+
+struct ReqwestLlmTransport {
+    http: reqwest::Client,
+}
+
+impl ReqwestLlmTransport {
+    async fn send_request(
+        mut req: reqwest::RequestBuilder,
+        bearer: Option<&str>,
+        extra_headers: &HashMap<String, String>,
+        err_prefix: &str,
+    ) -> Result<LlmHttpResponse, SidecarError> {
+        if let Some(key) = bearer {
+            req = req.bearer_auth(key);
+        }
+        for (hdr_name, hdr_val) in extra_headers {
+            if !hdr_name.trim().is_empty() && !hdr_val.trim().is_empty() {
+                req = req.header(hdr_name.trim(), hdr_val.trim());
+            }
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| SidecarError::Http(format!("{err_prefix}: {e}")))?;
+        let status = resp.status();
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .or_else(|| resp.headers().get("x-ratelimit-reset-requests"))
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("unknown")
+            .to_string();
+        let body = resp.text().await.map_err(|e| {
+            SidecarError::Http(format!(
+                "Failed reading LLM response body (HTTP {status}, content-type={content_type}): {e}"
+            ))
+        })?;
+        Ok(LlmHttpResponse {
+            status,
+            retry_after,
+            content_type,
+            body,
+        })
+    }
+}
+
+impl LlmTransport for ReqwestLlmTransport {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        extra_headers: &'a HashMap<String, String>,
+        body: &'a Value,
+    ) -> BoxFuture<'a, Result<LlmHttpResponse, SidecarError>> {
+        Box::pin(async move {
+            let req = self.http.post(url).json(body);
+            Self::send_request(req, bearer, extra_headers, "LLM chat request failed").await
+        })
+    }
+
+    fn get_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        extra_headers: &'a HashMap<String, String>,
+    ) -> BoxFuture<'a, Result<LlmHttpResponse, SidecarError>> {
+        Box::pin(async move {
+            let req = self.http.get(url);
+            Self::send_request(
+                req,
+                bearer,
+                extra_headers,
+                &format!("Failed to fetch models from {url}"),
+            )
+            .await
+        })
+    }
+}
+
+struct PoolMcpExecutor {
+    pool: Arc<McpSessionPool>,
+}
+
+impl McpExecutor for PoolMcpExecutor {
+    fn discover_tools<'a>(
+        &'a self,
+        cfg: &'a AppConfig,
+    ) -> BoxFuture<'a, Result<mcp::DiscoveredMcpTools, SidecarError>> {
+        Box::pin(mcp::discover_all_mcp_tools_with_pool(cfg, &self.pool))
+    }
+
+    fn invoke_direct<'a>(
+        &'a self,
+        tool_name: &'a str,
+        args: &'a Value,
+        allow_web: bool,
+    ) -> BoxFuture<'a, Result<String, SidecarError>> {
+        let pool = Arc::clone(&self.pool);
+        let tname = tool_name.to_string();
+        let targs = args.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                mcp::invoke_mcp_tool_with_pool(&pool, &tname, &targs, allow_web)
+            })
+            .await
+            .map_err(|e| SidecarError::TaskJoin(format!("Direct tool task failed: {e}")))?
+        })
+    }
+
+    fn invoke_routed(
+        &self,
+        cmd: String,
+        cmd_args: Vec<String>,
+        tool_name: String,
+        tool_args: Value,
+        turn: usize,
+    ) -> BoxFuture<'_, Result<String, SidecarError>> {
+        Box::pin(async move {
+            let tool_span = tracing::info_span!("mcp_tool_call", turn, tool = %tool_name);
+            self.pool
+                .invoke_tool_async(cmd, cmd_args, tool_name, tool_args)
+                .instrument(tool_span)
+                .await
+        })
+    }
 }
 
 pub struct SidecarSupervisor {
@@ -111,6 +334,8 @@ pub struct SidecarSupervisor {
     pub(crate) state: Mutex<Option<RunningSidecar>>,
     pub(crate) mcp_pool: Arc<McpSessionPool>,
     pub(crate) http: reqwest::Client,
+    pub(crate) llm_transport: Arc<dyn LlmTransport>,
+    pub(crate) mcp_executor: Arc<dyn McpExecutor>,
 }
 
 impl SidecarSupervisor {
@@ -121,6 +346,33 @@ impl SidecarSupervisor {
             .timeout(Duration::from_secs(60))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let mcp_pool = Arc::new(McpSessionPool::new());
+        let llm_transport: Arc<dyn LlmTransport> =
+            Arc::new(ReqwestLlmTransport { http: http.clone() });
+        let mcp_executor: Arc<dyn McpExecutor> = Arc::new(PoolMcpExecutor {
+            pool: Arc::clone(&mcp_pool),
+        });
+        Self {
+            config: Mutex::new(config),
+            allow_web,
+            persist_context: AtomicBool::new(true),
+            chat_history: Mutex::new(Vec::new()),
+            state: Mutex::new(None),
+            mcp_pool,
+            http,
+            llm_transport,
+            mcp_executor,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_transports(
+        config: AppConfig,
+        llm_transport: Arc<dyn LlmTransport>,
+        mcp_executor: Arc<dyn McpExecutor>,
+    ) -> Self {
+        let allow_web = AtomicBool::new(config.mcp.allow_web);
         Self {
             config: Mutex::new(config),
             allow_web,
@@ -128,15 +380,17 @@ impl SidecarSupervisor {
             chat_history: Mutex::new(Vec::new()),
             state: Mutex::new(None),
             mcp_pool: Arc::new(McpSessionPool::new()),
-            http,
+            http: reqwest::Client::new(),
+            llm_transport,
+            mcp_executor,
         }
     }
 
-    pub(crate) fn config_snapshot(&self) -> Result<AppConfig, String> {
+    pub(crate) fn config_snapshot(&self) -> Result<AppConfig, SidecarError> {
         self.config
             .lock()
             .map(|g| g.clone())
-            .map_err(|_| "Sidecar config lock poisoned".to_string())
+            .map_err(|_| SidecarError::LockPoisoned("config"))
     }
 
     /// Applies updated configuration, stops the sidecar if runtime settings changed,
@@ -173,8 +427,7 @@ impl SidecarSupervisor {
         } else if mcp_changed {
             self.mcp_pool.close_all();
         }
-        self.materialize_mcp_if_enabled(&snapshot)
-            .map_err(SidecarError::McpMaterialize)?;
+        self.materialize_mcp_if_enabled(&snapshot)?;
         Ok(())
     }
 
@@ -195,8 +448,7 @@ impl SidecarSupervisor {
             guard.clone()
         };
         self.mcp_pool.close_all();
-        self.materialize_mcp_if_enabled(&snapshot)
-            .map_err(SidecarError::McpMaterialize)?;
+        self.materialize_mcp_if_enabled(&snapshot)?;
         Ok(())
     }
 
@@ -233,9 +485,8 @@ impl SidecarSupervisor {
     }
 
     pub fn endpoint_base(&self) -> String {
-        let cfg = match self.config_snapshot() {
-            Ok(c) => c,
-            Err(_) => return "http://127.0.0.1:8088".to_string(),
+        let Ok(cfg) = self.config_snapshot() else {
+            return "http://127.0.0.1:8088".to_string();
         };
         if let Some((_, remote)) = cfg.llm.active_remote_config() {
             remote.base_url.trim_end_matches('/').to_string()
@@ -245,7 +496,7 @@ impl SidecarSupervisor {
     }
 }
 
-pub(crate) fn silent_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
+pub fn silent_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -256,7 +507,7 @@ pub(crate) fn silent_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
     cmd
 }
 
-pub(crate) fn log_tool_call(record: &ToolCallRecord) {
+pub fn log_tool_call(record: &ToolCallRecord) {
     tracing::info!(
         source = %record.source,
         tool = %record.tool_name,
@@ -276,7 +527,7 @@ pub(crate) fn log_tool_call(record: &ToolCallRecord) {
     }
 }
 
-pub(crate) fn truncate_logically(text: &str, max_chars: usize) -> String {
+pub fn truncate_logically(text: &str, max_chars: usize) -> String {
     let trimmed = text.trim();
     if trimmed.chars().count() <= max_chars {
         return trimmed.to_string();
@@ -284,8 +535,7 @@ pub(crate) fn truncate_logically(text: &str, max_chars: usize) -> String {
     let byte_limit = trimmed
         .char_indices()
         .nth(max_chars)
-        .map(|(idx, _)| idx)
-        .unwrap_or(trimmed.len());
+        .map_or(trimmed.len(), |(idx, _)| idx);
     let prefix = &trimmed[..byte_limit];
 
     let mut last_sentence_end = None;
@@ -293,11 +543,7 @@ pub(crate) fn truncate_logically(text: &str, max_chars: usize) -> String {
     for (i, ch) in prefix.char_indices() {
         if matches!(ch, '.' | '!' | '?') {
             let next_idx = i + ch.len_utf8();
-            if next_idx == prefix.len()
-                || bytes
-                    .get(next_idx)
-                    .map(|b| b.is_ascii_whitespace())
-                    .unwrap_or(false)
+            if next_idx == prefix.len() || bytes.get(next_idx).is_some_and(u8::is_ascii_whitespace)
             {
                 last_sentence_end = Some(next_idx);
             }
@@ -319,20 +565,19 @@ pub(crate) fn truncate_logically(text: &str, max_chars: usize) -> String {
     format!("{prefix}…")
 }
 
-pub(crate) fn make_tool_record(
+pub fn make_tool_record<E: std::fmt::Display>(
     source: &str,
     tool_name: &str,
     arguments: &Value,
     elapsed_ms: u128,
-    res: &Result<String, String>,
+    res: &Result<String, E>,
 ) -> ToolCallRecord {
     let timestamp_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_millis());
     let (ok, raw_preview) = match res {
         Ok(out) => (true, out.clone()),
-        Err(err) => (false, err.clone()),
+        Err(err) => (false, err.to_string()),
     };
     let single_line: String = raw_preview.split_whitespace().collect::<Vec<_>>().join(" ");
     let output_preview = truncate_logically(&single_line, 180);
@@ -349,10 +594,10 @@ pub(crate) fn make_tool_record(
 
 pub fn spawn_idle_reaper(
     supervisor: Arc<SidecarSupervisor>,
-    ttl_seconds: u64,
+    ttl_seconds: IdleSeconds,
     shutdown: Arc<AtomicBool>,
 ) {
-    let ttl = Duration::from_secs(ttl_seconds.max(10));
+    let ttl = IdleSeconds::new(ttl_seconds.get()).as_duration();
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         while !shutdown.load(Ordering::Relaxed) {

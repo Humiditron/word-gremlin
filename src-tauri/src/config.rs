@@ -13,8 +13,205 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Validated non-zero TCP port number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Port(u16);
+
+impl Port {
+    /// Creates a [`Port`] if `port` is non-zero.
+    #[allow(dead_code)]
+    #[must_use]
+    pub const fn new(port: u16) -> Option<Self> {
+        if port == 0 {
+            None
+        } else {
+            Some(Self(port))
+        }
+    }
+
+    /// Returns the underlying `u16` port number.
+    #[allow(dead_code)]
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+impl fmt::Display for Port {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Validated idle unload timeout in seconds (clamped to `>= 10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct IdleSeconds(u64);
+
+impl IdleSeconds {
+    /// Creates an [`IdleSeconds`] value clamped to at least 10 seconds.
+    #[must_use]
+    pub const fn new(secs: u64) -> Self {
+        if secs < 10 {
+            Self(10)
+        } else {
+            Self(secs)
+        }
+    }
+
+    /// Returns the underlying seconds value.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// Converts this timeout to a [`Duration`].
+    #[must_use]
+    pub const fn as_duration(self) -> Duration {
+        Duration::from_secs(self.get())
+    }
+}
+
+/// Validated HSV hue in degrees (`0..360`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct HueDegrees(u16);
+
+impl HueDegrees {
+    /// Wraps `hue` into `0..360`.
+    #[must_use]
+    pub const fn new(hue: u16) -> Self {
+        Self(hue % 360)
+    }
+
+    /// Returns the underlying degree value.
+    #[allow(dead_code)]
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+/// Validated HSV saturation percentage (`0..=100`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SaturationPercent(u8);
+
+impl SaturationPercent {
+    /// Clamps `saturation` to `0..=100`.
+    #[must_use]
+    pub const fn new(saturation: u8) -> Self {
+        if saturation > 100 {
+            Self(100)
+        } else {
+            Self(saturation)
+        }
+    }
+
+    /// Returns the underlying percentage.
+    #[allow(dead_code)]
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// Validated HSV brightness/value percentage (`20..=100`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ValuePercent(u8);
+
+impl ValuePercent {
+    /// Clamps `value` to `20..=100`.
+    #[must_use]
+    pub const fn new(value: u8) -> Self {
+        if value < 20 {
+            Self(20)
+        } else if value > 100 {
+            Self(100)
+        } else {
+            Self(value)
+        }
+    }
+
+    /// Returns the underlying percentage.
+    #[allow(dead_code)]
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// Validated theme hue-cycle period in seconds (`10..=600`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CycleSeconds(u32);
+
+impl CycleSeconds {
+    /// Clamps `seconds` to `10..=600`.
+    #[must_use]
+    pub const fn new(seconds: u32) -> Self {
+        if seconds < 10 {
+            Self(10)
+        } else if seconds > 600 {
+            Self(600)
+        } else {
+            Self(seconds)
+        }
+    }
+
+    /// Returns the underlying seconds value.
+    #[allow(dead_code)]
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// Errors produced when loading, validating, or persisting application configuration.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ConfigError {
+    /// Required configuration file was not found at the expected path.
+    #[error("Required configuration file not found at {path}")]
+    NotFound { path: PathBuf },
+    /// Filesystem I/O failure while reading or writing configuration.
+    #[error("{context}: {source}")]
+    Io {
+        context: String,
+        #[source]
+        source: std::io::Error,
+    },
+    /// JSON parsing or schema deserialization failure.
+    #[error("{context}: {source}")]
+    Parse {
+        context: String,
+        #[source]
+        source: serde_json::Error,
+    },
+    /// JSON serialization failure.
+    #[error("{context}: {source}")]
+    Serialize {
+        context: String,
+        #[source]
+        source: serde_json::Error,
+    },
+    /// Remote provider API key is missing from both environment and config.
+    #[error("API key missing: set environment variable '{env_name}' or enter it in Settings -> LLM & Models")]
+    MissingApiKey { env_name: String },
+    /// Configured `llm.active_backend` does not exist in `llm.backends`.
+    #[error("llm.active_backend '{backend}' not found in config.default.json (available: {available:?})")]
+    UnknownBackend {
+        backend: String,
+        available: Vec<String>,
+    },
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MascotPosition {
@@ -22,20 +219,20 @@ pub struct MascotPosition {
     pub y: i32,
 }
 
-fn default_theme_hue() -> u16 {
-    199
+const fn default_theme_hue() -> HueDegrees {
+    HueDegrees::new(199)
 }
 
-fn default_theme_saturation() -> u8 {
-    78
+const fn default_theme_saturation() -> SaturationPercent {
+    SaturationPercent::new(78)
 }
 
-fn default_theme_value() -> u8 {
-    90
+const fn default_theme_value() -> ValuePercent {
+    ValuePercent::new(90)
 }
 
-fn default_theme_cycle_seconds() -> u32 {
-    20
+const fn default_theme_cycle_seconds() -> CycleSeconds {
+    CycleSeconds::new(20)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,13 +242,13 @@ pub struct ThemeColorConfig {
     #[serde(default)]
     pub custom_enabled: bool,
     #[serde(default = "default_theme_hue")]
-    pub hue: u16,
+    pub hue: HueDegrees,
     #[serde(default = "default_theme_saturation")]
-    pub saturation: u8,
+    pub saturation: SaturationPercent,
     #[serde(default = "default_theme_value")]
-    pub value: u8,
+    pub value: ValuePercent,
     #[serde(default = "default_theme_cycle_seconds")]
-    pub cycle_seconds: u32,
+    pub cycle_seconds: CycleSeconds,
 }
 
 impl Default for ThemeColorConfig {
@@ -77,19 +274,19 @@ fn default_llm_provider() -> String {
     "local".to_string()
 }
 
-fn default_llm_temperature() -> f32 {
+const fn default_llm_temperature() -> f32 {
     0.3
 }
 
-fn default_llm_top_k() -> u32 {
+const fn default_llm_top_k() -> u32 {
     40
 }
 
-fn default_llm_top_p() -> f32 {
+const fn default_llm_top_p() -> f32 {
     0.9
 }
 
-fn default_llm_local_max_tokens() -> u32 {
+const fn default_llm_local_max_tokens() -> u32 {
     512
 }
 
@@ -105,7 +302,7 @@ fn default_openai_api_key_env() -> String {
     "GEMINI_API_KEY".to_string()
 }
 
-fn default_remote_max_tokens() -> u32 {
+const fn default_remote_max_tokens() -> u32 {
     1024
 }
 
@@ -151,6 +348,8 @@ impl Default for OpenAiConfig {
     }
 }
 
+/// Returns the default `OpenRouter` [`OpenAiConfig`] preset.
+#[must_use]
 pub fn default_openrouter_config() -> OpenAiConfig {
     let mut extra_headers = HashMap::new();
     extra_headers.insert("X-Title".to_string(), "Word Gremlin".to_string());
@@ -167,6 +366,8 @@ pub fn default_openrouter_config() -> OpenAiConfig {
     }
 }
 
+/// Returns the default Agnes AI [`OpenAiConfig`] preset.
+#[must_use]
 pub fn default_agnes_config() -> OpenAiConfig {
     OpenAiConfig {
         base_url: "https://apihub.agnes-ai.com/v1".to_string(),
@@ -182,7 +383,12 @@ pub fn default_agnes_config() -> OpenAiConfig {
 }
 
 impl OpenAiConfig {
-    pub fn resolve_api_key(&self) -> Result<(String, String), String> {
+    /// Resolves the API key from the configured environment variable first, then the inline config field.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if both the environment variable and inline `api_key` are empty.
+    pub fn resolve_api_key(&self) -> Result<(String, String), ConfigError> {
         let env_name = self.api_key_env.trim();
         if !env_name.is_empty() {
             if let Ok(val) = std::env::var(env_name) {
@@ -196,10 +402,13 @@ impl OpenAiConfig {
         if !inline.is_empty() {
             return Ok((inline.to_string(), "config".to_string()));
         }
-        Err(format!(
-            "API key missing: set environment variable '{}' or enter it in Settings -> LLM & Models",
-            if env_name.is_empty() { "API_KEY" } else { env_name }
-        ))
+        Err(ConfigError::MissingApiKey {
+            env_name: if env_name.is_empty() {
+                "API_KEY".to_string()
+            } else {
+                env_name.to_string()
+            },
+        })
     }
 }
 
@@ -209,9 +418,9 @@ pub struct LlmConfig {
     #[serde(default = "default_llm_provider")]
     pub provider: String,
     pub host: String,
-    pub port: u16,
+    pub port: Port,
     pub ctx_size: u32,
-    pub idle_unload_seconds: u64,
+    pub idle_unload_seconds: IdleSeconds,
     #[serde(default = "default_llm_temperature")]
     pub temperature: f32,
     #[serde(default = "default_llm_top_k")]
@@ -233,16 +442,23 @@ pub struct LlmConfig {
 }
 
 impl LlmConfig {
-    pub fn active_backend_config(&self) -> Result<&ServerBackendConfig, String> {
+    /// Returns the [`ServerBackendConfig`] matching `self.active_backend`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `active_backend` is not present in `self.backends`.
+    pub fn active_backend_config(&self) -> Result<&ServerBackendConfig, ConfigError> {
         self.backends.get(&self.active_backend).ok_or_else(|| {
-            let keys: Vec<&str> = self.backends.keys().map(String::as_str).collect();
-            format!(
-                "llm.active_backend '{}' not found in config.default.json (available: {:?})",
-                self.active_backend, keys
-            )
+            let available: Vec<String> = self.backends.keys().cloned().collect();
+            ConfigError::UnknownBackend {
+                backend: self.active_backend.clone(),
+                available,
+            }
         })
     }
 
+    /// Resolves the directory where local `.gguf` models are stored, honoring `WORD_GREMLIN_MODELS_DIR`.
+    #[must_use]
     pub fn resolved_models_dir(&self) -> PathBuf {
         if let Ok(env_dir) = std::env::var("WORD_GREMLIN_MODELS_DIR") {
             let trimmed = env_dir.trim();
@@ -263,7 +479,12 @@ impl LlmConfig {
         }
     }
 
-    pub fn resolved_server_exe(&self) -> Result<(PathBuf, u32), String> {
+    /// Resolves the active `llama-server` executable path and GPU layer count, honoring `WORD_GREMLIN_LLAMA_SERVER`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `active_backend` is missing from `self.backends`.
+    pub fn resolved_server_exe(&self) -> Result<(PathBuf, u32), ConfigError> {
         let backend = self.active_backend_config()?;
         if let Ok(env_exe) = std::env::var("WORD_GREMLIN_LLAMA_SERVER") {
             let trimmed = env_exe.trim();
@@ -277,6 +498,8 @@ impl LlmConfig {
         ))
     }
 
+    /// Returns the provider name and [`OpenAiConfig`] when `self.provider` is a remote provider.
+    #[must_use]
     pub fn active_remote_config(&self) -> Option<(&'static str, &OpenAiConfig)> {
         match self.provider.trim().to_ascii_lowercase().as_str() {
             "openrouter" => Some(("openrouter", &self.openrouter)),
@@ -286,6 +509,7 @@ impl LlmConfig {
         }
     }
 
+    /// Returns a mutable reference to the [`OpenAiConfig`] for `provider`, if recognized.
     pub fn remote_config_mut(&mut self, provider: &str) -> Option<&mut OpenAiConfig> {
         match provider.trim().to_ascii_lowercase().as_str() {
             "openrouter" => Some(&mut self.openrouter),
@@ -309,6 +533,8 @@ pub struct McpConfig {
 }
 
 impl McpConfig {
+    /// Returns whether `server_name` is enabled (not listed in `disabled_servers`).
+    #[must_use]
     pub fn is_server_enabled(&self, server_name: &str) -> bool {
         !self
             .disabled_servers
@@ -316,6 +542,8 @@ impl McpConfig {
             .any(|s| s.eq_ignore_ascii_case(server_name))
     }
 
+    /// Returns whether `tool_name` is enabled under global MCP, `allow_web`, and per-tool settings.
+    #[must_use]
     pub fn is_tool_enabled(&self, tool_name: &str) -> bool {
         if !self.enabled {
             return false;
@@ -406,7 +634,7 @@ impl TtsConfig {
     }
 }
 
-fn default_true() -> bool {
+const fn default_true() -> bool {
     true
 }
 
@@ -479,8 +707,7 @@ pub struct AppConfig {
 fn current_utc_iso8601() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let hour = rem / 3_600;
@@ -497,7 +724,7 @@ fn current_utc_iso8601() -> String {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
+    let year = y + i64::from(m <= 2);
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
@@ -587,28 +814,39 @@ fn diff_json_values(
 }
 
 impl AppConfig {
+    /// Returns the path to the repository/portable `config.default.json`.
+    #[must_use]
     pub fn config_file_path() -> PathBuf {
         resolve_repo_root().join("config.default.json")
     }
 
+    /// Returns the path to `.word-gremlin/config.user.json`.
+    #[must_use]
     pub fn user_config_file_path() -> PathBuf {
         resolve_data_dir().join("config.user.json")
     }
 
     /// Load configuration from `config.default.json` overlaid with `.word-gremlin/config.user.json`,
     /// or strictly from an explicit path when provided.
-    pub fn load(path: Option<&Path>) -> Result<Self, String> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the config file is missing, unreadable, or contains invalid JSON.
+    pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
         if let Some(explicit) = path {
             if !explicit.is_file() {
-                return Err(format!(
-                    "Required configuration file not found at {}",
-                    explicit.display()
-                ));
+                return Err(ConfigError::NotFound {
+                    path: explicit.to_path_buf(),
+                });
             }
-            let raw = fs::read_to_string(explicit)
-                .map_err(|e| format!("Failed to read config {}: {e}", explicit.display()))?;
-            return serde_json::from_str(&raw)
-                .map_err(|e| format!("Failed to parse config {}: {e}", explicit.display()));
+            let raw = fs::read_to_string(explicit).map_err(|source| ConfigError::Io {
+                context: format!("Failed to read config {}", explicit.display()),
+                source,
+            })?;
+            return serde_json::from_str(&raw).map_err(|source| ConfigError::Parse {
+                context: format!("Failed to parse config {}", explicit.display()),
+                source,
+            });
         }
 
         let default_path = Self::config_file_path();
@@ -616,48 +854,71 @@ impl AppConfig {
         Self::load_with_user_overlay(&default_path, &user_path)
     }
 
-    fn load_with_user_overlay(default_path: &Path, user_path: &Path) -> Result<Self, String> {
+    fn load_with_user_overlay(default_path: &Path, user_path: &Path) -> Result<Self, ConfigError> {
         if !default_path.is_file() {
-            return Err(format!(
-                "Required configuration file not found at {}",
-                default_path.display()
-            ));
+            return Err(ConfigError::NotFound {
+                path: default_path.to_path_buf(),
+            });
         }
-        let raw_default = fs::read_to_string(default_path)
-            .map_err(|e| format!("Failed to read config {}: {e}", default_path.display()))?;
-        let mut merged: serde_json::Value = serde_json::from_str(&raw_default)
-            .map_err(|e| format!("Failed to parse config {}: {e}", default_path.display()))?;
+        let raw_default = fs::read_to_string(default_path).map_err(|source| ConfigError::Io {
+            context: format!("Failed to read config {}", default_path.display()),
+            source,
+        })?;
+        let mut merged: serde_json::Value =
+            serde_json::from_str(&raw_default).map_err(|source| ConfigError::Parse {
+                context: format!("Failed to parse config {}", default_path.display()),
+                source,
+            })?;
 
         if user_path.is_file() {
-            let raw_user = fs::read_to_string(user_path)
-                .map_err(|e| format!("Failed to read user config {}: {e}", user_path.display()))?;
-            let user_val: serde_json::Value = serde_json::from_str(&raw_user)
-                .map_err(|e| format!("Failed to parse user config {}: {e}", user_path.display()))?;
+            let raw_user = fs::read_to_string(user_path).map_err(|source| ConfigError::Io {
+                context: format!("Failed to read user config {}", user_path.display()),
+                source,
+            })?;
+            let user_val: serde_json::Value =
+                serde_json::from_str(&raw_user).map_err(|source| ConfigError::Parse {
+                    context: format!("Failed to parse user config {}", user_path.display()),
+                    source,
+                })?;
             merge_json_values(&mut merged, &user_val);
         }
 
-        serde_json::from_value(merged)
-            .map_err(|e| format!("Failed to deserialize merged config: {e}"))
+        serde_json::from_value(merged).map_err(|source| ConfigError::Parse {
+            context: "Failed to deserialize merged config".to_string(),
+            source,
+        })
     }
 
     /// Persist user overrides (settings differing from `config.default.json`) to
     /// `.word-gremlin/config.user.json` with a `saved_at` UTC timestamp, leaving `config.default.json`
     /// untouched.
-    pub fn save(&self) -> Result<(), String> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if reading `config.default.json`, serializing overrides, creating the data directory, or writing/renaming the user config file fails.
+    pub fn save(&self) -> Result<(), ConfigError> {
         let default_path = Self::config_file_path();
         let user_path = Self::user_config_file_path();
         self.save_to_user_path(&default_path, &user_path)
     }
 
-    fn save_to_user_path(&self, default_path: &Path, user_path: &Path) -> Result<(), String> {
-        let current_val =
-            serde_json::to_value(self).map_err(|e| format!("Failed to serialize config: {e}"))?;
+    fn save_to_user_path(&self, default_path: &Path, user_path: &Path) -> Result<(), ConfigError> {
+        let current_val = serde_json::to_value(self).map_err(|source| ConfigError::Serialize {
+            context: "Failed to serialize config".to_string(),
+            source,
+        })?;
 
         let diff_val = if default_path.is_file() {
-            let raw_default = fs::read_to_string(default_path)
-                .map_err(|e| format!("Failed to read config {}: {e}", default_path.display()))?;
-            let default_val: serde_json::Value = serde_json::from_str(&raw_default)
-                .map_err(|e| format!("Failed to parse config {}: {e}", default_path.display()))?;
+            let raw_default =
+                fs::read_to_string(default_path).map_err(|source| ConfigError::Io {
+                    context: format!("Failed to read config {}", default_path.display()),
+                    source,
+                })?;
+            let default_val: serde_json::Value =
+                serde_json::from_str(&raw_default).map_err(|source| ConfigError::Parse {
+                    context: format!("Failed to parse config {}", default_path.display()),
+                    source,
+                })?;
             diff_json_values(&default_val, &current_val)
                 .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
         } else {
@@ -674,23 +935,103 @@ impl AppConfig {
         );
 
         if let Some(parent) = user_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                format!(
-                    "Failed to create config directory {}: {e}",
-                    parent.display()
-                )
+            fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
+                context: format!("Failed to create config directory {}", parent.display()),
+                source,
             })?;
         }
-        let json = serde_json::to_string_pretty(&serde_json::Value::Object(out_map))
-            .map_err(|e| format!("Failed to serialize user config: {e}"))?;
+        let json = serde_json::to_string_pretty(&serde_json::Value::Object(out_map)).map_err(
+            |source| ConfigError::Serialize {
+                context: "Failed to serialize user config".to_string(),
+                source,
+            },
+        )?;
         let tmp_path = user_path.with_extension("json.tmp");
-        fs::write(&tmp_path, format!("{json}\n"))
-            .map_err(|e| format!("Failed to write {}: {e}", tmp_path.display()))?;
-        fs::rename(&tmp_path, user_path)
-            .map_err(|e| format!("Failed to finalize {}: {e}", user_path.display()))
+        fs::write(&tmp_path, format!("{json}\n")).map_err(|source| ConfigError::Io {
+            context: format!("Failed to write {}", tmp_path.display()),
+            source,
+        })?;
+        fs::rename(&tmp_path, user_path).map_err(|source| ConfigError::Io {
+            context: format!("Failed to finalize {}", user_path.display()),
+            source,
+        })
     }
 }
 
+/// Resolved filesystem paths for Word Gremlin configuration, data, and skins.
+///
+/// Injectable into [`AppConfig::load_from_paths`] and [`AppConfig::save_to_paths`] for
+/// deterministic testing without relying on global environment variables or repository CWD.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub repo_root: PathBuf,
+    pub default_config: PathBuf,
+    pub user_config: PathBuf,
+    pub data_dir: PathBuf,
+    pub skins_dirs: Vec<PathBuf>,
+}
+
+impl AppPaths {
+    /// Discovers standard runtime paths using [`resolve_repo_root`] and [`resolve_data_dir`].
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn discover() -> Self {
+        let repo_root = resolve_repo_root();
+        let data_dir = resolve_data_dir();
+        let mut skins_dirs = vec![repo_root.join("skins")];
+        let user_skins = data_dir.join("skins");
+        if user_skins != skins_dirs[0] {
+            skins_dirs.push(user_skins);
+        }
+        Self {
+            default_config: AppConfig::config_file_path(),
+            user_config: data_dir.join("config.user.json"),
+            repo_root,
+            data_dir,
+            skins_dirs,
+        }
+    }
+
+    /// Constructs isolated paths rooted at `repo_root` (useful for tests and portable bundles).
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn from_root(repo_root: PathBuf) -> Self {
+        let data_dir = repo_root.join(".word-gremlin");
+        Self {
+            default_config: repo_root.join("config.default.json"),
+            user_config: data_dir.join("config.user.json"),
+            skins_dirs: vec![repo_root.join("skins"), data_dir.join("skins")],
+            repo_root,
+            data_dir,
+        }
+    }
+}
+
+impl AppConfig {
+    /// Loads configuration using the provided [`AppPaths`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if reading or parsing `paths.default_config` or `paths.user_config` fails.
+    #[allow(dead_code)]
+    pub fn load_from_paths(paths: &AppPaths) -> Result<Self, ConfigError> {
+        Self::load_with_user_overlay(&paths.default_config, &paths.user_config)
+    }
+
+    /// Saves sparse user overrides using the provided [`AppPaths`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if diffing or writing `paths.user_config` fails.
+    #[allow(dead_code)]
+    pub fn save_to_paths(&self, paths: &AppPaths) -> Result<(), ConfigError> {
+        self.save_to_user_path(&paths.default_config, &paths.user_config)
+    }
+}
+
+/// Resolves a relative or absolute `llama-server` executable path against the repository root.
+#[must_use]
 pub fn resolve_server_exe_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     let p = Path::new(trimmed);
@@ -702,7 +1043,8 @@ pub fn resolve_server_exe_path(raw: &str) -> PathBuf {
 }
 
 /// Locate the repository/portable root by checking the executable's own folder first,
-/// then walking up from current_dir or current_exe.
+/// then walking up from `current_dir` or `current_exe`.
+#[must_use]
 pub fn resolve_repo_root() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
@@ -729,6 +1071,7 @@ pub fn resolve_repo_root() -> PathBuf {
 }
 
 /// Resolve the `.word-gremlin` data directory.
+#[must_use]
 pub fn resolve_data_dir() -> PathBuf {
     let repo_data = resolve_repo_root().join(".word-gremlin");
     if repo_data.is_dir() {
@@ -740,14 +1083,20 @@ pub fn resolve_data_dir() -> PathBuf {
     repo_data
 }
 
+/// Returns the path to `.word-gremlin/dict.db`.
+#[must_use]
 pub fn resolve_dict_db_path() -> PathBuf {
     resolve_data_dir().join("dict.db")
 }
 
+/// Returns the path to `.word-gremlin/lexicon.fst`.
+#[must_use]
 pub fn resolve_lexicon_fst_path() -> PathBuf {
     resolve_data_dir().join("lexicon.fst")
 }
 
+/// Returns the ordered list of skin search directories (repo `skins/` then user `.word-gremlin/skins/`).
+#[must_use]
 pub fn resolve_skins_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![resolve_repo_root().join("skins")];
     let user_skins = resolve_data_dir().join("skins");
@@ -765,7 +1114,7 @@ mod tests {
     fn loads_unified_config() {
         let cfg = AppConfig::load(None).expect("config.default.json should load");
         assert_eq!(cfg.llm.host, "127.0.0.1");
-        assert_eq!(cfg.llm.port, 8088);
+        assert_eq!(cfg.llm.port.get(), 8088);
         assert!(cfg.llm.active_backend_config().is_ok());
     }
 
@@ -784,8 +1133,7 @@ mod tests {
             "wg_user_cfg_test_{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .map_or(0, |d| d.as_nanos())
         ));
         let user_path = dir.join("config.user.json");
 
@@ -825,5 +1173,58 @@ mod tests {
         assert!(reloaded.saved_at.is_some());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_paths_from_root_round_trips_config() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let paths = AppPaths::from_root(dir.path().to_path_buf());
+        let default_raw = fs::read_to_string(AppConfig::config_file_path()).expect("read default");
+        fs::write(&paths.default_config, default_raw).expect("write default");
+
+        let mut cfg = AppConfig::load_from_paths(&paths).expect("load_from_paths");
+        cfg.active_skin = "kitty".to_string();
+        cfg.save_to_paths(&paths).expect("save_to_paths");
+
+        let reloaded = AppConfig::load_from_paths(&paths).expect("reload");
+        assert_eq!(reloaded.active_skin, "kitty");
+    }
+
+    #[test]
+    fn validated_newtypes_enforce_bounds_and_voice_precedence() {
+        assert!(Port::new(0).is_none());
+        assert_eq!(Port::new(8088).expect("valid port").get(), 8088);
+        assert_eq!(HueDegrees::new(361).get(), 1);
+        assert_eq!(SaturationPercent::new(201).get(), 100);
+        assert_eq!(ValuePercent::new(10).get(), 20);
+        assert_eq!(ValuePercent::new(201).get(), 100);
+        assert_eq!(IdleSeconds::new(0).get(), 10);
+        assert_eq!(CycleSeconds::new(5).get(), 10);
+        assert_eq!(CycleSeconds::new(700).get(), 600);
+
+        let mut tts = TtsConfig::default();
+        assert_eq!(
+            tts.resolve_voice("gremlin", Some("skin_voice")),
+            "skin_voice"
+        );
+        tts.skin_voices
+            .insert("gremlin".to_string(), "custom_voice".to_string());
+        assert_eq!(
+            tts.resolve_voice("gremlin", Some("skin_voice")),
+            "custom_voice"
+        );
+
+        let mut mcp = McpConfig {
+            enabled: true,
+            allow_web: false,
+            config_path: String::new(),
+            disabled_tools: vec!["notes_append".to_string()],
+            disabled_servers: Vec::new(),
+        };
+        assert!(mcp.is_tool_enabled("dict_lookup"));
+        assert!(!mcp.is_tool_enabled("web_dict_lookup"));
+        assert!(!mcp.is_tool_enabled("notes_append"));
+        mcp.allow_web = true;
+        assert!(mcp.is_tool_enabled("web_dict_lookup"));
     }
 }

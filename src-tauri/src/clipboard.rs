@@ -11,12 +11,30 @@
 
 //! Clipboard polling watcher and OS paste automation.
 
-use crate::lexical::{LexicalEngine, LexicalReport};
+use crate::lexical::{LexicalEngine, LexicalError, LexicalReport};
 use arboard::Clipboard;
+
+/// Errors produced by clipboard monitoring and paste-fix operations.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ClipboardError {
+    /// Failed to open the system clipboard.
+    #[error("Clipboard unavailable: {0}")]
+    Unavailable(#[source] arboard::Error),
+    /// Failed to write corrected text to the system clipboard.
+    #[error("Failed to write clipboard: {0}")]
+    WriteFailed(#[source] arboard::Error),
+    /// Clipboard state mutex was poisoned.
+    #[error("{0}")]
+    LockPoisoned(String),
+    /// Lexical inspection of clipboard text failed.
+    #[error(transparent)]
+    Lexical(#[from] LexicalError),
+}
 use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -63,8 +81,36 @@ fn clipboard_has_unicode_text() -> bool {
     true
 }
 
+/// Opaque native window handle (`HWND` on Windows; `0` when absent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(transparent)]
+pub struct WindowHandle(isize);
+
+impl WindowHandle {
+    /// Sentinel representing no window handle (`0`).
+    pub const NONE: Self = Self(0);
+
+    /// Wraps a raw OS window handle value.
+    #[must_use]
+    pub const fn new(raw: isize) -> Self {
+        Self(raw)
+    }
+
+    /// Returns `true` if this handle is non-zero.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        self.0 != 0
+    }
+
+    /// Returns the underlying raw `isize` handle.
+    #[must_use]
+    pub const fn as_raw(self) -> isize {
+        self.0
+    }
+}
+
 #[cfg(windows)]
-fn foreground_external_hwnd() -> isize {
+fn foreground_external_hwnd() -> WindowHandle {
     #[link(name = "user32")]
     extern "system" {
         fn GetForegroundWindow() -> isize;
@@ -74,28 +120,28 @@ fn foreground_external_hwnd() -> isize {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd == 0 {
-            return 0;
+            return WindowHandle::NONE;
         }
         let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
+        GetWindowThreadProcessId(hwnd, &raw mut pid);
         if pid == std::process::id() {
-            0
+            WindowHandle::NONE
         } else {
-            hwnd
+            WindowHandle::new(hwnd)
         }
     }
 }
 
 #[cfg(not(windows))]
-fn foreground_external_hwnd() -> isize {
-    0
+fn foreground_external_hwnd() -> WindowHandle {
+    WindowHandle::NONE
 }
 
 struct ClipboardState {
     last_hash: u64,
     last_seq: u32,
     last_copy_at: Option<Instant>,
-    last_source_hwnd: isize,
+    last_source_hwnd: WindowHandle,
 }
 
 pub struct ClipboardSentinel {
@@ -104,22 +150,29 @@ pub struct ClipboardSentinel {
 }
 
 impl ClipboardSentinel {
+    /// Creates a new [`ClipboardSentinel`] initialized with the current OS clipboard sequence number.
+    #[must_use]
     pub fn new(enabled: bool) -> Self {
         Self {
             state: Mutex::new(ClipboardState {
                 last_hash: 0,
                 last_seq: clipboard_sequence_number(),
                 last_copy_at: None,
-                last_source_hwnd: 0,
+                last_source_hwnd: WindowHandle::NONE,
             }),
             enabled: Mutex::new(enabled),
         }
     }
 
-    pub fn last_source_hwnd(&self) -> isize {
-        self.state.lock().map(|g| g.last_source_hwnd).unwrap_or(0)
+    /// Returns the native window handle (`HWND`) that held focus when the last clipboard copy was observed.
+    #[must_use]
+    pub fn last_source_hwnd(&self) -> WindowHandle {
+        self.state
+            .lock()
+            .map_or(WindowHandle::NONE, |g| g.last_source_hwnd)
     }
 
+    /// Enables or disables passive clipboard monitoring.
     pub fn set_enabled(&self, enabled: bool) {
         if let Ok(mut guard) = self.enabled.lock() {
             *guard = enabled;
@@ -127,10 +180,14 @@ impl ClipboardSentinel {
     }
 
     /// Write accepted fix to the system clipboard and record its hash/sequence so we don't re-trigger.
-    pub fn apply_fix(&self, corrected: &str) -> Result<(), String> {
-        let mut cb = Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?;
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the system clipboard cannot be opened or written.
+    pub fn apply_fix(&self, corrected: &str) -> Result<(), ClipboardError> {
+        let mut cb = Clipboard::new().map_err(ClipboardError::Unavailable)?;
         cb.set_text(corrected.to_string())
-            .map_err(|e| format!("Failed to write clipboard: {e}"))?;
+            .map_err(ClipboardError::WriteFailed)?;
         if let Ok(mut guard) = self.state.lock() {
             guard.last_hash = hash_text(corrected);
             guard.last_seq = clipboard_sequence_number();
@@ -140,20 +197,26 @@ impl ClipboardSentinel {
     }
 
     /// Poll clipboard:
-    /// - Single Ctrl+C: emits only when spelling/grammar issues are found (words, sentences, or paragraphs).
-    /// - Double Ctrl+C (within 2.0s on same text): also emits dictionary lookup or re-summons finding.
-    pub fn poll_once(&self, engine: &LexicalEngine) -> Result<Option<LexicalReport>, String> {
-        let enabled = self.enabled.lock().map(|g| *g).unwrap_or(false);
+    /// - Single `Ctrl+C`: emits only when spelling/grammar issues are found (words, sentences, or paragraphs).
+    /// - Double `Ctrl+C` (within 2.0s on same text): also emits dictionary lookup or re-summons finding.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the clipboard state mutex is poisoned or reading clipboard text fails.
+    pub fn poll_once(
+        &self,
+        engine: &LexicalEngine,
+    ) -> Result<Option<LexicalReport>, ClipboardError> {
+        let enabled = self.enabled.lock().is_ok_and(|g| *g);
         if !enabled {
             return Ok(None);
         }
 
         let seq = clipboard_sequence_number();
         {
-            let mut guard = self
-                .state
-                .lock()
-                .map_err(|_| "Clipboard state lock poisoned".to_string())?;
+            let mut guard = self.state.lock().map_err(|_| {
+                ClipboardError::LockPoisoned("Clipboard state lock poisoned".to_string())
+            })?;
             if seq != 0 && seq == guard.last_seq {
                 return Ok(None);
             }
@@ -164,24 +227,22 @@ impl ClipboardSentinel {
         }
 
         let text = {
-            let mut cb = Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?;
-            match cb.get_text() {
-                Ok(t) => t,
-                Err(_) => {
-                    if let Ok(mut guard) = self.state.lock() {
-                        guard.last_seq = seq;
-                    }
-                    return Ok(None);
+            let mut cb = Clipboard::new().map_err(ClipboardError::Unavailable)?;
+            if let Ok(t) = cb.get_text() {
+                t
+            } else {
+                if let Ok(mut guard) = self.state.lock() {
+                    guard.last_seq = seq;
                 }
+                return Ok(None);
             }
         };
         let h = hash_text(&text);
 
         let is_double_copy = {
-            let mut guard = self
-                .state
-                .lock()
-                .map_err(|_| "Clipboard state lock poisoned".to_string())?;
+            let mut guard = self.state.lock().map_err(|_| {
+                ClipboardError::LockPoisoned("Clipboard state lock poisoned".to_string())
+            })?;
 
             let same_seq = seq != 0 && seq == guard.last_seq;
             let same_hash = h == guard.last_hash;
@@ -193,14 +254,13 @@ impl ClipboardSentinel {
             let double_copy = same_hash
                 && guard
                     .last_copy_at
-                    .map(|t| t.elapsed() <= Duration::from_millis(2000))
-                    .unwrap_or(false);
+                    .is_some_and(|t| t.elapsed() <= Duration::from_millis(2000));
 
             guard.last_hash = h;
             guard.last_seq = seq;
             guard.last_copy_at = Some(Instant::now());
             let hwnd = foreground_external_hwnd();
-            if hwnd != 0 {
+            if hwnd.is_valid() {
                 guard.last_source_hwnd = hwnd;
             }
             double_copy
@@ -294,19 +354,21 @@ mod win_input {
     }
 }
 
+/// Restores focus to `target_hwnd` (if valid) and synthesizes a `Ctrl+V` paste keystroke on Windows.
 #[cfg(windows)]
-pub fn synthesize_ctrl_v(target_hwnd: isize) {
+pub fn synthesize_ctrl_v(target_hwnd: WindowHandle) {
     use win_input::{
         AttachThreadInput, BringWindowToTop, GetAsyncKeyState, GetCurrentThreadId,
         GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SendInput,
         SetForegroundWindow, ShowWindow, INPUT, INPUT_KEYBOARD, INPUT_UNION, KEYBDINPUT,
         KEYEVENTF_KEYUP, SW_RESTORE, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
     };
+    let raw_hwnd = target_hwnd.as_raw();
     // SAFETY: Win32 window focus, key state, and SendInput calls with valid structs.
     unsafe {
-        if target_hwnd != 0 && IsWindow(target_hwnd) != 0 {
-            if IsIconic(target_hwnd) != 0 {
-                let _ = ShowWindow(target_hwnd, SW_RESTORE);
+        if target_hwnd.is_valid() && IsWindow(raw_hwnd) != 0 {
+            if IsIconic(raw_hwnd) != 0 {
+                let _ = ShowWindow(raw_hwnd, SW_RESTORE);
             }
 
             let cur_tid = GetCurrentThreadId();
@@ -316,7 +378,7 @@ pub fn synthesize_ctrl_v(target_hwnd: isize) {
             } else {
                 0
             };
-            let target_tid = GetWindowThreadProcessId(target_hwnd, std::ptr::null_mut());
+            let target_tid = GetWindowThreadProcessId(raw_hwnd, std::ptr::null_mut());
 
             let attached_fg =
                 fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
@@ -325,8 +387,8 @@ pub fn synthesize_ctrl_v(target_hwnd: isize) {
                 && target_tid != fg_tid
                 && AttachThreadInput(cur_tid, target_tid, 1) != 0;
 
-            let _ = BringWindowToTop(target_hwnd);
-            let _ = SetForegroundWindow(target_hwnd);
+            let _ = BringWindowToTop(raw_hwnd);
+            let _ = SetForegroundWindow(raw_hwnd);
 
             if attached_target {
                 let _ = AttachThreadInput(cur_tid, target_tid, 0);
@@ -337,7 +399,7 @@ pub fn synthesize_ctrl_v(target_hwnd: isize) {
 
             let mut focused = false;
             for _ in 0..27 {
-                if GetForegroundWindow() == target_hwnd {
+                if GetForegroundWindow() == raw_hwnd {
                     focused = true;
                     break;
                 }
@@ -375,7 +437,7 @@ pub fn synthesize_ctrl_v(target_hwnd: isize) {
                     },
                 },
             };
-            SendInput(1, &inp, std::mem::size_of::<INPUT>() as i32);
+            SendInput(1, &raw const inp, std::mem::size_of::<INPUT>() as i32);
         };
 
         send_key(VK_CONTROL, 0);
@@ -387,9 +449,275 @@ pub fn synthesize_ctrl_v(target_hwnd: isize) {
     }
 }
 
+/// No-op stub for `synthesize_ctrl_v` on non-Windows targets.
 #[cfg(not(windows))]
-pub fn synthesize_ctrl_v(_target_hwnd: isize) {}
+pub fn synthesize_ctrl_v(_target_hwnd: WindowHandle) {}
 
+#[cfg(windows)]
+static CLIPBOARD_LISTENER_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Signals the background clipboard listener window to close and exit its message loop.
+#[cfg(windows)]
+pub fn signal_clipboard_shutdown() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    const WM_CLOSE: u32 = 0x0010;
+    let hwnd = CLIPBOARD_LISTENER_HWND.swap(0, Ordering::AcqRel);
+    if hwnd != 0 {
+        // SAFETY: Posting WM_CLOSE to a valid message-only window handle on shutdown.
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+}
+
+/// No-op shutdown signal for non-Windows targets.
+#[cfg(not(windows))]
+pub fn signal_clipboard_shutdown() {}
+
+#[cfg(windows)]
+mod win_listener {
+    use super::{
+        AppHandle, Arc, AtomicBool, ClipboardFindingEvent, ClipboardSentinel, Emitter,
+        LexicalEngine, Mutex, Ordering, CLIPBOARD_LISTENER_HWND,
+    };
+    use std::ffi::c_void;
+
+    const WM_DESTROY: u32 = 0x0002;
+    const WM_CLOSE: u32 = 0x0010;
+    const WM_NCDESTROY: u32 = 0x0082;
+    const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+    const HWND_MESSAGE: isize = -3;
+    const GWLP_USERDATA: i32 = -21;
+
+    #[repr(C)]
+    struct WNDCLASSEXW {
+        cb_size: u32,
+        style: u32,
+        lpfn_wnd_proc: Option<unsafe extern "system" fn(isize, u32, usize, isize) -> isize>,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: isize,
+        h_icon: isize,
+        h_cursor: isize,
+        hbr_background: isize,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+        h_icon_sm: isize,
+    }
+
+    #[repr(C)]
+    struct POINT {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct MSG {
+        hwnd: isize,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt: POINT,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClassExW(lpwcx: *const WNDCLASSEXW) -> u16;
+        fn CreateWindowExW(
+            dw_ex_style: u32,
+            lp_class_name: *const u16,
+            lp_window_name: *const u16,
+            dw_style: u32,
+            x: i32,
+            y: i32,
+            n_width: i32,
+            n_height: i32,
+            h_wnd_parent: isize,
+            h_menu: isize,
+            h_instance: isize,
+            lp_param: *const c_void,
+        ) -> isize;
+        fn DestroyWindow(hwnd: isize) -> i32;
+        fn DefWindowProcW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn GetMessageW(
+            lp_msg: *mut MSG,
+            hwnd: isize,
+            w_msg_filter_min: u32,
+            w_msg_filter_max: u32,
+        ) -> i32;
+        fn TranslateMessage(lp_msg: *const MSG) -> i32;
+        fn DispatchMessageW(lp_msg: *const MSG) -> isize;
+        fn PostQuitMessage(n_exit_code: i32);
+        fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
+        fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
+        fn AddClipboardFormatListener(hwnd: isize) -> i32;
+        fn RemoveClipboardFormatListener(hwnd: isize) -> i32;
+    }
+
+    struct ClipboardWndCtx {
+        app: AppHandle,
+        sentinel: Arc<ClipboardSentinel>,
+        engine: Arc<Mutex<LexicalEngine>>,
+        shutdown: Arc<AtomicBool>,
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: isize,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+        match msg {
+            WM_CLIPBOARDUPDATE => {
+                // SAFETY: GWLP_USERDATA holds a valid Box<ClipboardWndCtx> pointer until WM_NCDESTROY.
+                let ptr =
+                    unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const ClipboardWndCtx;
+                if !ptr.is_null() {
+                    let ctx = unsafe { &*ptr };
+                    if !ctx.shutdown.load(Ordering::Relaxed) {
+                        let report_opt = {
+                            if let Ok(eng) = ctx.engine.lock() {
+                                match ctx.sentinel.poll_once(&eng) {
+                                    Ok(opt) => opt,
+                                    Err(err) => {
+                                        tracing::debug!(error = %err, "Clipboard inspection skipped");
+                                        None
+                                    }
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(report) = report_opt {
+                            if let Err(err) = ctx.app.emit(
+                                "gremlin://lexical-finding",
+                                ClipboardFindingEvent { report },
+                            ) {
+                                tracing::warn!(error = %err, "Failed emitting lexical-finding event");
+                            }
+                        }
+                    }
+                }
+                0
+            }
+            WM_CLOSE => {
+                // SAFETY: hwnd is our message-only clipboard listener window.
+                unsafe {
+                    let _ = RemoveClipboardFormatListener(hwnd);
+                    let _ = DestroyWindow(hwnd);
+                }
+                0
+            }
+            WM_DESTROY => {
+                // SAFETY: Exits the GetMessageW loop on this thread.
+                unsafe {
+                    PostQuitMessage(0);
+                }
+                0
+            }
+            WM_NCDESTROY => {
+                // SAFETY: Reclaims the Box<ClipboardWndCtx> allocated when the window was created.
+                let ptr =
+                    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut ClipboardWndCtx;
+                if !ptr.is_null() {
+                    unsafe {
+                        drop(Box::from_raw(ptr));
+                    }
+                }
+                // SAFETY: Forward final cleanup to DefWindowProcW.
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            _ => {
+                // SAFETY: Default Win32 message processing.
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+        }
+    }
+
+    pub fn run(
+        app: AppHandle,
+        sentinel: Arc<ClipboardSentinel>,
+        engine: Arc<Mutex<LexicalEngine>>,
+        shutdown: Arc<AtomicBool>,
+    ) {
+        let class_name: Vec<u16> = "WordGremlinClipboardListener\0".encode_utf16().collect();
+        // SAFETY: Registers a message-only window class and runs a dedicated Win32 GetMessageW loop.
+        unsafe {
+            let h_instance = GetModuleHandleW(std::ptr::null());
+            let wc = WNDCLASSEXW {
+                cb_size: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: 0,
+                lpfn_wnd_proc: Some(wnd_proc),
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance,
+                h_icon: 0,
+                h_cursor: 0,
+                hbr_background: 0,
+                lpsz_menu_name: std::ptr::null(),
+                lpsz_class_name: class_name.as_ptr(),
+                h_icon_sm: 0,
+            };
+            let _ = RegisterClassExW(&raw const wc);
+
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                class_name.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                0,
+                h_instance,
+                std::ptr::null(),
+            );
+            if hwnd == 0 {
+                tracing::warn!("Failed to create Win32 message-only clipboard listener window");
+                return;
+            }
+
+            let ctx = Box::new(ClipboardWndCtx {
+                app,
+                sentinel,
+                engine,
+                shutdown: Arc::clone(&shutdown),
+            });
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(ctx) as isize);
+
+            if AddClipboardFormatListener(hwnd) == 0 {
+                tracing::warn!("AddClipboardFormatListener failed; clipboard watcher inactive");
+                let _ = DestroyWindow(hwnd);
+                return;
+            }
+
+            CLIPBOARD_LISTENER_HWND.store(hwnd, Ordering::Release);
+            if shutdown.load(Ordering::Relaxed) {
+                super::signal_clipboard_shutdown();
+            }
+
+            let mut msg = std::mem::zeroed::<MSG>();
+            while GetMessageW(&raw mut msg, 0, 0, 0) > 0 {
+                let _ = TranslateMessage(&raw const msg);
+                let _ = DispatchMessageW(&raw const msg);
+            }
+            CLIPBOARD_LISTENER_HWND.store(0, Ordering::Release);
+        }
+    }
+}
+
+/// Spawns the background clipboard watcher thread that emits `lexical-finding` events until `shutdown` is set.
 pub fn spawn_clipboard_watcher(
     app: AppHandle,
     sentinel: Arc<ClipboardSentinel>,
@@ -399,32 +727,39 @@ pub fn spawn_clipboard_watcher(
     if let Err(err) = std::thread::Builder::new()
         .name("gremlin-clipboard".to_string())
         .spawn(move || {
-            while !shutdown.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(250));
-                if shutdown.load(Ordering::Relaxed) {
-                    break;
-                }
-            let report_opt = {
-                let Ok(eng) = engine.lock() else {
-                    continue;
-                };
-                match sentinel.poll_once(&eng) {
-                    Ok(opt) => opt,
-                    Err(err) => {
-                        tracing::debug!(error = %err, "Clipboard poll skipped");
-                        None
+            #[cfg(windows)]
+            {
+                win_listener::run(app, sentinel, engine, shutdown);
+            }
+            #[cfg(not(windows))]
+            {
+                while !shutdown.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let report_opt = {
+                        let Ok(eng) = engine.lock() else {
+                            continue;
+                        };
+                        match sentinel.poll_once(&eng) {
+                            Ok(opt) => opt,
+                            Err(err) => {
+                                tracing::debug!(error = %err, "Clipboard poll skipped");
+                                None
+                            }
+                        }
+                    };
+                    if let Some(report) = report_opt {
+                        if let Err(err) = app.emit(
+                            "gremlin://lexical-finding",
+                            ClipboardFindingEvent { report },
+                        ) {
+                            tracing::warn!(error = %err, "Failed emitting lexical-finding event");
+                        }
                     }
                 }
-            };
-            if let Some(report) = report_opt {
-                if let Err(err) = app.emit(
-                    "gremlin://lexical-finding",
-                    ClipboardFindingEvent { report },
-                ) {
-                    tracing::warn!(error = %err, "Failed emitting lexical-finding event");
-                }
             }
-        }
         })
     {
         tracing::warn!(error = %err, "Failed to spawn clipboard watcher thread");

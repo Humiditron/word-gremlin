@@ -56,10 +56,8 @@ pub struct LlmSettingsDto {
 
 fn build_remote_dto(remote: &config::OpenAiConfig) -> RemoteProviderDto {
     let env_name = remote.api_key_env.trim();
-    let has_env_key = !env_name.is_empty()
-        && std::env::var(env_name)
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false);
+    let has_env_key =
+        !env_name.is_empty() && std::env::var(env_name).is_ok_and(|v| !v.trim().is_empty());
     RemoteProviderDto {
         base_url: remote.base_url.clone(),
         model: remote.model.clone(),
@@ -73,6 +71,8 @@ fn build_remote_dto(remote: &config::OpenAiConfig) -> RemoteProviderDto {
     }
 }
 
+/// Builds a frontend-ready [`LlmSettingsDto`] snapshot from `cfg`, including environment-key status and available local backends.
+#[must_use]
 pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
     let mut remotes = HashMap::new();
     remotes.insert(
@@ -132,6 +132,11 @@ pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
     }
 }
 
+/// Sends a user `prompt` (with optional `system_prompt` override) through the LLM sidecar/remote chat loop.
+///
+/// # Errors
+///
+/// Returns an error if the configured provider/backend is invalid, the sidecar fails to start, or the chat completion request fails.
 #[tauri::command]
 pub async fn chat_send(
     state: State<'_, AppState>,
@@ -141,19 +146,42 @@ pub async fn chat_send(
     let sys = system_prompt.unwrap_or_else(|| {
         "You are Pixel Word Gremlin, a crisp, helpful desktop writing co-pilot.".to_string()
     });
-    state.sidecar.chat_completion(&prompt, &sys).await
+    state
+        .sidecar
+        .chat_completion(&prompt, &sys)
+        .await
+        .map_err(|e| e.to_string())
 }
 
+/// Returns the current health and configuration status of the LLM sidecar.
+///
+/// # Errors
+///
+/// Currently infallible; returns `Result` to satisfy the Tauri command signature.
 #[tauri::command]
 pub async fn sidecar_status(state: State<'_, AppState>) -> Result<SidecarStatus, String> {
     Ok(state.sidecar.status().await)
 }
 
+/// Rewrites or fixes `text` using the active LLM provider without tool calls.
+///
+/// # Errors
+///
+/// Returns an error if the configured provider/backend fails or returns an empty/invalid response.
 #[tauri::command]
 pub async fn smart_fix_text(state: State<'_, AppState>, text: String) -> Result<String, String> {
-    state.sidecar.smart_fix(&text).await
+    state
+        .sidecar
+        .smart_fix(&text)
+        .await
+        .map_err(|e| e.to_string())
 }
 
+/// Returns the current LLM provider, sampling parameters, and backend status.
+///
+/// # Errors
+///
+/// Returns an error if the application config mutex is poisoned.
 #[tauri::command]
 pub fn get_llm_settings(state: State<'_, AppState>) -> Result<LlmSettingsDto, String> {
     let cfg = state
@@ -178,6 +206,11 @@ pub struct SaveLlmSettingsRequest {
     pub max_tokens: Option<u32>,
 }
 
+/// Validates and persists updated LLM provider, endpoint, API key, and sampling settings.
+///
+/// # Errors
+///
+/// Returns an error if `provider` or `active_backend` is invalid, the config mutex is poisoned, saving config fails, or updating the sidecar fails.
 #[tauri::command]
 pub fn save_llm_settings(
     state: State<'_, AppState>,
@@ -208,7 +241,7 @@ pub fn save_llm_settings(
             .config
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
-        cfg.llm.provider = clean_provider.clone();
+        cfg.llm.provider.clone_from(&clean_provider);
         if let Some(backend_name) = active_backend {
             let clean_backend = backend_name.trim();
             if !clean_backend.is_empty() {
@@ -264,7 +297,7 @@ pub fn save_llm_settings(
                 cfg.llm.max_tokens = mt.clamp(64, 8192);
             }
         }
-        cfg.save()?;
+        cfg.save().map_err(|e| e.to_string())?;
         cfg.clone()
     };
     state
@@ -274,6 +307,11 @@ pub fn save_llm_settings(
     Ok(build_llm_settings_dto(&updated))
 }
 
+/// Queries the configured remote OpenAI-compatible provider for available models.
+///
+/// # Errors
+///
+/// Returns an error if the provider is unsupported, credentials/base URL are invalid, or the HTTP request fails.
 #[tauri::command]
 pub async fn list_remote_models(
     state: State<'_, AppState>,
@@ -293,13 +331,27 @@ pub async fn list_remote_models(
             chat_only.unwrap_or(true),
         )
         .await
+        .map_err(|e| e.to_string())
 }
 
+/// Lists curated local GGUF model profiles and whether each is already downloaded.
+///
+/// # Errors
+///
+/// Returns an error if inspecting the models directory fails.
 #[tauri::command]
 pub fn list_model_profiles(state: State<'_, AppState>) -> Result<Vec<ModelProfileStatus>, String> {
-    state.sidecar.list_model_profiles()
+    state
+        .sidecar
+        .list_model_profiles()
+        .map_err(|e| e.to_string())
 }
 
+/// Selects or downloads a curated GGUF `profile_key`, switches the provider to `local`, and persists config.
+///
+/// # Errors
+///
+/// Returns an error if the profile is unknown, downloading/verifying the model fails, the config mutex is poisoned, saving config fails, or updating the sidecar fails.
 #[tauri::command]
 pub async fn select_or_download_model(
     app: tauri::AppHandle,
@@ -309,7 +361,8 @@ pub async fn select_or_download_model(
     let filename = state
         .sidecar
         .download_model_profile(&profile_key, &app)
-        .await?;
+        .await
+        .map_err(|e| e.to_string())?;
     let updated = {
         let mut cfg = state
             .config
@@ -317,7 +370,7 @@ pub async fn select_or_download_model(
             .map_err(|_| "Config lock poisoned".to_string())?;
         cfg.llm.provider = "local".to_string();
         cfg.llm.model_filename = filename;
-        cfg.save()?;
+        cfg.save().map_err(|e| e.to_string())?;
         cfg.clone()
     };
     state
@@ -327,6 +380,11 @@ pub async fn select_or_download_model(
     Ok(build_llm_settings_dto(&updated))
 }
 
+/// Downloads and installs a `llama.cpp` backend preset, activates it, and persists config.
+///
+/// # Errors
+///
+/// Returns an error if `backend_name` is unknown, downloading/extracting the backend fails, the config mutex is poisoned, saving config fails, or updating the sidecar fails.
 #[tauri::command]
 pub async fn install_llama_backend(
     app: tauri::AppHandle,
@@ -337,7 +395,8 @@ pub async fn install_llama_backend(
     let (server_exe, n_gpu_layers, _tag) = state
         .sidecar
         .install_llama_backend(&clean_name, &app)
-        .await?;
+        .await
+        .map_err(|e| e.to_string())?;
     let updated = {
         let mut cfg = state
             .config
@@ -352,7 +411,7 @@ pub async fn install_llama_backend(
         );
         cfg.llm.active_backend = clean_name;
         cfg.llm.provider = "local".to_string();
-        cfg.save()?;
+        cfg.save().map_err(|e| e.to_string())?;
         cfg.clone()
     };
     state
@@ -362,24 +421,47 @@ pub async fn install_llama_backend(
     Ok(build_llm_settings_dto(&updated))
 }
 
+/// Stops the local `llama-server` sidecar process if it is currently running.
+///
+/// # Errors
+///
+/// Currently infallible; returns `Result` to satisfy the Tauri command signature.
 #[tauri::command]
 pub fn sidecar_stop(state: State<'_, AppState>) -> Result<(), String> {
     state.sidecar.stop();
     Ok(())
 }
 
+/// Toggles whether multi-turn chat history is persisted in the sidecar and returns the resulting state.
 #[tauri::command]
 pub fn set_chat_context(state: State<'_, AppState>, enabled: bool) -> bool {
     state.sidecar.set_persist_context(enabled);
     state.sidecar.is_persist_context()
 }
 
+/// Clears all retained chat history in the LLM sidecar.
 #[tauri::command]
 pub fn clear_chat_history(state: State<'_, AppState>) {
     state.sidecar.clear_chat_history();
 }
 
+/// Removes a specific message matching `role` and `content` from the sidecar chat history.
 #[tauri::command]
 pub fn delete_chat_message(state: State<'_, AppState>, role: String, content: String) {
     state.sidecar.delete_chat_message(&role, &content);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_llm_settings_dto_populates_remotes_and_presets() {
+        let cfg = AppConfig::load(None).expect("load default config");
+        let dto = build_llm_settings_dto(&cfg);
+        assert!(dto.remotes.contains_key("openrouter"));
+        assert!(dto.remotes.contains_key("agnes"));
+        assert!(dto.remotes.contains_key("gemini"));
+        assert!(!dto.backends.is_empty());
+    }
 }

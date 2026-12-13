@@ -9,12 +9,13 @@
 ######################################################
 */
 
-//! Pure-Rust Pandora JSON API client ported from `libpiano` (`pianobar`: https://codeberg.org/purplesym/pianobar).
+//! Pure-Rust Pandora JSON API client ported from `libpiano` (`pianobar`: <https://codeberg.org/purplesym/pianobar>).
 
 use crate::blowfish::Blowfish;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
@@ -78,8 +79,42 @@ pub struct TrackInfo {
     pub loved: bool,
 }
 
+/// HTTP RPC transport abstraction for [`PandoraClient`], enabling deterministic mock testing.
+pub trait PandoraTransport: Send + Sync {
+    /// Sends a raw POST RPC request to `url` with `body` and returns `(status_code, response_text)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PandoraError::Network`] or [`PandoraError::Other`] if the HTTP call fails.
+    fn post_rpc(
+        &self,
+        url: &str,
+        body: &str,
+    ) -> Result<(reqwest::StatusCode, String), PandoraError>;
+}
+
+struct ReqwestPandoraTransport(Client);
+
+impl PandoraTransport for ReqwestPandoraTransport {
+    fn post_rpc(
+        &self,
+        url: &str,
+        body: &str,
+    ) -> Result<(reqwest::StatusCode, String), PandoraError> {
+        let resp = self
+            .0
+            .post(url)
+            .header("Content-Type", "text/plain")
+            .body(body.to_string())
+            .send()?;
+        let status = resp.status();
+        let text = resp.text()?;
+        Ok((status, text))
+    }
+}
+
 pub struct PandoraClient {
-    http: Client,
+    transport: Arc<dyn PandoraTransport>,
     bf_in: Blowfish,
     bf_out: Blowfish,
     partner_id: i64,
@@ -90,6 +125,11 @@ pub struct PandoraClient {
 }
 
 impl PandoraClient {
+    /// Creates a new unauthenticated [`PandoraClient`] with configured HTTP timeouts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if building the underlying `reqwest::blocking::Client` fails.
     pub fn new() -> Result<Self, PandoraError> {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
@@ -99,8 +139,16 @@ impl PandoraClient {
             .map_err(|e| {
                 PandoraError::Other(format!("Failed to build Pandora HTTP client: {e}"))
             })?;
-        Ok(Self {
+        Ok(Self::with_transport(Arc::new(ReqwestPandoraTransport(
             http,
+        ))))
+    }
+
+    /// Creates a new unauthenticated [`PandoraClient`] backed by a custom [`PandoraTransport`].
+    #[must_use]
+    pub fn with_transport(transport: Arc<dyn PandoraTransport>) -> Self {
+        Self {
+            transport,
             bf_in: Blowfish::new(IN_KEY),
             bf_out: Blowfish::new(OUT_KEY),
             partner_id: 0,
@@ -108,35 +156,28 @@ impl PandoraClient {
             user_id: String::new(),
             user_auth_token: String::new(),
             time_offset: 0,
-        })
+        }
     }
 
     fn now_secs() -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
+            .map_or(0, |d| d.as_secs() as i64)
     }
 
     fn sync_time(&self) -> i64 {
         Self::now_secs() - self.time_offset
     }
 
-    pub fn is_logged_in(&self) -> bool {
+    /// Returns `true` if both `user_auth_token` and `user_id` are populated from a prior login.
+    #[must_use]
+    pub const fn is_logged_in(&self) -> bool {
         !self.user_auth_token.is_empty() && !self.user_id.is_empty()
     }
 
     fn post_rpc(&self, query: &str, body: &str) -> Result<Value, PandoraError> {
         let url = format!("{RPC_BASE}?{query}");
-        let resp = self
-            .http
-            .post(&url)
-            .header("Content-Type", "text/plain")
-            .body(body.to_string())
-            .send()?;
-
-        let status = resp.status();
-        let text = resp.text()?;
+        let (status, text) = self.transport.post_rpc(&url, body)?;
         if !status.is_success() {
             return Err(PandoraError::Http { status, body: text });
         }
@@ -160,6 +201,12 @@ impl PandoraClient {
         Ok(v.get("result").cloned().unwrap_or(Value::Null))
     }
 
+    /// Authenticates partner and user sessions against Pandora's JSON RPC API and stores session tokens.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `username` or `password` is empty, partner/user decryption fails,
+    /// HTTP transport fails, or Pandora returns a non-`ok` status.
     pub fn login(&mut self, username: &str, password: &str) -> Result<(), PandoraError> {
         if username.trim().is_empty() || password.is_empty() {
             return Err(PandoraError::Other("Pandora username or password is empty. Save credentials in Settings -> Radio & Music.".to_string()));
@@ -197,7 +244,7 @@ impl PandoraClient {
         let ts_digits: String = dec[4..]
             .iter()
             .map(|&b| b as char)
-            .take_while(|c| c.is_ascii_digit())
+            .take_while(char::is_ascii_digit)
             .collect();
         let server_ts: i64 = ts_digits
             .parse()
@@ -251,6 +298,11 @@ impl PandoraClient {
         self.post_rpc(&query, &enc)
     }
 
+    /// Fetches the authenticated user's Pandora station list.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session is expired, HTTP transport fails, or Pandora returns an API error.
     pub fn get_stations(&self) -> Result<Vec<StationInfo>, PandoraError> {
         let res = self.post_authed("user.getStationList", json!({ "returnAllStations": true }))?;
         let Some(arr) = res.get("stations").and_then(Value::as_array) else {
@@ -283,6 +335,11 @@ impl PandoraClient {
         Ok(out)
     }
 
+    /// Fetches the next batch of playable tracks for `station_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session is expired, HTTP transport fails, or Pandora returns an API error.
     pub fn get_playlist(&self, station_id: &str) -> Result<Vec<TrackInfo>, PandoraError> {
         let res = self.post_authed(
             "station.getPlaylist",
@@ -368,6 +425,11 @@ impl PandoraClient {
         Ok(tracks)
     }
 
+    /// Submits positive (thumb-up) or negative (thumb-down) feedback for `track_token` on `station_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session is expired, HTTP transport fails, or Pandora returns an API error.
     pub fn add_feedback(
         &self,
         station_id: &str,
@@ -385,6 +447,11 @@ impl PandoraClient {
         Ok(())
     }
 
+    /// Marks `track_token` as tired/snoozed so Pandora skips it for 30 days.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session is expired, HTTP transport fails, or Pandora returns an API error.
     pub fn sleep_song(&self, track_token: &str) -> Result<(), PandoraError> {
         let _ = self.post_authed(
             "user.sleepSong",
@@ -393,5 +460,192 @@ impl PandoraClient {
             }),
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    struct MockTransport {
+        responses: Mutex<VecDeque<(reqwest::StatusCode, String)>>,
+        recorded: Mutex<Vec<(String, String)>>,
+    }
+
+    impl MockTransport {
+        fn new(responses: Vec<(reqwest::StatusCode, String)>) -> Self {
+            Self {
+                responses: Mutex::new(VecDeque::from(responses)),
+                recorded: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl PandoraTransport for MockTransport {
+        fn post_rpc(
+            &self,
+            url: &str,
+            body: &str,
+        ) -> Result<(reqwest::StatusCode, String), PandoraError> {
+            self.recorded
+                .lock()
+                .expect("lock recorded")
+                .push((url.to_string(), body.to_string()));
+            self.responses
+                .lock()
+                .expect("lock responses")
+                .pop_front()
+                .ok_or_else(|| PandoraError::Other("No mock response queued".to_string()))
+        }
+    }
+
+    fn encrypted_sync_time() -> String {
+        let bf_in = Blowfish::new(IN_KEY);
+        bf_in.encrypt_ecb_hex("00001700000000")
+    }
+
+    fn partner_ok_json() -> String {
+        json!({
+            "stat": "ok",
+            "result": {
+                "partnerAuthToken": "P_TOKEN",
+                "partnerId": "42",
+                "syncTime": encrypted_sync_time(),
+            }
+        })
+        .to_string()
+    }
+
+    fn user_ok_json() -> String {
+        json!({
+            "stat": "ok",
+            "result": {
+                "userId": "U_123",
+                "userAuthToken": "U_TOKEN",
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn login_stations_playlist_and_feedback_succeed() {
+        let transport = Arc::new(MockTransport::new(vec![
+            (reqwest::StatusCode::OK, partner_ok_json()),
+            (reqwest::StatusCode::OK, user_ok_json()),
+            (
+                reqwest::StatusCode::OK,
+                json!({
+                    "stat": "ok",
+                    "result": {
+                        "stations": [
+                            {"stationToken": "ST1", "stationName": "Synthwave", "isQuickMix": false},
+                            {"stationToken": "ST2", "stationName": "QuickMix", "isQuickMix": true},
+                            {"stationToken": "", "stationName": "Invalid", "isQuickMix": false},
+                        ]
+                    }
+                })
+                .to_string(),
+            ),
+            (
+                reqwest::StatusCode::OK,
+                json!({
+                    "stat": "ok",
+                    "result": {
+                        "items": [
+                            {
+                                "artistName": "The Midnight",
+                                "songName": "Sunset",
+                                "albumName": "Endless Summer",
+                                "trackToken": "TT1",
+                                "stationId": "ST1",
+                                "albumArtUrl": "https://img.example/1.jpg",
+                                "trackLength": 240,
+                                "songRating": 1,
+                                "audioUrlMap": {
+                                    "highQuality": {"audioUrl": "https://audio.example/1.mp4"}
+                                }
+                            },
+                            {
+                                "adToken": "AD_SKIP_ME"
+                            }
+                        ]
+                    }
+                })
+                .to_string(),
+            ),
+            (reqwest::StatusCode::OK, json!({"stat": "ok", "result": {}}).to_string()),
+            (reqwest::StatusCode::OK, json!({"stat": "ok", "result": {}}).to_string()),
+        ]));
+
+        let mut client = PandoraClient::with_transport(transport.clone());
+        assert!(!client.is_logged_in());
+        client
+            .login("listener@example.com", "secret")
+            .expect("login should succeed");
+        assert!(client.is_logged_in());
+
+        let stations = client.get_stations().expect("stations should parse");
+        assert_eq!(stations.len(), 2);
+        assert_eq!(stations[0].id, "ST1");
+        assert!(stations[1].is_quickmix);
+
+        let tracks = client.get_playlist("ST1").expect("playlist should parse");
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "Sunset");
+        assert_eq!(tracks[0].artist, "The Midnight");
+        assert!(tracks[0].loved);
+        assert_eq!(tracks[0].duration_sec, 240);
+
+        client
+            .add_feedback("ST1", "TT1", true)
+            .expect("feedback should succeed");
+        client.sleep_song("TT1").expect("sleep_song should succeed");
+
+        let recorded = transport.recorded.lock().expect("lock recorded");
+        assert_eq!(recorded.len(), 6);
+        assert!(recorded[0].0.contains("method=auth.partnerLogin"));
+        assert!(recorded[1].0.contains("method=auth.userLogin"));
+    }
+
+    #[test]
+    fn login_rejects_empty_credentials() {
+        let transport = Arc::new(MockTransport::new(Vec::new()));
+        let mut client = PandoraClient::with_transport(transport);
+        assert!(client.login("  ", "pw").is_err());
+        assert!(client.login("user", "").is_err());
+    }
+
+    #[test]
+    fn maps_auth_expired_api_error_and_http_error() {
+        let transport = Arc::new(MockTransport::new(vec![
+            (
+                reqwest::StatusCode::OK,
+                json!({"stat": "fail", "code": 1001, "message": "Invalid auth token"}).to_string(),
+            ),
+            (
+                reqwest::StatusCode::OK,
+                json!({"stat": "fail", "code": 1002, "message": "Invalid partner"}).to_string(),
+            ),
+            (reqwest::StatusCode::BAD_GATEWAY, "Bad Gateway".to_string()),
+        ]));
+
+        let client = PandoraClient::with_transport(transport);
+        assert!(matches!(
+            client.get_stations(),
+            Err(PandoraError::AuthExpired)
+        ));
+        assert!(matches!(
+            client.get_stations(),
+            Err(PandoraError::Api { code: 1002, .. })
+        ));
+        assert!(matches!(
+            client.get_stations(),
+            Err(PandoraError::Http {
+                status: reqwest::StatusCode::BAD_GATEWAY,
+                ..
+            })
+        ));
     }
 }

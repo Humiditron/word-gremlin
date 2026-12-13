@@ -31,7 +31,10 @@ pub fn audio_read(path: &Path) -> Result<(Vec<f32>, u32)> {
 
     let file =
         std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let stream = MediaSourceStream::new(
+        Box::new(file),
+        symphonia::core::io::MediaSourceStreamOptions::default(),
+    );
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
         hint.with_extension(ext);
@@ -182,7 +185,7 @@ pub struct StreamingWavWriter<S: WavSink> {
 const UNSEEKABLE_NFRAMES: u64 = 1_000_000_000;
 
 impl<S: WavSink> StreamingWavWriter<S> {
-    pub fn new(sink: S, sample_rate: u32, seekable: bool) -> Self {
+    pub const fn new(sink: S, sample_rate: u32, seekable: bool) -> Self {
         Self {
             sink,
             sample_rate,
@@ -193,7 +196,7 @@ impl<S: WavSink> StreamingWavWriter<S> {
     }
 
     fn write_header(&mut self, data_bytes: u64) -> std::io::Result<()> {
-        let data_bytes = data_bytes.min(u32::MAX as u64 - 36) as u32;
+        let data_bytes = data_bytes.min(u64::from(u32::MAX) - 36) as u32;
         let mut header = Vec::with_capacity(44);
         header.extend_from_slice(b"RIFF");
         header.extend_from_slice(&(36 + data_bytes).to_le_bytes());
@@ -232,7 +235,7 @@ impl<S: WavSink> StreamingWavWriter<S> {
             .collect();
         if let Some(buffer) = self.first_chunk_buffer.as_mut() {
             buffer.extend_from_slice(&bytes);
-            let target = (self.sample_rate as f64 * first_chunk_length_seconds()) as usize * 2;
+            let target = (f64::from(self.sample_rate) * first_chunk_length_seconds()) as usize * 2;
             if buffer.len() < target {
                 return Ok(());
             }
@@ -251,7 +254,7 @@ impl<S: WavSink> StreamingWavWriter<S> {
     /// Writes 200 ms of silence, to ensure proper playback, and fixes up the header.
     pub fn finalize(mut self) -> std::io::Result<S> {
         self.flush_first_chunk()?;
-        let silence = vec![0u8; (self.sample_rate as f64 * 0.2) as usize * 2];
+        let silence = vec![0u8; (f64::from(self.sample_rate) * 0.2) as usize * 2];
         self.write_raw(&silence)?;
         if self.seekable && self.sink.rewind() {
             self.write_header(self.data_bytes)?;

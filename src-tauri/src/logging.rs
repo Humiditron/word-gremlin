@@ -23,7 +23,7 @@ use tracing_subscriber::{fmt, EnvFilter};
 ///
 /// Returns the [`WorkerGuard`] that must be kept alive until process exit so buffered
 /// log records flush cleanly.
-pub(crate) fn init_tracing() -> Option<WorkerGuard> {
+pub fn init_tracing() -> Option<WorkerGuard> {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("word_gremlin=info,warn"));
     let logs_dir = resolve_data_dir().join("logs");

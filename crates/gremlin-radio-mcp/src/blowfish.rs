@@ -9,7 +9,7 @@
 ######################################################
 */
 
-//! Minimal pure-Rust Blowfish-ECB implementation matching `libpiano`'s `crypt.c` (`pianobar`: https://codeberg.org/purplesym/pianobar).
+//! Minimal pure-Rust Blowfish-ECB implementation matching `libpiano`'s `crypt.c` (`pianobar`: <https://codeberg.org/purplesym/pianobar>).
 
 const ORIG_P: [u32; 18] = [
     0x243f6a88, 0x85a308d3, 0x13198a2e, 0x03707344, 0xa4093822, 0x299f31d0, 0x082efa98, 0xec4e6c89,
@@ -191,7 +191,7 @@ impl Blowfish {
         for p_word in &mut bf.p {
             let mut data = 0u32;
             for _ in 0..4 {
-                data = (data << 8) | (key[key_idx] as u32);
+                data = (data << 8) | u32::from(key[key_idx]);
                 key_idx = (key_idx + 1) % key.len();
             }
             *p_word ^= data;
@@ -214,13 +214,13 @@ impl Blowfish {
     }
 
     #[inline]
-    fn f(&self, x: u32) -> u32 {
-        let a = ((x >> 24) & 0xff) as usize;
-        let b = ((x >> 16) & 0xff) as usize;
-        let c = ((x >> 8) & 0xff) as usize;
-        let d = (x & 0xff) as usize;
-        let y = self.s[0][a].wrapping_add(self.s[1][b]);
-        (y ^ self.s[2][c]).wrapping_add(self.s[3][d])
+    const fn f(&self, x: u32) -> u32 {
+        let byte0 = ((x >> 24) & 0xff) as usize;
+        let byte1 = ((x >> 16) & 0xff) as usize;
+        let byte2 = ((x >> 8) & 0xff) as usize;
+        let byte3 = (x & 0xff) as usize;
+        let sum = self.s[0][byte0].wrapping_add(self.s[1][byte1]);
+        (sum ^ self.s[2][byte2]).wrapping_add(self.s[3][byte3])
     }
 
     fn encrypt_block(&self, mut l: u32, mut r: u32) -> (u32, u32) {
@@ -297,5 +297,33 @@ mod tests {
         let dec = bf.decrypt_ecb_hex(&enc).unwrap();
         let trimmed = dec.split(|&b| b == 0).next().unwrap_or(&dec);
         assert_eq!(std::str::from_utf8(trimmed).unwrap(), msg);
+    }
+
+    #[allow(clippy::pedantic, clippy::nursery)]
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn prop_blowfish_ecb_hex_round_trip(
+                key in proptest::collection::vec(any::<u8>(), 4..=56),
+                msg in "[^\\x00]{0,128}",
+            ) {
+                let bf = Blowfish::new(&key);
+                let enc = bf.encrypt_ecb_hex(&msg);
+                let dec = bf.decrypt_ecb_hex(&enc).expect("decrypt valid hex");
+                let trimmed = dec.split(|&b| b == 0).next().unwrap_or(&dec);
+                prop_assert_eq!(std::str::from_utf8(trimmed).expect("valid utf8"), msg.as_str());
+            }
+
+            #[test]
+            fn prop_blowfish_decrypt_rejects_arbitrary_non_hex_without_panic(
+                raw in ".*",
+            ) {
+                let bf = Blowfish::new(b"6#26FRL$ZWD");
+                let _ = bf.decrypt_ecb_hex(&raw);
+            }
+        }
     }
 }

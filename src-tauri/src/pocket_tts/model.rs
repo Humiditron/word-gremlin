@@ -245,7 +245,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
         })
     }
 
-    pub fn sample_rate(&self) -> usize {
+    pub const fn sample_rate(&self) -> usize {
         self.config.mimi.sample_rate
     }
 
@@ -417,8 +417,8 @@ impl<Q: CpuBackend> TtsModel<Q> {
         )
     }
 
-    /// Streaming synthesis with per-utterance temperature, noise_clamp, eos_threshold, and
-    /// frames_after_eos overrides.
+    /// Streaming synthesis with per-utterance temperature, `noise_clamp`, `eos_threshold`, and
+    /// `frames_after_eos` overrides.
     pub fn generate_audio_stream_with_params(
         &self,
         voice: &VoiceState<Q>,
@@ -432,7 +432,10 @@ impl<Q: CpuBackend> TtsModel<Q> {
             .temperature
             .unwrap_or(self.config.default_temperature);
         {
-            let mut rng = self.rng.lock().unwrap_or_else(|e| e.into_inner());
+            let mut rng = self
+                .rng
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             rng.configure(temperature, params.noise_clamp)?;
         }
         let eos_threshold = params
@@ -555,7 +558,10 @@ impl<Q: CpuBackend> TtsModel<Q> {
                 Some(latent) => StepInput::Latent(latent),
             };
             let (latent, is_eos) = {
-                let mut rng = self.rng.lock().unwrap_or_else(|e| e.into_inner());
+                let mut rng = self
+                    .rng
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let (latent, eos_logit) =
                     self.model.generate_step_parts(state, input, &mut *rng)?;
                 let is_eos =

@@ -96,7 +96,7 @@ fn stdio_json_rpc_integration_all_four_tools() {
     ];
 
     for req in &requests {
-        writeln!(stdin, "{}", req).expect("write req");
+        writeln!(stdin, "{req}").expect("write req");
     }
     stdin.flush().expect("flush");
     drop(stdin);
@@ -117,7 +117,9 @@ fn stdio_json_rpc_integration_all_four_tools() {
         "gremlin-mcp-tools"
     );
     assert_eq!(
-        responses[1]["result"]["tools"].as_array().map(|a| a.len()),
+        responses[1]["result"]["tools"]
+            .as_array()
+            .map(std::vec::Vec::len),
         Some(4)
     );
     let lookup_text = responses[2]["result"]["content"][0]["text"]

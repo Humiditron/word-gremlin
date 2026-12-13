@@ -13,7 +13,7 @@
 
 use crate::badges::{read_active_badges, ExternalBadge};
 use crate::config::{resolve_data_dir, AppConfig};
-use crate::sidecar::mcp::resolve_radio_mcp_binary;
+use crate::sidecar::resolve_radio_mcp_binary;
 use crate::AppState;
 use gremlin_protocol::creds::{load_player_hash, resolve_credentials, save_player_hash};
 use gremlin_protocol::radio::{DaemonCommand, DaemonResponse, RadioPlayerState};
@@ -101,7 +101,7 @@ fn send_daemon_command(data_dir: &Path, command: &DaemonCommand) -> Result<(), S
     }
 }
 
-pub(crate) fn spawn_radio_daemon_if_ready(cfg: &AppConfig) -> Result<(), String> {
+pub fn spawn_radio_daemon_if_ready(cfg: &AppConfig) -> Result<(), String> {
     let data_dir = resolve_data_dir();
     if send_daemon_command(&data_dir, &DaemonCommand::Ping).is_ok() {
         return Ok(());
@@ -117,32 +117,57 @@ pub(crate) fn spawn_radio_daemon_if_ready(cfg: &AppConfig) -> Result<(), String>
         .env("GREMLIN_DATA_DIR", &data_dir)
         .env("GREMLIN_RADIO_DEFAULT_STATION", &cfg.radio.default_station)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    cmd.spawn()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("Failed to start radio daemon: {e}"))?;
 
-    for _ in 0..40 {
-        std::thread::sleep(Duration::from_millis(120));
-        if send_daemon_command(&data_dir, &DaemonCommand::Ping).is_ok() {
-            return Ok(());
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to capture radio daemon readiness stdout".to_string())?;
+    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let res = match reader.read_line(&mut line) {
+            Ok(0) => Err("Radio daemon exited before signaling readiness.".to_string()),
+            Ok(_) => Ok(line),
+            Err(e) => Err(format!("Failed reading radio daemon readiness: {e}")),
+        };
+        let _ = tx.send(res);
+    });
+
+    match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(line)) => {
+            let trimmed = line.trim();
+            if trimmed.starts_with("GREMLIN_RADIO_READY:") {
+                return Ok(());
+            }
+            if let Some(err_msg) = trimmed.strip_prefix("GREMLIN_RADIO_ERR:") {
+                return Err(err_msg.trim().to_string());
+            }
+            if send_daemon_command(&data_dir, &DaemonCommand::Ping).is_ok() {
+                return Ok(());
+            }
+            Err(format!("Unexpected radio daemon startup output: {trimmed}"))
         }
-        let st = read_radio_state_file(&data_dir);
-        if let Some(err) = st.last_error {
-            return Err(err);
+        Ok(Err(err)) => {
+            let st = read_radio_state_file(&data_dir);
+            Err(st.last_error.unwrap_or(err))
         }
+        Err(_) => Err("Timed out waiting for Pandora radio daemon to start.".to_string()),
     }
-    Err("Timed out waiting for Pandora radio daemon to start.".to_string())
 }
 
-pub(crate) fn stop_radio_daemon_if_running() {
+pub fn stop_radio_daemon_if_running() {
     let data_dir = resolve_data_dir();
     let _ = send_daemon_command(&data_dir, &DaemonCommand::Quit);
 }
@@ -199,7 +224,7 @@ pub fn save_radio_settings(
             });
         }
 
-        cfg.save()?;
+        cfg.save().map_err(|e| e.to_string())?;
         cfg.clone()
     };
 
@@ -227,6 +252,25 @@ pub fn get_radio_state() -> RadioPlayerState {
     read_radio_state_file(&resolve_data_dir())
 }
 
+/// Typed playback and station control actions accepted by [`radio_control`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RadioControlAction {
+    Open,
+    Play,
+    Pause,
+    Toggle,
+    #[serde(alias = "skip")]
+    Next,
+    Love,
+    Ban,
+    Tired,
+    PlayStation,
+    Volume,
+    #[serde(alias = "stop")]
+    Quit,
+}
+
 /// Dispatches a playback or station action to the Pandora radio daemon.
 ///
 /// # Errors
@@ -236,12 +280,11 @@ pub fn get_radio_state() -> RadioPlayerState {
 #[tauri::command]
 pub async fn radio_control(
     state: State<'_, AppState>,
-    action: String,
+    action: RadioControlAction,
     value: Option<String>,
 ) -> Result<RadioPlayerState, String> {
     let data_dir = resolve_data_dir();
-    let act = action.trim().to_ascii_lowercase();
-    if act == "quit" || act == "stop" {
+    if action == RadioControlAction::Quit {
         return tokio::task::spawn_blocking(move || {
             let _ = send_daemon_command(&data_dir, &DaemonCommand::Quit);
             Ok(read_radio_state_file(&data_dir))
@@ -256,19 +299,19 @@ pub async fn radio_control(
         .map_err(|_| "Config mutex poisoned".to_string())?
         .clone();
 
-    let cmd = match act.as_str() {
-        "open" => DaemonCommand::Open,
-        "play" => DaemonCommand::Play,
-        "pause" => DaemonCommand::Pause,
-        "toggle" => DaemonCommand::Toggle,
-        "next" | "skip" => DaemonCommand::Next,
-        "love" => DaemonCommand::Love,
-        "ban" => DaemonCommand::Ban,
-        "tired" => DaemonCommand::Tired,
-        "play_station" => DaemonCommand::PlayStation {
+    let cmd = match action {
+        RadioControlAction::Open => DaemonCommand::Open,
+        RadioControlAction::Play => DaemonCommand::Play,
+        RadioControlAction::Pause => DaemonCommand::Pause,
+        RadioControlAction::Toggle => DaemonCommand::Toggle,
+        RadioControlAction::Next => DaemonCommand::Next,
+        RadioControlAction::Love => DaemonCommand::Love,
+        RadioControlAction::Ban => DaemonCommand::Ban,
+        RadioControlAction::Tired => DaemonCommand::Tired,
+        RadioControlAction::PlayStation => DaemonCommand::PlayStation {
             query: value.unwrap_or_default().trim().to_string(),
         },
-        "volume" => {
+        RadioControlAction::Volume => {
             let v_str = value.unwrap_or_else(|| "0.85".to_string());
             let volume: f32 = v_str
                 .trim()
@@ -276,7 +319,7 @@ pub async fn radio_control(
                 .map_err(|_| format!("Invalid volume value '{v_str}'"))?;
             DaemonCommand::SetVolume { volume }
         }
-        other => return Err(format!("Unsupported radio action '{other}'")),
+        RadioControlAction::Quit => unreachable!("Quit handled above"),
     };
 
     tokio::task::spawn_blocking(move || {
@@ -343,7 +386,6 @@ pub async fn relaunch_radio_daemon(state: State<'_, AppState>) -> Result<RadioSe
         .clone();
     tokio::task::spawn_blocking(move || {
         stop_radio_daemon_if_running();
-        std::thread::sleep(Duration::from_millis(200));
         spawn_radio_daemon_if_ready(&cfg)?;
         Ok(build_radio_settings(&cfg))
     })
@@ -365,9 +407,42 @@ pub async fn stop_radio_daemon(state: State<'_, AppState>) -> Result<RadioSettin
         .clone();
     tokio::task::spawn_blocking(move || {
         stop_radio_daemon_if_running();
-        std::thread::sleep(Duration::from_millis(120));
         Ok(build_radio_settings(&cfg))
     })
     .await
     .map_err(|e| format!("Radio stop task failed: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn radio_control_action_serde_and_aliases() {
+        assert_eq!(
+            serde_json::from_str::<RadioControlAction>("\"toggle\"").expect("toggle"),
+            RadioControlAction::Toggle
+        );
+        assert_eq!(
+            serde_json::from_str::<RadioControlAction>("\"skip\"").expect("skip alias"),
+            RadioControlAction::Next
+        );
+        assert_eq!(
+            serde_json::from_str::<RadioControlAction>("\"next\"").expect("next"),
+            RadioControlAction::Next
+        );
+        assert_eq!(
+            serde_json::from_str::<RadioControlAction>("\"stop\"").expect("stop alias"),
+            RadioControlAction::Quit
+        );
+        assert!(serde_json::from_str::<RadioControlAction>("\"invalid_action\"").is_err());
+    }
+
+    #[test]
+    fn read_radio_state_file_defaults_when_missing() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let state = read_radio_state_file(dir.path());
+        assert!(!state.playing);
+        assert_eq!(state.station_id, "");
+    }
 }

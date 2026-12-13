@@ -154,7 +154,7 @@ fn main() {
 
     match build_fst(&db_path, &out_path) {
         Ok(count) => {
-            let bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+            let bytes = fs::metadata(&out_path).map_or(0, |m| m.len());
             let mb = bytes as f64 / (1024.0 * 1024.0);
             println!(
                 "Compiled {} ({count} keys, {mb:.2} MB) from {}",

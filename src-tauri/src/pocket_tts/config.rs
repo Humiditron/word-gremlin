@@ -164,7 +164,7 @@ pub struct MimiTransformerConfig {
     pub dim_feedforward: usize,
 }
 
-fn default_max_period() -> f64 {
+const fn default_max_period() -> f64 {
     10000.0
 }
 
@@ -196,7 +196,7 @@ pub struct MimiConfig {
     pub inner_dim: Option<usize>,
     #[serde(default)]
     pub outer_dim: Option<usize>,
-    /// The decoder's SEANet and transformer, when they differ from the encoder's.
+    /// The decoder's `SEANet` and transformer, when they differ from the encoder's.
     #[serde(default)]
     pub decoder_seanet: Option<SEANetConfig>,
     #[serde(default)]
@@ -215,7 +215,7 @@ impl MimiConfig {
     }
 
     /// Whether the decoder has its own dims, which xn-ptts then loads with a config of its own.
-    fn has_own_decoder(&self) -> bool {
+    const fn has_own_decoder(&self) -> bool {
         self.decoder_seanet.is_some() || self.decoder_transformer.is_some()
     }
 }
@@ -249,15 +249,15 @@ pub struct Config {
     pub default_eos_threshold: f32,
 }
 
-fn default_true() -> bool {
+const fn default_true() -> bool {
     true
 }
 
-fn default_temperature() -> f32 {
+const fn default_temperature() -> f32 {
     0.3
 }
 
-fn default_eos_threshold() -> f32 {
+const fn default_eos_threshold() -> f32 {
     DEFAULT_EOS_THRESHOLD
 }
 
@@ -317,7 +317,13 @@ impl Config {
                 } else {
                     path
                 };
-                if !(suffix_source.ends_with(".yaml") || suffix_source.ends_with(".yml")) {
+                let is_yaml = std::path::Path::new(suffix_source)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| {
+                        e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml")
+                    });
+                if !is_yaml {
                     bail!("Config should be a path to a YAML file ending with .yaml")
                 }
                 let local = download_if_necessary(path)?;
@@ -337,7 +343,7 @@ impl Config {
         Ok((config, origin))
     }
 
-    pub fn flow_type(&self) -> FlowType {
+    pub const fn flow_type(&self) -> FlowType {
         self.flow_lm.flow.kind
     }
 
@@ -398,7 +404,7 @@ impl Config {
         Ok(())
     }
 
-    /// The `MimiConfig` of xn-ptts for a SEANet and a transformer of `self.mimi`.
+    /// The `MimiConfig` of xn-ptts for a `SEANet` and a transformer of `self.mimi`.
     fn mimi_to_ptts(
         &self,
         seanet: &SEANetConfig,
