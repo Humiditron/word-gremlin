@@ -19,7 +19,9 @@ use lexical::LexicalEngine;
 use serde::{Deserialize, Serialize};
 use sidecar::{spawn_idle_reaper, SidecarSupervisor};
 use skins::SkinManager;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+#[cfg(windows)]
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(not(windows))]
 use std::time::Duration;

@@ -1,0 +1,15 @@
+# Advisory exceptions shared with deny.toml for `rustsec/audit-check` in CI.
+[advisories]
+ignore = [
+    # Upstream `harper-core 3.2.0` constrains `zip = "^8"` (`zip 8.6.0`).
+    # `word-gremlin` uses `extract_zip_safely` (deflate only) and never calls
+    # `ZipArchive::extract`, `ZipStreamReader`, AES decryption, or legacy decoders.
+    "RUSTSEC-2026-0367",
+    "RUSTSEC-2026-0368",
+    "RUSTSEC-2026-0369",
+    "RUSTSEC-2026-0429",
+    "RUSTSEC-2026-0545",
+    "RUSTSEC-2026-0546",
+    "RUSTSEC-2026-0547",
+    "RUSTSEC-2026-0548",
+]

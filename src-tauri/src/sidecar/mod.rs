@@ -497,6 +497,7 @@ impl SidecarSupervisor {
 }
 
 pub fn silent_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
