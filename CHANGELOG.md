@@ -2,6 +2,22 @@
 
 All notable changes to **Word Gremlin** are documented in this file.
 
+## [0.1.2] - 2026-12-13
+
+### Added
+- **Third-Party Notices & License Audit (`THIRD_PARTY_NOTICES.md`, `scripts/app_scripts/package_release.py`):** Documented MIT source licensing, Kaikki.org / English Wiktionary `CC BY-SA 4.0` dictionary data, Kyutai Pocket TTS `CC BY 4.0` / `MIT` notices, Google Gemini / Agnes AI / GIMP 3 skin pipeline attribution, `pianobar` (`libpiano`, `MIT`), and vetted Rust/npm dependency licenses; staged and verified `LICENSE` and `THIRD_PARTY_NOTICES.md` in portable release bundles.
+- **Interactive Settings Version Pill & Credits Modal (`src/settings/drawer.ts`, `src/styles.css`, `vite.config.ts`):** Converted the Settings header version badge into a clickable pill that opens a Thank-You & Credits overlay displaying the active version, compile-time `__BUILD_DATE__`, maintainers (`Humiditron` & `Antigravity (Google DeepMind)`), and credits for Kyutai Labs, `pianobar`, Kaikki.org & English Wiktionary, Google & Google DeepMind developers, Agnes AI, Harper, `llama.cpp`, Tauri, and GIMP 3.
+- **Versioned Portable Zip Packaging (`scripts/app_scripts/package_release.py`):** `--zip` now defaults to `release/WordGremlin-v<version>-Portable.zip` based on `package.json`.
+
+### Changed
+- **Standardized Chat Markdown Renderer (`src/chat.ts`, `src/styles.css`, `package.json`):** Replaced the custom regex Markdown parser with `markdown-it-ts` (`v1.1.8`, `MIT`) configured with `html: false`, `linkify: true`, `breaks: true`, `http://`/`https://`-only `validateLink`, `target="_blank" rel="noopener noreferrer"` on anchors, and scoped `.chat-md` theme rules (including blockquotes and tables).
+- **Attribution Sync (`README.md`):** Replaced the outdated Webster's dictionary reference with Kaikki.org / English Wiktionary (`CC BY-SA 4.0`) and expanded Acknowledgments & Attribution.
+
+### Fixed
+- **Startup Mouse Freeze (`src-tauri/src/main.rs`):** Decoupled the Windows `WH_MOUSE_LL` hook (`gremlin-mouse-hook` thread) from Tauri hit-testing (`gremlin-hittest` thread) via a Win32 auto-reset event (`CreateEventW`/`SetEvent`/`WaitForSingleObject`) and enabled `set_ignore_cursor_events(true)` immediately in `setup()` so WebView2 initialization never stalls global cursor input.
+- **Accept Focus Restoration & Auto-Paste (`src-tauri/src/commands/lexical.rs`, `src-tauri/src/clipboard.rs`):** Made foreground focus restoration in `accept_fix` unconditional (even when `auto_paste_on_accept` is `false`), released overlay click-through on the main thread before calling `restore_foreground_window`, added `PeekMessageW` queue initialization, `AllowSetForegroundWindow`, `SwitchToThisWindow` fallback, and mouse-button release waiting before `Ctrl+V` synthesis.
+- **Correction Bubble Position Persistence (`src/bubble.ts`):** Preserved user-pinned `DiffBubble` coordinates across `hide()` and auto-anchoring, clamped pinned coordinates against actual bubble dimensions, consolidated `window` drag listeners into the constructor, and hid the bubble before invoking `onAcceptFix`.
+
 ## [0.1.1] - 2026-12-13
 
 ### Added

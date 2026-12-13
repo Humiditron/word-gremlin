@@ -82,7 +82,7 @@ Build optimized release binaries (`word-gremlin.exe`, `gremlin-mcp-tools.exe`, a
 ```powershell
 python scripts/app_scripts/package_release.py
 ```
-Pass `--zip` to also generate `release/WordGremlin-Portable.zip`, or `--include-model` to bundle the configured `.gguf` model. Release packaging automatically resets window coordinates, strips API keys, and enables `clipboard_watch` and `mcp.enabled` (with `hue_cycle`, `allow_web`, `tts.enabled`, and `auto_speak` defaulting to `false`).
+Pass `--zip` to also generate `release/WordGremlin-v<version>-Portable.zip`, or `--include-model` to bundle the configured `.gguf` model. Release packaging automatically resets window coordinates, strips API keys, and enables `clipboard_watch` and `mcp.enabled` (with `hue_cycle`, `allow_web`, `tts.enabled`, and `auto_speak` defaulting to `false`).
 
 ## Using Word Gremlin
 

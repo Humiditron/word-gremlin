@@ -1,6 +1,6 @@
 # Word Gremlin Architecture Specification
 
-**Status:** Production Baseline (`0.1.1`)  
+**Status:** Production Baseline (`0.1.2`)  
 **Target Hardware:** CPU-Only or Entry GPU (`x86_64` Windows primary; Linux/macOS release matchers), 4 GB – 8 GB System RAM  
 
 ## 1. Architectural Vision & Hard Constraints
@@ -19,13 +19,13 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
 ## 2. System Topology
 
 * **Frontend (`src/` — Vanilla TypeScript + HTML5 Canvas + CSS):**
-  * Transparent, always-on-top overlay with OS-level cursor hit-testing (`gremlin-hittest`).
-  * `animator.ts` (sprite sheet state machine), `bubble.ts` (diff/dictionary popover), `chat.ts` (LLM + MCP trace drawer), `theme_color.ts` (HSV hue cycling + `--gremlin-*` CSS vars), and modular `src/settings/*` (`drawer.ts`, `general_section.ts`, `mcp_section.ts`, `llm_section.ts`, `tts_section.ts`, `theme_section.ts`, `speeds_section.ts`).
+  * Transparent, always-on-top overlay with decoupled OS-level cursor hit-testing (`gremlin-mouse-hook` signaling `gremlin-hittest`).
+  * `animator.ts` (sprite sheet state machine), `bubble.ts` (persistent-position diff/dictionary popover), `chat.ts` (`markdown-it-ts` LLM + MCP trace drawer), `theme_color.ts` (HSV hue cycling + `--gremlin-*` CSS vars), and modular `src/settings/*` (`drawer.ts` with clickable credits modal, `general_section.ts`, `mcp_section.ts`, `llm_section.ts`, `tts_section.ts`, `theme_section.ts`, `speeds_section.ts`).
 * **Core Daemon (`src-tauri/src/` — Rust + Tauri v2):**
   * `logging.rs`: Structured `tracing` + `tracing-appender` daily rotating logs under `.word-gremlin/logs/`.
   * `commands/*`: Modular Tauri IPC handlers (`skin.rs`, `lexical.rs`, `llm.rs`, `mcp.rs`, `tts.rs`, `radio.rs`).
   * `lexical.rs`: Persistent `Mutex<Connection>` SQLite handle (`dict.db`, auto-inflated from `dict.db.zst`) + memory-mapped `fst` (`lexicon.fst`) + `harper-core`.
-  * `clipboard.rs`: Clipboard listener with noise/code filter and optional `Ctrl+V` auto-paste.
+  * `clipboard.rs`: Clipboard listener with noise/code filter, unconditional Win32 foreground focus restoration on Accept, and optional `Ctrl+V` auto-paste.
   * `skins.rs` + `wgs.rs`: Hot-reloadable `.wgs` v1 skin archive loader (`wgs://` custom URI scheme protocol serving zstd-compressed PNG frames, `theme.css`, `manifest.json`, and 64-byte-aligned raw `voice.safetensors` buffers via `memmap2`).
   * `sidecar/*`: Modular LLM & MCP supervisor:
     * `mod.rs`: `SidecarSupervisor`, logging, idle reaper.
@@ -49,6 +49,7 @@ word-gremlin/
 ├── README.md
 ├── RELEASE_NOTES.md
 ├── RUST_ASSESSMENT.md
+├── THIRD_PARTY_NOTICES.md
 ├── TODO.md
 ├── config.default.json
 ├── deny.toml
@@ -56,6 +57,7 @@ word-gremlin/
 ├── package.json
 ├── rustfmt.toml
 ├── tsconfig.json
+├── vite.config.ts
 ├── crates/
 │   ├── gremlin-mcp-tools/
 │   ├── gremlin-protocol/

@@ -132,7 +132,7 @@ Build optimized release binaries (`word-gremlin.exe`, `gremlin-mcp-tools.exe`, a
 # Creates release/WordGremlin-Portable/
 python scripts/app_scripts/package_release.py
 
-# Same as above, plus release/WordGremlin-Portable.zip
+# Same as above, plus release/WordGremlin-v<version>-Portable.zip
 python scripts/app_scripts/package_release.py --zip
 ```
 
