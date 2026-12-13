@@ -356,8 +356,8 @@ export class ConfigDrawer {
         "Dictionary & lexicon corpus via wiktextract (CC BY-SA 4.0).",
       ],
       [
-        "Google Gemini Team",
-        "Gemini Nano Banana 2.1, Gemini Omni 1.2 Flash & Antigravity — pixel-art skins & dev co-pilot.",
+        "Google & Google DeepMind Developers",
+        "Thank you to the engineers & researchers behind Gemini (Nano Banana 2.1, Omni 1.2 Flash), Antigravity, and the developer tools that made building Word Gremlin possible.",
       ],
       [
         "Agnes AI, Harper, llama.cpp, Tauri & GIMP 3",

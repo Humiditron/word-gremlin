@@ -111,6 +111,7 @@ npm run build
 
 * **Dictionary & Lexicon Data:** Compiled from [Kaikki.org](https://kaikki.org/) English Wiktionary JSONL (`tatuylonen/wiktextract`), licensed under **CC BY-SA 4.0** (separate from the MIT-licensed source code).
 * **Skin Art & Animation Pipeline:** Pixel-art skins (`skins/*.wgs`) authored by Humiditron using **Google Gemini** (`gemini-nano-banana-2.1`, `gemini-omni-1.2-flash`), **Agnes AI** (`Agnes 2.5 Flash`), **GIMP 3**, `ffmpeg`, Pillow, and NumPy.
+* **Google & Google DeepMind Developers:** Thank you to the engineers and researchers behind Gemini, Antigravity, and the developer tools used to build Word Gremlin.
 * **Offline Neural TTS:** [Kyutai Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (`english_18m_refl_2026-10`, **CC BY 4.0** weights / **MIT** inference) via [`gradium-ai/xn-ptts`](https://github.com/gradium-ai/xn-ptts) & [`LaurentMazare/xn`](https://github.com/LaurentMazare/xn).
 * **Offline Grammar & Linting:** [Harper (`harper-core`)](https://github.com/automattic/harper) (**Apache-2.0**).
 * **Local LLM Runtime (Optional):** [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (**MIT**).

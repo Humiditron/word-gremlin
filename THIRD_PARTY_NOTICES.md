@@ -31,7 +31,7 @@ Bundled datasets, neural model weights, artwork, and third-party libraries remai
 
 * **Skins:** `gremlin.wgs`, `kitty.wgs`, `sourCherry.wgs`, and `cybernetic.wgs` (plus application icons in `src-tauri/icons/`) were authored and curated by **Humiditron**.
 * **Generation & Authoring Pipeline (`scripts/skin_tools/`):**
-  * **Google Gemini** (`gemini-nano-banana-2.1` for cel-shaded master sprites and `gemini-omni-1.2-flash` for `720p` animation clips).
+  * **Google Gemini & Google DeepMind Developers** (`gemini-nano-banana-2.1` for cel-shaded master sprites, `gemini-omni-1.2-flash` for `720p` animation clips, and the engineers behind Antigravity and the Gemini developer tools used to build Word Gremlin).
   * **Agnes AI** (`Agnes 2.5 Flash` for `1K` black-and-white difference-matte passes).
   * **GIMP 3** (manual alpha cleanup, alignment, and layer export via `scripts/skin_tools/gimp_plugins/`), **`ffmpeg`**, **Pillow**, and **NumPy** (post-processing, CIELAB normalization, ordered Bayer dithering, and `.wgs` packing).
 
