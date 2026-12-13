@@ -19,8 +19,6 @@ use lexical::LexicalEngine;
 use serde::{Deserialize, Serialize};
 use sidecar::{spawn_idle_reaper, SidecarSupervisor};
 use skins::SkinManager;
-#[cfg(windows)]
-use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(not(windows))]
@@ -129,14 +127,16 @@ fn join_worker_handles(handles: &Mutex<Vec<std::thread::JoinHandle<()>>>) {
 
 #[cfg(windows)]
 mod win_hittest {
-    use super::{compute_should_ignore, Arc, AtomicBool, AtomicU32, HitRect, Mutex, Ordering};
+    use crate::{compute_should_ignore, HitRect};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
 
     const WH_MOUSE_LL: i32 = 14;
     const WM_QUIT: u32 = 0x0012;
-    pub const WM_APP_HITTEST_CHECK: u32 = 0x8001;
+    const INFINITE: u32 = 0xFFFF_FFFF;
 
-    static HITTEST_THREAD_ID: AtomicU32 = AtomicU32::new(0);
-    static HITTEST_PENDING: AtomicBool = AtomicBool::new(false);
+    static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+    static HITTEST_EVENT: AtomicIsize = AtomicIsize::new(0);
 
     #[repr(C)]
     struct POINT {
@@ -158,6 +158,15 @@ mod win_hittest {
     extern "system" {
         fn GetCurrentThreadId() -> u32;
         fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+        fn CreateEventW(
+            lp_event_attributes: *const std::ffi::c_void,
+            b_manual_reset: i32,
+            b_initial_state: i32,
+            lp_name: *const u16,
+        ) -> isize;
+        fn SetEvent(h_event: isize) -> i32;
+        fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
+        fn CloseHandle(h_object: isize) -> i32;
     }
 
     #[link(name = "user32")]
@@ -180,12 +189,12 @@ mod win_hittest {
     }
 
     unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: usize, lparam: isize) -> isize {
-        if code >= 0 && !HITTEST_PENDING.swap(true, Ordering::AcqRel) {
-            let tid = HITTEST_THREAD_ID.load(Ordering::Acquire);
-            if tid != 0 {
-                // SAFETY: Posting WM_APP_HITTEST_CHECK to our dedicated hittest thread.
+        if code >= 0 {
+            let ev = HITTEST_EVENT.load(Ordering::Acquire);
+            if ev != 0 {
+                // SAFETY: `ev` is a valid Win32 auto-reset event handle cleared before CloseHandle.
                 unsafe {
-                    let _ = PostThreadMessageW(tid, WM_APP_HITTEST_CHECK, 0, 0);
+                    let _ = SetEvent(ev);
                 }
             }
         }
@@ -194,23 +203,28 @@ mod win_hittest {
     }
 
     pub fn notify_update() {
-        if !HITTEST_PENDING.swap(true, Ordering::AcqRel) {
-            let tid = HITTEST_THREAD_ID.load(Ordering::Acquire);
-            if tid != 0 {
-                // SAFETY: Posting WM_APP_HITTEST_CHECK to our dedicated hittest thread.
-                unsafe {
-                    let _ = PostThreadMessageW(tid, WM_APP_HITTEST_CHECK, 0, 0);
-                }
+        let ev = HITTEST_EVENT.load(Ordering::Acquire);
+        if ev != 0 {
+            // SAFETY: `ev` is a valid Win32 auto-reset event handle cleared before CloseHandle.
+            unsafe {
+                let _ = SetEvent(ev);
             }
         }
     }
 
     pub fn signal_shutdown() {
-        let tid = HITTEST_THREAD_ID.swap(0, Ordering::AcqRel);
+        let tid = HOOK_THREAD_ID.swap(0, Ordering::AcqRel);
         if tid != 0 {
-            // SAFETY: Posting WM_QUIT to exit GetMessageW on the hittest thread.
+            // SAFETY: Posting WM_QUIT to exit GetMessageW on the dedicated mouse-hook thread.
             unsafe {
                 let _ = PostThreadMessageW(tid, WM_QUIT, 0, 0);
+            }
+        }
+        let ev = HITTEST_EVENT.load(Ordering::Acquire);
+        if ev != 0 {
+            // SAFETY: Waking the hittest worker thread so it observes shutdown and exits.
+            unsafe {
+                let _ = SetEvent(ev);
             }
         }
     }
@@ -221,40 +235,68 @@ mod win_hittest {
         drag_ref: Arc<Mutex<bool>>,
         shutdown: Arc<AtomicBool>,
     ) {
-        // SAFETY: Installs WH_MOUSE_LL on this thread and pumps GetMessageW until WM_QUIT.
+        // SAFETY: Creates a Win32 auto-reset event (cleared before CloseHandle) and pumps
+        // WH_MOUSE_LL on a dedicated non-blocking thread so hit-testing never stalls mouse input.
         unsafe {
-            let tid = GetCurrentThreadId();
-            HITTEST_THREAD_ID.store(tid, Ordering::Release);
-            let h_mod = GetModuleHandleW(std::ptr::null());
-            let hook = SetWindowsHookExW(WH_MOUSE_LL, mouse_hook_proc, h_mod, 0);
-            if hook == 0 {
-                tracing::warn!("SetWindowsHookExW(WH_MOUSE_LL) failed; hittest inactive");
-                HITTEST_THREAD_ID.store(0, Ordering::Release);
+            let ev = CreateEventW(std::ptr::null(), 0, 1, std::ptr::null());
+            if ev == 0 {
+                tracing::warn!("CreateEventW failed; hittest inactive");
                 return;
             }
-            if shutdown.load(Ordering::Relaxed) {
-                signal_shutdown();
-            } else {
-                let _ = PostThreadMessageW(tid, WM_APP_HITTEST_CHECK, 0, 0);
+            HITTEST_EVENT.store(ev, Ordering::Release);
+
+            let hook_shutdown = Arc::clone(&shutdown);
+            let hook_thread = std::thread::Builder::new()
+                .name("gremlin-mouse-hook".to_string())
+                .spawn(move || {
+                    let tid = GetCurrentThreadId();
+                    HOOK_THREAD_ID.store(tid, Ordering::Release);
+                    let h_mod = GetModuleHandleW(std::ptr::null());
+                    let hook = SetWindowsHookExW(WH_MOUSE_LL, mouse_hook_proc, h_mod, 0);
+                    if hook == 0 {
+                        tracing::warn!("SetWindowsHookExW(WH_MOUSE_LL) failed; hittest inactive");
+                        HOOK_THREAD_ID.store(0, Ordering::Release);
+                        return;
+                    }
+                    if hook_shutdown.load(Ordering::Relaxed) {
+                        let _ = PostThreadMessageW(tid, WM_QUIT, 0, 0);
+                    }
+                    let mut msg = std::mem::zeroed::<MSG>();
+                    while GetMessageW(&raw mut msg, 0, 0, 0) > 0 {
+                        if hook_shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                    }
+                    let _ = UnhookWindowsHookEx(hook);
+                    HOOK_THREAD_ID.store(0, Ordering::Release);
+                });
+
+            if let Err(err) = &hook_thread {
+                tracing::warn!(error = %err, "Failed to spawn mouse hook thread");
             }
 
             let mut last_ignore: Option<bool> = None;
-            let mut msg = std::mem::zeroed::<MSG>();
-            while GetMessageW(&raw mut msg, 0, 0, 0) > 0 {
+            while !shutdown.load(Ordering::Relaxed) {
+                let _ = WaitForSingleObject(ev, INFINITE);
                 if shutdown.load(Ordering::Relaxed) {
                     break;
                 }
-                if msg.message == WM_APP_HITTEST_CHECK {
-                    HITTEST_PENDING.store(false, Ordering::Release);
-                    let should_ignore = compute_should_ignore(&main_win, &rects_ref, &drag_ref);
-                    if last_ignore != Some(should_ignore) {
-                        last_ignore = Some(should_ignore);
-                        let _ = main_win.set_ignore_cursor_events(should_ignore);
-                    }
+                let should_ignore = compute_should_ignore(&main_win, &rects_ref, &drag_ref);
+                if last_ignore != Some(should_ignore) {
+                    last_ignore = Some(should_ignore);
+                    let _ = main_win.set_ignore_cursor_events(should_ignore);
                 }
             }
-            let _ = UnhookWindowsHookEx(hook);
-            HITTEST_THREAD_ID.store(0, Ordering::Release);
+
+            HITTEST_EVENT.store(0, Ordering::Release);
+            let tid = HOOK_THREAD_ID.swap(0, Ordering::AcqRel);
+            if tid != 0 {
+                let _ = PostThreadMessageW(tid, WM_QUIT, 0, 0);
+            }
+            if let Ok(handle) = hook_thread {
+                let _ = handle.join();
+            }
+            let _ = CloseHandle(ev);
         }
     }
 }
@@ -530,6 +572,7 @@ fn main() {
             });
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.set_shadow(false);
+                let _ = main_win.set_ignore_cursor_events(true);
                 if let Some((vx, vy, vw, vh)) = virtual_screen_bounds() {
                     let _ = main_win.set_position(tauri::Position::Physical(
                         tauri::PhysicalPosition::new(vx, vy),

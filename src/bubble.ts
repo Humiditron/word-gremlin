@@ -23,6 +23,10 @@ export class DiffBubble {
   private hovered = false;
   private speakBtnEl: HTMLButtonElement | null = null;
   private activeSpeakId: string | null = null;
+  private dragStartX = 0;
+  private dragStartY = 0;
+  private dragOrigLeft = 0;
+  private dragOrigTop = 0;
 
   constructor(el: HTMLElement, handlers: BubbleHandlers) {
     this.el = el;
@@ -34,6 +38,34 @@ export class DiffBubble {
     this.el.addEventListener("mouseleave", () => {
       this.hovered = false;
       this.scheduleAutoHide();
+    });
+    window.addEventListener("mousemove", (ev: MouseEvent) => {
+      if (!this.dragging) return;
+      const w = this.el.offsetWidth || 340;
+      const h = this.el.offsetHeight || 200;
+      const nextLeft = Math.max(
+        8,
+        Math.min(this.dragOrigLeft + (ev.clientX - this.dragStartX), window.innerWidth - w - 8),
+      );
+      const nextTop = Math.max(
+        8,
+        Math.min(this.dragOrigTop + (ev.clientY - this.dragStartY), window.innerHeight - h - 8),
+      );
+      this.pinnedPos = [nextLeft, nextTop];
+      this.el.style.left = `${nextLeft}px`;
+      this.el.style.top = `${nextTop}px`;
+      this.handlers.onLayoutChange?.();
+    });
+    window.addEventListener("mouseup", () => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      if (this.pinnedPos) {
+        this.handlers.onPositionCommit?.(
+          Math.round(this.pinnedPos[0]),
+          Math.round(this.pinnedPos[1]),
+        );
+      }
+      this.handlers.onLayoutChange?.();
     });
   }
 
@@ -99,9 +131,12 @@ export class DiffBubble {
   }
 
   public anchorTo(mascotX: number, mascotY: number, stackAboveRect?: DOMRect | null): void {
+    const w = this.el.offsetWidth || 340;
+    const h = this.el.offsetHeight || 200;
+    const maxLeft = Math.max(8, window.innerWidth - w - 8);
+    const maxTop = Math.max(8, window.innerHeight - h - 8);
+
     if (this.pinnedPos) {
-      const maxLeft = Math.max(8, window.innerWidth - 80);
-      const maxTop = Math.max(8, window.innerHeight - 60);
       const clampedLeft = Math.max(8, Math.min(this.pinnedPos[0], maxLeft));
       const clampedTop = Math.max(8, Math.min(this.pinnedPos[1], maxTop));
       this.el.style.left = `${clampedLeft}px`;
@@ -112,8 +147,6 @@ export class DiffBubble {
       return;
     }
 
-    const w = this.el.offsetWidth || 340;
-    const h = this.el.offsetHeight || 200;
     let left: number;
     let top: number;
 
@@ -132,11 +165,8 @@ export class DiffBubble {
       }
     }
 
-    const maxLeft = Math.max(8, window.innerWidth - w - 8);
-    const maxTop = Math.max(8, window.innerHeight - h - 8);
     const clampedLeft = Math.max(8, Math.min(left, maxLeft));
     const clampedTop = Math.max(8, Math.min(top, maxTop));
-    this.pinnedPos = [clampedLeft, clampedTop];
     this.el.style.left = `${clampedLeft}px`;
     this.el.style.top = `${clampedTop}px`;
   }
@@ -157,7 +187,6 @@ export class DiffBubble {
     this.el.classList.add("hidden");
     this.el.classList.remove("alert-mode");
     this.el.innerHTML = "";
-    this.pinnedPos = null;
     this.acceptTrigger = null;
   }
 
@@ -449,11 +478,13 @@ export class DiffBubble {
         }
         try {
           const finalCorrected = buildSelectedText();
-          await this.handlers.onAcceptFix(finalCorrected);
           this.hide();
+          this.handlers.onLayoutChange?.();
+          await this.handlers.onAcceptFix(finalCorrected);
           return true;
         } catch (err) {
           this.showAlert("Accept Fix Failed", String(err));
+          this.handlers.onLayoutChange?.();
           return false;
         }
       };
@@ -554,46 +585,17 @@ export class DiffBubble {
   }
 
   private bindDrag(handle: HTMLElement): void {
-    let startX = 0;
-    let startY = 0;
-    let origLeft = 0;
-    let origTop = 0;
-
     handle.addEventListener("mousedown", (ev: MouseEvent) => {
       if (ev.button !== 0) return;
       ev.preventDefault();
       this.dragging = true;
       const rect = this.el.getBoundingClientRect();
-      startX = ev.clientX;
-      startY = ev.clientY;
-      origLeft = rect.left;
-      origTop = rect.top;
+      this.dragStartX = ev.clientX;
+      this.dragStartY = ev.clientY;
+      this.dragOrigLeft = rect.left;
+      this.dragOrigTop = rect.top;
       this.handlers.onLayoutChange?.();
     });
-
-    const onMove = (ev: MouseEvent) => {
-      if (!this.dragging) return;
-      const w = this.el.offsetWidth || 340;
-      const h = this.el.offsetHeight || 200;
-      const nextLeft = Math.max(8, Math.min(origLeft + (ev.clientX - startX), window.innerWidth - w - 8));
-      const nextTop = Math.max(8, Math.min(origTop + (ev.clientY - startY), window.innerHeight - h - 8));
-      this.pinnedPos = [nextLeft, nextTop];
-      this.el.style.left = `${nextLeft}px`;
-      this.el.style.top = `${nextTop}px`;
-      this.handlers.onLayoutChange?.();
-    };
-
-    const onUp = () => {
-      if (!this.dragging) return;
-      this.dragging = false;
-      if (this.pinnedPos) {
-        this.handlers.onPositionCommit?.(Math.round(this.pinnedPos[0]), Math.round(this.pinnedPos[1]));
-      }
-      this.handlers.onLayoutChange?.();
-    };
-
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
   }
 
   private splitDefinitions(raw: string): string[] {

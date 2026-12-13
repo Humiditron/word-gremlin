@@ -96,6 +96,8 @@ def verify_staged_release(out_dir: Path, ext: str) -> None:
         out_dir / f"gremlin-radio-mcp{ext}",
         out_dir / "config.default.json",
         out_dir / "mcp_servers.default.json",
+        out_dir / "LICENSE",
+        out_dir / "THIRD_PARTY_NOTICES.md",
         out_dir / ".word-gremlin" / "dict.db.zst",
         out_dir / ".word-gremlin" / "lexicon.fst",
         out_dir / ".word-gremlin" / "pocket_tts" / "LICENSE-POCKET-TTS.md",
@@ -200,7 +202,7 @@ def main() -> int:
         shutil.copy2(mcp_bin, out_dir / mcp_bin.name)
         shutil.copy2(radio_bin, out_dir / radio_bin.name)
         sanitize_release_config(repo_root / "config.default.json", out_dir / "config.default.json")
-        for cfg_file in ("mcp_servers.default.json", "README.md", "LICENSE"):
+        for cfg_file in ("mcp_servers.default.json", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
             src = repo_root / cfg_file
             if src.is_file():
                 shutil.copy2(src, out_dir / cfg_file)

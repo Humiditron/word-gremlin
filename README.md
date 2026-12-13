@@ -25,7 +25,7 @@ Word Gremlin runs **local-first** with zero telemetry:
 
 1. **Tier 1 — Instant Deterministic Lookup (`< 2 ms`, Zero AI):**
    - Memory-mapped `fst` Levenshtein index (`.word-gremlin/lexicon.fst`) built from an English frequency corpus.
-   - Persistent SQLite dictionary (`.word-gremlin/dict.db`, auto-inflated from `dict.db.zst` in portable releases) built from Webster's Unabridged English Dictionary (`102,219` entries) plus a `user_dictionary` table for custom words.
+   - Persistent SQLite dictionary (`.word-gremlin/dict.db`, auto-inflated from `dict.db.zst` in portable releases) built from [Kaikki.org](https://kaikki.org/) English Wiktionary data (CC BY-SA 4.0) plus a `user_dictionary` table for custom words.
 2. **Tier 2 — Offline Grammar & Multi-Word Linter (`< 10 ms`, Zero AI):**
    - `harper-core` offline English grammar and spelling engine, paired with a noise/code filter that ignores URLs, file paths, JSON, and source code snippets.
 3. **Tier 3 — Lazy Local LLM or Remote Provider + Dynamic MCP Tool Calling:**
@@ -108,7 +108,14 @@ npm run build
 ```
 
 ## Acknowledgments & Attribution
-- **Pandora Radio Protocol (`crates/gremlin-radio-mcp`):** Pure-Rust port of the `libpiano` Pandora JSON API and Blowfish-ECB C implementation from [`pianobar`](https://codeberg.org/purplesym/pianobar).
+
+* **Dictionary & Lexicon Data:** Compiled from [Kaikki.org](https://kaikki.org/) English Wiktionary JSONL (`tatuylonen/wiktextract`), licensed under **CC BY-SA 4.0** (separate from the MIT-licensed source code).
+* **Skin Art & Animation Pipeline:** Pixel-art skins (`skins/*.wgs`) authored by Humiditron using **Google Gemini** (`gemini-nano-banana-2.1`, `gemini-omni-1.2-flash`), **Agnes AI** (`Agnes 2.5 Flash`), **GIMP 3**, `ffmpeg`, Pillow, and NumPy.
+* **Offline Neural TTS:** [Kyutai Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (`english_18m_refl_2026-10`, **CC BY 4.0** weights / **MIT** inference) via [`gradium-ai/xn-ptts`](https://github.com/gradium-ai/xn-ptts) & [`LaurentMazare/xn`](https://github.com/LaurentMazare/xn).
+* **Offline Grammar & Linting:** [Harper (`harper-core`)](https://github.com/automattic/harper) (**Apache-2.0**).
+* **Local LLM Runtime (Optional):** [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (**MIT**).
+* **Pandora Radio Protocol (`crates/gremlin-radio-mcp`):** Pure-Rust port of the `libpiano` Pandora JSON API and Blowfish-ECB C implementation from [`pianobar`](https://codeberg.org/purplesym/pianobar) (**MIT**).
+* **Full License & Dependency Notices:** See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Contributors
 - **Humiditron**

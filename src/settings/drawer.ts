@@ -1,4 +1,6 @@
 import { getVersion } from "@tauri-apps/api/app";
+
+declare const __BUILD_DATE__: string;
 import type {
   LlmSettings,
   McpOverview,
@@ -23,6 +25,9 @@ export class ConfigDrawer {
   private dragging = false;
   private scrolling = false;
   private scrollIdleTimer: number | null = null;
+  private aboutOverlayEl: HTMLElement | null = null;
+  private aboutTitleEl: HTMLElement | null = null;
+  private currentVersion = "";
 
   private generalSection!: GeneralSection;
   private mcpSection!: McpSection;
@@ -90,8 +95,23 @@ export class ConfigDrawer {
   }
 
   public close(): void {
+    this.hideAbout();
     this.generalSection.closeSkinPicker(false);
     this.el.classList.add("hidden");
+  }
+
+  private showAbout(): void {
+    if (!this.aboutOverlayEl) return;
+    if (this.aboutTitleEl) {
+      this.aboutTitleEl.textContent = this.currentVersion
+        ? `Word Gremlin ${this.currentVersion}`
+        : "Word Gremlin";
+    }
+    this.aboutOverlayEl.classList.remove("hidden");
+  }
+
+  private hideAbout(): void {
+    this.aboutOverlayEl?.classList.add("hidden");
   }
 
   public async toggle(): Promise<void> {
@@ -193,11 +213,24 @@ export class ConfigDrawer {
     const title = document.createElement("span");
     title.className = "chat-title";
     title.textContent = "⚙ Settings & Speeds";
-    const versionBadge = document.createElement("span");
+    const versionBadge = document.createElement("button");
+    versionBadge.type = "button";
     versionBadge.className = "config-version";
+    versionBadge.title = "Credits & Thank You";
+    versionBadge.onclick = () => {
+      if (this.aboutOverlayEl?.classList.contains("hidden")) {
+        this.showAbout();
+      } else {
+        this.hideAbout();
+      }
+    };
     void getVersion()
       .then((v) => {
-        versionBadge.textContent = `v${v}`;
+        this.currentVersion = `v${v}`;
+        versionBadge.textContent = this.currentVersion;
+        if (this.aboutTitleEl) {
+          this.aboutTitleEl.textContent = `Word Gremlin ${this.currentVersion}`;
+        }
       })
       .catch(() => {});
     titleWrap.appendChild(title);
@@ -206,13 +239,14 @@ export class ConfigDrawer {
     closeBtn.className = "gremlin-btn";
     closeBtn.textContent = "×";
     closeBtn.onclick = () => {
+      this.hideAbout();
       this.generalSection.closeSkinPicker(false);
       this.el.classList.add("hidden");
       this.handlers.onLayoutChange?.();
     };
     header.appendChild(titleWrap);
     header.appendChild(closeBtn);
-    this.bindDrag(header, closeBtn);
+    this.bindDrag(header, closeBtn, versionBadge);
     this.el.appendChild(header);
 
     const scrollBody = document.createElement("div");
@@ -264,16 +298,108 @@ export class ConfigDrawer {
     mkBtn("Unload LLM", this.handlers.onStopSidecar);
     mkBtn("Quit", this.handlers.onQuitApp);
     this.el.appendChild(footer);
+    this.el.appendChild(this.buildAboutOverlay());
   }
 
-  private bindDrag(handle: HTMLElement, closeBtn: HTMLElement): void {
+  private buildAboutOverlay(): HTMLElement {
+    const overlay = document.createElement("div");
+    overlay.className = "about-overlay hidden";
+    overlay.addEventListener("click", (ev) => {
+      if (ev.target === overlay) {
+        this.hideAbout();
+      }
+    });
+
+    const card = document.createElement("div");
+    card.className = "about-card";
+
+    const head = document.createElement("div");
+    head.className = "about-header";
+    const title = document.createElement("span");
+    title.className = "chat-title";
+    title.textContent = this.currentVersion ? `Word Gremlin ${this.currentVersion}` : "Word Gremlin";
+    this.aboutTitleEl = title;
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "gremlin-btn";
+    closeBtn.textContent = "×";
+    closeBtn.onclick = () => this.hideAbout();
+    head.appendChild(title);
+    head.appendChild(closeBtn);
+    card.appendChild(head);
+
+    const meta = document.createElement("div");
+    meta.className = "about-meta";
+    meta.textContent = `Built ${__BUILD_DATE__} • Maintainers & Devs: Humiditron & Antigravity (Google DeepMind)`;
+    card.appendChild(meta);
+
+    const intro = document.createElement("p");
+    intro.className = "about-intro";
+    intro.textContent =
+      "Thank you to the open-source projects, contributors, and AI teams whose work powers Word Gremlin:";
+    card.appendChild(intro);
+
+    const list = document.createElement("ul");
+    list.className = "about-list";
+    const credits: Array<[string, string]> = [
+      [
+        "Kyutai Labs (Pocket TTS)",
+        "Offline neural speech weights (CC BY 4.0) & Rust inference (MIT) via xn-ptts / xn.",
+      ],
+      [
+        "pianobar (libpiano)",
+        "Pandora radio protocol & Blowfish-ECB reference ported to pure Rust (MIT).",
+      ],
+      [
+        "Kaikki.org & English Wiktionary",
+        "Dictionary & lexicon corpus via wiktextract (CC BY-SA 4.0).",
+      ],
+      [
+        "Google Gemini Team",
+        "Gemini Nano Banana 2.1, Gemini Omni 1.2 Flash & Antigravity — pixel-art skins & dev co-pilot.",
+      ],
+      [
+        "Agnes AI, Harper, llama.cpp, Tauri & GIMP 3",
+        "1K B&W mattes, offline grammar, local LLM runtime, desktop shell, and sprite tooling.",
+      ],
+    ];
+    for (const [name, detail] of credits) {
+      const li = document.createElement("li");
+      const strong = document.createElement("strong");
+      strong.textContent = `${name}: `;
+      li.appendChild(strong);
+      li.appendChild(document.createTextNode(detail));
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+
+    const footer = document.createElement("div");
+    footer.className = "about-footer";
+    const note = document.createElement("span");
+    note.textContent = "Full licenses & notices: THIRD_PARTY_NOTICES.md";
+    const doneBtn = document.createElement("button");
+    doneBtn.type = "button";
+    doneBtn.className = "gremlin-btn primary";
+    doneBtn.textContent = "Close";
+    doneBtn.onclick = () => this.hideAbout();
+    footer.appendChild(note);
+    footer.appendChild(doneBtn);
+    card.appendChild(footer);
+
+    overlay.appendChild(card);
+    this.aboutOverlayEl = overlay;
+    return overlay;
+  }
+
+  private bindDrag(handle: HTMLElement, closeBtn: HTMLElement, versionBadge: HTMLElement): void {
     let startX = 0;
     let startY = 0;
     let origLeft = 0;
     let origTop = 0;
 
     handle.addEventListener("mousedown", (ev: MouseEvent) => {
-      if (ev.target === closeBtn || ev.button !== 0) return;
+      if (ev.target === closeBtn || ev.target === versionBadge || ev.button !== 0) return;
       ev.preventDefault();
       this.dragging = true;
       const rect = this.el.getBoundingClientRect();

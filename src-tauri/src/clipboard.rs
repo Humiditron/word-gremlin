@@ -381,6 +381,8 @@ mod win_input {
 
     pub const INPUT_KEYBOARD: u32 = 1;
     pub const KEYEVENTF_KEYUP: u32 = 0x0002;
+    pub const VK_LBUTTON: i32 = 0x01;
+    pub const VK_RBUTTON: i32 = 0x02;
     pub const VK_CONTROL: u16 = 0x11;
     pub const VK_SHIFT: i32 = 0x10;
     pub const VK_MENU: i32 = 0x12;
@@ -388,6 +390,26 @@ mod win_input {
     pub const VK_RWIN: i32 = 0x5C;
     pub const VK_V: u16 = 0x56;
     pub const SW_RESTORE: i32 = 9;
+    pub const ASFW_ANY: u32 = u32::MAX;
+    pub const PM_NOREMOVE: u32 = 0x0000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct POINT {
+        pub x: i32,
+        pub y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct MSG {
+        pub hwnd: isize,
+        pub message: u32,
+        pub w_param: usize,
+        pub l_param: isize,
+        pub time: u32,
+        pub pt: POINT,
+    }
 
     #[link(name = "user32")]
     extern "system" {
@@ -397,8 +419,16 @@ mod win_input {
         pub fn GetForegroundWindow() -> isize;
         pub fn SetForegroundWindow(hwnd: isize) -> i32;
         pub fn BringWindowToTop(hwnd: isize) -> i32;
+        pub fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
         pub fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
         pub fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+        pub fn PeekMessageW(
+            lp_msg: *mut MSG,
+            hwnd: isize,
+            w_msg_filter_min: u32,
+            w_msg_filter_max: u32,
+            w_remove_msg: u32,
+        ) -> i32;
         pub fn GetAsyncKeyState(v_key: i32) -> i16;
         pub fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
     }
@@ -409,58 +439,121 @@ mod win_input {
     }
 }
 
+/// Attempts to restore foreground focus to `target_hwnd` on Windows.
+///
+/// Returns `true` if `target_hwnd` is the foreground window after the attempt.
+#[cfg(windows)]
+pub fn restore_foreground_window(target_hwnd: WindowHandle) -> bool {
+    use win_input::{
+        AllowSetForegroundWindow, AttachThreadInput, BringWindowToTop, GetCurrentThreadId,
+        GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, PeekMessageW,
+        SetForegroundWindow, ShowWindow, ASFW_ANY, MSG, PM_NOREMOVE, SW_RESTORE,
+    };
+    let raw_hwnd = target_hwnd.as_raw();
+    if !target_hwnd.is_valid() {
+        return false;
+    }
+    // SAFETY: Standard Win32 window focus queries and thread-input attachment with valid pointers.
+    unsafe {
+        if IsWindow(raw_hwnd) == 0 {
+            return false;
+        }
+        if GetForegroundWindow() == raw_hwnd {
+            return true;
+        }
+
+        // Ensure the calling thread has a Win32 message queue before calling AttachThreadInput.
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&raw mut msg, 0, 0, 0, PM_NOREMOVE);
+
+        if IsIconic(raw_hwnd) != 0 {
+            let _ = ShowWindow(raw_hwnd, SW_RESTORE);
+        }
+
+        let mut target_pid: u32 = 0;
+        let target_tid = GetWindowThreadProcessId(raw_hwnd, &raw mut target_pid);
+        let _ = AllowSetForegroundWindow(if target_pid != 0 {
+            target_pid
+        } else {
+            ASFW_ANY
+        });
+
+        let cur_tid = GetCurrentThreadId();
+        let fg_hwnd = GetForegroundWindow();
+        let fg_tid = if fg_hwnd != 0 {
+            GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut())
+        } else {
+            0
+        };
+
+        let attached_fg =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let attached_target = target_tid != 0
+            && target_tid != cur_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+
+        let _ = BringWindowToTop(raw_hwnd);
+        let _ = SetForegroundWindow(raw_hwnd);
+
+        if attached_target {
+            let _ = AttachThreadInput(cur_tid, target_tid, 0);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+        }
+
+        GetForegroundWindow() == raw_hwnd
+    }
+}
+
+/// No-op stub for `restore_foreground_window` on non-Windows targets.
+#[cfg(not(windows))]
+pub const fn restore_foreground_window(_target_hwnd: WindowHandle) -> bool {
+    false
+}
+
 /// Restores focus to `target_hwnd` (if valid) and synthesizes a `Ctrl+V` paste keystroke on Windows.
 #[cfg(windows)]
 pub fn synthesize_ctrl_v(target_hwnd: WindowHandle) {
     use win_input::{
-        AttachThreadInput, BringWindowToTop, GetAsyncKeyState, GetCurrentThreadId,
-        GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SendInput,
-        SetForegroundWindow, ShowWindow, INPUT, INPUT_KEYBOARD, INPUT_UNION, KEYBDINPUT,
-        KEYEVENTF_KEYUP, SW_RESTORE, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+        GetAsyncKeyState, GetForegroundWindow, IsWindow, SendInput, INPUT, INPUT_KEYBOARD,
+        INPUT_UNION, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU,
+        VK_RBUTTON, VK_RWIN, VK_SHIFT, VK_V,
     };
     let raw_hwnd = target_hwnd.as_raw();
     // SAFETY: Win32 window focus, key state, and SendInput calls with valid structs.
     unsafe {
+        // Wait up to ~200ms for mouse buttons (e.g. from clicking Accept) to release before switching focus.
+        for _ in 0..14 {
+            let mouse_down = [VK_LBUTTON, VK_RBUTTON]
+                .iter()
+                .any(|&vk| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0);
+            if !mouse_down {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
         if target_hwnd.is_valid() && IsWindow(raw_hwnd) != 0 {
-            if IsIconic(raw_hwnd) != 0 {
-                let _ = ShowWindow(raw_hwnd, SW_RESTORE);
-            }
-
-            let cur_tid = GetCurrentThreadId();
-            let fg_hwnd = GetForegroundWindow();
-            let fg_tid = if fg_hwnd != 0 {
-                GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut())
-            } else {
-                0
-            };
-            let target_tid = GetWindowThreadProcessId(raw_hwnd, std::ptr::null_mut());
-
-            let attached_fg =
-                fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
-            let attached_target = target_tid != 0
-                && target_tid != cur_tid
-                && target_tid != fg_tid
-                && AttachThreadInput(cur_tid, target_tid, 1) != 0;
-
-            let _ = BringWindowToTop(raw_hwnd);
-            let _ = SetForegroundWindow(raw_hwnd);
-
-            if attached_target {
-                let _ = AttachThreadInput(cur_tid, target_tid, 0);
-            }
-            if attached_fg {
-                let _ = AttachThreadInput(cur_tid, fg_tid, 0);
-            }
-
-            let mut focused = false;
-            for _ in 0..27 {
-                if GetForegroundWindow() == raw_hwnd {
-                    focused = true;
-                    break;
+            let mut focused = restore_foreground_window(target_hwnd);
+            if !focused {
+                for attempt in 0..30 {
+                    if GetForegroundWindow() == raw_hwnd {
+                        focused = true;
+                        break;
+                    }
+                    if matches!(attempt, 1 | 3 | 6) && restore_foreground_window(target_hwnd) {
+                        focused = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
                 }
-                std::thread::sleep(Duration::from_millis(15));
             }
             if !focused {
+                tracing::warn!(
+                    "Auto-paste skipped: could not restore focus to target HWND {raw_hwnd:#x}"
+                );
                 return;
             }
         } else {

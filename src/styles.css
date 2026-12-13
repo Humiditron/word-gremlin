@@ -1218,11 +1218,87 @@ input[type="range"]:hover::-webkit-slider-thumb {
 .config-version {
   font-size: 10px;
   font-weight: 600;
+  font-family: inherit;
   color: color-mix(in srgb, var(--gremlin-accent) 85%, transparent);
   background: color-mix(in srgb, var(--gremlin-fg) 6%, transparent);
   border: 1px solid color-mix(in srgb, var(--gremlin-border) 35%, transparent);
   border-radius: 999px;
   padding: 1px 6px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.config-version:hover {
+  border-color: var(--gremlin-accent);
+  background: color-mix(in srgb, var(--gremlin-accent) 14%, transparent);
+}
+
+.about-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: rgba(0, 0, 0, 0.58);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border-radius: 6px;
+}
+
+.about-card {
+  width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  background: var(--gremlin-bg);
+  border: 1px solid var(--gremlin-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.about-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.about-meta {
+  font-size: 10px;
+  color: var(--gremlin-accent);
+  font-weight: 600;
+}
+
+.about-intro {
+  color: color-mix(in srgb, var(--gremlin-fg) 88%, transparent);
+}
+
+.about-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.about-list li strong {
+  color: var(--gremlin-accent);
+}
+
+.about-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--gremlin-border) 35%, transparent);
+  font-size: 10px;
+  color: color-mix(in srgb, var(--gremlin-fg) 72%, transparent);
 }
 
 .chat-status-clickable {

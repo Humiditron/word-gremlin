@@ -38,7 +38,11 @@ pub fn inspect_text(state: State<'_, AppState>, text: String) -> Result<LexicalR
 ///
 /// Returns an error if writing the corrected text to the clipboard fails.
 #[tauri::command]
-pub fn accept_fix(state: State<'_, AppState>, corrected: String) -> Result<(), String> {
+pub fn accept_fix(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    corrected: String,
+) -> Result<(), String> {
     let target_hwnd = state.clipboard.last_source_hwnd();
     state
         .clipboard
@@ -46,6 +50,11 @@ pub fn accept_fix(state: State<'_, AppState>, corrected: String) -> Result<(), S
         .map_err(|e| e.to_string())?;
     let auto_paste = state.config.lock().is_ok_and(|c| c.auto_paste_on_accept);
     if auto_paste {
+        if target_hwnd.is_valid() {
+            let _ = window.run_on_main_thread(move || {
+                let _ = clipboard::restore_foreground_window(target_hwnd);
+            });
+        }
         let shutdown = Arc::clone(&state.shutdown);
         if let Ok(handle) = std::thread::Builder::new()
             .name("gremlin-autopaste".to_string())
