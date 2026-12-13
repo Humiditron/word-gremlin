@@ -42,7 +42,10 @@ pub struct SafetensorsFile {
     pub tensors: HashMap<String, TensorInfo>,
 }
 
-fn parse_safetensors_header(header_bytes: &[u8], label: &str) -> Result<HashMap<String, TensorInfo>> {
+fn parse_safetensors_header(
+    header_bytes: &[u8],
+    label: &str,
+) -> Result<HashMap<String, TensorInfo>> {
     let header: HashMap<String, serde_json::Value> = serde_json::from_slice(header_bytes)
         .with_context(|| format!("{label} is not a safetensors file"))?;
     let mut tensors = HashMap::new();
@@ -104,7 +107,10 @@ impl SafetensorsFile {
         if file_len < 8 {
             bail!("{label} is too short ({file_len} bytes) to be a safetensors file");
         }
-        let len = u64::from_le_bytes(data[0..8].try_into().expect("8-byte slice"));
+        let header_len_bytes: [u8; 8] = data[0..8]
+            .try_into()
+            .context("safetensors header too short")?;
+        let len = u64::from_le_bytes(header_len_bytes);
         if len > MAX_HEADER_BYTES || 8u64.saturating_add(len) > file_len {
             bail!(
                 "{label} has invalid safetensors header length ({len} bytes for {file_len}-byte buffer)"
@@ -132,9 +138,14 @@ impl SafetensorsFile {
             }
             Backing::Bytes(data) => {
                 let s = start as usize;
-                let e = s.checked_add(size).context("safetensors tensor offset overflow")?;
+                let e = s
+                    .checked_add(size)
+                    .context("safetensors tensor offset overflow")?;
                 if e > data.len() {
-                    bail!("safetensors tensor slice ({s}..{e}) exceeds buffer length ({})", data.len());
+                    bail!(
+                        "safetensors tensor slice ({s}..{e}) exceeds buffer length ({})",
+                        data.len()
+                    );
                 }
                 Ok(data[s..e].to_vec())
             }

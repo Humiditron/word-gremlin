@@ -3388,7 +3388,7 @@ dependencies = [
 
 [[package]]
 name = "gremlin-mcp-tools"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "reqwest 0.13.5",
  "rusqlite",
@@ -3400,7 +3400,7 @@ dependencies = [
 
 [[package]]
 name = "gremlin-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "proptest",
@@ -3413,7 +3413,7 @@ dependencies = [
 
 [[package]]
 name = "gremlin-radio-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gremlin-protocol",
  "hex",
@@ -3424,6 +3424,8 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
  "urlencoding",
 ]
 
@@ -9779,7 +9781,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "word-gremlin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "arboard",

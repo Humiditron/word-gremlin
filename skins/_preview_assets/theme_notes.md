@@ -1,7 +1,7 @@
 # --| Colors |--
 > converter: [HSV2HEX](https://codeshack.io/hex-to-hsb-converter/?hex=000000)
 
-## Bad_Seed_Value
+## Bad_Seed_Value (`sourCherry.wgs`)
 ```css
 --gremlin-bg:     #211616; /* hsv(0, 34%, 13%) */
 --gremlin-fg:     #f7f2f2; /* hsv(0,  2%, 97%) */
@@ -10,7 +10,7 @@
 --gremlin-ok:     #ed2121; /* hsv(0, 86%, 93%) */
 ```
 
-## Cyber_Girl
+## Cyber_Girl (`cybernetic.wgs`)
 ```css
 --gremlin-bg:     #161e21; /* hsv(199, 34%, 13%) */
 --gremlin-fg:     #f2f6f7; /* hsv(199,  2%, 97%) */
@@ -19,7 +19,7 @@
 --gremlin-ok:     #22d3ee; /* hsv(199, 86%, 93%) */
 ```
 
-## Lynx_Cat
+## Lynx_Cat (`kitty.wgs`)
 ```css
 --gremlin-bg:     #16211d; /* hsv(160, 34%, 13%) */
 --gremlin-fg:     #f2f7f6; /* hsv(160,  2%, 97%) */
@@ -28,7 +28,7 @@
 --gremlin-ok:     #21eda9; /* hsv(160, 86%, 93%) */
 ```
 
-## Gremlin_Default
+## Gremlin_Default (`gremlin.wgs`)
 ```css
 --gremlin-bg:     #1e1621; /* hsv(285, 34%, 13%) */
 --gremlin-fg:     #c6c3c7; /* hsv(285,  2%, 97%) */
@@ -40,11 +40,24 @@
 ---
 
 # --| Scales |--
+> Native frame dimensions from `.wgs` `manifest.json` and default multipliers from `config.default.json` (`skin_scales`).
 
-- **Bad_Seed_Value:** `1024 px`, `scale = 00.19`, `195px`
-- **Cyber_Girl:** `1024 px`, `scale = 00.19`, `195px`
-- **Lynx_Cat:** `600 px`, `scale = 00.32`, `192px`
-- **Gremlin_Default:** `128 px`, `scale = 01.50`, `192px`
+- **Bad_Seed_Value (`sourCherry.wgs`):** `574×1024 px`, `scale = 0.30` (`172×307 px`)
+- **Cyber_Girl (`cybernetic.wgs`):** `574×1024 px`, `scale = 0.35` (`201×358 px`)
+- **Lynx_Cat (`kitty.wgs`):** `512×600 px`, `scale = 0.32` (`164×192 px`)
+- **Gremlin_Default (`gremlin.wgs`):** `736×1080 px`, `scale = 0.20` (`147×216 px`)
+
+---
+
+# --| Preview GIFs |--
+> Generated from `skins/*.wgs` (`idle → blink → sniff → smug → thinking → casting → fixed → drag`) into `skins/_preview_assets/skins/` at nearest-neighbor `height = 256 px`.
+
+| Preview | Dimensions | Frames | Frame Duration |
+| :--- | :--- | :--- | :--- |
+| `skins/_preview_assets/skins/sourCherry.gif` | `144×256` | `35` | `240 ms` (~4.17 fps) |
+| `skins/_preview_assets/skins/cybernetic.gif` | `144×256` | `35` | `240 ms` (~4.17 fps) |
+| `skins/_preview_assets/skins/kitty.gif` | `218×256` | `32` | `240 ms` (~4.17 fps) |
+| `skins/_preview_assets/skins/gremlin.gif` | `174×256` | `37` | `300 ms` (~3.33 fps) |
 
 ---
 
@@ -57,27 +70,27 @@
 ---
 
 # --| Voices |--
-> Model: Kyutai Pocket TTS v4.0 (`english_18m_refl_2026-10`) via `scripts/skin_tools/scripts/create_voice.py`
+> Model: Kyutai Pocket TTS v4.0 (`english_18m_refl_2026-10`) exported via `scripts/skin_tools/scripts/create_voice.py` and packed into `.wgs` (`voice.safetensors`). Runtime generation defaults are stored in `manifest.json` (`persona.voice_params`).
 
-| Skin | Status | Source Clip | `--rate` | `--temp` | `--steps` | `--eos-threshold` | `--frames-after-eos` | `--noise-clamp` |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **kitty** | (`001_B.wav`) | `work/skins/kitty/voice/001_B.wav` | default | `0.35` | `4` | default (`-1.0`) | default | default |
-| **cybernetic** | (`001_B.wav`) | `work/skins/cybernetic/voice/001_B.wav` | default | `0.35` | `4` | default (`-1.0`) | default | default |
-| **sourCherry** | (`001_B.wav`) | `work/skins/sourCherry/voice/001_B.wav` | default | `0.35` | `4` | default (`-1.0`) | default | default |
-| **gremlin** | (`001_B.wav`) | `work/skins/gremlin/voice/001_B.wav` | default | `0.35` | `4` | default (`-1.0`) | default | default |
+| Skin | Source Clip | `temperature` | `sampler_decode_steps` | `noise_clamp` | `eos_threshold` |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **kitty** | `work/skins/kitty/voice/001_B.wav` | `0.35` | `1` | `1.0` | `-1.0` |
+| **cybernetic** | `work/skins/cybernetic/voice/001_B.wav` | `0.35` | `1` | `1.0` | `-1.0` |
+| **sourCherry** | `work/skins/sourCherry/voice/001_B.wav` | `0.35` | `1` | `1.0` | `-1.0` |
+| **gremlin** | `work/skins/gremlin/voice/001_B.wav` | `0.35` | `1` | `1.0` | `-1.0` |
 
 ### Commands
 
 ```powershell
 # kitty (001_B.wav)
-python scripts/skin_tools/scripts/create_voice.py --input work/skins/kitty/voice/001_B.wav --skin kitty --temp 0.35 --steps 4 --demo skins/_preview_assets/voices/kitty.wav
+python scripts/skin_tools/scripts/create_voice.py --input work/skins/kitty/voice/001_B.wav --output work/skins/kitty/voice/kitty.safetensors --demo skins/_preview_assets/voices/kitty.wav
 
 # cybernetic (001_B.wav)
-python scripts/skin_tools/scripts/create_voice.py --input work/skins/cybernetic/voice/001_B.wav --skin cybernetic --temp 0.35 --steps 4 --demo skins/_preview_assets/voices/cybernetic.wav
+python scripts/skin_tools/scripts/create_voice.py --input work/skins/cybernetic/voice/001_B.wav --output work/skins/cybernetic/voice/cybernetic.safetensors --demo skins/_preview_assets/voices/cybernetic.wav
 
 # sourCherry (001_B.wav)
-python scripts/skin_tools/scripts/create_voice.py --input work/skins/sourCherry/voice/001_B.wav --skin sourCherry --temp 0.35 --steps 4 --demo skins/_preview_assets/voices/sourCherry.wav
+python scripts/skin_tools/scripts/create_voice.py --input work/skins/sourCherry/voice/001_B.wav --output work/skins/sourCherry/voice/sourCherry.safetensors --demo skins/_preview_assets/voices/sourCherry.wav
 
 # gremlin (001_B.wav)
-python scripts/skin_tools/scripts/create_voice.py --input work/skins/gremlin/voice/001_B.wav --skin gremlin --temp 0.35 --steps 4 --demo skins/_preview_assets/voices/gremlin.wav
+python scripts/skin_tools/scripts/create_voice.py --input work/skins/gremlin/voice/001_B.wav --output work/skins/gremlin/voice/gremlin.safetensors --demo skins/_preview_assets/voices/gremlin.wav
 ```

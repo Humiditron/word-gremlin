@@ -19,7 +19,7 @@ use std::io::Read;
 use std::path::Path;
 
 pub const WGS_MAGIC: &[u8; 8] = b"WGSKIN\x00\x01";
-#[allow(dead_code)]
+#[expect(dead_code, reason = "Part of the .wgs v1 binary format specification")]
 pub const WGS_HEADER_SIZE: usize = 32;
 pub const WGS_ALIGNMENT: u64 = 64;
 
@@ -31,20 +31,29 @@ const ALLOWED_FLAGS_MASK: u32 = FLAG_HAS_VOICE | FLAG_HAS_THEME_CSS | FLAG_HAS_Z
 pub const CODEC_RAW: u8 = 0;
 pub const CODEC_ZSTD: u8 = 1;
 
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Part of the .wgs v1 binary format specification")
+)]
 pub const KIND_MANIFEST: u8 = 1;
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Part of the .wgs v1 binary format specification")
+)]
 pub const KIND_CSS: u8 = 2;
 pub const KIND_SAFETENSORS: u8 = 3;
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Part of the .wgs v1 binary format specification")
+)]
 pub const KIND_FRAME: u8 = 4;
-#[allow(dead_code)]
+#[expect(dead_code, reason = "Part of the .wgs v1 binary format specification")]
 pub const KIND_ZSTD_DICT: u8 = 5;
 
 #[derive(Debug, Clone)]
 pub struct TocEntry {
     pub codec: u8,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Retained for .wgs v1 TOC format completeness")]
     pub kind: u8,
     pub crc32: u32,
     pub data_offset: u64,
@@ -56,9 +65,9 @@ pub struct TocEntry {
 #[derive(Debug)]
 pub struct WgsArchive {
     mmap: Mmap,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Retained for .wgs v1 header format inspection")]
     pub flags: u32,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Retained for .wgs v1 header format inspection")]
     pub toc_offset: u64,
     entries: HashMap<String, TocEntry>,
 }
@@ -75,6 +84,16 @@ pub fn crc32_ieee(data: &[u8]) -> u32 {
         }
     }
     !crc
+}
+
+fn read_u64_le(bytes: &[u8], offset: usize, path: &Path, label: &str) -> Result<u64, SkinError> {
+    let slice = bytes
+        .get(offset..offset + 8)
+        .ok_or_else(|| SkinError::Validation(format!("{}: truncated {label}", path.display())))?;
+    let arr: [u8; 8] = slice
+        .try_into()
+        .map_err(|_| SkinError::Validation(format!("{}: invalid {label} slice", path.display())))?;
+    Ok(u64::from_le_bytes(arr))
 }
 
 fn validate_virtual_path(path: &str) -> Result<(), SkinError> {
@@ -148,8 +167,8 @@ impl WgsArchive {
             )));
         }
 
-        let toc_offset = u64::from_le_bytes(bytes[16..24].try_into().expect("8-byte slice"));
-        let toc_length = u64::from_le_bytes(bytes[24..32].try_into().expect("8-byte slice"));
+        let toc_offset = read_u64_le(bytes, 16, path, "toc_offset")?;
+        let toc_length = read_u64_le(bytes, 24, path, "toc_length")?;
 
         if toc_offset < WGS_ALIGNMENT {
             return Err(SkinError::Validation(format!(
@@ -208,21 +227,9 @@ impl WgsArchive {
                 bytes[pos + 6],
                 bytes[pos + 7],
             ]);
-            let data_offset = u64::from_le_bytes(
-                bytes[pos + 8..pos + 16]
-                    .try_into()
-                    .expect("8-byte slice"),
-            );
-            let stored_size = u64::from_le_bytes(
-                bytes[pos + 16..pos + 24]
-                    .try_into()
-                    .expect("8-byte slice"),
-            );
-            let uncompressed_size = u64::from_le_bytes(
-                bytes[pos + 24..pos + 32]
-                    .try_into()
-                    .expect("8-byte slice"),
-            );
+            let data_offset = read_u64_le(bytes, pos + 8, path, "data_offset")?;
+            let stored_size = read_u64_le(bytes, pos + 16, path, "stored_size")?;
+            let uncompressed_size = read_u64_le(bytes, pos + 24, path, "uncompressed_size")?;
             pos += 32;
 
             if reserved != 0 {
@@ -238,10 +245,7 @@ impl WgsArchive {
                 )));
             }
             let end_offset = data_offset.checked_add(stored_size).ok_or_else(|| {
-                SkinError::Validation(format!(
-                    "{}: offset overflow on '{vpath}'",
-                    path.display()
-                ))
+                SkinError::Validation(format!("{}: offset overflow on '{vpath}'", path.display()))
             })?;
             if end_offset > toc_offset {
                 return Err(SkinError::Validation(format!(
@@ -446,9 +450,14 @@ mod tests {
         std::fs::write(tmp.path(), &bytes).expect("write wgs");
 
         let archive = WgsArchive::open(tmp.path()).expect("open valid wgs");
-        assert_eq!(archive.raw_slice("manifest.json").expect("raw slice"), manifest);
         assert_eq!(
-            archive.read_entry("frames/idle/000.png").expect("zstd read"),
+            archive.raw_slice("manifest.json").expect("raw slice"),
+            manifest
+        );
+        assert_eq!(
+            archive
+                .read_entry("frames/idle/000.png")
+                .expect("zstd read"),
             frame
         );
     }
@@ -464,7 +473,12 @@ mod tests {
 
         let compressed_st = build_test_wgs(&[
             ("manifest.json", CODEC_RAW, KIND_MANIFEST, b"{}"),
-            ("voice.safetensors", CODEC_ZSTD, KIND_SAFETENSORS, b"tensorbytes"),
+            (
+                "voice.safetensors",
+                CODEC_ZSTD,
+                KIND_SAFETENSORS,
+                b"tensorbytes",
+            ),
         ]);
         let tmp2 = NamedTempFile::new().expect("temp2");
         std::fs::write(tmp2.path(), &compressed_st).expect("write");

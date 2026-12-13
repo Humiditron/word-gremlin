@@ -9,7 +9,7 @@ Never touched Rust or a Tauri build chain before? No problem. This guide explain
 Word Gremlin has three parts glued together by **Tauri**:
 
 * **Frontend (`src/` — TypeScript + HTML/CSS + Vite):** Draws the pixel-art mascot, Diff Bubble, Chat Drawer, and Settings panels. Managed by **Node.js (`npm`)**.
-* **Backend (`src-tauri/` + `crates/` — Rust):** Handles the clipboard watcher, offline spell/grammar check (`symspell` + `dict.db` + `harper-core`), Pocket TTS CPU audio, `llama-server` sidecar, MCP tool helpers (`gremlin-mcp-tools`, `gremlin-radio-mcp`, `gremlin-protocol`), system tray, and rotating logs. Managed by **Cargo (`cargo`)**.
+* **Backend (`src-tauri/` + `crates/` — Rust):** Handles the clipboard watcher, offline spell/grammar check (`fst` `lexicon.fst` + `dict.db` + `harper-core`), Pocket TTS CPU audio, `llama-server` sidecar, MCP tool helpers (`gremlin-mcp-tools`, `gremlin-radio-mcp`, `gremlin-protocol`), system tray, and rotating logs. Managed by **Cargo (`cargo`)**.
 * **Helper Scripts (`scripts/app_scripts/` — Python 3):** Builds the local dictionary database and assembles clean portable `.zip` releases.
 
 When you run a build, **Node** compiles the UI into `dist/`, and **Cargo** compiles the Rust code and bundles everything into `word-gremlin.exe`.
@@ -57,7 +57,7 @@ Run these two commands once after cloning or unzipping the repo:
 # 1. Install frontend packages (TypeScript, Vite, Tauri CLI)
 npm install
 
-# 2. Build the local SQLite dictionary (dict.db) and SymSpell word list
+# 2. Build the local SQLite dictionary (dict.db) and FST lexicon index (lexicon.fst)
 python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin
 ```
 
@@ -89,9 +89,9 @@ Once running, the pixel-art mascot floats on your desktop and a **Word Gremlin**
 | `crates/gremlin-mcp-tools/` | Built-in local tool server (dictionary lookup, custom words, local notes, optional web lookup). |
 | `crates/gremlin-radio-mcp/` | Optional Pandora radio player daemon and MCP server. |
 | `crates/gremlin-protocol/` | Shared radio state and encrypted credential (`player.hash`) helpers used by both the app and radio daemon. |
-| `skins/` | Pixel-art sprite sheets, theme CSS, and personality configs for each mascot skin. |
+| `skins/` | Single-file `.wgs` v1 portable skin archives (frames, `theme.css`, `manifest.json`, and optional `voice.safetensors`). |
 | `scripts/` | Python helper scripts to build `dict.db`, bump version numbers, and package portable `.zip` releases. |
-| `.word-gremlin/` | Local runtime data folder: `config.json`, `dict.db`, `logs/`, downloaded models, and notes. |
+| `.word-gremlin/` | Local runtime data folder: `config.user.json`, `dict.db`, `lexicon.fst`, `logs/`, downloaded models, and notes. |
 
 ---
 

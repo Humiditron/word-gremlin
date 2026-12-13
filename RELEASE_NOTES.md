@@ -1,18 +1,22 @@
-# Word Gremlin v0.1.0 Release Notes
+# Word Gremlin v0.1.1 Release Notes
 
-**Word Gremlin v0.1.0** completes Phase 4 runtime optimization and observability: persistent MCP stdio sessions, structured rotating `tracing` logs, and an event-driven `notify` badge/radio watcher.
+**Word Gremlin v0.1.1** introduces single-file `.wgs` v1 portable skin archives and completes pre-release Rust safety, concurrency, and observability hardening across the workspace.
 
-## Highlights
+## New
 
-- **Persistent MCP Stdio Session Pool (`src-tauri/src/sidecar/mcp.rs`):** `SidecarSupervisor` now maintains a `McpSessionPool` keyed by `(command, args)` that runs the JSON-RPC `initialize` handshake once per server, reuses warm `stdin`/`stdout` pipes across multi-turn `tools/call` loops, transparently respawns crashed children once, closes sessions on config changes/exit, and reaps idle MCP servers on the `idle_unload_seconds` timer.
-- **Structured Rotating Logging (`src-tauri/src/logging.rs`):** Added `tracing`, `tracing-subscriber`, and `tracing-appender` writing daily rotating logs to `.word-gremlin/logs/word-gremlin.log` with `RUST_LOG` filtering (`word_gremlin=info,warn` default), `tracing` spans around chat turns and tool calls, and structured replacements for ad-hoc `eprintln!` calls (while preserving `mcp_tool_calls.log` for the Settings UI).
-- **Event-Driven Badge & Radio Watcher (`src-tauri/src/badges.rs`):** Replaced the 400 ms sleep loop with `notify::RecommendedWatcher` (`ReadDirectoryChangesW` on Windows) watching `.word-gremlin/` with a bounded 50 ms debounce and existing snapshot deduplication, eliminating idle wakeups while delivering near-instant radio/badge UI updates.
-- **Tray Menu Settings & HUD Visibility Fix (`src-tauri/src/main.rs`, `src/main.ts`):** Right-clicking the tray icon to open **Open Settings & Speeds** or **Toggle Chat / HUD** now works reliably even when the Chat Drawer or mascot overlay is hidden.
+- **Portable `.wgs` v1 Skin Archives (`skins/*.wgs`):** Skins (`gremlin`, `kitty`, `sourCherry`, `cybernetic`) are now distributed as single-file, memory-mapped `.wgs` v1 archives served via the `wgs://` custom protocol with strict header, 64-byte alignment, path-traversal, and IEEE CRC-32 validation.
+- **CI Supply-Chain & Coverage Gates:** Added `cargo-deny`, `cargo-audit`, and `cargo-llvm-cov` coverage reporting to the CI workflow alongside Windows, Ubuntu, and frontend checks.
 
-## Upgrade & Verification Notes
+## Improved
 
-- After extracting `v0.1.0`, run `cargo metadata --format-version 1` (or `cargo test --workspace`) on your local machine to resolve `notify = "7"` and refresh `Cargo.lock`.
-- Verify on Windows/local dev: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `npm run build`.
+- **Rust Safety & Style-Guide Compliance:** Eliminated remaining production `.unwrap()` / `.expect()` calls in `.wgs` and Pocket TTS loaders, replaced broad `#[allow(dead_code)]` attributes with scoped `#[expect(dead_code, reason = "...")]` annotations, and standardized module imports across all 41 Rust source files.
+- **Structured Logging & Clean Shutdown:** Added structured `tracing` (`stderr`) logging to `gremlin-radio-mcp`, tracked background worker threads (`gremlin-autopaste`, `gremlin-radio-autostart`) for clean exit joining, added immediate `tokio::sync::Notify` wakeup for the sidecar idle reaper, and documented `AppState` lock ordering (`config` → `skins` → `tts`).
+- **Documentation Sync:** Updated `README.md`, `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/FOR_DUMMIES.md`, `docs/SKIN_PIPELINE.md`, `docs/SUPPORTED_MODELS.md`, `RUST_ASSESSMENT.md`, and `TODO.md` for `v0.1.1`.
+
+## Upgrade & Packaging Notes
+
+- **Supported Platforms:** Windows (`x86_64` primary desktop bundle with `word-gremlin.exe`, `gremlin-mcp-tools.exe`, and `gremlin-radio-mcp.exe`), with Linux/macOS CI & release-asset matching.
+- **Portable Bundle:** Run `python scripts/app_scripts/package_release.py --zip` to build and verify a clean portable bundle in `release/WordGremlin-Portable/`.
 
 ---
 

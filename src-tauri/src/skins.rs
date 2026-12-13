@@ -302,8 +302,7 @@ impl SkinManager {
         }
         let path = self.find_wgs_path(skin_id)?;
         let arch = Arc::new(WgsArchive::open(&path)?);
-        self.archives
-            .insert(skin_id.to_string(), Arc::clone(&arch));
+        self.archives.insert(skin_id.to_string(), Arc::clone(&arch));
         Ok(arch)
     }
 
@@ -318,10 +317,7 @@ impl SkinManager {
         self.open_archive(skin_id)
     }
 
-    fn load_from_archive(
-        skin_id: &str,
-        archive: &WgsArchive,
-    ) -> Result<LoadedSkin, SkinError> {
+    fn load_from_archive(skin_id: &str, archive: &WgsArchive) -> Result<LoadedSkin, SkinError> {
         let manifest_bytes = archive.read_entry("manifest.json")?;
         let mut manifest: SkinManifest =
             serde_json::from_slice(&manifest_bytes).map_err(|source| SkinError::ManifestParse {
@@ -333,7 +329,9 @@ impl SkinManager {
         let theme_css = if archive.has_entry("theme.css") {
             let css_bytes = archive.read_entry("theme.css")?;
             let css = String::from_utf8(css_bytes).map_err(|e| {
-                SkinError::Validation(format!("theme.css in {skin_id}.wgs is not valid UTF-8: {e}"))
+                SkinError::Validation(format!(
+                    "theme.css in {skin_id}.wgs is not valid UTF-8: {e}"
+                ))
             })?;
             validate_theme_css(&css)?;
             css
@@ -419,7 +417,10 @@ impl SkinManager {
         validate_manifest_basics(&manifest)?;
 
         let idle_cfg = manifest.states.get("idle").ok_or_else(|| {
-            SkinError::Validation(format!("Skin '{}' missing required state 'idle'", manifest.id))
+            SkinError::Validation(format!(
+                "Skin '{}' missing required state 'idle'",
+                manifest.id
+            ))
         })?;
         if idle_cfg.frames == 0 || idle_cfg.frames > 32 {
             return Err(SkinError::Validation(format!(
@@ -468,7 +469,8 @@ impl SkinManager {
         let mut seen = HashSet::new();
         for skin_id in self.list_skins() {
             if let Ok(arch) = self.open_archive(&skin_id) {
-                if arch.has_entry("voice.safetensors") && seen.insert(skin_id.to_ascii_lowercase()) {
+                if arch.has_entry("voice.safetensors") && seen.insert(skin_id.to_ascii_lowercase())
+                {
                     out.push(skin_id);
                 }
             }
@@ -568,7 +570,12 @@ mod tests {
             );
             for idx in 0..2 {
                 let png = make_synthetic_png(frame_w, frame_h, color_type);
-                entries.push((format!("frames/{st}/{idx:03}.png"), CODEC_ZSTD, KIND_FRAME, png));
+                entries.push((
+                    format!("frames/{st}/{idx:03}.png"),
+                    CODEC_ZSTD,
+                    KIND_FRAME,
+                    png,
+                ));
             }
         }
 
@@ -597,7 +604,12 @@ mod tests {
         let manifest_bytes = serde_json::to_vec_pretty(&manifest).expect("manifest json");
         entries.insert(
             0,
-            ("manifest.json".to_string(), CODEC_RAW, KIND_MANIFEST, manifest_bytes),
+            (
+                "manifest.json".to_string(),
+                CODEC_RAW,
+                KIND_MANIFEST,
+                manifest_bytes,
+            ),
         );
         entries.insert(
             1,

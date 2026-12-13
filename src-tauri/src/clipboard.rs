@@ -485,8 +485,8 @@ pub const fn signal_clipboard_shutdown() {}
 #[cfg(windows)]
 mod win_listener {
     use super::{
-        AppHandle, Arc, AtomicBool, ClipboardFindingEvent, ClipboardSentinel, Emitter,
-        LexicalEngine, Mutex, Ordering, CLIPBOARD_LISTENER_HWND,
+        signal_clipboard_shutdown, AppHandle, Arc, AtomicBool, ClipboardFindingEvent,
+        ClipboardSentinel, Emitter, LexicalEngine, Mutex, Ordering, CLIPBOARD_LISTENER_HWND,
     };
     use std::ffi::c_void;
 
@@ -709,7 +709,7 @@ mod win_listener {
 
             CLIPBOARD_LISTENER_HWND.store(hwnd, Ordering::Release);
             if shutdown.load(Ordering::Relaxed) {
-                super::signal_clipboard_shutdown();
+                signal_clipboard_shutdown();
             }
 
             let mut msg = std::mem::zeroed::<MSG>();

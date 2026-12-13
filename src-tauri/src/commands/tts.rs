@@ -12,7 +12,7 @@
 //! Tauri IPC commands for Pocket TTS synthesis and voice management.
 
 use crate::config::TtsConfig;
-use crate::skins::SkinVoiceParams;
+use crate::skins::{SkinManager, SkinVoiceParams};
 use crate::tts::{CustomVoiceSource, SpeakContext, TtsError, TtsStatus, TtsStreamEvent};
 use crate::AppState;
 use serde::Deserialize;
@@ -26,9 +26,7 @@ type ActiveSkinVoiceInfo = (
     TtsConfig,
 );
 
-fn collect_skin_voice_sources(
-    mgr: &mut crate::skins::SkinManager,
-) -> Vec<(String, CustomVoiceSource)> {
+fn collect_skin_voice_sources(mgr: &mut SkinManager) -> Vec<(String, CustomVoiceSource)> {
     let mut out = Vec::new();
     for skin_id in mgr.discover_all_skin_voices() {
         if let Ok(Some(bytes)) = mgr.load_skin_voice_bytes(&skin_id) {

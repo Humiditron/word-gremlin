@@ -13,7 +13,9 @@
 
 use crate::clipboard;
 use crate::lexical::LexicalReport;
-use crate::{AppState, HitRect};
+use crate::{notify_hittest_update, track_worker_handle, AppState, HitRect};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use tauri::{State, WebviewWindow};
 
 /// Runs Tier 1 + Tier 2 lexical inspection on `text` and returns a spellcheck/grammar report.
@@ -44,9 +46,17 @@ pub fn accept_fix(state: State<'_, AppState>, corrected: String) -> Result<(), S
         .map_err(|e| e.to_string())?;
     let auto_paste = state.config.lock().is_ok_and(|c| c.auto_paste_on_accept);
     if auto_paste {
-        std::thread::spawn(move || {
-            clipboard::synthesize_ctrl_v(target_hwnd);
-        });
+        let shutdown = Arc::clone(&state.shutdown);
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("gremlin-autopaste".to_string())
+            .spawn(move || {
+                if !shutdown.load(Ordering::Relaxed) {
+                    clipboard::synthesize_ctrl_v(target_hwnd);
+                }
+            })
+        {
+            track_worker_handle(&state.worker_handles, handle);
+        }
     }
     Ok(())
 }
@@ -188,6 +198,6 @@ pub fn update_hit_region(
     if let Ok(mut drag_guard) = state.is_dragging.lock() {
         *drag_guard = dragging;
     }
-    crate::notify_hittest_update();
+    notify_hittest_update();
     Ok(())
 }

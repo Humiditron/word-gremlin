@@ -17,7 +17,7 @@ This specification defines how to generate, quantize, validate, and package pixe
    - Required states: `idle` (loop), `blink`, `sniff`, `smug`, `thinking` (loop), `casting` (loop), `fixed`, `drag` (loop).
 3. **Theme CSS (`theme.css`):**
    - Skins define `--gremlin-bg`, `--gremlin-fg`, `--gremlin-accent`, `--gremlin-border`, `--gremlin-danger`, and `--gremlin-ok` so all panels, sliders, and MCP controls adapt seamlessly (with optional live HSV Hue Cycle overlay).
-4. **Persona & Voice (`skin.json`):**
+4. **Persona & Voice (`manifest.json` inside `.wgs`):**
    - `persona.system_prompt` defines the mascot's personality and writing style. **Do not hardcode MCP tool lists** in `persona.system_prompt`—Word Gremlin injects currently enabled MCP tools dynamically at runtime.
    - `persona.voice` and `persona.voice_params` (`speed`, `temperature`, `sampler_decode_steps`, `noise_clamp`, `eos_threshold`, `frames_after_eos`) configure default Pocket TTS character expression, which users can override at runtime in **Settings → Voice & TTS**.
 
@@ -28,4 +28,4 @@ This specification defines how to generate, quantize, validate, and package pixe
 3. **Alpha Halo Guardrail:** Snap pixels with `0 < alpha < 64` to `0` (transparent) to eliminate dirty fringe artifacts.
 4. **Offline Skin Validation:** Skin packs must load locally without external URLs, scripts inside `theme.css`, or unbounded frame counts (`frames <= 32`, dimensions in `32..=2048`).
 
-For the full authoring scripts and GIMP 3 plug-ins, see [scripts/skin_tools/README.md](../scripts/skin_tools/README.md).
+For the binary archive layout, see [WGS_SKIN_BIN_FORMAL_SPEC.md](WGS_SKIN_BIN_FORMAL_SPEC.md). For the full authoring scripts and GIMP 3 plug-ins, see [scripts/skin_tools/README.md](../scripts/skin_tools/README.md).

@@ -331,7 +331,11 @@ impl<Q: CpuBackend> TtsModel<Q> {
     }
 
     /// Reads a state written by `export-voice` directly from an in-memory `.safetensors` buffer.
-    pub fn import_state_from_bytes(&self, label: &str, bytes: std::sync::Arc<[u8]>) -> Result<VoiceState<Q>> {
+    pub fn import_state_from_bytes(
+        &self,
+        label: &str,
+        bytes: std::sync::Arc<[u8]>,
+    ) -> Result<VoiceState<Q>> {
         let file = SafetensorsFile::from_bytes(label, bytes)?;
         self.import_state_from_file(&file, label)
     }
@@ -343,9 +347,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
             let module = format!("transformer.layers.{i}.self_attn");
             let cache_name = format!("{module}/cache");
             if !file.tensors.contains_key(&cache_name) {
-                bail!(
-                    "{label} is not a voice state of this model: it has no {cache_name}"
-                )
+                bail!("{label} is not a voice state of this model: it has no {cache_name}")
             }
             let (cache, shape) = file.read_f32(&cache_name)?;
             let [2, b, capacity, h, d] = shape[..] else {

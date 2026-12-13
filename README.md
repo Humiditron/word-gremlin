@@ -16,7 +16,7 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 * [llama.cpp Prebuilt Releases (`llama-server` — CPU / Vulkan / CUDA / ROCm / SYCL / OpenVINO)](https://github.com/ggml-org/llama.cpp/releases)
 * [Kyutai Pocket TTS Models (Hugging Face)](https://huggingface.co/kyutai/pocket-tts)
 * [OpenRouter (Free / Remote LLM Provider)](https://openrouter.ai/)
-* Docs: [FOR_DUMMIES.md](docs/FOR_DUMMIES.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [SUPPORTED_MODELS.md](docs/SUPPORTED_MODELS.md) · [SKIN_PIPELINE.md](docs/SKIN_PIPELINE.md) · [AGENTS.md](AGENTS.md)
+* Docs: [FOR_DUMMIES.md](docs/FOR_DUMMIES.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [SUPPORTED_MODELS.md](docs/SUPPORTED_MODELS.md) · [SKIN_PIPELINE.md](docs/SKIN_PIPELINE.md) · [WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [AGENTS.md](AGENTS.md)
 * Skin Authoring & GIMP Plug-ins: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
 
 ## Architecture & Capabilities
@@ -24,8 +24,8 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 Word Gremlin runs **local-first** with zero telemetry:
 
 1. **Tier 1 — Instant Deterministic Lookup (`< 2 ms`, Zero AI):**
-   - `symspell` using an 82,834-word English frequency corpus (`.word-gremlin/frequency_dictionary_en.txt`).
-   - Persistent SQLite dictionary (`.word-gremlin/dict.db`) built from Webster's Unabridged English Dictionary (`102,219` entries) plus a `user_dictionary` table for custom words.
+   - Memory-mapped `fst` Levenshtein index (`.word-gremlin/lexicon.fst`) built from an English frequency corpus.
+   - Persistent SQLite dictionary (`.word-gremlin/dict.db`, auto-inflated from `dict.db.zst` in portable releases) built from Webster's Unabridged English Dictionary (`102,219` entries) plus a `user_dictionary` table for custom words.
 2. **Tier 2 — Offline Grammar & Multi-Word Linter (`< 10 ms`, Zero AI):**
    - `harper-core` offline English grammar and spelling engine, paired with a noise/code filter that ignores URLs, file paths, JSON, and source code snippets.
 3. **Tier 3 — Lazy Local LLM or Remote Provider + Dynamic MCP Tool Calling:**
@@ -39,7 +39,8 @@ Word Gremlin runs **local-first** with zero telemetry:
 5. **Offline Neural TTS (Kyutai Pocket TTS v4.0 — 18M, Q8):**
    - In-process CPU synthesis (`english_18m_refl_2026-10`, `q8_0`) with sentence/clause streaming over Tauri `Channel` into a gapless Web Audio `AudioContext` queue.
    - Includes **Auto-speak**, per-skin custom `.safetensors` voices, and runtime voice controls (**Speed** `0.5×–2.0×`, **Temperature**, **Decode Steps**, **Noise Clamp**, **EOS Threshold**).
-6. **Theme-Synced Overlay & Live HSV Hue Cycling:**
+6. **Theme-Synced Overlay, `.wgs` v1 Skins & Live HSV Hue Cycling:**
+   - Skins are distributed as single-file, memory-mapped `.wgs` v1 archives (`skins/*.wgs`) served over the `wgs://` custom protocol with strict header, alignment, and CRC-32 validation.
    - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 20`) and customizable in **Settings → Theme & Colors**.
 
 ## Privacy & Data Handling
@@ -58,7 +59,7 @@ Ensure **Rust** (`cargo`, `rustc`), **Node.js** (`npm`), and **Python 3** are in
    ```powershell
    npm install
    ```
-2. **Build the local SQLite dictionary (`dict.db`) and SymSpell frequency corpus:**
+2. **Build the local SQLite dictionary (`dict.db`) and FST lexicon index (`lexicon.fst`):**
    ```powershell
    python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin
    ```
@@ -77,7 +78,7 @@ npm run tauri dev
 ```
 
 ### Portable Release Package
-Build optimized release binaries (`word-gremlin.exe` + `gremlin-mcp-tools.exe`) and assemble a clean portable bundle in `release/WordGremlin-Portable/`:
+Build optimized release binaries (`word-gremlin.exe`, `gremlin-mcp-tools.exe`, and `gremlin-radio-mcp.exe`) and assemble a clean portable bundle (including `.wgs` skin archives and `dict.db.zst`) in `release/WordGremlin-Portable/`:
 ```powershell
 python scripts/app_scripts/package_release.py
 ```
@@ -97,7 +98,7 @@ Pass `--zip` to also generate `release/WordGremlin-Portable.zip`, or `--include-
 
 * [`config.default.json`](config.default.json) — Unified app, LLM, MCP, TTS, theme, and hotkey configuration.
 * [`mcp_servers.default.json`](mcp_servers.default.json) — Built-in and user-installed stdio MCP server registry.
-* [Configuration Guide](docs/CONFIGURATION.md) · [Supported Models & Tuning](docs/SUPPORTED_MODELS.md) · [Architecture Spec](docs/ARCHITECTURE.md) · [Skin Pipeline](docs/SKIN_PIPELINE.md)
+* [Configuration Guide](docs/CONFIGURATION.md) · [Supported Models & Tuning](docs/SUPPORTED_MODELS.md) · [Architecture Spec](docs/ARCHITECTURE.md) · [Skin Pipeline](docs/SKIN_PIPELINE.md) · [`.wgs` Binary Spec](docs/WGS_SKIN_BIN_FORMAL_SPEC.md)
 
 ## Verification
 

@@ -1,6 +1,6 @@
 # Word Gremlin Architecture Specification
 
-**Status:** Production Baseline (`0.1.0`)  
+**Status:** Production Baseline (`0.1.1`)  
 **Target Hardware:** CPU-Only or Entry GPU (`x86_64` Windows primary; Linux/macOS release matchers), 4 GB – 8 GB System RAM  
 
 ## 1. Architectural Vision & Hard Constraints
@@ -9,7 +9,7 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
 
 ### 1.1 Engineering Guardrails
 1. **Local-First / Zero Telemetry:** No analytics or crash reporters. Tier 1/2 lexical inspection and Pocket TTS synthesis run 100% locally in-process; remote LLM providers and `--allow-web` MCP lookups are strictly opt-in.
-2. **Hard Determinism on the Fast Path:** Passive clipboard inspection and single-word lookups run strictly through deterministic engines (`symspell` + persistent SQLite connection + `harper-core`) in `< 15 ms` with zero LLM or MCP calls.
+2. **Hard Determinism on the Fast Path:** Passive clipboard inspection and single-word lookups run strictly through deterministic engines (memory-mapped `fst` `lexicon.fst` + persistent SQLite `dict.db` + `harper-core`) in `< 15 ms` with zero LLM or MCP calls.
 3. **Strict Memory Budgets:**
    * **Idle / Deterministic-Only Mode:** `< 65 MB` total RSS RAM (`llama-server` unloaded).
    * **4 GB – 8 GB Hardware Profiles:** Lazy-loaded `llama-server` with idle TTL reaping (`idle_unload_seconds`).
@@ -24,9 +24,9 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
 * **Core Daemon (`src-tauri/src/` — Rust + Tauri v2):**
   * `logging.rs`: Structured `tracing` + `tracing-appender` daily rotating logs under `.word-gremlin/logs/`.
   * `commands/*`: Modular Tauri IPC handlers (`skin.rs`, `lexical.rs`, `llm.rs`, `mcp.rs`, `tts.rs`, `radio.rs`).
-  * `lexical.rs`: Persistent `Mutex<Connection>` SQLite handle + `symspell` + `harper-core`.
+  * `lexical.rs`: Persistent `Mutex<Connection>` SQLite handle (`dict.db`, auto-inflated from `dict.db.zst`) + memory-mapped `fst` (`lexicon.fst`) + `harper-core`.
   * `clipboard.rs`: Clipboard listener with noise/code filter and optional `Ctrl+V` auto-paste.
-  * `skins.rs`: Hot-reloadable skin loader (`skin.json` + `theme.css` + PNG sprite strips + custom voices).
+  * `skins.rs` + `wgs.rs`: Hot-reloadable `.wgs` v1 skin archive loader (`wgs://` custom URI scheme protocol serving zstd-compressed PNG frames, `theme.css`, `manifest.json`, and 64-byte-aligned raw `voice.safetensors` buffers via `memmap2`).
   * `sidecar/*`: Modular LLM & MCP supervisor:
     * `mod.rs`: `SidecarSupervisor`, logging, idle reaper.
     * `process.rs`: `llama-server` preflight, spawn, health check, stop.
@@ -37,7 +37,7 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
 * **Built-in MCP Server (`crates/gremlin-mcp-tools/`):**
   * Rust stdio binary exposing `dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, plus `--allow-web`-gated `web_dict_lookup` and `wiki_lookup`.
 * **Pure-Rust Pandora Radio MCP (`crates/gremlin-radio-mcp/`) & State Watcher (`src-tauri/src/badges.rs`):**
-  * `gremlin-radio-mcp` implements a pure-Rust port of `libpiano` (Blowfish-ECB + Pandora HTTPS JSON API, adapted from [`pianobar`](https://codeberg.org/purplesym/pianobar)) (`blowfish.rs`, `pandora.rs`, plus shared `gremlin-protocol`) with encrypted `.word-gremlin/player.hash` credentials, a detached `--daemon` core (`127.0.0.1:<port>`), and a stdio MCP server exposing `radio_now_playing`, `radio_play_station`, `radio_skip`, `radio_rate`, `radio_playback`, and `radio_quit`.
+  * `gremlin-radio-mcp` implements a pure-Rust port of `libpiano` (Blowfish-ECB + Pandora HTTPS JSON API, adapted from [`pianobar`](https://codeberg.org/purplesym/pianobar)) (`blowfish.rs`, `pandora.rs`, plus shared `gremlin-protocol`) with encrypted `.word-gremlin/player.hash` credentials, structured `tracing` logging to `stderr`, a detached `--daemon` core (`127.0.0.1:<port>`), and a stdio MCP server exposing `radio_now_playing`, `radio_play_station`, `radio_skip`, `radio_rate`, `radio_playback`, and `radio_quit`.
   * `badges.rs` watches `.word-gremlin/radio_state.json` (emitting `gremlin://radio-state`) and `.word-gremlin/badges/*.json` via `notify` (`ReadDirectoryChangesW` on Windows) with a 50 ms debounce and snapshot deduplication so both agent MCP calls and the extended chat-floor `<audio>` player (`src/chat.ts`) stay synchronized with zero idle polling.
 
 ## 3. Repository Layout
@@ -48,9 +48,13 @@ word-gremlin/
 ├── CHANGELOG.md
 ├── README.md
 ├── RELEASE_NOTES.md
+├── RUST_ASSESSMENT.md
+├── TODO.md
 ├── config.default.json
+├── deny.toml
 ├── mcp_servers.default.json
 ├── package.json
+├── rustfmt.toml
 ├── tsconfig.json
 ├── crates/
 │   ├── gremlin-mcp-tools/
@@ -59,8 +63,10 @@ word-gremlin/
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── CONFIGURATION.md
+│   ├── FOR_DUMMIES.md
 │   ├── SKIN_PIPELINE.md
-│   └── SUPPORTED_MODELS.md
+│   ├── SUPPORTED_MODELS.md
+│   └── WGS_SKIN_BIN_FORMAL_SPEC.md
 ├── scripts/
 │   ├── app_scripts/
 │   │   ├── build_dict_db.py
@@ -69,10 +75,10 @@ word-gremlin/
 │   │   └── package_release.py
 │   └── skin_tools/
 ├── skins/
-│   ├── gremlin/
-│   ├── kitty/
-│   ├── sourCherry/
-│   └── cybernetic/
+│   ├── cybernetic.wgs
+│   ├── gremlin.wgs
+│   ├── kitty.wgs
+│   └── sourCherry.wgs
 ├── src/
 │   ├── index.html
 │   ├── styles.css
@@ -93,35 +99,36 @@ word-gremlin/
 │       ├── tts_section.ts
 │       ├── theme_section.ts
 │       └── speeds_section.ts
-├── src-tauri/
-│   ├── Cargo.toml
-│   ├── tauri.conf.json
-│   ├── capabilities/default.json
-│   ├── icons/
-│   └── src/
-│       ├── main.rs
-│       ├── config.rs
-│       ├── lexical.rs
-│       ├── clipboard.rs
-│       ├── skins.rs
-│       ├── tts.rs
-│       ├── commands/
-│       │   ├── mod.rs
-│       │   ├── skin.rs
-│       │   ├── lexical.rs
-│       │   ├── llm.rs
-│       │   ├── mcp.rs
-│       │   ├── radio.rs
-│       │   └── tts.rs
-│       ├── sidecar/
-│       │   ├── mod.rs
-│       │   ├── process.rs
-│       │   ├── installer.rs
-│       │   ├── mcp.rs
-│       │   └── chat.rs
-│       └── pocket_tts/
-└── crates/
-    └── gremlin-mcp-tools/
-        ├── Cargo.toml
-        └── src/main.rs
+└── src-tauri/
+    ├── Cargo.toml
+    ├── tauri.conf.json
+    ├── capabilities/default.json
+    ├── icons/
+    └── src/
+        ├── main.rs
+        ├── badges.rs
+        ├── clipboard.rs
+        ├── config.rs
+        ├── lexical.rs
+        ├── logging.rs
+        ├── skins.rs
+        ├── tts.rs
+        ├── wgs.rs
+        ├── bin/
+        │   └── build_lexicon_fst.rs
+        ├── commands/
+        │   ├── mod.rs
+        │   ├── skin.rs
+        │   ├── lexical.rs
+        │   ├── llm.rs
+        │   ├── mcp.rs
+        │   ├── radio.rs
+        │   └── tts.rs
+        ├── sidecar/
+        │   ├── mod.rs
+        │   ├── process.rs
+        │   ├── installer.rs
+        │   ├── mcp.rs
+        │   └── chat.rs
+        └── pocket_tts/
 ```

@@ -54,7 +54,7 @@ pub fn set_progress_listener(f: impl Fn(TtsDownloadProgress) + Send + Sync + 'st
 
 struct HfProgressBridge {
     filename: String,
-    last_emit: Mutex<Instant>,
+    last_emit: Mutex<Option<Instant>>,
     seen_bytes: AtomicBool,
     sink: Arc<dyn ProgressSink>,
 }
@@ -67,7 +67,7 @@ impl HfProgressBridge {
     fn with_sink(filename: String, sink: Arc<dyn ProgressSink>) -> Self {
         Self {
             filename,
-            last_emit: Mutex::new(Instant::now().checked_sub(Duration::from_secs(1)).unwrap()),
+            last_emit: Mutex::new(None),
             seen_bytes: AtomicBool::new(false),
             sink,
         }
@@ -110,10 +110,10 @@ impl ProgressHandler for HfProgressBridge {
                     .last_emit
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if last.elapsed() < Duration::from_millis(80) {
+                if last.is_some_and(|prev| prev.elapsed() < Duration::from_millis(80)) {
                     return;
                 }
-                *last = Instant::now();
+                *last = Some(Instant::now());
                 let total = (f.total_bytes > 0).then_some(f.total_bytes);
                 let percent = total.map(|t| ((f.bytes_completed * 100) / t).min(100) as u8);
                 self.sink.emit(TtsDownloadProgress {
@@ -137,10 +137,10 @@ impl ProgressHandler for HfProgressBridge {
                     .last_emit
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if last.elapsed() < Duration::from_millis(80) {
+                if last.is_some_and(|prev| prev.elapsed() < Duration::from_millis(80)) {
                     return;
                 }
-                *last = Instant::now();
+                *last = Some(Instant::now());
                 let total = (*total_bytes > 0).then_some(*total_bytes);
                 let percent = total.map(|t| ((*bytes_completed * 100) / t).min(100) as u8);
                 self.sink.emit(TtsDownloadProgress {

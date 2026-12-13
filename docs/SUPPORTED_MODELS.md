@@ -75,7 +75,7 @@ Word Gremlin checks each provider's environment variable first, then falls back 
 ### General & Skin
 | Control | Range / Type | Default | What It Does & Good Settings |
 | :--- | :--- | :--- | :--- |
-| **Skin** | Dropdown | `gremlin` | Active sprite pack & persona under `skins/`. |
+| **Skin** | Dropdown | `gremlin` | Active `.wgs` skin archive (`skins/<id>.wgs`). |
 | **Size** | `0.10×` – `3.00×` | Per-skin (`0.20–0.35`) | Display size of the desktop mascot. |
 | **Clipboard Inspector** | Toggle | `true` | Runs Tier 1/2 local spellcheck (`< 15 ms`) whenever you copy text. |
 | **Auto-paste on Accept (Ctrl+V)** | Toggle | `false` | Automatically sends `Ctrl+V` into the source app after accepting a fix. |
@@ -102,7 +102,7 @@ Word Gremlin checks each provider's environment variable first, then falls back 
 | **Enable Local TTS** | Toggle | `false` | Loads the 18M CPU neural TTS engine when enabled (kept `false` by default so startup stays instant). | `true` if you use voice playback regularly. |
 | **Auto-speak** | Toggle | `false` | Speaks every Gremlin chat reply automatically. | `false` (use per-message **Speak** button) or `true` for hands-free listening. |
 | **Speed** | `0.50×` – `2.00×` | `1.00×` *(skin)* | Pitch-preserving time-domain **WSOLA** speed stretch (~24 ms Hann overlap-add) in Rust—changes pacing without chipmunk pitch shift or STFT echo. | **Natural:** `1.00×`<br>**Brisk:** `1.15×–1.30×` |
-| **Temp** | `0.00` – `1.50` | `0.30` *(stock)* | Expressiveness / prosody variance in Pocket TTS. Lower = steadier cadence; higher = livelier inflection. | **Stock (`18m_refl`):** `0.30`<br>**Expressive:** `0.45–0.65` |
+| **Temp** | `0.00` – `1.50` | `0.30` *(stock)* | Expressiveness / prosody variance in Pocket TTS. Lower = steadier pacing; higher = livelier inflection. | **Stock (`18m_refl`):** `0.30`<br>**Expressive:** `0.45–0.65` |
 | **Steps** | `1` – `20` | `1` *(locked)* | Flow-matching decode steps (`sampler_decode_steps`). Disabled and locked to `1` on drifting/pointwise models (`english_18m_refl_2026-10`); active only on LSD/flow-matching models (`english`). | **Drifting/Pointwise:** `1` *(fixed)*<br>**LSD (`english`):** `3–8` |
 | **Noise** | `Off` – `5.0` | `Off` *(unclamped)* | Truncates initial Gaussian noise to `[-clamp, clamp]`; `Off` (`0.0`) disables clamping. | **Stock:** `Off`<br>**Tame artifacts:** `1.5–2.5` |
 | **EOS** | `-10.0` – `0.0` | `-1.00` *(stock)* | End-of-sequence log-odds threshold. More negative = waits longer before stopping; closer to `0` = cuts off sooner. | **Stock (`18m_refl`):** `-1.00`<br>**Longer tail:** `-2.00` to `-3.00` |

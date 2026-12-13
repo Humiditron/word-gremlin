@@ -2,6 +2,20 @@
 
 All notable changes to **Word Gremlin** are documented in this file.
 
+## [0.1.1] - 2026-12-13
+
+### Added
+- **Portable `.wgs` v1 Skin Archive Format (`src-tauri/src/wgs.rs`, `src-tauri/src/skins.rs`, `src-tauri/src/main.rs`):** Added zero-copy `memmap2` `.wgs` v1 archive reader with strict header, alignment, bounds, and CRC-32 validation, `wgs://` custom URI scheme protocol serving packed PNG frames, `theme.css`, and `manifest.json`, and direct in-memory `voice.safetensors` loading.
+- **Supply-Chain & Coverage CI Gates (`.github/workflows/ci.yml`, `deny.toml`):** Added `supply-chain` (`cargo-deny` + `rustsec/audit-check`) and `cargo-llvm-cov` jobs to CI.
+
+### Changed
+- **Rust Style-Guide & Pre-Release Hardening:**
+  - Replaced `#[allow(dead_code)]` with scoped `#[expect(dead_code, reason = "...")]` attributes across `src-tauri/src/{config.rs,tts.rs,wgs.rs}`.
+  - Eliminated remaining production `.unwrap()` / `.expect()` calls in `wgs.rs`, `pocket_tts/download.rs`, and `pocket_tts/weights.rs`.
+  - Removed inline `crate::` / `super::` paths and normalized module header ordering across `src-tauri` and `crates/gremlin-radio-mcp`.
+  - Added structured `tracing` (`stderr`) logging to `crates/gremlin-radio-mcp`, replacing ad-hoc `eprintln!` calls.
+  - Added tracked worker thread `JoinHandle`s (`gremlin-autopaste`, `gremlin-radio-autostart`), immediate `tokio::sync::Notify` shutdown for `sidecar::spawn_idle_reaper`, and documented `AppState` multi-mutex lock ordering (`config` -> `skins` -> `tts`).
+
 ## [0.1.0] - 2026-12-11
 
 ### Added

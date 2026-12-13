@@ -113,7 +113,10 @@ pub struct SampleRateHz(u32);
 
 impl SampleRateHz {
     /// Creates a [`SampleRateHz`] if `hz` is at least `8_000`.
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "Checked constructor for validated audio sample rates"
+    )]
     #[must_use]
     pub const fn new(hz: u32) -> Option<Self> {
         if hz < 8_000 {

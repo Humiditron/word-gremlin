@@ -1,6 +1,6 @@
 # Word Gremlin Configuration Guide
 
-Default settings live in the immutable [`config.default.json`](../config.default.json) baseline, while any runtime changes you make are auto-saved as sparse overrides to `.word-gremlin/config.user.json` (with a UTC `saved_at` timestamp). Built-in stdio MCP tool servers are defined in the immutable [`mcp_servers.default.json`](../mcp_servers.default.json), while user-added servers are saved to `.word-gremlin/mcp_servers.user.json`. Word Gremlin enforces a strict **zero-fallback** policy for required assets: missing or malformed `config.default.json`, `dict.db`, `frequency_dictionary_en.txt`, or active local `.gguf` / `llama-server` binaries raise an explicit error banner instead of failing silently.
+Default settings live in the immutable [`config.default.json`](../config.default.json) baseline, while any runtime changes you make are auto-saved as sparse overrides to `.word-gremlin/config.user.json` (with a UTC `saved_at` timestamp). Built-in stdio MCP tool servers are defined in the immutable [`mcp_servers.default.json`](../mcp_servers.default.json), while user-added servers are saved to `.word-gremlin/mcp_servers.user.json`. Word Gremlin enforces a strict **zero-fallback** policy for required assets: missing or malformed `config.default.json`, `dict.db` (`dict.db.zst` in portable builds), `lexicon.fst`, or active local `.gguf` / `llama-server` binaries raise an explicit error banner instead of failing silently.
 
 ## 1. File Locations & Resolution Order
 
@@ -9,7 +9,7 @@ Default settings live in the immutable [`config.default.json`](../config.default
    - Development builds walk up from the working directory or executable path to locate `config.default.json`.
 2. **Data Directory (`resolve_data_dir`):**
    - Uses `<repo_root>/.word-gremlin` if present; otherwise falls back to `%USERPROFILE%\.word-gremlin` (Windows) or `$HOME/.word-gremlin`.
-   - Stores `config.user.json` (auto-saved user overrides + `saved_at`), `mcp_servers.user.json` (user-added MCP servers), `dict.db`, `frequency_dictionary_en.txt`, `.word-gremlin/models/`, `.word-gremlin/backends/`, `mcp_tool_calls.log`, `.word-gremlin/logs/` (daily rotating `tracing` logs), and `mcp_servers.runtime.json`.
+   - Stores `config.user.json` (auto-saved user overrides + `saved_at`), `mcp_servers.user.json` (user-added MCP servers), `dict.db` (auto-inflated from `dict.db.zst` in portable builds), `lexicon.fst`, `.word-gremlin/models/`, `.word-gremlin/backends/`, `mcp_tool_calls.log`, `.word-gremlin/logs/` (daily rotating `tracing` logs), and `mcp_servers.runtime.json`.
 3. **Runtime MCP Materialization:**
    - Word Gremlin reads `mcp.config_path` (default `mcp_servers.default.json`), filters out `mcp.disabled_servers`, resolves `${USER_DATA_DIR}` and `gremlin-mcp-tools`, appends `--allow-web` when `mcp.allow_web` is `true`, and writes `.word-gremlin/mcp_servers.runtime.json`.
 
@@ -19,7 +19,7 @@ Default settings live in the immutable [`config.default.json`](../config.default
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `active_skin` | `string` | `"gremlin"` | Folder ID under `skins/` (`"gremlin"`, `"sourCherry"`, `"kitty"`, `"cybernetic"`). |
+| `active_skin` | `string` | `"gremlin"` | Skin archive ID under `skins/` (`skins/<id>.wgs`: `"gremlin"`, `"sourCherry"`, `"kitty"`, `"cybernetic"`). |
 | `mascot_position` | `{ x, y } \| null` | `null` | Saved mascot coordinates (`null` centers near bottom edge on first launch). |
 | `panel_positions` | `Record<string, { x, y }>` | `{}` | Saved coordinates for `"config"`, `"bubble"`, and `"chat"` panels. |
 | `theme_color` | `object` | `{ hue_cycle: false, cycle_seconds: 20, ... }` | HSV theme cycling & custom override (`hue_cycle`, `custom_enabled`, `hue`, `saturation`, `value`, `cycle_seconds`). |
@@ -79,7 +79,7 @@ Each remote block defines `base_url`, `model`, `api_key_env`, `api_key`, `temper
 | `tts.noise_clamp` | `number \| null` | `null` | Runtime noise clamp override (`0.1`–`5.0`; `null`/`0` = unclamped). |
 | `tts.eos_threshold` | `number \| null` | `null` | Runtime end-of-sequence threshold override (`-10.0`–`0.0`; stock `-1.0`). |
 
-> **Precedence:** `tts.skin_voices[active_skin]` → `skins/<active_skin>/skin.json` `persona.voice` → Pocket TTS default (`alba`). Runtime voice parameters in `tts.*` (`speed`, `temperature`, `sampler_decode_steps`, `noise_clamp`, `eos_threshold`) override `persona.voice_params` in `skin.json` when non-null; click **Reset** in **Settings → Voice & TTS** to clear overrides.
+> **Precedence:** `tts.skin_voices[active_skin]` → `manifest.json` `persona.voice` inside `skins/<active_skin>.wgs` → Pocket TTS default (`alba`). Runtime voice parameters in `tts.*` (`speed`, `temperature`, `sampler_decode_steps`, `noise_clamp`, `eos_threshold`) override `persona.voice_params` in `manifest.json` when non-null; click **Reset** in **Settings → Voice & TTS** to clear overrides.
 
 ### `radio` Section (Opt-In Pandora / `gremlin-radio-mcp`)
 
@@ -123,3 +123,4 @@ Manage built-in (`gremlin_tools`) and user-installed stdio MCP servers via **Set
 | `HF_TOKEN` | Hugging Face token for gated Pocket TTS voice-cloning checkpoints. |
 | `PANDORA_USER` | Overrides the username stored encrypted in `.word-gremlin/player.hash`. |
 | `PANDORA_PASSWORD` | Overrides the password stored encrypted in `.word-gremlin/player.hash`. |
+| `RUST_LOG` | Sets log filter level for `word-gremlin` (default `word_gremlin=info,warn`) and `gremlin-radio-mcp` (default `gremlin_radio_mcp=info,warn`). |

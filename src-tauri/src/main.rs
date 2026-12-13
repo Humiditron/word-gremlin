@@ -84,8 +84,18 @@ pub(crate) struct HitRect {
     pub height: f64,
 }
 
+/// Shared application state managed by Tauri.
+///
+/// # Lock Ordering
+///
+/// When multiple locks must be held or acquired sequentially in a command handler,
+/// acquire and release them in canonical order: `config` -> `skins` -> `tts`
+/// (preferring short scoped blocks over nested locks). Never acquire `config`
+/// while holding `skins` or `tts`.
 pub(crate) struct AppState {
     pub shutdown: Arc<AtomicBool>,
+    pub shutdown_notify: Arc<tokio::sync::Notify>,
+    pub worker_handles: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     pub config: Mutex<AppConfig>,
     pub lexical: Arc<Mutex<LexicalEngine>>,
     pub skins: Arc<Mutex<SkinManager>>,
@@ -97,9 +107,29 @@ pub(crate) struct AppState {
     pub is_dragging: Arc<Mutex<bool>>,
 }
 
+pub(crate) fn track_worker_handle(
+    handles: &Mutex<Vec<std::thread::JoinHandle<()>>>,
+    handle: std::thread::JoinHandle<()>,
+) {
+    if let Ok(mut guard) = handles.lock() {
+        guard.retain(|h| !h.is_finished());
+        guard.push(handle);
+    }
+}
+
+fn join_worker_handles(handles: &Mutex<Vec<std::thread::JoinHandle<()>>>) {
+    let drained = match handles.lock() {
+        Ok(mut guard) => std::mem::take(&mut *guard),
+        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+    };
+    for handle in drained {
+        let _ = handle.join();
+    }
+}
+
 #[cfg(windows)]
 mod win_hittest {
-    use super::{Arc, AtomicBool, AtomicU32, HitRect, Mutex, Ordering};
+    use super::{compute_should_ignore, Arc, AtomicBool, AtomicU32, HitRect, Mutex, Ordering};
 
     const WH_MOUSE_LL: i32 = 14;
     const WM_QUIT: u32 = 0x0012;
@@ -216,8 +246,7 @@ mod win_hittest {
                 }
                 if msg.message == WM_APP_HITTEST_CHECK {
                     HITTEST_PENDING.store(false, Ordering::Release);
-                    let should_ignore =
-                        super::compute_should_ignore(&main_win, &rects_ref, &drag_ref);
+                    let should_ignore = compute_should_ignore(&main_win, &rects_ref, &drag_ref);
                     if last_ignore != Some(should_ignore) {
                         last_ignore = Some(should_ignore);
                         let _ = main_win.set_ignore_cursor_events(should_ignore);
@@ -276,6 +305,7 @@ pub(crate) fn signal_hittest_shutdown() {
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.shutdown.store(true, Ordering::Relaxed);
+    state.shutdown_notify.notify_waiters();
     clipboard::signal_clipboard_shutdown();
     signal_hittest_shutdown();
     state.sidecar.stop();
@@ -346,11 +376,17 @@ fn main() {
     };
 
     let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_notify = Arc::new(tokio::sync::Notify::new());
+    let worker_handles = Arc::new(Mutex::new(Vec::new()));
+    let worker_handles_setup = Arc::clone(&worker_handles);
+    let shutdown_notify_setup = Arc::clone(&shutdown_notify);
     let hit_rects = Arc::new(Mutex::new(Vec::new()));
     let is_dragging = Arc::new(Mutex::new(false));
 
     let app_state = AppState {
         shutdown: Arc::clone(&shutdown),
+        shutdown_notify: Arc::clone(&shutdown_notify),
+        worker_handles: Arc::clone(&worker_handles),
         config: Mutex::new(cfg),
         lexical: lexical.clone(),
         skins,
@@ -621,6 +657,7 @@ fn main() {
                     "quit" => {
                         if let Some(st) = app_handle.try_state::<AppState>() {
                             st.shutdown.store(true, Ordering::Relaxed);
+                            st.shutdown_notify.notify_waiters();
                             st.sidecar.stop();
                         }
                         clipboard::signal_clipboard_shutdown();
@@ -658,14 +695,24 @@ fn main() {
             let _ = std::fs::create_dir_all(&badges_dir);
             badges::spawn_badge_watcher(handle.clone(), badges_dir, Arc::clone(&shutdown));
             if let Some(radio_cfg) = radio_autostart_cfg {
-                std::thread::spawn(move || {
-                    if let Err(e) = commands::radio::spawn_radio_daemon_if_ready(&radio_cfg) {
-                        tracing::info!("Radio autostart skipped: {e}");
-                    }
-                });
+                if let Ok(handle) = std::thread::Builder::new()
+                    .name("gremlin-radio-autostart".to_string())
+                    .spawn(move || {
+                        if let Err(e) = commands::radio::spawn_radio_daemon_if_ready(&radio_cfg) {
+                            tracing::info!("Radio autostart skipped: {e}");
+                        }
+                    })
+                {
+                    track_worker_handle(&worker_handles_setup, handle);
+                }
             }
             spawn_clipboard_watcher(handle, clipboard, lexical, Arc::clone(&shutdown));
-            spawn_idle_reaper(sidecar.clone(), idle_ttl, Arc::clone(&shutdown));
+            spawn_idle_reaper(
+                sidecar.clone(),
+                idle_ttl,
+                Arc::clone(&shutdown),
+                shutdown_notify_setup,
+            );
             Ok(())
         });
 
@@ -682,11 +729,17 @@ fn main() {
         if matches!(event, tauri::RunEvent::Exit) {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.shutdown.store(true, Ordering::Relaxed);
+                state.shutdown_notify.notify_waiters();
                 state.sidecar.stop();
+                clipboard::signal_clipboard_shutdown();
+                signal_hittest_shutdown();
+                commands::radio::stop_radio_daemon_if_running();
+                join_worker_handles(&state.worker_handles);
+            } else {
+                clipboard::signal_clipboard_shutdown();
+                signal_hittest_shutdown();
+                commands::radio::stop_radio_daemon_if_running();
             }
-            clipboard::signal_clipboard_shutdown();
-            signal_hittest_shutdown();
-            commands::radio::stop_radio_daemon_if_running();
         }
     });
 }

@@ -11,7 +11,7 @@
 
 //! Sidecar LLM supervisor, MCP tool-call logging, and idle reaper.
 
-use crate::config::{resolve_data_dir, AppConfig, IdleSeconds};
+use crate::config::{resolve_data_dir, AppConfig, ConfigError, IdleSeconds};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -48,7 +48,7 @@ pub enum SidecarError {
     LockPoisoned(&'static str),
     /// Configuration error propagated from `config.rs`.
     #[error(transparent)]
-    Config(#[from] crate::config::ConfigError),
+    Config(#[from] ConfigError),
     /// Feature is disabled in configuration.
     #[error("{0}")]
     Disabled(String),
@@ -597,16 +597,23 @@ pub fn spawn_idle_reaper(
     supervisor: Arc<SidecarSupervisor>,
     ttl_seconds: IdleSeconds,
     shutdown: Arc<AtomicBool>,
+    shutdown_notify: Arc<tokio::sync::Notify>,
 ) {
     let ttl = IdleSeconds::new(ttl_seconds.get()).as_duration();
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         while !shutdown.load(Ordering::Relaxed) {
-            interval.tick().await;
-            if shutdown.load(Ordering::Relaxed) {
-                break;
+            tokio::select! {
+                _ = interval.tick() => {
+                    if shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    supervisor.reap_if_idle(ttl);
+                }
+                () = shutdown_notify.notified() => {
+                    break;
+                }
             }
-            supervisor.reap_if_idle(ttl);
         }
     });
 }

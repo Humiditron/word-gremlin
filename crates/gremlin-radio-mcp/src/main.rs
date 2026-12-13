@@ -11,9 +11,6 @@
 
 //! Pandora radio MCP server and background audio daemon.
 
-mod blowfish;
-mod pandora;
-
 use gremlin_protocol::creds;
 use gremlin_protocol::radio::{DaemonCommand, DaemonResponse, RadioPlayerState, StationEntry};
 use pandora::{PandoraClient, PandoraError, StationInfo, TrackInfo};
@@ -22,7 +19,7 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -30,6 +27,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
+use tracing_subscriber::EnvFilter;
+
+mod blowfish;
+mod pandora;
 
 /// Errors returned by the Pandora radio daemon and MCP stdio bridge.
 #[derive(Debug, Error)]
@@ -164,7 +165,7 @@ impl DaemonEngine {
     fn save_state(&mut self) {
         self.state.updated_at_ms = now_ms();
         if let Err(err) = write_json_atomic(&self.state_path, &self.state) {
-            eprintln!("[gremlin-radio-mcp] Failed saving radio_state.json: {err}");
+            tracing::warn!(error = %err, "Failed saving radio_state.json");
             self.state.last_error = Some(err.to_string());
         }
     }
@@ -479,7 +480,7 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), RadioDaemonError> {
                     if let Err(io_err) =
                         writeln!(writer, "{json_line}").and_then(|()| writer.flush())
                     {
-                        eprintln!("[gremlin-radio-mcp] failed to write error response: {io_err}");
+                        tracing::warn!(error = %io_err, "Failed to write error response");
                     }
                 }
                 continue;
@@ -491,7 +492,7 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), RadioDaemonError> {
                     if let Err(io_err) =
                         writeln!(writer, "{json_line}").and_then(|()| writer.flush())
                     {
-                        eprintln!("[gremlin-radio-mcp] failed to write ok response: {io_err}");
+                        tracing::warn!(error = %io_err, "Failed to write ok response");
                     }
                 }
                 if should_exit {
@@ -507,7 +508,7 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), RadioDaemonError> {
                     if let Err(io_err) =
                         writeln!(writer, "{json_line}").and_then(|()| writer.flush())
                     {
-                        eprintln!("[gremlin-radio-mcp] failed to write error response: {io_err}");
+                        tracing::warn!(error = %io_err, "Failed to write error response");
                     }
                 }
             }
@@ -902,9 +903,16 @@ fn run_stdio_mcp(data_dir: PathBuf, autostart: bool) -> Result<(), RadioDaemonEr
     Ok(())
 }
 
-use std::io;
-
 fn main() {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("gremlin_radio_mcp=info,warn")),
+        )
+        .with_target(false)
+        .init();
+
     let args: Vec<String> = env::args().skip(1).collect();
     let mut is_daemon = false;
     let mut autostart = false;
@@ -933,7 +941,7 @@ fn main() {
         run_stdio_mcp(resolved_dir, autostart)
     };
     if let Err(err) = res {
-        eprintln!("[gremlin-radio-mcp] {err}");
+        tracing::error!(error = %err, "gremlin-radio-mcp exited with error");
         std::process::exit(1);
     }
 }

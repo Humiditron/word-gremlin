@@ -25,7 +25,13 @@ pub struct Port(u16);
 
 impl Port {
     /// Creates a [`Port`] if `port` is non-zero.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Validated Port constructor for config/test callers"
+        )
+    )]
     #[must_use]
     pub const fn new(port: u16) -> Option<Self> {
         if port == 0 {
@@ -36,7 +42,10 @@ impl Port {
     }
 
     /// Returns the underlying `u16` port number.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Validated Port accessor for config/test callers")
+    )]
     #[must_use]
     pub const fn get(self) -> u16 {
         self.0
@@ -91,7 +100,13 @@ impl HueDegrees {
     }
 
     /// Returns the underlying degree value.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Validated HueDegrees accessor for config/test callers"
+        )
+    )]
     #[must_use]
     pub const fn get(self) -> u16 {
         self.0
@@ -115,7 +130,13 @@ impl SaturationPercent {
     }
 
     /// Returns the underlying percentage.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Validated SaturationPercent accessor for config/test callers"
+        )
+    )]
     #[must_use]
     pub const fn get(self) -> u8 {
         self.0
@@ -141,7 +162,13 @@ impl ValuePercent {
     }
 
     /// Returns the underlying percentage.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Validated ValuePercent accessor for config/test callers"
+        )
+    )]
     #[must_use]
     pub const fn get(self) -> u8 {
         self.0
@@ -167,7 +194,13 @@ impl CycleSeconds {
     }
 
     /// Returns the underlying seconds value.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Validated CycleSeconds accessor for config/test callers"
+        )
+    )]
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
@@ -962,7 +995,10 @@ impl AppConfig {
 ///
 /// Injectable into [`AppConfig::load_from_paths`] and [`AppConfig::save_to_paths`] for
 /// deterministic testing without relying on global environment variables or repository CWD.
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "Injectable AppPaths DI surface for isolated config tests"
+)]
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     pub repo_root: PathBuf,
@@ -974,7 +1010,7 @@ pub struct AppPaths {
 
 impl AppPaths {
     /// Discovers standard runtime paths using [`resolve_repo_root`] and [`resolve_data_dir`].
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Public DI helper for runtime path discovery")]
     #[must_use]
     pub fn discover() -> Self {
         let repo_root = resolve_repo_root();
@@ -994,7 +1030,13 @@ impl AppPaths {
     }
 
     /// Constructs isolated paths rooted at `repo_root` (useful for tests and portable bundles).
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Injectable AppPaths constructor for isolated tests"
+        )
+    )]
     #[must_use]
     pub fn from_root(repo_root: PathBuf) -> Self {
         let data_dir = repo_root.join(".word-gremlin");
@@ -1014,7 +1056,13 @@ impl AppConfig {
     /// # Errors
     ///
     /// Returns [`ConfigError`] if reading or parsing `paths.default_config` or `paths.user_config` fails.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Injectable AppConfig loader for isolated AppPaths tests"
+        )
+    )]
     pub fn load_from_paths(paths: &AppPaths) -> Result<Self, ConfigError> {
         Self::load_with_user_overlay(&paths.default_config, &paths.user_config)
     }
@@ -1024,7 +1072,13 @@ impl AppConfig {
     /// # Errors
     ///
     /// Returns [`ConfigError`] if diffing or writing `paths.user_config` fails.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Injectable AppConfig saver for isolated AppPaths tests"
+        )
+    )]
     pub fn save_to_paths(&self, paths: &AppPaths) -> Result<(), ConfigError> {
         self.save_to_user_path(&paths.default_config, &paths.user_config)
     }
