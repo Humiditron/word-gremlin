@@ -1,5 +1,10 @@
 # Word Gremlin — Open TODOs
 
+## Fixes
+
+* add the removed space at the last char before paste.
+* update tauri-core to v1.92.0 from v1.88.0
+
 ## Remaining Follow-Ups & Upstream-Blocked Items
 
 * **Remove `zip` advisory exceptions (`deny.toml`, `.cargo/audit.toml`):** Drop the 8 `RUSTSEC-2026-*` `zip` ignores once upstream `harper-core` upgrades beyond `zip ^8` (`8.6.0`).
