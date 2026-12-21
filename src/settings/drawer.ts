@@ -10,7 +10,10 @@ import type {
   ThemeColorSettings,
   TtsDownloadProgress,
   TtsStatus,
+  WeatherSettings,
 } from "../types";
+import { Icons } from "../icons";
+import { BenchModal } from "./bench_modal";
 import { GeneralSection } from "./general_section";
 import { LlmSection } from "./llm_section";
 import { McpSection } from "./mcp_section";
@@ -18,6 +21,7 @@ import { RadioSection } from "./radio_section";
 import { SpeedsSection } from "./speeds_section";
 import { ThemeSection } from "./theme_section";
 import { TtsSection } from "./tts_section";
+import { WeatherSection } from "./weather_section";
 import type { ConfigHandlers } from "./ui_helpers";
 
 export class ConfigDrawer {
@@ -27,6 +31,7 @@ export class ConfigDrawer {
   private scrollIdleTimer: number | null = null;
   private aboutOverlayEl: HTMLElement | null = null;
   private aboutTitleEl: HTMLElement | null = null;
+  private benchModal!: BenchModal;
   private currentVersion = "";
 
   private generalSection!: GeneralSection;
@@ -34,6 +39,7 @@ export class ConfigDrawer {
   private llmSection!: LlmSection;
   private ttsSection!: TtsSection;
   private radioSection!: RadioSection;
+  private weatherSection!: WeatherSection;
   private themeSection!: ThemeSection;
   private speedsSection!: SpeedsSection;
 
@@ -96,6 +102,7 @@ export class ConfigDrawer {
 
   public close(): void {
     this.hideAbout();
+    this.benchModal?.hide();
     this.generalSection.closeSkinPicker(false);
     this.el.classList.add("hidden");
   }
@@ -195,6 +202,10 @@ export class ConfigDrawer {
     this.radioSection.setRadioSettings(settings);
   }
 
+  public setWeatherSettings(settings: WeatherSettings): void {
+    this.weatherSection.setWeatherSettings(settings);
+  }
+
   public setStateFpsMap(map: Record<string, number>): void {
     this.speedsSection.setStateFpsMap(map);
   }
@@ -212,7 +223,11 @@ export class ConfigDrawer {
     titleWrap.className = "config-title-wrap";
     const title = document.createElement("span");
     title.className = "chat-title";
-    title.textContent = "⚙ Settings & Speeds";
+    title.style.display = "inline-flex";
+    title.style.alignItems = "center";
+    title.style.gap = "5px";
+    title.appendChild(Icons.gear(12));
+    title.appendChild(document.createTextNode("Settings & Speeds"));
     const versionBadge = document.createElement("button");
     versionBadge.type = "button";
     versionBadge.className = "config-version";
@@ -240,6 +255,7 @@ export class ConfigDrawer {
     closeBtn.textContent = "×";
     closeBtn.onclick = () => {
       this.hideAbout();
+      this.benchModal?.hide();
       this.generalSection.closeSkinPicker(false);
       this.el.classList.add("hidden");
       this.handlers.onLayoutChange?.();
@@ -272,6 +288,7 @@ export class ConfigDrawer {
     this.llmSection = new LlmSection(this.handlers);
     this.ttsSection = new TtsSection(this.handlers);
     this.radioSection = new RadioSection(this.handlers);
+    this.weatherSection = new WeatherSection(this.handlers);
     this.themeSection = new ThemeSection(this.handlers);
     this.speedsSection = new SpeedsSection(this.handlers);
 
@@ -280,25 +297,34 @@ export class ConfigDrawer {
     scrollBody.appendChild(this.llmSection.details);
     scrollBody.appendChild(this.ttsSection.details);
     scrollBody.appendChild(this.radioSection.details);
+    scrollBody.appendChild(this.weatherSection.details);
     scrollBody.appendChild(this.themeSection.details);
     scrollBody.appendChild(this.speedsSection.details);
     this.el.appendChild(scrollBody);
 
     const footer = document.createElement("div");
     footer.className = "config-actions";
-    const mkBtn = (label: string, fn: () => Promise<void>) => {
+    const mkBtn = (label: string, fn: () => Promise<void>, icon?: SVGSVGElement) => {
       const b = document.createElement("button");
       b.className = "gremlin-btn";
-      b.textContent = label;
+      if (icon) {
+        b.style.display = "inline-flex";
+        b.style.alignItems = "center";
+        b.style.gap = "4px";
+        b.appendChild(icon);
+      }
+      b.appendChild(document.createTextNode(label));
       b.onclick = () => void fn();
       footer.appendChild(b);
     };
     mkBtn("Sample", this.handlers.onQuickInspect);
-    mkBtn("📋 Logs", this.handlers.onShowLogs);
+    mkBtn("Logs", this.handlers.onShowLogs, Icons.clipboard(11));
     mkBtn("Unload LLM", this.handlers.onStopSidecar);
     mkBtn("Quit", this.handlers.onQuitApp);
     this.el.appendChild(footer);
     this.el.appendChild(this.buildAboutOverlay());
+    this.benchModal = new BenchModal();
+    this.el.appendChild(this.benchModal.overlay);
   }
 
   private buildAboutOverlay(): HTMLElement {
@@ -360,6 +386,10 @@ export class ConfigDrawer {
         "Thank you to the engineers & researchers behind Gemini (Nano Banana 2.1, Omni 1.2 Flash), Antigravity, and the developer tools that made building Word Gremlin possible.",
       ],
       [
+        "MET Norway (api.met.no) & OpenStreetMap Nominatim",
+        "Global weather forecasts (CC BY 4.0) and optional ZIP/city geocoding (ODbL).",
+      ],
+      [
         "Agnes AI, Harper, llama.cpp, Tauri & GIMP 3",
         "1K B&W mattes, offline grammar, local LLM runtime, desktop shell, and sprite tooling.",
       ],
@@ -378,13 +408,39 @@ export class ConfigDrawer {
     footer.className = "about-footer";
     const note = document.createElement("span");
     note.textContent = "Full licenses & notices: THIRD_PARTY_NOTICES.md";
+    const footerActions = document.createElement("div");
+    footerActions.className = "about-footer-actions";
+    const benchBtn = document.createElement("button");
+    benchBtn.type = "button";
+    benchBtn.className = "gremlin-btn bench-btn";
+    benchBtn.title = "Open runtime TTS & LLM benchmarks";
+    const benchSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    benchSvg.setAttribute("viewBox", "0 0 24 24");
+    benchSvg.setAttribute("width", "12");
+    benchSvg.setAttribute("height", "12");
+    benchSvg.setAttribute("fill", "none");
+    benchSvg.setAttribute("stroke", "currentColor");
+    benchSvg.setAttribute("stroke-width", "2");
+    benchSvg.setAttribute("stroke-linecap", "round");
+    benchSvg.setAttribute("stroke-linejoin", "round");
+    const benchPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    benchPath.setAttribute("d", "M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0");
+    benchSvg.appendChild(benchPath);
+    benchBtn.appendChild(benchSvg);
+    benchBtn.appendChild(document.createTextNode("Benchmarks"));
+    benchBtn.onclick = () => {
+      this.hideAbout();
+      this.benchModal.show();
+    };
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
     doneBtn.className = "gremlin-btn primary";
     doneBtn.textContent = "Close";
     doneBtn.onclick = () => this.hideAbout();
+    footerActions.appendChild(benchBtn);
+    footerActions.appendChild(doneBtn);
     footer.appendChild(note);
-    footer.appendChild(doneBtn);
+    footer.appendChild(footerActions);
     card.appendChild(footer);
 
     overlay.appendChild(card);

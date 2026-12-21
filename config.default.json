@@ -101,8 +101,12 @@
   "tts": {
     "enabled": false,
     "auto_speak": false,
+    "expressive_enabled": true,
+    "dsp_profile": "post-gen-tts",
     "model": "english_18m_refl_2026-10",
     "quant": "q8_0",
+    "quantize_mimi": false,
+    "randomize_seed": false,
     "skin_voices": {},
     "lang": "en",
     "speed": null,
@@ -117,5 +121,11 @@
     "default_station": "",
     "autostart": false,
     "squelch_on_speak": true
+  },
+  "weather": {
+    "latitude": null,
+    "longitude": null,
+    "place_label": "",
+    "unit": "fahrenheit"
   }
 }

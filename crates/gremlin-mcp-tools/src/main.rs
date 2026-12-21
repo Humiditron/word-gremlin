@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
 
+pub mod weather;
+
 /// Errors returned by built-in `gremlin-mcp-tools` handlers.
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -953,6 +955,47 @@ fn tools_list_payload(allow_web: bool) -> Value {
                 "required": ["query"]
             }
         }));
+        tools.push(json!({
+            "name": "geocode_place",
+            "description": "Resolve a US ZIP code or city/place name (OpenStreetMap Nominatim) to WGS84 latitude/longitude.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "US ZIP code, city, or place name (2-120 UTF-8 bytes)" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 5, "description": "Max results (default 3)" }
+                },
+                "required": ["query"]
+            }
+        }));
+        tools.push(json!({
+            "name": "get_current_weather",
+            "description": "Fetch current weather conditions via MET Norway (api.met.no) and update the Word Gremlin weather header badge.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "latitude": { "type": "number", "description": "Optional WGS84 latitude (-90..=90); defaults to configured weather.latitude" },
+                    "longitude": { "type": "number", "description": "Optional WGS84 longitude (-180..=180); defaults to configured weather.longitude" },
+                    "unit": { "type": "string", "enum": ["fahrenheit", "celsius"], "description": "Temperature unit (default fahrenheit)" }
+                },
+                "required": []
+            }
+        }));
+        tools.push(json!({
+            "name": "get_forecast",
+            "description": "Fetch bounded hourly (1-24 h) or daily (3-7 d) weather forecast via MET Norway (api.met.no).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": { "type": "string", "enum": ["hourly", "daily"], "description": "Forecast granularity" },
+                    "days": { "type": "integer", "minimum": 3, "maximum": 7, "description": "Daily forecast horizon (3..=7, default 3)" },
+                    "hours": { "type": "integer", "minimum": 1, "maximum": 24, "description": "Hourly forecast horizon (1..=24, default 24)" },
+                    "latitude": { "type": "number", "description": "Optional WGS84 latitude (-90..=90)" },
+                    "longitude": { "type": "number", "description": "Optional WGS84 longitude (-180..=180)" },
+                    "unit": { "type": "string", "enum": ["fahrenheit", "celsius"], "description": "Temperature unit (default fahrenheit)" }
+                },
+                "required": ["mode"]
+            }
+        }));
     }
 
     json!({ "tools": tools })
@@ -1012,6 +1055,17 @@ pub async fn handle_json_rpc_request(ctx: &ToolContext, raw: &str) -> Option<Val
                 "notes_search" => tool_notes_search(ctx, args),
                 "web_dict_lookup" => tool_web_dict_lookup(ctx, args).await,
                 "wiki_lookup" => tool_wiki_lookup(ctx, args).await,
+                "geocode_place" => weather::tool_geocode_place(&ctx.data_dir, ctx.allow_web, args)
+                    .await
+                    .map_err(|e| ToolError::Http(e.to_string())),
+                "get_current_weather" => {
+                    weather::tool_get_current_weather(&ctx.data_dir, ctx.allow_web, args)
+                        .await
+                        .map_err(|e| ToolError::Http(e.to_string()))
+                }
+                "get_forecast" => weather::tool_get_forecast(&ctx.data_dir, ctx.allow_web, args)
+                    .await
+                    .map_err(|e| ToolError::Http(e.to_string())),
                 _ => Err(ToolError::InvalidInput(format!(
                     "Unknown tool: '{tool_name}'"
                 ))),

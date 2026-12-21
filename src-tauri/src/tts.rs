@@ -12,22 +12,28 @@
 //! Local Pocket TTS runtime manager and streaming WAV chunker.
 
 use crate::config::{resolve_data_dir, TtsConfig};
+use crate::expressive_tts::{
+    apply_post_synth_fx, load_tts_only, synth_tagged_streaming, HybridMode, HybridRuntimeConfig,
+    LoadedExpressiveVoice, MasterProfile, PromptCache, SkinFxConfig, SteerMode, DEFAULT_MIX_GAIN,
+};
 use crate::pocket_tts::{
     get_default_voice_for_language, predefined_voice_names, FlowType, GenerationParams,
     LoadOptions, PocketConfig, TtsModel, VoiceState, MAX_TOKEN_PER_CHUNK,
 };
-use crate::skins::SkinVoiceParams;
+use crate::skins::{ExpressiveVoicePackBytes, SkinVoiceParams};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtsVoiceOption {
     pub name: String,
+    #[serde(default)]
+    pub label: String,
     pub language: String,
     pub description: String,
 }
@@ -45,9 +51,17 @@ pub struct TtsParamOverrides {
 pub struct TtsStatus {
     pub enabled: bool,
     pub auto_speak: bool,
+    pub expressive_supported: bool,
+    pub expressive_enabled: bool,
+    pub expressive_model: Option<String>,
+    pub expressive_steer_mode: Option<String>,
+    pub expressive_hybrid_mode: Option<String>,
+    pub dsp_profile: String,
     pub loaded: bool,
     pub model: String,
     pub quant: String,
+    pub quantize_mimi: bool,
+    pub randomize_seed: bool,
     pub flow_type: String,
     pub supports_decode_steps: bool,
     pub default_temperature: f32,
@@ -289,14 +303,38 @@ struct TtsCacheKey {
     sampler_decode_steps: Option<usize>,
 }
 
-struct LoadedTts {
-    cache_key: TtsCacheKey,
-    backend: PocketBackend,
+enum ExpressiveModelBackend {
+    Q80 {
+        model: ptts::tts_model::TTSModel<xn::quantized::Q80F32>,
+        cache: PromptCache<xn::quantized::Q80F32>,
+    },
+    Q40 {
+        model: ptts::tts_model::TTSModel<xn::quantized::Q40F32>,
+        cache: PromptCache<xn::quantized::Q40F32>,
+    },
+}
+
+struct LoadedExpressive {
+    skin_id: String,
+    model_label: String,
+    quant: String,
+    quantize_mimi: bool,
+    voice: LoadedExpressiveVoice,
+    backend: ExpressiveModelBackend,
+}
+
+enum LoadedBackend {
+    Normal {
+        cache_key: TtsCacheKey,
+        backend: Box<PocketBackend>,
+    },
+    Expressive(Box<LoadedExpressive>),
 }
 
 pub struct TtsSupervisor {
-    state: Mutex<Option<LoadedTts>>,
+    state: Mutex<Option<LoadedBackend>>,
     active_stop: Mutex<Option<Arc<AtomicBool>>>,
+    fx_utterance_counter: AtomicU64,
 }
 
 /// Merges skin-bundled `extra_voices` with global `.word-gremlin/voices/*.safetensors` files.
@@ -343,14 +381,24 @@ pub fn discover_custom_voices(
     merged
 }
 
-fn build_voice_options(custom: &[(String, CustomVoiceSource)]) -> Vec<TtsVoiceOption> {
+fn build_voice_options(
+    extra_options: &[TtsVoiceOption],
+    custom: &[(String, CustomVoiceSource)],
+) -> Vec<TtsVoiceOption> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
+
+    for opt in extra_options {
+        if seen.insert(opt.name.to_ascii_lowercase()) {
+            out.push(opt.clone());
+        }
+    }
 
     for (name, _) in custom {
         if seen.insert(name.to_ascii_lowercase()) {
             out.push(TtsVoiceOption {
                 name: name.clone(),
+                label: String::new(),
                 language: "custom".to_string(),
                 description: "Custom voice (.safetensors)".to_string(),
             });
@@ -363,6 +411,7 @@ fn build_voice_options(custom: &[(String, CustomVoiceSource)]) -> Vec<TtsVoiceOp
         if seen.insert(name.to_ascii_lowercase()) {
             out.push(TtsVoiceOption {
                 name: name.to_string(),
+                label: String::new(),
                 language: "builtin".to_string(),
                 description: "Kyutai Pocket TTS built-in voice".to_string(),
             });
@@ -414,6 +463,42 @@ pub struct SpeakContext<'a> {
     pub skin_default_voice: Option<&'a str>,
     pub voice_params: Option<&'a SkinVoiceParams>,
     pub custom_voices: &'a [(String, CustomVoiceSource)],
+    pub expressive_pack: Option<&'a ExpressiveVoicePackBytes>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ExpressiveStatusMeta {
+    pub supported: bool,
+    pub model: Option<String>,
+    pub steer_mode: Option<String>,
+    pub hybrid_mode: Option<String>,
+}
+
+impl ExpressiveStatusMeta {
+    /// Extracts lightweight status metadata from an optional bundled expressive voice pack.
+    #[must_use]
+    pub fn from_pack(pack: Option<&ExpressiveVoicePackBytes>) -> Self {
+        let Some(p) = pack else {
+            return Self::default();
+        };
+        if let Ok(vm) =
+            crate::expressive_tts::manifest::VoiceManifest::from_json_bytes(&p.manifest_json)
+        {
+            Self {
+                supported: true,
+                model: Some(vm.tts_model.label),
+                steer_mode: Some(vm.inference.steer_mode),
+                hybrid_mode: Some(vm.inference.hybrid_mode),
+            }
+        } else {
+            Self {
+                supported: true,
+                model: None,
+                steer_mode: None,
+                hybrid_mode: None,
+            }
+        }
+    }
 }
 
 impl TtsSupervisor {
@@ -423,6 +508,7 @@ impl TtsSupervisor {
         Self {
             state: Mutex::new(None),
             active_stop: Mutex::new(None),
+            fx_utterance_counter: AtomicU64::new(0),
         }
     }
 
@@ -436,6 +522,10 @@ impl TtsSupervisor {
     }
 
     /// Returns the current Pocket TTS readiness, active voice, and available voice options.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "aggregates config, skin defaults, discovered voices, and expressive metadata"
+    )]
     #[must_use]
     pub fn status(
         &self,
@@ -444,40 +534,64 @@ impl TtsSupervisor {
         skin_default_voice: Option<&str>,
         voice_params: Option<&SkinVoiceParams>,
         custom_voices: &[(String, CustomVoiceSource)],
+        extra_voice_options: &[TtsVoiceOption],
+        expressive_pack: Option<&ExpressiveVoicePackBytes>,
     ) -> TtsStatus {
         let custom = discover_custom_voices(custom_voices);
-        let voices = build_voice_options(&custom);
+        let voices = build_voice_options(extra_voice_options, &custom);
+        let exp_meta = ExpressiveStatusMeta::from_pack(expressive_pack);
+        let has_expressive_pack = exp_meta.supported;
 
-        let Ok(guard) = self.state.lock() else {
-            return build_status(
-                cfg,
-                active_skin,
-                skin_default_voice,
-                voice_params,
-                voices,
-                false,
-                Some("TTS state lock poisoned".to_string()),
-            );
+        let loaded = match self.state.try_lock() {
+            Ok(guard) => match guard.as_ref() {
+                Some(LoadedBackend::Expressive(exp)) if has_expressive_pack => expressive_pack
+                    .is_some_and(|p| {
+                        exp.skin_id == p.skin_id
+                            && exp.quant == normalize_expressive_quant(&cfg.quant)
+                            && exp.quantize_mimi == cfg.quantize_mimi
+                    }),
+                Some(LoadedBackend::Normal { cache_key, .. }) if !has_expressive_pack => {
+                    *cache_key == cache_key_for(cfg, voice_params)
+                }
+                _ => false,
+            },
+            // Never block UI settings IPC (`save_tts_settings` / `get_tts_status`) while
+            // background `warmup()` or synthesis holds the heavy TTS model mutex.
+            Err(std::sync::TryLockError::WouldBlock) => false,
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return build_status(
+                    cfg,
+                    active_skin,
+                    skin_default_voice,
+                    voice_params,
+                    voices,
+                    exp_meta,
+                    false,
+                    Some("TTS state lock poisoned".to_string()),
+                );
+            }
         };
-        let loaded = guard
-            .as_ref()
-            .is_some_and(|l| l.cache_key == cache_key_for(cfg, voice_params));
         build_status(
             cfg,
             active_skin,
             skin_default_voice,
             voice_params,
             voices,
+            exp_meta,
             loaded,
             None,
         )
     }
 
-    /// Ensures the Pocket TTS model and voice embeddings are loaded for `cfg` and returns updated status.
+    /// Ensures the active backend (Normal Pocket TTS or Expressive voice pack) is loaded.
     ///
     /// # Errors
     ///
-    /// Returns an error if the TTS state mutex is poisoned or loading/initializing the Pocket TTS backend fails.
+    /// Returns an error if the TTS state mutex is poisoned or loading the backend fails.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "aggregates config, skin defaults, discovered voices, and expressive metadata"
+    )]
     pub fn warmup(
         &self,
         cfg: &TtsConfig,
@@ -485,31 +599,43 @@ impl TtsSupervisor {
         skin_default_voice: Option<&str>,
         voice_params: Option<&SkinVoiceParams>,
         custom_voices: &[(String, CustomVoiceSource)],
+        extra_voice_options: &[TtsVoiceOption],
+        expressive_pack: Option<&ExpressiveVoicePackBytes>,
     ) -> Result<TtsStatus, TtsError> {
         let custom = discover_custom_voices(custom_voices);
+        let exp_meta = ExpressiveStatusMeta::from_pack(expressive_pack);
         let mut guard = self
             .state
             .lock()
             .map_err(|_| TtsError::LockPoisoned("TTS state lock poisoned".to_string()))?;
-        ensure_loaded(&mut guard, cfg, voice_params)?;
-        let voices = build_voice_options(&custom);
+        if let Some(pack) = expressive_pack {
+            ensure_expressive_loaded(&mut guard, pack, &cfg.quant, cfg.quantize_mimi)?;
+        } else {
+            ensure_loaded(&mut guard, cfg, voice_params)?;
+        }
+        let voices = build_voice_options(extra_voice_options, &custom);
         Ok(build_status(
             cfg,
             active_skin,
             skin_default_voice,
             voice_params,
             voices,
+            exp_meta,
             true,
             None,
         ))
     }
 
-    /// Synthesizes `text` to PCM audio, applies speed stretching, and returns a base64-encoded WAV string.
+    /// Synthesizes `text` to PCM audio, applies Audio FX DSP + speed stretching, and returns base64 WAV.
     ///
     /// # Errors
     ///
-    /// Returns an error if TTS is disabled, `text` is empty after normalization, the state mutex is poisoned,
-    /// loading the backend fails, synthesis fails, or WAV encoding fails.
+    /// Returns an error if TTS is disabled, `text` is empty, the mutex is poisoned,
+    /// loading or synthesis fails, or WAV encoding fails.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors active skin voice context without extra wrapper allocation"
+    )]
     pub fn speak_wav_base64(
         &self,
         text: &str,
@@ -518,6 +644,7 @@ impl TtsSupervisor {
         skin_default_voice: Option<&str>,
         voice_params: Option<&SkinVoiceParams>,
         custom_voices: &[(String, CustomVoiceSource)],
+        expressive_pack: Option<&ExpressiveVoicePackBytes>,
     ) -> Result<String, TtsError> {
         if !cfg.enabled {
             return Err(TtsError::Disabled);
@@ -527,50 +654,119 @@ impl TtsSupervisor {
             return Err(TtsError::EmptyInput);
         }
 
-        let normalized = normalize_tts_text(clean);
+        let master_profile = MasterProfile::from_name(&cfg.dsp_profile)
+            .map_err(|e| TtsError::Config(format!("{e:#}")))?;
+        let skin_fx = voice_params.and_then(SkinVoiceParams::skin_fx_config);
+        let utterance_turn = self.fx_utterance_counter.fetch_add(1, Ordering::Relaxed);
+        let speed = effective_speed(cfg, voice_params);
+
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| TtsError::LockPoisoned("TTS state lock poisoned".to_string()))?;
+
+        if let Some(pack) = expressive_pack {
+            ensure_expressive_loaded(&mut guard, pack, &cfg.quant, cfg.quantize_mimi)?;
+            let Some(LoadedBackend::Expressive(exp)) = guard.as_mut() else {
+                return Err(TtsError::Backend(
+                    "Expressive TTS engine failed to remain loaded".to_string(),
+                ));
+            };
+            let stop = AtomicBool::new(false);
+            let sr = SampleRateHz::new_clamped(24_000);
+            let mut pcm = Vec::new();
+            if cfg.expressive_enabled {
+                synth_expressive_into(
+                    exp,
+                    clean,
+                    master_profile,
+                    skin_fx,
+                    utterance_turn,
+                    cfg.temperature,
+                    cfg.randomize_seed,
+                    &stop,
+                    |seg_pcm, pause_ms| {
+                        pcm.extend_from_slice(&seg_pcm);
+                        if pause_ms > 0 {
+                            let pad = (sr.get() as usize * pause_ms) / 1000;
+                            pcm.extend(std::iter::repeat_n(0.0f32, pad));
+                        }
+                        Ok(())
+                    },
+                )?;
+            } else {
+                synth_expressive_neutral_into(
+                    exp,
+                    clean,
+                    master_profile,
+                    skin_fx,
+                    utterance_turn,
+                    cfg.temperature,
+                    cfg.randomize_seed,
+                    &stop,
+                    |seg_pcm, pause_ms| {
+                        pcm.extend_from_slice(&seg_pcm);
+                        if pause_ms > 0 {
+                            let pad = (sr.get() as usize * pause_ms) / 1000;
+                            pcm.extend(std::iter::repeat_n(0.0f32, pad));
+                        }
+                        Ok(())
+                    },
+                )?;
+            }
+            let stretched = apply_speed_stretch(&pcm, speed, sr)?;
+            let wav = encode_pcm_f32_to_wav(&stretched, sr)?;
+            return Ok(base64::engine::general_purpose::STANDARD.encode(wav));
+        }
+
+        let stripped = crate::expressive_tts::strip_emotion_tags(clean);
+        let normalized = normalize_tts_text(&stripped);
         if normalized.is_empty() {
             return Err(TtsError::EmptyInput);
         }
 
         let custom = discover_custom_voices(custom_voices);
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| TtsError::LockPoisoned("TTS state lock poisoned".to_string()))?;
         ensure_loaded(&mut guard, cfg, voice_params)?;
 
-        let loaded = guard
-            .as_mut()
-            .ok_or_else(|| TtsError::Backend("TTS engine failed to remain loaded".to_string()))?;
+        let Some(LoadedBackend::Normal { backend, .. }) = guard.as_mut() else {
+            return Err(TtsError::Backend(
+                "TTS engine failed to remain loaded".to_string(),
+            ));
+        };
 
         let (voice_key, voice_prompt) =
             resolve_voice_prompt(cfg, active_skin, skin_default_voice, &custom);
 
         let gen_params = generation_params_for(cfg, voice_params);
         let t0 = std::time::Instant::now();
-        let raw_pcm =
-            loaded
-                .backend
-                .synthesize(&voice_key, &voice_prompt, &normalized, &gen_params)?;
-        let sample_rate = loaded.backend.sample_rate();
-        let speed = effective_speed(cfg, voice_params);
-        let pcm = apply_speed_stretch(&raw_pcm, speed, sample_rate)?;
+        let raw_pcm = backend.synthesize(&voice_key, &voice_prompt, &normalized, &gen_params)?;
+        let sample_rate = backend.sample_rate();
+        let mastered = apply_post_synth_fx(
+            &raw_pcm,
+            sample_rate.get(),
+            master_profile,
+            skin_fx,
+            utterance_turn,
+        )
+        .map_err(|e| TtsError::Backend(format!("Audio FX DSP failed: {e:#}")))?;
+        let pcm = apply_speed_stretch(&mastered, speed, sample_rate)?;
         let audio_secs = pcm.len() as f32 / sample_rate.get() as f32;
         tracing::info!(
             audio_secs = format_args!("{audio_secs:.2}"),
             elapsed_ms = t0.elapsed().as_millis(),
             voice = %voice_key,
+            dsp = %master_profile.as_str(),
             "Synthesized TTS audio"
         );
         let wav = encode_pcm_f32_to_wav(&pcm, sample_rate)?;
         Ok(base64::engine::general_purpose::STANDARD.encode(wav))
     }
 
-    /// Streams synthesized Pocket TTS audio chunks for `text` to `on_event`.
+    /// Streams synthesized audio chunks for `text` to `on_event`.
     ///
     /// # Errors
     ///
-    /// Returns an error if TTS is disabled, `text` is empty after normalization, the state mutex is poisoned,
+    /// Returns an error if TTS is disabled, `text` is empty, the state mutex is poisoned,
     /// loading or synthesis fails, or `on_event` returns an error.
     pub fn speak_stream(
         &self,
@@ -584,6 +780,7 @@ impl TtsSupervisor {
             skin_default_voice,
             voice_params,
             custom_voices,
+            expressive_pack,
         } = *ctx;
         if !cfg.enabled {
             return Err(TtsError::Disabled);
@@ -593,10 +790,11 @@ impl TtsSupervisor {
             return Err(TtsError::EmptyInput);
         }
 
-        let normalized = normalize_tts_text(clean);
-        if normalized.is_empty() {
-            return Err(TtsError::EmptyInput);
-        }
+        let master_profile = MasterProfile::from_name(&cfg.dsp_profile)
+            .map_err(|e| TtsError::Config(format!("{e:#}")))?;
+        let skin_fx = voice_params.and_then(SkinVoiceParams::skin_fx_config);
+        let utterance_turn = self.fx_utterance_counter.fetch_add(1, Ordering::Relaxed);
+        let speed = effective_speed(cfg, voice_params);
 
         self.stop_active();
         let stop = Arc::new(AtomicBool::new(false));
@@ -604,28 +802,125 @@ impl TtsSupervisor {
             *active = Some(stop.clone());
         }
 
-        let custom = discover_custom_voices(custom_voices);
         let mut guard = self
             .state
             .lock()
             .map_err(|_| TtsError::LockPoisoned("TTS state lock poisoned".to_string()))?;
-        ensure_loaded(&mut guard, cfg, voice_params)?;
 
-        let loaded = guard
-            .as_mut()
-            .ok_or_else(|| TtsError::Backend("TTS engine failed to remain loaded".to_string()))?;
-
-        let (voice_key, voice_prompt) =
-            resolve_voice_prompt(cfg, active_skin, skin_default_voice, &custom);
-
-        let gen_params = generation_params_for(cfg, voice_params);
-        let speed = effective_speed(cfg, voice_params);
         let t0 = std::time::Instant::now();
         let mut seq = 0usize;
         let mut total_samples = 0usize;
         let mut first_chunk_ms: Option<u128> = None;
 
-        let synth_res = loaded.backend.synthesize_stream(
+        if let Some(pack) = expressive_pack {
+            ensure_expressive_loaded(&mut guard, pack, &cfg.quant, cfg.quantize_mimi)?;
+            let Some(LoadedBackend::Expressive(exp)) = guard.as_mut() else {
+                return Err(TtsError::Backend(
+                    "Expressive TTS engine failed to remain loaded".to_string(),
+                ));
+            };
+            let sr = SampleRateHz::new_clamped(24_000);
+            let mut emit = |mut seg_pcm: Vec<f32>, pause_ms: usize| -> Result<(), TtsError> {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                if first_chunk_ms.is_none() {
+                    first_chunk_ms = Some(t0.elapsed().as_millis());
+                }
+                if pause_ms > 0 {
+                    let pad = (sr.get() as usize * pause_ms) / 1000;
+                    seg_pcm.extend(std::iter::repeat_n(0.0f32, pad));
+                }
+                let stretched = apply_speed_stretch(&seg_pcm, speed, sr)?;
+                total_samples += stretched.len();
+                let wav = encode_pcm_f32_to_wav(&stretched, sr)?;
+                let wav_base64 = base64::engine::general_purpose::STANDARD.encode(wav);
+                on_event(TtsStreamEvent::Chunk {
+                    seq,
+                    sample_rate: sr.get(),
+                    wav_base64,
+                })?;
+                seq += 1;
+                Ok(())
+            };
+            let synth_res = if cfg.expressive_enabled {
+                synth_expressive_into(
+                    exp,
+                    clean,
+                    master_profile,
+                    skin_fx,
+                    utterance_turn,
+                    cfg.temperature,
+                    cfg.randomize_seed,
+                    &stop,
+                    &mut emit,
+                )
+            } else {
+                synth_expressive_neutral_into(
+                    exp,
+                    clean,
+                    master_profile,
+                    skin_fx,
+                    utterance_turn,
+                    cfg.temperature,
+                    cfg.randomize_seed,
+                    &stop,
+                    &mut emit,
+                )
+            };
+            let cancelled = stop.load(Ordering::Relaxed);
+            if let Ok(mut active) = self.active_stop.lock() {
+                if active.as_ref().is_some_and(|a| Arc::ptr_eq(a, &stop)) {
+                    *active = None;
+                }
+            }
+            synth_res?;
+            let total_audio_secs = total_samples as f32 / sr.get() as f32;
+            let elapsed_ms = t0.elapsed().as_millis() as u64;
+            tracing::info!(
+                audio_secs = format_args!("{total_audio_secs:.2}"),
+                chunks = seq,
+                elapsed_ms,
+                ttfa_ms = first_chunk_ms.unwrap_or_else(|| u128::from(elapsed_ms)),
+                cancelled,
+                mode = if cfg.expressive_enabled {
+                    "emotional"
+                } else {
+                    "normal"
+                },
+                skin = %active_skin,
+                dsp = %master_profile.as_str(),
+                "Streamed expressive TTS audio"
+            );
+            return on_event(TtsStreamEvent::Done {
+                total_chunks: seq,
+                total_audio_secs,
+                elapsed_ms,
+                cancelled,
+            });
+        }
+
+        let stripped = crate::expressive_tts::strip_emotion_tags(clean);
+        let normalized = normalize_tts_text(&stripped);
+        if normalized.is_empty() {
+            return Err(TtsError::EmptyInput);
+        }
+
+        let custom = discover_custom_voices(custom_voices);
+        ensure_loaded(&mut guard, cfg, voice_params)?;
+
+        let Some(LoadedBackend::Normal { backend, .. }) = guard.as_mut() else {
+            return Err(TtsError::Backend(
+                "TTS engine failed to remain loaded".to_string(),
+            ));
+        };
+
+        let (voice_key, voice_prompt) =
+            resolve_voice_prompt(cfg, active_skin, skin_default_voice, &custom);
+
+        let gen_params = generation_params_for(cfg, voice_params);
+
+        let synth_res = backend.synthesize_stream(
             &voice_key,
             &voice_prompt,
             &normalized,
@@ -638,7 +933,15 @@ impl TtsSupervisor {
                 if first_chunk_ms.is_none() {
                     first_chunk_ms = Some(t0.elapsed().as_millis());
                 }
-                let stretched = apply_speed_stretch(chunk_pcm, speed, sample_rate)?;
+                let mastered = apply_post_synth_fx(
+                    chunk_pcm,
+                    sample_rate.get(),
+                    master_profile,
+                    skin_fx,
+                    utterance_turn.wrapping_add(seq as u64),
+                )
+                .map_err(|e| TtsError::Backend(format!("Audio FX DSP failed: {e:#}")))?;
+                let stretched = apply_speed_stretch(&mastered, speed, sample_rate)?;
                 total_samples += stretched.len();
                 let wav = encode_pcm_f32_to_wav(&stretched, sample_rate)?;
                 let wav_base64 = base64::engine::general_purpose::STANDARD.encode(wav);
@@ -661,7 +964,7 @@ impl TtsSupervisor {
 
         synth_res?;
 
-        let sample_rate = loaded.backend.sample_rate();
+        let sample_rate = backend.sample_rate();
         let total_audio_secs = total_samples as f32 / sample_rate.get() as f32;
         let elapsed_ms = t0.elapsed().as_millis() as u64;
         tracing::info!(
@@ -671,6 +974,7 @@ impl TtsSupervisor {
             ttfa_ms = first_chunk_ms.unwrap_or_else(|| u128::from(elapsed_ms)),
             cancelled,
             voice = %voice_key,
+            dsp = %master_profile.as_str(),
             "Streamed TTS audio"
         );
 
@@ -684,12 +988,17 @@ impl TtsSupervisor {
 }
 
 fn active_model_metadata(model: &str) -> (&'static str, bool, f32, f32) {
-    if let Ok((cfg, _)) = PocketConfig::load(Some(model.trim()), None) {
+    let trimmed = model.trim();
+    let parsed = crate::pocket_tts::POCKET_CONFIGS
+        .iter()
+        .find(|&&(name, _)| name == trimmed)
+        .and_then(|&(_, yaml)| PocketConfig::parse(yaml).ok())
+        .or_else(|| PocketConfig::load(Some(trimmed), None).ok().map(|(c, _)| c));
+    if let Some(cfg) = parsed {
         let (flow_name, supports_steps) = match cfg.flow_type() {
             FlowType::Drifting => ("drifting", false),
             FlowType::Pointwise => ("pointwise", false),
             FlowType::Lsd => ("lsd", true),
-            FlowType::FlowMatching => ("flow_matching", true),
         };
         return (
             flow_name,
@@ -713,12 +1022,17 @@ fn effective_speed(cfg: &TtsConfig, voice_params: Option<&SkinVoiceParams>) -> f
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "status builder aggregates validated config, skin, and expressive metadata"
+)]
 fn build_status(
     cfg: &TtsConfig,
     active_skin: &str,
     skin_default_voice: Option<&str>,
     voice_params: Option<&SkinVoiceParams>,
     voices: Vec<TtsVoiceOption>,
+    expressive_meta: ExpressiveStatusMeta,
     loaded: bool,
     error: Option<String>,
 ) -> TtsStatus {
@@ -741,12 +1055,28 @@ fn build_status(
         noise_clamp: cfg.noise_clamp.is_some(),
         eos_threshold: cfg.eos_threshold.is_some(),
     };
+    let active_model = if expressive_meta.supported {
+        expressive_meta
+            .model
+            .clone()
+            .unwrap_or_else(|| cfg.model.clone())
+    } else {
+        cfg.model.clone()
+    };
     TtsStatus {
         enabled: cfg.enabled,
         auto_speak: cfg.auto_speak,
+        expressive_supported: expressive_meta.supported,
+        expressive_enabled: cfg.expressive_enabled,
+        expressive_model: expressive_meta.model,
+        expressive_steer_mode: expressive_meta.steer_mode,
+        expressive_hybrid_mode: expressive_meta.hybrid_mode,
+        dsp_profile: cfg.dsp_profile.clone(),
         loaded,
-        model: cfg.model.clone(),
+        model: active_model,
         quant: cfg.quant.clone(),
+        quantize_mimi: cfg.quantize_mimi,
+        randomize_seed: cfg.randomize_seed,
         flow_type: flow_type.to_string(),
         supports_decode_steps,
         default_temperature,
@@ -804,23 +1134,32 @@ fn cache_key_for(cfg: &TtsConfig, voice_params: Option<&SkinVoiceParams>) -> Tts
 
 fn use_q8_quant(raw: &str) -> Result<bool, TtsError> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "q8" | "q8_0" | "int8" => Ok(true),
+        "" | "q8" | "q8_0" | "int8" | "q4" | "q4_0" | "int4" => Ok(true),
         "f32" | "float32" => Ok(false),
         other => Err(TtsError::Config(format!(
-            "Unsupported tts.quant '{other}' for Pocket TTS v4.0 (expected 'q8_0' or 'f32')"
+            "Unsupported tts.quant '{other}' for Pocket TTS v4.0 (expected 'q8_0', 'q4_0', or 'f32')"
         ))),
     }
 }
 
+fn normalize_expressive_quant(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "q4" | "q4_0" | "int4" => "q4_0",
+        _ => "q8_0",
+    }
+}
+
 fn ensure_loaded(
-    slot: &mut Option<LoadedTts>,
+    slot: &mut Option<LoadedBackend>,
     cfg: &TtsConfig,
     voice_params: Option<&SkinVoiceParams>,
 ) -> Result<(), TtsError> {
     let key = cache_key_for(cfg, voice_params);
-    if slot.as_ref().is_some_and(|l| l.cache_key == key) {
+    if matches!(slot.as_ref(), Some(LoadedBackend::Normal { cache_key, .. }) if *cache_key == key) {
         return Ok(());
     }
+    // Unload any inactive backend (e.g. expressive 100M) before allocating the normal model.
+    *slot = None;
 
     let model = key.model.as_str();
     if model.is_empty() {
@@ -858,35 +1197,291 @@ fn ensure_loaded(
         PocketBackend::F32(m, HashMap::new())
     };
 
-    *slot = Some(LoadedTts {
+    *slot = Some(LoadedBackend::Normal {
         cache_key: key,
-        backend,
+        backend: Box::new(backend),
     });
     Ok(())
 }
 
-fn normalize_tts_text(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for line in raw.lines() {
-        let cleaned = line
-            .replace(" () ", " ")
-            .replace("()", "")
-            .replace("**", "")
-            .replace("__", "")
-            .replace('`', "");
-        let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-        if collapsed.is_empty() {
-            continue;
+fn prewarm_neutral_prompt(exp: &mut LoadedExpressive) -> Result<(), TtsError> {
+    let t0 = std::time::Instant::now();
+    let res = match &mut exp.backend {
+        ExpressiveModelBackend::Q80 { model, cache } => cache
+            .get_or_build(&exp.voice, model, &[], 0.0, SteerMode::Bures)
+            .map(|_| ()),
+        ExpressiveModelBackend::Q40 { model, cache } => cache
+            .get_or_build(&exp.voice, model, &[], 0.0, SteerMode::Bures)
+            .map(|_| ()),
+    };
+    res.map_err(|e| {
+        TtsError::Backend(format!(
+            "Failed to pre-warm neutral_mid KV state for '{}.wgs': {e:#}",
+            exp.skin_id
+        ))
+    })?;
+    tracing::info!(
+        skin = %exp.skin_id,
+        model = %exp.model_label,
+        quant = %exp.quant,
+        quantize_mimi = exp.quantize_mimi,
+        elapsed_ms = t0.elapsed().as_millis(),
+        "Pre-warmed expressive neutral_mid KV prompt"
+    );
+    Ok(())
+}
+
+fn ensure_expressive_loaded(
+    slot: &mut Option<LoadedBackend>,
+    pack: &ExpressiveVoicePackBytes,
+    raw_quant: &str,
+    quantize_mimi: bool,
+) -> Result<(), TtsError> {
+    let target_quant = normalize_expressive_quant(raw_quant);
+    if let Some(LoadedBackend::Expressive(existing)) = slot.as_ref() {
+        if existing.skin_id == pack.skin_id
+            && existing.quant == target_quant
+            && existing.quantize_mimi == quantize_mimi
+        {
+            return Ok(());
         }
-        if !out.is_empty() {
-            if !out.ends_with(['.', '!', '?', ':', ';']) {
-                out.push('.');
-            }
-            out.push(' ');
-        }
-        out.push_str(&collapsed);
     }
-    out
+
+    let voice = LoadedExpressiveVoice::from_pack_bytes(pack).map_err(|e| {
+        TtsError::Backend(format!(
+            "Failed to load expressive voice pack '{}.wgs': {e:#}",
+            pack.skin_id
+        ))
+    })?;
+    let spec = voice
+        .manifest
+        .model_spec()
+        .map_err(|e| TtsError::Config(format!("{e:#}")))?;
+
+    if let Some(LoadedBackend::Expressive(existing)) = slot.as_mut() {
+        if existing.model_label == spec.label
+            && existing.quant == target_quant
+            && existing.quantize_mimi == quantize_mimi
+        {
+            existing.skin_id.clone_from(&pack.skin_id);
+            existing.voice = voice;
+            match &mut existing.backend {
+                ExpressiveModelBackend::Q80 { cache, .. } => *cache = PromptCache::new(),
+                ExpressiveModelBackend::Q40 { cache, .. } => *cache = PromptCache::new(),
+            }
+            prewarm_neutral_prompt(existing)?;
+            return Ok(());
+        }
+    }
+
+    // Unload inactive normal/other model before allocating the pinned expressive model.
+    *slot = None;
+    let backend = if target_quant == "q4_0" {
+        let mut model = load_tts_only::<xn::quantized::Q40F32>(&spec).map_err(|e| {
+            TtsError::Backend(format!(
+                "Failed to load expressive TTS model '{}' (q4_0) for '{}.wgs': {e:#}",
+                spec.label, pack.skin_id
+            ))
+        })?;
+        if quantize_mimi {
+            model.quantize_mimi().map_err(|e| {
+                TtsError::Backend(format!("Failed to quantize Mimi decoder to q8_0: {e:#}"))
+            })?;
+        }
+        ExpressiveModelBackend::Q40 {
+            model,
+            cache: PromptCache::new(),
+        }
+    } else {
+        let mut model = load_tts_only::<xn::quantized::Q80F32>(&spec).map_err(|e| {
+            TtsError::Backend(format!(
+                "Failed to load expressive TTS model '{}' (q8_0) for '{}.wgs': {e:#}",
+                spec.label, pack.skin_id
+            ))
+        })?;
+        if quantize_mimi {
+            model.quantize_mimi().map_err(|e| {
+                TtsError::Backend(format!("Failed to quantize Mimi decoder to q8_0: {e:#}"))
+            })?;
+        }
+        ExpressiveModelBackend::Q80 {
+            model,
+            cache: PromptCache::new(),
+        }
+    };
+    let mut loaded = Box::new(LoadedExpressive {
+        skin_id: pack.skin_id.clone(),
+        model_label: spec.label.to_string(),
+        quant: target_quant.to_string(),
+        quantize_mimi,
+        voice,
+        backend,
+    });
+    prewarm_neutral_prompt(&mut loaded)?;
+    *slot = Some(LoadedBackend::Expressive(loaded));
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit synthesis parameters avoid wrapper indirection"
+)]
+fn synth_expressive_neutral_into<F>(
+    exp: &mut LoadedExpressive,
+    raw_text: &str,
+    master_profile: MasterProfile,
+    skin_fx: Option<SkinFxConfig>,
+    utterance_turn: u64,
+    temp_override: Option<f32>,
+    randomize_seed: bool,
+    stop: &AtomicBool,
+    mut on_segment: F,
+) -> Result<(), TtsError>
+where
+    F: FnMut(Vec<f32>, usize) -> Result<(), TtsError> + Send,
+{
+    let plain = crate::expressive_tts::strip_emotion_tags(raw_text);
+    let trimmed = plain.trim();
+    if trimmed.is_empty() {
+        return Err(TtsError::EmptyInput);
+    }
+    let inf = &exp.voice.manifest.inference;
+    // Stay on the already-loaded skin model using the neutral anchor only
+    // (no Head A steering, no Head B hidden-state hook).
+    let hybrid_cfg = HybridRuntimeConfig::build(
+        &exp.voice.model_profile,
+        HybridMode::SeedOnly,
+        0.0,
+        inf.hook_layer,
+    )
+    .map_err(|e| TtsError::Config(format!("{e:#}")))?;
+    let mut rng_cfg = inf
+        .rng
+        .to_rng_config()
+        .map_err(|e| TtsError::Config(format!("{e:#}")))?;
+    if randomize_seed {
+        rng_cfg.seed = rand::random::<u64>();
+    }
+
+    let res = match &mut exp.backend {
+        ExpressiveModelBackend::Q80 { model, cache } => synth_tagged_streaming(
+            model,
+            &exp.voice,
+            cache,
+            trimmed,
+            0.0,
+            SteerMode::Bures,
+            hybrid_cfg,
+            master_profile,
+            skin_fx,
+            utterance_turn,
+            temp_override,
+            rng_cfg,
+            stop,
+            |pcm, pause_ms| on_segment(pcm, pause_ms).map_err(anyhow::Error::msg),
+        ),
+        ExpressiveModelBackend::Q40 { model, cache } => synth_tagged_streaming(
+            model,
+            &exp.voice,
+            cache,
+            trimmed,
+            0.0,
+            SteerMode::Bures,
+            hybrid_cfg,
+            master_profile,
+            skin_fx,
+            utterance_turn,
+            temp_override,
+            rng_cfg,
+            stop,
+            |pcm, pause_ms| on_segment(pcm, pause_ms).map_err(anyhow::Error::msg),
+        ),
+    };
+    res.map(|_| ())
+        .map_err(|e| TtsError::Backend(format!("Normal TTS synthesis failed: {e:#}")))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit synthesis parameters avoid wrapper indirection"
+)]
+fn synth_expressive_into<F>(
+    exp: &mut LoadedExpressive,
+    tagged_text: &str,
+    master_profile: MasterProfile,
+    skin_fx: Option<SkinFxConfig>,
+    utterance_turn: u64,
+    temp_override: Option<f32>,
+    randomize_seed: bool,
+    stop: &AtomicBool,
+    mut on_segment: F,
+) -> Result<(), TtsError>
+where
+    F: FnMut(Vec<f32>, usize) -> Result<(), TtsError> + Send,
+{
+    let inf = &exp.voice.manifest.inference;
+    let steer_mode =
+        SteerMode::from_name(&inf.steer_mode).map_err(|e| TtsError::Config(format!("{e:#}")))?;
+    let hybrid_mode =
+        HybridMode::from_name(&inf.hybrid_mode).map_err(|e| TtsError::Config(format!("{e:#}")))?;
+    let hybrid_cfg = HybridRuntimeConfig::build(
+        &exp.voice.model_profile,
+        hybrid_mode,
+        inf.hybrid_alpha,
+        inf.hook_layer,
+    )
+    .map_err(|e| TtsError::Config(format!("{e:#}")))?;
+    exp.voice
+        .ensure_modes_ready(steer_mode, &hybrid_cfg)
+        .map_err(|e| TtsError::Backend(format!("{e:#}")))?;
+    let mut rng_cfg = inf
+        .rng
+        .to_rng_config()
+        .map_err(|e| TtsError::Config(format!("{e:#}")))?;
+    if randomize_seed {
+        rng_cfg.seed = rand::random::<u64>();
+    }
+
+    let res = match &mut exp.backend {
+        ExpressiveModelBackend::Q80 { model, cache } => synth_tagged_streaming(
+            model,
+            &exp.voice,
+            cache,
+            tagged_text,
+            DEFAULT_MIX_GAIN,
+            steer_mode,
+            hybrid_cfg,
+            master_profile,
+            skin_fx,
+            utterance_turn,
+            temp_override,
+            rng_cfg,
+            stop,
+            |pcm, pause_ms| on_segment(pcm, pause_ms).map_err(anyhow::Error::msg),
+        ),
+        ExpressiveModelBackend::Q40 { model, cache } => synth_tagged_streaming(
+            model,
+            &exp.voice,
+            cache,
+            tagged_text,
+            DEFAULT_MIX_GAIN,
+            steer_mode,
+            hybrid_cfg,
+            master_profile,
+            skin_fx,
+            utterance_turn,
+            temp_override,
+            rng_cfg,
+            stop,
+            |pcm, pause_ms| on_segment(pcm, pause_ms).map_err(anyhow::Error::msg),
+        ),
+    };
+    res.map(|_| ())
+        .map_err(|e| TtsError::Backend(format!("Expressive TTS synthesis failed: {e:#}")))
+}
+
+fn normalize_tts_text(raw: &str) -> String {
+    crate::expressive_tts::tags::strip_spoken_markdown(raw)
 }
 
 /// Speech-optimized WSOLA (Waveform Similarity Overlap-Add) time-stretching.
@@ -949,16 +1544,39 @@ fn apply_speed_stretch(
         // the already-synthesized overlap region `out[out_pos .. out_pos + hop_out]`.
         let mut best_in = (nominal_in.max(0) as usize).min(max_in_start);
         let mut best_score = f32::NEG_INFINITY;
+        let target_win = &out[out_pos..out_pos + hop_out];
         for cand in search_lo..=search_hi {
-            let mut dot = 0.0f32;
-            let mut energy_in = 1e-9f32;
+            let cand_win = &pcm[cand..cand + hop_out];
+            // Stride 2 for fast O(tolerance * hop_out / 2) search, 4-lane unrolled.
+            let mut d_acc = [0.0f32; 4];
+            let mut e_acc = [0.0f32; 4];
             let mut i = 0;
-            // Stride 2 for fast O(tolerance * hop_out / 2) search
+            while i + 6 < hop_out {
+                let t0 = target_win[i];
+                let s0 = cand_win[i];
+                let t1 = target_win[i + 2];
+                let s1 = cand_win[i + 2];
+                let t2 = target_win[i + 4];
+                let s2 = cand_win[i + 4];
+                let t3 = target_win[i + 6];
+                let s3 = cand_win[i + 6];
+                d_acc[0] = t0.mul_add(s0, d_acc[0]);
+                e_acc[0] = s0.mul_add(s0, e_acc[0]);
+                d_acc[1] = t1.mul_add(s1, d_acc[1]);
+                e_acc[1] = s1.mul_add(s1, e_acc[1]);
+                d_acc[2] = t2.mul_add(s2, d_acc[2]);
+                e_acc[2] = s2.mul_add(s2, e_acc[2]);
+                d_acc[3] = t3.mul_add(s3, d_acc[3]);
+                e_acc[3] = s3.mul_add(s3, e_acc[3]);
+                i += 8;
+            }
+            let mut dot = (d_acc[0] + d_acc[1]) + (d_acc[2] + d_acc[3]);
+            let mut energy_in = 1e-9f32 + (e_acc[0] + e_acc[1]) + (e_acc[2] + e_acc[3]);
             while i < hop_out {
-                let target = out[out_pos + i];
-                let sample = pcm[cand + i];
-                dot = target.mul_add(sample, dot);
-                energy_in = sample.mul_add(sample, energy_in);
+                let t = target_win[i];
+                let s = cand_win[i];
+                dot = t.mul_add(s, dot);
+                energy_in = s.mul_add(s, energy_in);
                 i += 2;
             }
             let score = dot / energy_in.sqrt();
@@ -968,9 +1586,13 @@ fn apply_speed_stretch(
             }
         }
 
+        let cand_frame = &pcm[best_in..best_in + frame_len];
+        let out_frame = &mut out[out_pos..out_pos + frame_len];
+        let norm_frame = &mut norm[out_pos..out_pos + frame_len];
         for i in 0..frame_len {
-            out[out_pos + i] = pcm[best_in + i].mul_add(window[i], out[out_pos + i]);
-            norm[out_pos + i] += window[i];
+            let w = window[i];
+            out_frame[i] = cand_frame[i].mul_add(w, out_frame[i]);
+            norm_frame[i] += w;
         }
 
         out_pos += hop_out;
@@ -978,18 +1600,15 @@ fn apply_speed_stretch(
     }
 
     let final_len = out_pos.min(out.len());
-    let result = out[..final_len]
-        .iter()
-        .zip(&norm[..final_len])
-        .map(|(&s, &w)| {
-            if w > 1e-4 {
-                (s / w).clamp(-1.0, 1.0)
-            } else {
-                s.clamp(-1.0, 1.0)
-            }
-        })
-        .collect();
-    Ok(result)
+    for (s, &w) in out[..final_len].iter_mut().zip(&norm[..final_len]) {
+        *s = if w > 1e-4 {
+            (*s / w).clamp(-1.0, 1.0)
+        } else {
+            s.clamp(-1.0, 1.0)
+        };
+    }
+    out.truncate(final_len);
+    Ok(out)
 }
 
 /// Encodes mono `f32` PCM samples at `sample_rate` Hz into a 16-bit PCM WAV byte buffer.
@@ -1002,27 +1621,30 @@ pub fn encode_pcm_f32_to_wav(
     sample_rate: SampleRateHz,
 ) -> Result<Vec<u8>, TtsError> {
     let sr = sample_rate.get();
-    let data_len = (samples.len() * 2) as u32;
+    let data_bytes = samples.len() * 2;
+    let data_len = data_bytes as u32;
     let riff_len = 36u32.saturating_add(data_len);
-    let mut wav = Vec::with_capacity(44 + samples.len() * 2);
+    let mut wav = vec![0u8; 44 + data_bytes];
 
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&riff_len.to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&sr.to_le_bytes());
-    wav.extend_from_slice(&(sr * 2).to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav[0..4].copy_from_slice(b"RIFF");
+    wav[4..8].copy_from_slice(&riff_len.to_le_bytes());
+    wav[8..12].copy_from_slice(b"WAVE");
+    wav[12..16].copy_from_slice(b"fmt ");
+    wav[16..20].copy_from_slice(&16u32.to_le_bytes());
+    wav[20..22].copy_from_slice(&1u16.to_le_bytes());
+    wav[22..24].copy_from_slice(&1u16.to_le_bytes());
+    wav[24..28].copy_from_slice(&sr.to_le_bytes());
+    wav[28..32].copy_from_slice(&(sr * 2).to_le_bytes());
+    wav[32..34].copy_from_slice(&2u16.to_le_bytes());
+    wav[34..36].copy_from_slice(&16u16.to_le_bytes());
+    wav[36..40].copy_from_slice(b"data");
+    wav[40..44].copy_from_slice(&data_len.to_le_bytes());
 
-    for &s in samples {
+    for (dst, &s) in wav[44..].as_chunks_mut::<2>().0.iter_mut().zip(samples) {
         let i16_sample = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
-        wav.extend_from_slice(&i16_sample.to_le_bytes());
+        let bytes = i16_sample.to_le_bytes();
+        dst[0] = bytes[0];
+        dst[1] = bytes[1];
     }
     Ok(wav)
 }
@@ -1078,7 +1700,7 @@ mod tests {
         let sup = TtsSupervisor::new();
         let cfg = TtsConfig::default();
         let err = sup
-            .speak_wav_base64("Hello world", &cfg, "cybernetic", None, None, &[])
+            .speak_wav_base64("Hello world", &cfg, "cybernetic", None, None, &[], None)
             .expect_err("disabled TTS must fail loudly");
         assert!(err.to_string().contains("disabled"));
     }
@@ -1094,6 +1716,7 @@ mod tests {
             noise_clamp: Some(1.0),
             eos_threshold: Some(-5.5),
             frames_after_eos: Some(6),
+            ..SkinVoiceParams::default()
         };
         let k_set = cache_key_for(&cfg, Some(&params));
 

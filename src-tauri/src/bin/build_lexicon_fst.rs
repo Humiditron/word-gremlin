@@ -50,8 +50,8 @@ fn parse_args() -> Result<(PathBuf, PathBuf), String> {
         }
     }
 
-    let db = db_path.unwrap_or_else(|| PathBuf::from(".word-gremlin/dict.db"));
-    let out = out_path.unwrap_or_else(|| PathBuf::from(".word-gremlin/lexicon.fst"));
+    let db = db_path.unwrap_or_else(|| PathBuf::from("assets/dict.db"));
+    let out = out_path.unwrap_or_else(|| PathBuf::from("assets/lexicon.fst"));
     Ok((db, out))
 }
 

@@ -5,7 +5,7 @@ Bundled datasets, neural model weights, artwork, and third-party libraries remai
 
 ---
 
-## 1. Dictionary & Lexicon Data (`.word-gremlin/dict.db`, `dict.db.zst`, `lexicon.fst`)
+## 1. Dictionary & Lexicon Data (`assets/dict.db`, `assets/lexicon.fst`, portable `dict.db.zst`)
 
 * **Source:** [Kaikki.org English Wiktionary JSONL](https://kaikki.org/dictionary/English/) (`kaikki.org-dictionary-English-words.jsonl`), extracted from [English Wiktionary](https://en.wiktionary.org/) using [`tatuylonen/wiktextract`](https://github.com/tatuylonen/wiktextract).
 * **License:** **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)** (<https://creativecommons.org/licenses/by-sa/4.0/>) and GNU Free Documentation License (GFDL).
@@ -16,18 +16,18 @@ Bundled datasets, neural model weights, artwork, and third-party libraries remai
 
 ---
 
-## 2. Bundled Neural TTS Model & Voices (`.word-gremlin/pocket_tts/`)
+## 2. Bundled Neural TTS Model & Voices (`assets/pocket_tts/`)
 
 * **Project:** Kyutai Pocket TTS (`english_18m_refl_2026-10`, `q8_0`)
 * **Upstream Repositories:**
   * <https://huggingface.co/kyutai/pocket-tts>
   * <https://github.com/kyutai-labs/pocket-tts>
 * **License:** **Creative Commons Attribution 4.0 International (CC BY 4.0)** (<https://creativecommons.org/licenses/by/4.0/>).
-* **Prohibited Use Notice:** Use of the bundled Pocket TTS model weights and voice embeddings is subject to Kyutai's Prohibited Use Notice in [`.word-gremlin/pocket_tts/LICENSE-POCKET-TTS.md`](.word-gremlin/pocket_tts/LICENSE-POCKET-TTS.md).
+* **Prohibited Use Notice:** Use of the bundled Pocket TTS model weights and voice embeddings is subject to Kyutai's Prohibited Use Notice in [`assets/pocket_tts/LICENSE-POCKET-TTS.md`](assets/pocket_tts/LICENSE-POCKET-TTS.md) (staged into `.word-gremlin/pocket_tts/` in portable releases).
 
 ---
 
-## 3. Pixel-Art Skins (`skins/*.wgs`) & Application Icons
+## 3. Pixel-Art Skins (`assets/skins/*.wgs`) & Application Icons
 
 * **Skins:** `gremlin.wgs`, `kitty.wgs`, `sourCherry.wgs`, and `cybernetic.wgs` (plus application icons in `src-tauri/icons/`) were authored and curated by **Humiditron**.
 * **Generation & Authoring Pipeline (`scripts/skin_tools/`):**
@@ -81,3 +81,5 @@ Dependency manifests (`Cargo.lock` and `package-lock.json`) were vetted for lice
 
 * **`llama.cpp` (`llama-server`):** <https://github.com/ggml-org/llama.cpp> (**MIT License**) — Optionally downloaded by the user via **Settings → LLM & Models**.
 * **Free Dictionary API v2 & English Wikipedia (MediaWiki Action API):** Optional online lookups gated behind `mcp.allow_web` / `--allow-web`. Wikipedia content is licensed under **CC BY-SA 4.0**.
+* **MET Norway Weather API (`api.met.no`):** Optional global weather & forecast lookups gated behind `mcp.allow_web` / `--allow-web`, provided by the Norwegian Meteorological Institute (<https://api.met.no/>) under **Creative Commons Attribution 4.0 International (CC BY 4.0)** (commercial use permitted).
+* **OpenStreetMap Nominatim:** Optional user-initiated ZIP code and city geocoding (<https://nominatim.openstreetmap.org/>; OpenStreetMap data © OpenStreetMap contributors under **ODbL**).

@@ -14,17 +14,17 @@ Maintain **Word Gremlin** (`docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `doc
 
 ## 3. Hard Constraints
 - Zero telemetry. All configuration lives in `config.default.json` and `mcp_servers.default.json`.
-- Online lookups (`web_dict_lookup`, `wiki_lookup`) are strictly gated behind `mcp.allow_web` / `--allow-web` and must fail loudly when disabled.
+- Online lookups (`web_dict_lookup`, `wiki_lookup`, `geocode_place`, `get_current_weather`, `get_forecast`) are strictly gated behind `mcp.allow_web` / `--allow-web` and must fail loudly when disabled.
 - Passive clipboard checks and single-word lookups must remain deterministic (memory-mapped `fst` `lexicon.fst` + persistent SQLite `dict.db` + `harper-core`) with zero LLM or MCP calls.
-- Upstream dictionary assets (`dict.db` >= 50,000 entries, `lexicon.fst` >= 80,000 keys) are built via `scripts/app_scripts/build_dict_db.py`.
+- Upstream dictionary assets (`assets/dict.db` >= 50,000 entries, `assets/lexicon.fst` >= 80,000 keys) are built via `scripts/app_scripts/build_dict_db.py` (with portable releases staging `dict.db.zst` and `lexicon.fst` under `.word-gremlin/`).
 - Keep `src/` in Vanilla TypeScript + HTML5 Canvas + CSS (no React/Vue/Angular), styled strictly via `--gremlin-*` theme variables.
 - Do not hardcode MCP tool lists inside `.wgs` skin `manifest.json` `persona.system_prompt`; active tools are injected dynamically by `src-tauri/src/sidecar/chat.rs`.
 
 ## 4. Modular Architecture Map
 1. **Core Lexical (`src-tauri/src/lexical.rs`):** Tier 1 (memory-mapped `fst` `lexicon.fst` + persistent SQLite `dict.db`) and Tier 2 (`harper-core` with deduplicated spans).
-2. **MCP Stdio Server (`crates/gremlin-mcp-tools/src/main.rs`):** `dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, plus `--allow-web`-gated `web_dict_lookup` and `wiki_lookup`.
-3. **Overlay, Logging & Settings (`src-tauri/src/{skins.rs,wgs.rs,clipboard.rs,logging.rs,main.rs}`, `src-tauri/src/commands/*`, `src/{animator.ts,bubble.ts,chat.ts,main.ts}`, `src/settings/*`):** Transparent virtual-screen overlay, hit-testing, daily rotating `tracing` logs, hot-reloadable `.wgs` v1 skins via `wgs://`, and modular Settings drawer.
+2. **MCP Stdio Server (`crates/gremlin-mcp-tools/src/{main.rs,weather.rs}`):** `dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, plus `--allow-web`-gated `web_dict_lookup`, `wiki_lookup`, `geocode_place`, `get_current_weather`, and `get_forecast` (MET Norway + Nominatim).
+3. **Overlay, Logging & Settings (`src-tauri/src/{skins.rs,wgs.rs,clipboard.rs,logging.rs,main.rs}`, `src-tauri/src/commands/{skin,lexical,llm,mcp,tts,radio,bench,weather}.rs`, `src/{animator.ts,bubble.ts,chat.ts,icons.ts,main.ts}`, `src/settings/*`):** Transparent virtual-screen overlay, hit-testing, `5 MiB` size-capped rotating `tracing` logs, hot-reloadable `.wgs` v1 skins (`assets/skins/*.wgs`) via `wgs://`, cycling weather marquee pill, benchmarks modal, and modular Settings drawer.
 4. **Sidecar (`src-tauri/src/sidecar/{mod.rs,process.rs,installer.rs,mcp.rs,chat.rs}`):** Lazy `llama-server` lifecycle, cross-platform `llama.cpp` installer, persistent `McpSessionPool` stdio manager, and 5-turn tool-calling chat loop with LLM sampling controls.
-5. **Offline TTS (`src-tauri/src/{tts.rs,pocket_tts/*}`):** In-process Kyutai Pocket TTS v4.0 (`18M`, `q8_0`) with runtime speed/temperature/steps/noise/EOS controls.
-6. **Scripts (`scripts/`):** `scripts/app_scripts/` (`build_dict_db.py`, `bump_version.py`, `gremlin.py`, `package_release.py`) and `scripts/skin_tools/`.
+5. **Offline TTS & Expressive Audio FX (`src-tauri/src/{tts.rs,pocket_tts/*,expressive_tts/*}`):** In-process Kyutai Pocket TTS v4.0 (`18m-refl` LT + `100m-v2` HQ expressive prosody), universal 10-slot `SPEC-DSP-ORCH-001` studio mastering, and 32-slot skin-only character FX (`Proto-VOX #3`).
+6. **Assets & Scripts (`assets/`, `scripts/`):** Repo assets under `assets/` (tracked `assets/skins/*.wgs`, gitignored `dict.db`, `lexicon.fst`, `pocket_tts/`, `.kaikki/`); `scripts/app_scripts/` (`build_dict_db.py`, `bump_version.py`, `gremlin.py`, `package_release.py`) and `scripts/skin_tools/`.
 7. **Radio MCP & Protocol (`crates/gremlin-protocol/src/{lib.rs,radio.rs,creds.rs}`, `crates/gremlin-radio-mcp/src/{main.rs,pandora.rs,blowfish.rs}`, `src-tauri/src/{commands/radio.rs,badges.rs}`, `src/settings/radio_section.ts`):** Opt-in pure-Rust `libpiano` Pandora client, typed daemon IPC, encrypted `player.hash` store, and `notify`-backed badge/radio watcher.

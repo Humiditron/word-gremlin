@@ -7,6 +7,8 @@ import { ConfigDrawer } from "./config_drawer";
 import { applyThemeColorVars, clearThemeColorVars } from "./theme_color";
 import type {
   ChatReply,
+  ExternalBadge,
+  GeocodeCandidate,
   LexicalReport,
   LlmSettings,
   LoadedSkin,
@@ -22,6 +24,7 @@ import type {
   ToolCallRecord,
   TtsDownloadProgress,
   TtsStatus,
+  WeatherSettings,
 } from "./types";
 
 interface HitRect {
@@ -62,6 +65,7 @@ async function bootstrap(): Promise<void> {
   let ttsWarming = false;
   let audioCtx: AudioContext | null = null;
   let speakGeneration = 0;
+  let ttsSlowRenderMode = false;
   let nextStartTime = 0;
   let activeSpeakId: string | null = null;
   let cancelPendingStreamWait: (() => void) | null = null;
@@ -186,6 +190,28 @@ async function bootstrap(): Promise<void> {
     cancelPendingStreamWait = finishDoneWait;
     try {
       const ctx = await ensureAudioContext();
+      const streamStartMs = performance.now();
+      let bufferingUntilDone = ttsSlowRenderMode;
+      const deferredBuffers: AudioBuffer[] = [];
+      let doneEvent: Extract<TtsStreamEvent, { event: "done" }> | null = null;
+      const scheduleBuffer = (audioBuffer: AudioBuffer): void => {
+        const source = ctx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(ctx.destination);
+        const startAt = Math.max(ctx.currentTime + 0.015, nextStartTime);
+        nextStartTime = startAt + audioBuffer.duration;
+        activeSources.add(source);
+        source.onended = () => {
+          activeSources.delete(source);
+          source.disconnect();
+          if (gen === speakGeneration && streamFinished && activeSources.size === 0) {
+            setActiveSpeakId(null);
+            unsquelchRadioAfterSpeak();
+          }
+        };
+        source.start(startAt);
+      };
+
       let decodeChain = Promise.resolve();
       const onEvent = new Channel<TtsStreamEvent>();
       onEvent.onmessage = (msg) => {
@@ -194,6 +220,7 @@ async function bootstrap(): Promise<void> {
           return;
         }
         if (msg.event === "done") {
+          doneEvent = msg;
           finishDoneWait();
           return;
         }
@@ -201,26 +228,23 @@ async function bootstrap(): Promise<void> {
           return;
         }
         const wavB64 = msg.wav_base64;
+        const seq = msg.seq;
         decodeChain = decodeChain.then(async () => {
           if (gen !== speakGeneration) return;
           const buf = decodeBase64ToArrayBuffer(wavB64);
           const audioBuffer = await ctx.decodeAudioData(buf);
           if (gen !== speakGeneration) return;
-          const source = ctx.createBufferSource();
-          source.buffer = audioBuffer;
-          source.connect(ctx.destination);
-          const startAt = Math.max(ctx.currentTime + 0.015, nextStartTime);
-          nextStartTime = startAt + audioBuffer.duration;
-          activeSources.add(source);
-          source.onended = () => {
-            activeSources.delete(source);
-            source.disconnect();
-            if (gen === speakGeneration && streamFinished && activeSources.size === 0) {
-              setActiveSpeakId(null);
-              unsquelchRadioAfterSpeak();
+          if (seq === 0 && audioBuffer.duration > 0.05) {
+            const renderSecs = (performance.now() - streamStartMs) / 1000;
+            if (renderSecs / audioBuffer.duration >= 0.95) {
+              bufferingUntilDone = true;
             }
-          };
-          source.start(startAt);
+          }
+          if (bufferingUntilDone) {
+            deferredBuffers.push(audioBuffer);
+          } else {
+            scheduleBuffer(audioBuffer);
+          }
         });
       };
 
@@ -245,6 +269,17 @@ async function bootstrap(): Promise<void> {
         }
       }
       await decodeChain;
+      const doneSnapshot = doneEvent as Extract<TtsStreamEvent, { event: "done" }> | null;
+      if (doneSnapshot && !doneSnapshot.cancelled && doneSnapshot.total_audio_secs > 0.1) {
+        const overallRtf = doneSnapshot.elapsed_ms / 1000 / doneSnapshot.total_audio_secs;
+        ttsSlowRenderMode = overallRtf >= 0.95;
+      }
+      if (gen === speakGeneration && deferredBuffers.length > 0 && !doneSnapshot?.cancelled) {
+        nextStartTime = ctx.currentTime + 0.015;
+        for (const buf of deferredBuffers) {
+          scheduleBuffer(buf);
+        }
+      }
       streamFinished = true;
       if (gen === speakGeneration) {
         if (activeSources.size === 0) {
@@ -265,8 +300,15 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  const syncHitRegions = () => {
+  let hitSyncRaf: number | null = null;
+  let lastHitSignature = "";
+
+  const flushHitRegions = () => {
     if (mascotHidden) {
+      if (lastHitSignature === "hidden") {
+        return;
+      }
+      lastHitSignature = "hidden";
       void invoke("update_hit_region", { rects: [], dragging: false }).catch(() => {});
       return;
     }
@@ -279,10 +321,27 @@ async function bootstrap(): Promise<void> {
     }
     const anyDragging =
       animator.isDragging() || bubble.isDragging() || chat.isDragging() || configDrawer.isDragging();
+    const sig = `${anyDragging ? 1 : 0}|${rects
+      .map((r) => `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`)
+      .join(";")}`;
+    if (sig === lastHitSignature) {
+      return;
+    }
+    lastHitSignature = sig;
     void invoke("update_hit_region", {
       rects,
       dragging: anyDragging,
     }).catch(() => {});
+  };
+
+  const syncHitRegions = () => {
+    if (hitSyncRaf !== null) {
+      return;
+    }
+    hitSyncRaf = requestAnimationFrame(() => {
+      hitSyncRaf = null;
+      flushHitRegions();
+    });
   };
 
   const stopHueCycle = () => {
@@ -304,6 +363,14 @@ async function bootstrap(): Promise<void> {
       configDrawer.syncLiveHue(liveCycleHue);
       hueCycleTimer = window.setInterval(() => {
         if (configDrawer.isScrollingActive()) return;
+        if (
+          mascotHidden ||
+          (bubbleEl.classList.contains("hidden") &&
+            chatEl.classList.contains("hidden") &&
+            configEl.classList.contains("hidden"))
+        ) {
+          return;
+        }
         liveCycleHue = (liveCycleHue + hueStep) % 360;
         applyThemeColorVars(liveCycleHue, themeColor.saturation, themeColor.value);
         configDrawer.syncLiveHue(liveCycleHue);
@@ -619,6 +686,11 @@ async function bootstrap(): Promise<void> {
       samplerDecodeSteps?: number | null,
       noiseClamp?: number | null,
       eosThreshold?: number | null,
+      expressiveEnabled?: boolean | null,
+      dspProfile?: string | null,
+      quant?: string | null,
+      quantizeMimi?: boolean | null,
+      randomizeSeed?: boolean | null,
     ) => {
       const next = await invoke<TtsStatus>("save_tts_settings", {
         request: {
@@ -630,6 +702,11 @@ async function bootstrap(): Promise<void> {
           samplerDecodeSteps: samplerDecodeSteps ?? null,
           noiseClamp: noiseClamp ?? null,
           eosThreshold: eosThreshold ?? null,
+          expressiveEnabled: expressiveEnabled ?? null,
+          dspProfile: dspProfile ?? null,
+          quant: quant ?? null,
+          quantizeMimi: quantizeMimi ?? null,
+          randomizeSeed: randomizeSeed ?? null,
         },
       });
       ttsAutoSpeak = next.auto_speak;
@@ -685,6 +762,15 @@ async function bootstrap(): Promise<void> {
     },
     onRelaunchRadio: async () => invoke<RadioSettings>("relaunch_radio_daemon"),
     onStopRadio: async () => invoke<RadioSettings>("stop_radio_daemon"),
+    onSaveWeatherSettings: async (latitude, longitude, placeLabel, unit) =>
+      invoke<WeatherSettings>("save_weather_settings", {
+        latitude,
+        longitude,
+        placeLabel,
+        unit,
+      }),
+    onLookupWeatherLocation: async (query) =>
+      invoke<GeocodeCandidate[]>("lookup_weather_location", { query }),
     onStopSidecar: async () => {
       await invoke("sidecar_stop");
       animator.setState("idle");
@@ -802,6 +888,10 @@ async function bootstrap(): Promise<void> {
     try {
       chat.setRadioState(await invoke<RadioPlayerState>("get_radio_state"), false);
     } catch {}
+    try {
+      const weatherCfg = await invoke<WeatherSettings>("get_weather_settings");
+      configDrawer.setWeatherSettings(weatherCfg);
+    } catch {}
 
     themeColor = await invoke<ThemeColorSettings>("get_theme_color");
     configDrawer.setThemeColor(themeColor);
@@ -838,6 +928,7 @@ async function bootstrap(): Promise<void> {
   const ensureOverlayVisible = () => {
     if (mascotHidden) {
       mascotHidden = false;
+      animator.setPaused(false);
       if (overlayRoot) {
         overlayRoot.classList.remove("hidden");
       }
@@ -891,8 +982,16 @@ async function bootstrap(): Promise<void> {
     chat.setRadioState(ev.payload);
   });
 
+  await listen<ExternalBadge[]>("gremlin://badges-updated", (ev) => {
+    chat.setExternalBadges(ev.payload);
+  });
+  void invoke<ExternalBadge[]>("get_external_badges")
+    .then((badges) => chat.setExternalBadges(badges))
+    .catch(() => {});
+
   await listen<void>("gremlin://toggle-hide", () => {
     mascotHidden = !mascotHidden;
+    animator.setPaused(mascotHidden);
     if (overlayRoot) {
       overlayRoot.classList.toggle("hidden", mascotHidden);
     }

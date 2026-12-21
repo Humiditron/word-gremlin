@@ -1,0 +1,1037 @@
+/*
+######################################################
+||                                                  ||
+||  File:       bench.rs                            ||
+||  Abstract:   In-app TTS & LLM benchmark IPC.     ||
+||  Date:       12/20/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
+//! Tauri IPC commands for in-app runtime TTS, local LLM (`llama.cpp`), and E2E benchmarks
+//! with hardware identification and verifiable structured metric tables.
+
+use crate::commands::tts::active_skin_voice_info;
+use crate::expressive_tts::manifest::VoiceManifest;
+use crate::expressive_tts::tags::parse_tagged_stream;
+use crate::sidecar::LlmReplyMetrics;
+use crate::tts::{SpeakContext, TtsError, TtsStreamEvent};
+use crate::AppState;
+use serde::Serialize;
+use std::sync::OnceLock;
+use std::time::Instant;
+use tauri::State;
+
+const EXPRESSIVE_BENCH_SCRIPT: &str = "\
+[<excited 80%, happy 20%> Whoa, that actually compiled on the first try!]
+[<sarcastic 70%, amused 30%> Sure, let us call that an undocumented feature.]
+[<empathetic 75%, sad 25%> That looked rough, take a quick breather and we will fix it.]
+[<annoyed 60%, skeptical 40%> Wait, are you really sure that config path is right?]";
+
+const PLAIN_LLM_BENCH_PROMPT: &str =
+    "Briefly explain the difference between affect and effect in two crisp sentences.";
+
+const EXPRESSIVE_LLM_BENCH_PROMPT: &str =
+    "React to someone fixing a stubborn bug on the first try after a long night. Keep it to two short sentences.";
+
+/// Hardware and active runtime profile captured alongside benchmark metrics.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BenchHardwareInfo {
+    pub cpu_model: String,
+    pub physical_cores: usize,
+    pub logical_cores: usize,
+    pub simd: String,
+    pub os_arch: String,
+    pub skin: String,
+    pub tts_model: String,
+    pub tts_quant: String,
+    pub tts_steer_mode: String,
+    pub tts_hybrid_mode: String,
+    pub tts_dsp: String,
+    pub llm_provider: String,
+    pub llm_model: String,
+    pub llm_backend: String,
+}
+
+/// Live progress, structured table rows, and audio events streamed to the Benchmark modal.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "event", rename_all = "camelCase")]
+pub enum BenchEvent {
+    /// Hardware & model context emitted at the start of every benchmark run.
+    Environment { hw: Box<BenchHardwareInfo> },
+    /// Column headers for the current result table.
+    TableHeader { columns: Vec<String> },
+    /// Completed benchmark row with fixed-order columns matching `TableHeader`.
+    TableRow {
+        pass: String,
+        cols: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// Status update for the currently running benchmark step.
+    Progress { step: String, detail: String },
+    /// Optional streamed audio chunk so the user can audition TTS output live.
+    AudioChunk {
+        seq: usize,
+        sample_rate: u32,
+        wav_base64: String,
+    },
+}
+
+/// Summary returned when a benchmark suite completes.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BenchSummary {
+    pub suite: String,
+    pub total_ms: u64,
+    pub cancelled: bool,
+    pub row_count: usize,
+}
+
+struct TtsPassMetrics {
+    ttfa_ms: u64,
+    elapsed_ms: u64,
+    audio_secs: f32,
+    chunks: usize,
+    cancelled: bool,
+}
+
+fn detect_cpu_model() -> &'static str {
+    static CPU_MODEL: OnceLock<String> = OnceLock::new();
+    CPU_MODEL
+        .get_or_init(|| {
+            #[cfg(windows)]
+            {
+                if let Ok(out) = std::process::Command::new("reg")
+                    .args([
+                        "query",
+                        r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                        "/v",
+                        "ProcessorNameString",
+                    ])
+                    .output()
+                {
+                    if out.status.success() {
+                        let txt = String::from_utf8_lossy(&out.stdout);
+                        for line in txt.lines() {
+                            if let Some(pos) = line.find("REG_SZ") {
+                                let name = line[pos + 6..].trim();
+                                if !name.is_empty() {
+                                    return name.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Ok(id) = std::env::var("PROCESSOR_IDENTIFIER") {
+                    if !id.trim().is_empty() {
+                        return id.trim().to_string();
+                    }
+                }
+            }
+            format!("{} CPU", std::env::consts::ARCH)
+        })
+        .as_str()
+}
+
+fn detect_simd_flags() -> String {
+    let mut flags = Vec::new();
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        if std::is_x86_feature_detected!("avx512f") {
+            flags.push("AVX-512F");
+        }
+        if std::is_x86_feature_detected!("avx2") {
+            flags.push("AVX2");
+        }
+        if std::is_x86_feature_detected!("fma") {
+            flags.push("FMA");
+        }
+        if std::is_x86_feature_detected!("sse4.2") {
+            flags.push("SSE4.2");
+        }
+    }
+    if flags.is_empty() {
+        "scalar/default".to_string()
+    } else {
+        flags.join("+")
+    }
+}
+
+fn build_hardware_info(
+    active_skin: &str,
+    tts_cfg: &crate::config::TtsConfig,
+    llm_cfg: &crate::config::LlmConfig,
+    expressive_pack: Option<&crate::skins::ExpressiveVoicePackBytes>,
+) -> BenchHardwareInfo {
+    let (tts_model, tts_steer_mode, tts_hybrid_mode) = expressive_pack
+        .and_then(|p| VoiceManifest::from_json_bytes(&p.manifest_json).ok())
+        .map_or_else(
+            || {
+                (
+                    tts_cfg.model.clone(),
+                    "none".to_string(),
+                    "none".to_string(),
+                )
+            },
+            |vm| {
+                (
+                    vm.tts_model.label,
+                    vm.inference.steer_mode,
+                    vm.inference.hybrid_mode,
+                )
+            },
+        );
+    let llm_model = llm_cfg
+        .active_remote_config()
+        .map_or_else(|| llm_cfg.model_filename.clone(), |(_, r)| r.model.clone());
+    let llm_backend = if llm_cfg.provider.eq_ignore_ascii_case("local") {
+        llm_cfg.active_backend.clone()
+    } else {
+        "remote-api".to_string()
+    };
+    BenchHardwareInfo {
+        cpu_model: detect_cpu_model().to_string(),
+        physical_cores: num_cpus::get_physical(),
+        logical_cores: num_cpus::get(),
+        simd: detect_simd_flags(),
+        os_arch: format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH),
+        skin: active_skin.to_string(),
+        tts_model,
+        tts_quant: if tts_cfg.quantize_mimi {
+            format!("{} + mimi_q8", tts_cfg.quant)
+        } else {
+            tts_cfg.quant.clone()
+        },
+        tts_steer_mode,
+        tts_hybrid_mode,
+        tts_dsp: tts_cfg.dsp_profile.clone(),
+        llm_provider: llm_cfg.provider.clone(),
+        llm_model,
+        llm_backend,
+    }
+}
+
+fn tts_cols(pass: &str, quant: &str, m: &TtsPassMetrics) -> Vec<String> {
+    let rtf = if m.audio_secs > 1e-4 {
+        (m.elapsed_ms as f32 / 1000.0) / m.audio_secs
+    } else {
+        0.0
+    };
+    let speed = if rtf > 1e-4 {
+        format!("{:.1}x RT", 1.0 / rtf)
+    } else {
+        "-".to_string()
+    };
+    let pass_label = if m.cancelled {
+        format!("{pass} (STOP)")
+    } else {
+        pass.to_string()
+    };
+    vec![
+        pass_label,
+        quant.to_string(),
+        m.ttfa_ms.to_string(),
+        m.elapsed_ms.to_string(),
+        format!("{:.2}", m.audio_secs),
+        format!("{rtf:.2}x"),
+        speed,
+        m.chunks.to_string(),
+    ]
+}
+
+fn format_llm_cols(
+    pass: &str,
+    wall_ms: u64,
+    content_len: usize,
+    metrics: Option<&LlmReplyMetrics>,
+    tag_cell: &str,
+) -> Vec<String> {
+    let prompt_tok = metrics
+        .and_then(|m| m.prompt_tokens)
+        .map_or_else(|| "-".to_string(), |v| v.to_string());
+    let prompt_tps = metrics
+        .and_then(|m| m.prompt_per_second)
+        .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"));
+    let (gen_tok, gen_tps) = if let Some(m) = metrics {
+        let g = m
+            .completion_tokens
+            .map_or_else(|| "-".to_string(), |v| v.to_string());
+        let t = m.predicted_per_second.map_or_else(
+            || {
+                m.completion_tokens.map_or_else(
+                    || {
+                        let est = (content_len as f64 / 4.0).max(1.0);
+                        format!("~{:.1} est", est / (wall_ms.max(1) as f64 / 1000.0))
+                    },
+                    |tok| format!("{:.1}", f64::from(tok) / (wall_ms.max(1) as f64 / 1000.0)),
+                )
+            },
+            |v| format!("{v:.1}"),
+        );
+        (g, t)
+    } else {
+        let est = (content_len as f64 / 4.0).max(1.0);
+        (
+            format!("~{est:.0}"),
+            format!("~{:.1} est", est / (wall_ms.max(1) as f64 / 1000.0)),
+        )
+    };
+
+    vec![
+        pass.to_string(),
+        prompt_tok,
+        prompt_tps,
+        gen_tok,
+        gen_tps,
+        wall_ms.to_string(),
+        tag_cell.to_string(),
+    ]
+}
+
+fn run_tts_pass(
+    supervisor: &crate::tts::TtsSupervisor,
+    text: &str,
+    ctx: &SpeakContext<'_>,
+    play_audio: bool,
+    on_event: &tauri::ipc::Channel<BenchEvent>,
+) -> Result<TtsPassMetrics, String> {
+    let t0 = Instant::now();
+    let mut ttfa_ms: Option<u64> = None;
+    let mut chunks = 0usize;
+    let mut audio_secs = 0.0_f32;
+    let mut cancelled = false;
+
+    supervisor
+        .speak_stream(text, ctx, |ev| match ev {
+            TtsStreamEvent::Chunk {
+                seq,
+                sample_rate,
+                wav_base64,
+            } => {
+                if ttfa_ms.is_none() {
+                    ttfa_ms = Some(t0.elapsed().as_millis() as u64);
+                }
+                chunks += 1;
+                if play_audio {
+                    on_event
+                        .send(BenchEvent::AudioChunk {
+                            seq,
+                            sample_rate,
+                            wav_base64,
+                        })
+                        .map_err(|e| {
+                            TtsError::StreamCallback(format!("Failed to send bench audio: {e}"))
+                        })?;
+                }
+                Ok(())
+            }
+            TtsStreamEvent::Done {
+                total_audio_secs,
+                cancelled: was_cancelled,
+                ..
+            } => {
+                audio_secs = total_audio_secs;
+                cancelled = was_cancelled;
+                Ok(())
+            }
+        })
+        .map_err(|e| e.to_string())?;
+
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+    Ok(TtsPassMetrics {
+        ttfa_ms: ttfa_ms.unwrap_or(elapsed_ms),
+        elapsed_ms,
+        audio_secs,
+        chunks,
+        cancelled,
+    })
+}
+
+fn send_progress(on_event: &tauri::ipc::Channel<BenchEvent>, step: &str, detail: &str) {
+    let _ = on_event.send(BenchEvent::Progress {
+        step: step.to_string(),
+        detail: detail.to_string(),
+    });
+}
+
+fn emit_header(on_event: &tauri::ipc::Channel<BenchEvent>, cols: &[&str]) {
+    let _ = on_event.send(BenchEvent::TableHeader {
+        columns: cols.iter().map(|s| (*s).to_string()).collect(),
+    });
+}
+
+fn emit_row(
+    on_event: &tauri::ipc::Channel<BenchEvent>,
+    row_count: &mut usize,
+    pass: &str,
+    cols: Vec<String>,
+    detail: Option<String>,
+) {
+    let _ = on_event.send(BenchEvent::TableRow {
+        pass: pass.to_string(),
+        cols,
+        detail,
+    });
+    *row_count += 1;
+}
+
+fn summarize_prosody_tags(raw_tts_text: &str) -> (usize, String) {
+    match parse_tagged_stream(raw_tts_text) {
+        Ok(segs) => {
+            let mut tags = Vec::new();
+            for seg in &segs {
+                if seg.mix.is_empty() {
+                    continue;
+                }
+                let mix = seg
+                    .mix
+                    .iter()
+                    .map(|e| format!("{} {}%", e.emotion, e.percent))
+                    .collect::<Vec<_>>()
+                    .join("+");
+                tags.push(mix);
+            }
+            let count = tags.len();
+            let summary = if tags.is_empty() {
+                "none (plain text)".to_string()
+            } else {
+                tags.join(", ")
+            };
+            (count, summary)
+        }
+        Err(e) => (0, format!("parse error: {e}")),
+    }
+}
+
+/// Runs the in-app TTS benchmark suite (or side-by-side `Q8_0` vs `Q4_0` comparison when
+/// `compare_q40` is `true` on an expressive skin).
+///
+/// # Errors
+///
+/// Returns an error if TTS is disabled, skin/voice loading fails, or synthesis fails.
+#[tauri::command]
+pub async fn bench_run_tts(
+    state: State<'_, AppState>,
+    play_audio: bool,
+    #[allow(non_snake_case)] compareQ40: Option<bool>,
+    on_event: tauri::ipc::Channel<BenchEvent>,
+) -> Result<BenchSummary, String> {
+    let compare_q40 = compareQ40.unwrap_or(false);
+    let (active_skin, skin_default_voice, voice_params, custom_voices, expressive_pack, tts_cfg) =
+        active_skin_voice_info(&state)?;
+    let llm_cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .llm
+        .clone();
+    if !tts_cfg.enabled {
+        return Err("TTS is disabled in Settings. Enable Voice & TTS first.".to_string());
+    }
+    let hw = build_hardware_info(&active_skin, &tts_cfg, &llm_cfg, expressive_pack.as_ref());
+    let _ = on_event.send(BenchEvent::Environment { hw: Box::new(hw) });
+
+    let supervisor = state.tts.clone();
+    tokio::task::spawn_blocking(move || {
+        let suite_t0 = Instant::now();
+        let mut row_count = 0usize;
+        let has_expressive = expressive_pack.is_some();
+
+        emit_header(
+            &on_event,
+            &[
+                "Pass",
+                "Quant",
+                "TTFA (ms)",
+                "Total (ms)",
+                "Audio (s)",
+                "RTF",
+                "Speed",
+                "Chunks",
+            ],
+        );
+
+        if has_expressive && compare_q40 {
+            let mut last_cancelled = false;
+            for (q_idx, quant) in ["q8_0", "q4_0"].iter().enumerate() {
+                let mut q_cfg = tts_cfg.clone();
+                q_cfg.expressive_enabled = true;
+                q_cfg.quant = (*quant).to_string();
+                q_cfg.randomize_seed = false;
+                let q_ctx = SpeakContext {
+                    cfg: &q_cfg,
+                    active_skin: &active_skin,
+                    skin_default_voice: skin_default_voice.as_deref(),
+                    voice_params: voice_params.as_ref(),
+                    custom_voices: &custom_voices,
+                    expressive_pack: expressive_pack.as_ref(),
+                };
+                send_progress(
+                    &on_event,
+                    &format!("Pass {}/4", q_idx * 2 + 1),
+                    &format!("Emotional Cold ({quant}, {active_skin})"),
+                );
+                let cold = run_tts_pass(
+                    &supervisor,
+                    EXPRESSIVE_BENCH_SCRIPT,
+                    &q_ctx,
+                    play_audio && q_idx == 1,
+                    &on_event,
+                )?;
+                emit_row(
+                    &on_event,
+                    &mut row_count,
+                    &format!("Emotional Cold ({quant})"),
+                    tts_cols("Emotional Cold", quant, &cold),
+                    Some(format!("dsp={}", tts_cfg.dsp_profile)),
+                );
+                last_cancelled = cold.cancelled;
+                if last_cancelled {
+                    break;
+                }
+                send_progress(
+                    &on_event,
+                    &format!("Pass {}/4", q_idx * 2 + 2),
+                    &format!("Emotional Warm ({quant}, PromptCache hit)"),
+                );
+                let warm = run_tts_pass(
+                    &supervisor,
+                    EXPRESSIVE_BENCH_SCRIPT,
+                    &q_ctx,
+                    false,
+                    &on_event,
+                )?;
+                emit_row(
+                    &on_event,
+                    &mut row_count,
+                    &format!("Emotional Warm ({quant})"),
+                    tts_cols("Emotional Warm", quant, &warm),
+                    Some("PromptCache hit".to_string()),
+                );
+                last_cancelled = warm.cancelled;
+                if last_cancelled {
+                    break;
+                }
+            }
+            return Ok(BenchSummary {
+                suite: "tts-q8-vs-q4".to_string(),
+                total_ms: suite_t0.elapsed().as_millis() as u64,
+                cancelled: last_cancelled,
+                row_count,
+            });
+        }
+
+        if has_expressive {
+            let active_quant = if tts_cfg.quant.to_ascii_lowercase().starts_with("q4") {
+                "q4_0"
+            } else {
+                "q8_0"
+            };
+            let mut emo_cfg = tts_cfg.clone();
+            emo_cfg.expressive_enabled = true;
+            emo_cfg.randomize_seed = false;
+            let emo_ctx = SpeakContext {
+                cfg: &emo_cfg,
+                active_skin: &active_skin,
+                skin_default_voice: skin_default_voice.as_deref(),
+                voice_params: voice_params.as_ref(),
+                custom_voices: &custom_voices,
+                expressive_pack: expressive_pack.as_ref(),
+            };
+
+            send_progress(
+                &on_event,
+                "Pass 1/3",
+                &format!(
+                    "Emotional Cold ({active_skin}, {active_quant}, FX: {})",
+                    tts_cfg.dsp_profile
+                ),
+            );
+            let cold = run_tts_pass(
+                &supervisor,
+                EXPRESSIVE_BENCH_SCRIPT,
+                &emo_ctx,
+                play_audio,
+                &on_event,
+            )?;
+            emit_row(
+                &on_event,
+                &mut row_count,
+                "Emotional Cold",
+                tts_cols("Emotional Cold", active_quant, &cold),
+                Some(format!("skin={active_skin}, dsp={}", tts_cfg.dsp_profile)),
+            );
+            if cold.cancelled {
+                return Ok(BenchSummary {
+                    suite: "tts".to_string(),
+                    total_ms: suite_t0.elapsed().as_millis() as u64,
+                    cancelled: true,
+                    row_count,
+                });
+            }
+
+            send_progress(
+                &on_event,
+                "Pass 2/3",
+                "Emotional Warm (PromptCache hit, silent)",
+            );
+            let warm = run_tts_pass(
+                &supervisor,
+                EXPRESSIVE_BENCH_SCRIPT,
+                &emo_ctx,
+                false,
+                &on_event,
+            )?;
+            emit_row(
+                &on_event,
+                &mut row_count,
+                "Emotional Warm",
+                tts_cols("Emotional Warm", active_quant, &warm),
+                Some("PromptCache hit".to_string()),
+            );
+            if warm.cancelled {
+                return Ok(BenchSummary {
+                    suite: "tts".to_string(),
+                    total_ms: suite_t0.elapsed().as_millis() as u64,
+                    cancelled: true,
+                    row_count,
+                });
+            }
+
+            let mut neutral_cfg = tts_cfg.clone();
+            neutral_cfg.expressive_enabled = false;
+            neutral_cfg.randomize_seed = false;
+            let neutral_ctx = SpeakContext {
+                cfg: &neutral_cfg,
+                active_skin: &active_skin,
+                skin_default_voice: skin_default_voice.as_deref(),
+                voice_params: voice_params.as_ref(),
+                custom_voices: &custom_voices,
+                expressive_pack: expressive_pack.as_ref(),
+            };
+            send_progress(&on_event, "Pass 3/3", "Neutral / Normal Mode (SeedOnly)");
+            let neutral = run_tts_pass(
+                &supervisor,
+                EXPRESSIVE_BENCH_SCRIPT,
+                &neutral_ctx,
+                false,
+                &on_event,
+            )?;
+            emit_row(
+                &on_event,
+                &mut row_count,
+                "Neutral (Normal)",
+                tts_cols("Neutral (Normal)", active_quant, &neutral),
+                Some("Same model, SeedOnly neutral anchor".to_string()),
+            );
+
+            Ok(BenchSummary {
+                suite: "tts".to_string(),
+                total_ms: suite_t0.elapsed().as_millis() as u64,
+                cancelled: neutral.cancelled,
+                row_count,
+            })
+        } else {
+            let ctx = SpeakContext {
+                cfg: &tts_cfg,
+                active_skin: &active_skin,
+                skin_default_voice: skin_default_voice.as_deref(),
+                voice_params: voice_params.as_ref(),
+                custom_voices: &custom_voices,
+                expressive_pack: expressive_pack.as_ref(),
+            };
+            send_progress(
+                &on_event,
+                "Pass 1/2",
+                &format!("Normal TTS Cold ({active_skin})"),
+            );
+            let cold = run_tts_pass(
+                &supervisor,
+                EXPRESSIVE_BENCH_SCRIPT,
+                &ctx,
+                play_audio,
+                &on_event,
+            )?;
+            emit_row(
+                &on_event,
+                &mut row_count,
+                "Normal Cold",
+                tts_cols("Normal Cold", &tts_cfg.quant, &cold),
+                Some(format!("skin={active_skin}, dsp={}", tts_cfg.dsp_profile)),
+            );
+            if cold.cancelled {
+                return Ok(BenchSummary {
+                    suite: "tts".to_string(),
+                    total_ms: suite_t0.elapsed().as_millis() as u64,
+                    cancelled: true,
+                    row_count,
+                });
+            }
+
+            send_progress(&on_event, "Pass 2/2", "Normal TTS Warm (silent)");
+            let warm = run_tts_pass(&supervisor, EXPRESSIVE_BENCH_SCRIPT, &ctx, false, &on_event)?;
+            emit_row(
+                &on_event,
+                &mut row_count,
+                "Normal Warm",
+                tts_cols("Normal Warm", &tts_cfg.quant, &warm),
+                None,
+            );
+
+            Ok(BenchSummary {
+                suite: "tts".to_string(),
+                total_ms: suite_t0.elapsed().as_millis() as u64,
+                cancelled: warm.cancelled,
+                row_count,
+            })
+        }
+    })
+    .await
+    .map_err(|e| format!("TTS benchmark task failed: {e}"))?
+}
+
+/// Runs the in-app LLM inference benchmark using exact `llama.cpp` `timings`/`usage` metrics
+/// when available (and labeled estimates only when omitted by remote APIs).
+///
+/// # Errors
+///
+/// Returns an error if config loading fails or the LLM backend returns an error.
+#[tauri::command]
+pub async fn bench_run_llm(
+    state: State<'_, AppState>,
+    on_event: tauri::ipc::Channel<BenchEvent>,
+) -> Result<BenchSummary, String> {
+    let (active_skin, system_prompt, tts_cfg, llm_cfg, expressive_pack) = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        let active_skin = cfg.active_skin.clone();
+        let tts_cfg = cfg.tts.clone();
+        let llm_cfg = cfg.llm.clone();
+        drop(cfg);
+        let mut mgr = state
+            .skins
+            .lock()
+            .map_err(|_| "SkinManager lock poisoned".to_string())?;
+        let sys = mgr.load_skin(&active_skin).map_or_else(
+            |_| "You are a concise desktop lexical co-pilot.".to_string(),
+            |s| s.manifest.persona.system_prompt,
+        );
+        let exp = mgr
+            .load_expressive_voice_pack(&active_skin)
+            .map_err(|e| e.to_string())?;
+        (active_skin, sys, tts_cfg, llm_cfg, exp)
+    };
+
+    let hw = build_hardware_info(&active_skin, &tts_cfg, &llm_cfg, expressive_pack.as_ref());
+    let _ = on_event.send(BenchEvent::Environment { hw: Box::new(hw) });
+
+    let suite_t0 = Instant::now();
+    let mut row_count = 0usize;
+    emit_header(
+        &on_event,
+        &[
+            "Pass",
+            "Prompt Tok",
+            "Prompt t/s",
+            "Gen Tok",
+            "Gen t/s",
+            "Wall (ms)",
+            "Tags",
+        ],
+    );
+
+    send_progress(&on_event, "Pass 1/2", "Plain lexical completion...");
+    let t1 = Instant::now();
+    let plain_reply = state
+        .sidecar
+        .bench_completion(PLAIN_LLM_BENCH_PROMPT, &system_prompt, false)
+        .await
+        .map_err(|e| e.to_string())?;
+    let plain_ms = t1.elapsed().as_millis() as u64;
+    emit_row(
+        &on_event,
+        &mut row_count,
+        "Plain Lexical",
+        format_llm_cols(
+            "Plain Lexical",
+            plain_ms,
+            plain_reply.content.len(),
+            plain_reply.metrics.as_ref(),
+            "n/a",
+        ),
+        Some(plain_reply.content),
+    );
+
+    send_progress(
+        &on_event,
+        "Pass 2/2",
+        &format!("Expressive prosody completion ({active_skin})..."),
+    );
+    let t2 = Instant::now();
+    let emo_reply = state
+        .sidecar
+        .bench_completion(EXPRESSIVE_LLM_BENCH_PROMPT, &system_prompt, true)
+        .await
+        .map_err(|e| e.to_string())?;
+    let emo_ms = t2.elapsed().as_millis() as u64;
+    let raw_tts = emo_reply
+        .tts_content
+        .as_deref()
+        .unwrap_or(&emo_reply.content);
+    let (tag_count, tag_summary) = summarize_prosody_tags(raw_tts);
+    let tag_cell = if tag_count > 0 {
+        format!("{tag_count} PASS")
+    } else {
+        "0 MISS".to_string()
+    };
+    emit_row(
+        &on_event,
+        &mut row_count,
+        "Expressive Prosody",
+        format_llm_cols(
+            "Expressive Prosody",
+            emo_ms,
+            raw_tts.len(),
+            emo_reply.metrics.as_ref(),
+            &tag_cell,
+        ),
+        Some(format!(
+            "Emotions: {tag_summary}\nClean chat: {}",
+            emo_reply.content
+        )),
+    );
+
+    Ok(BenchSummary {
+        suite: "llm".to_string(),
+        total_ms: suite_t0.elapsed().as_millis() as u64,
+        cancelled: false,
+        row_count,
+    })
+}
+
+/// Runs a combined End-to-End benchmark: Expressive LLM completion followed immediately by
+/// streaming Expressive TTS synthesis.
+///
+/// # Errors
+///
+/// Returns an error if TTS is disabled, LLM inference fails, or TTS synthesis fails.
+#[tauri::command]
+pub async fn bench_run_e2e(
+    state: State<'_, AppState>,
+    play_audio: bool,
+    on_event: tauri::ipc::Channel<BenchEvent>,
+) -> Result<BenchSummary, String> {
+    let (active_skin, skin_default_voice, voice_params, custom_voices, expressive_pack, tts_cfg) =
+        active_skin_voice_info(&state)?;
+    if !tts_cfg.enabled {
+        return Err("TTS is disabled in Settings. Enable Voice & TTS first.".to_string());
+    }
+    let llm_cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .llm
+        .clone();
+    let system_prompt = {
+        let mut mgr = state
+            .skins
+            .lock()
+            .map_err(|_| "SkinManager lock poisoned".to_string())?;
+        mgr.load_skin(&active_skin).map_or_else(
+            |_| "You are a concise desktop lexical co-pilot.".to_string(),
+            |s| s.manifest.persona.system_prompt,
+        )
+    };
+
+    let hw = build_hardware_info(&active_skin, &tts_cfg, &llm_cfg, expressive_pack.as_ref());
+    let tts_model_label = format!("{} ({})", hw.tts_model, hw.tts_quant);
+    let llm_model_label = format!("{} / {}", hw.llm_provider, hw.llm_model);
+    let _ = on_event.send(BenchEvent::Environment { hw: Box::new(hw) });
+
+    let suite_t0 = Instant::now();
+    let mut row_count = 0usize;
+    let use_expressive = expressive_pack.is_some();
+    emit_header(
+        &on_event,
+        &[
+            "Stage",
+            "Model / Quant",
+            "Latency (ms)",
+            "Throughput",
+            "Details",
+        ],
+    );
+
+    send_progress(
+        &on_event,
+        "Step 1/2",
+        "Running LLM completion with expressive prosody prompt...",
+    );
+    let llm_t0 = Instant::now();
+    let reply = state
+        .sidecar
+        .bench_completion(EXPRESSIVE_LLM_BENCH_PROMPT, &system_prompt, use_expressive)
+        .await
+        .map_err(|e| e.to_string())?;
+    let llm_ms = llm_t0.elapsed().as_millis() as u64;
+    let tts_input = reply
+        .tts_content
+        .clone()
+        .unwrap_or_else(|| reply.content.clone());
+    let (tag_count, tag_summary) = summarize_prosody_tags(&tts_input);
+    let llm_tput = reply
+        .metrics
+        .as_ref()
+        .and_then(|m| m.predicted_per_second)
+        .map_or_else(
+            || {
+                let est = (tts_input.len() as f64 / 4.0).max(1.0);
+                format!("~{:.1} tok/s est", est / (llm_ms.max(1) as f64 / 1000.0))
+            },
+            |v| format!("{v:.1} tok/s"),
+        );
+    emit_row(
+        &on_event,
+        &mut row_count,
+        "1. LLM",
+        vec![
+            "1. LLM".to_string(),
+            llm_model_label,
+            llm_ms.to_string(),
+            llm_tput,
+            format!("{tag_count} tags"),
+        ],
+        Some(format!(
+            "Emotions: {tag_summary}\nClean chat: {}",
+            reply.content
+        )),
+    );
+
+    send_progress(&on_event, "Step 2/2", "Streaming synthesized TTS audio...");
+    let supervisor = state.tts.clone();
+    let on_event_clone = on_event.clone();
+    let tts_metrics = tokio::task::spawn_blocking(move || {
+        let mut cfg = tts_cfg;
+        if use_expressive {
+            cfg.expressive_enabled = true;
+        }
+        cfg.randomize_seed = false;
+        let ctx = SpeakContext {
+            cfg: &cfg,
+            active_skin: &active_skin,
+            skin_default_voice: skin_default_voice.as_deref(),
+            voice_params: voice_params.as_ref(),
+            custom_voices: &custom_voices,
+            expressive_pack: expressive_pack.as_ref(),
+        };
+        run_tts_pass(&supervisor, &tts_input, &ctx, play_audio, &on_event_clone)
+    })
+    .await
+    .map_err(|e| format!("E2E TTS task failed: {e}"))??;
+
+    let rtf = if tts_metrics.audio_secs > 1e-4 {
+        (tts_metrics.elapsed_ms as f32 / 1000.0) / tts_metrics.audio_secs
+    } else {
+        0.0
+    };
+    let speed = if rtf > 1e-4 {
+        format!("{:.1}x RT", 1.0 / rtf)
+    } else {
+        "-".to_string()
+    };
+    emit_row(
+        &on_event,
+        &mut row_count,
+        "2. TTS",
+        vec![
+            "2. TTS".to_string(),
+            tts_model_label,
+            format!("TTFA {} / {}", tts_metrics.ttfa_ms, tts_metrics.elapsed_ms),
+            speed,
+            format!(
+                "{:.2}s ({} chunks, RTF {rtf:.2}x)",
+                tts_metrics.audio_secs, tts_metrics.chunks
+            ),
+        ],
+        None,
+    );
+
+    let combined_ttfa_ms = llm_ms.saturating_add(tts_metrics.ttfa_ms);
+    let total_ms = suite_t0.elapsed().as_millis() as u64;
+    emit_row(
+        &on_event,
+        &mut row_count,
+        "Combined",
+        vec![
+            "Combined".to_string(),
+            "LLM -> TTS".to_string(),
+            format!("TTFA {combined_ttfa_ms} / {total_ms}"),
+            "-".to_string(),
+            "Prompt to first audio".to_string(),
+        ],
+        None,
+    );
+
+    Ok(BenchSummary {
+        suite: "e2e".to_string(),
+        total_ms,
+        cancelled: tts_metrics.cancelled,
+        row_count,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_llm_cols, summarize_prosody_tags, tts_cols, TtsPassMetrics};
+    use crate::sidecar::LlmReplyMetrics;
+
+    #[test]
+    fn summarizes_prosody_tags_and_formats_structured_columns() {
+        let (count, summary) = summarize_prosody_tags(
+            "[<excited 80%, happy 20%> Nice!] [<sarcastic 70%> Sure thing.]",
+        );
+        assert_eq!(count, 2);
+        assert!(summary.contains("excited 80%+happy 20%"));
+        assert!(summary.contains("sarcastic 70%"));
+
+        let tcols = tts_cols(
+            "Emotional Cold",
+            "q4_0",
+            &TtsPassMetrics {
+                ttfa_ms: 420,
+                elapsed_ms: 1500,
+                audio_secs: 3.0,
+                chunks: 4,
+                cancelled: false,
+            },
+        );
+        assert_eq!(tcols[1], "q4_0");
+        assert_eq!(tcols[5], "0.50x");
+        assert_eq!(tcols[6], "2.0x RT");
+
+        let lcols = format_llm_cols(
+            "Plain Lexical",
+            500,
+            180,
+            Some(&LlmReplyMetrics {
+                prompt_tokens: Some(42),
+                completion_tokens: Some(36),
+                cache_n: Some(0),
+                prompt_ms: Some(120.0),
+                prompt_per_second: Some(350.0),
+                predicted_ms: Some(380.0),
+                predicted_per_second: Some(94.7),
+            }),
+            "n/a",
+        );
+        assert_eq!(lcols[1], "42");
+        assert_eq!(lcols[2], "350.0");
+        assert_eq!(lcols[3], "36");
+        assert_eq!(lcols[4], "94.7");
+    }
+}

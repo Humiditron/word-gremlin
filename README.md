@@ -24,8 +24,8 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 Word Gremlin runs **local-first** with zero telemetry:
 
 1. **Tier 1 — Instant Deterministic Lookup (`< 2 ms`, Zero AI):**
-   - Memory-mapped `fst` Levenshtein index (`.word-gremlin/lexicon.fst`) built from an English frequency corpus.
-   - Persistent SQLite dictionary (`.word-gremlin/dict.db`, auto-inflated from `dict.db.zst` in portable releases) built from [Kaikki.org](https://kaikki.org/) English Wiktionary data (CC BY-SA 4.0) plus a `user_dictionary` table for custom words.
+   - Memory-mapped `fst` Levenshtein index (`assets/lexicon.fst` in dev; `.word-gremlin/lexicon.fst` in portable releases) built from an English frequency corpus.
+   - Persistent SQLite dictionary (`assets/dict.db` in dev; `.word-gremlin/dict.db` auto-inflated from `dict.db.zst` in portable releases) built from [Kaikki.org](https://kaikki.org/) English Wiktionary data (CC BY-SA 4.0) plus a `user_dictionary` table for custom words.
 2. **Tier 2 — Offline Grammar & Multi-Word Linter (`< 10 ms`, Zero AI):**
    - `harper-core` offline English grammar and spelling engine, paired with a noise/code filter that ignores URLs, file paths, JSON, and source code snippets.
 3. **Tier 3 — Lazy Local LLM or Remote Provider + Dynamic MCP Tool Calling:**
@@ -33,14 +33,15 @@ Word Gremlin runs **local-first** with zero telemetry:
    - **Remote Providers:** OpenAI-compatible routing for `openrouter`, `agnes`, and `gemini` (Google AI Studio) with live `/v1/models` browsing and per-model parameter intelligence.
    - **LLM Sampling Controls:** Tune `temperature`, `top_k`, `top_p`, and `max_tokens` directly in **Settings → LLM & Models**.
 4. **Two-Section MCP Tools Manager (`Settings → MCP Tools Manager`):**
-   - **Section A — Built-in Tools (`gremlin_tools`):** Toggle `mcp.enabled`, `allow_web`, and individual built-in tools (`dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, `web_dict_lookup`, `wiki_lookup`).
+   - **Section A — Built-in Tools (`gremlin_tools`):** Toggle `mcp.enabled`, `allow_web`, and individual built-in tools (`dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, plus web-gated `web_dict_lookup`, `wiki_lookup`, `geocode_place`, `get_current_weather`, and `get_forecast`).
    - **Section B — User MCP Servers:** Select from configured servers in `mcp_servers.default.json`, inspect discovered `tools/list` schemas asynchronously, toggle servers or individual tools on/off, and add/remove custom stdio MCP servers.
    - Enabled tools are injected dynamically into the active skin's system prompt at chat time, backed by persistent `McpSessionPool` stdio sessions.
-5. **Offline Neural TTS (Kyutai Pocket TTS v4.0 — 18M, Q8):**
-   - In-process CPU synthesis (`english_18m_refl_2026-10`, `q8_0`) with sentence/clause streaming over Tauri `Channel` into a gapless Web Audio `AudioContext` queue.
-   - Includes **Auto-speak**, per-skin custom `.safetensors` voices, and runtime voice controls (**Speed** `0.5×–2.0×`, **Temperature**, **Decode Steps**, **Noise Clamp**, **EOS Threshold**).
-6. **Theme-Synced Overlay, `.wgs` v1 Skins & Live HSV Hue Cycling:**
-   - Skins are distributed as single-file, memory-mapped `.wgs` v1 archives (`skins/*.wgs`) served over the `wgs://` custom protocol with strict header, alignment, and CRC-32 validation.
+5. **Offline Neural TTS (Kyutai Pocket TTS v4.0 + Expressive Prosody & Studio Audio FX):**
+   - In-process CPU synthesis supporting both `18m-refl` (`LT`) and expressive `100m-v2` (`HQ`, `Q8_0` / `Q4_0`) voice packs with pipelined sentence streaming over Tauri `Channel` into a gapless Web Audio `AudioContext` queue.
+   - Includes **Auto-speak**, universal 10-slot studio mastering presets (`SPEC-DSP-ORCH-001`), skin-only character FX (`Proto-VOX #3` on `cybernetic.wgs`), and runtime voice controls (**Speed** `0.5×–2.0×`, **Temperature**, **Decode Steps**, **Noise Clamp**, **EOS Threshold**).
+6. **Theme-Synced Overlay, `.wgs` v1 Skins, Weather Pill & Live HSV Hue Cycling:**
+   - Skins are distributed as single-file, memory-mapped `.wgs` v1 archives (`assets/skins/*.wgs`) served over the `wgs://` custom protocol with strict header, alignment, and CRC-32 validation.
+   - Optional **MET Norway** weather pill cycles inside the chat-header marquee with monochrome SVG icons, a hover-to-expand 3-day outlook popup, and automatic startup + 15-minute background refresh.
    - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 20`) and customizable in **Settings → Theme & Colors**.
 
 ## Privacy & Data Handling
@@ -48,7 +49,7 @@ Word Gremlin runs **local-first** with zero telemetry:
 Word Gremlin collects **zero data**—there is no telemetry, no analytics, and no crash or usage reporting:
 
 * **All Data Remains on Your Host:** Clipboard checks, your custom dictionary (`user_dictionary`), notes, configuration files, local `llama.cpp` models, and Pocket TTS audio synthesis stay strictly on your machine.
-* **Remote Traffic Only When Explicitly Configured:** With deterministic spellcheck, offline grammar (`harper-core`), Pocket TTS, and a local `llama-server`, Word Gremlin operates entirely offline. Data leaves your host only when you explicitly choose a **remote LLM API** (`openrouter`, `agnes`, or `gemini`) for chat/agent support, enable optional web MCP lookups (`allow_web`), stream Pandora radio, or download a model/backend.
+* **Remote Traffic Only When Explicitly Configured:** With deterministic spellcheck, offline grammar (`harper-core`), Pocket TTS, and a local `llama-server`, Word Gremlin operates entirely offline. Data leaves your host only when you explicitly choose a **remote LLM API** (`openrouter`, `agnes`, or `gemini`) for chat/agent support, enable optional web MCP lookups (`allow_web`), configure a **Weather** location (MET Norway + OpenStreetMap Nominatim), stream Pandora radio, or download a model/backend.
 * **Passwords Are Protected & Never Logged:** Radio credentials are never written to plaintext config files or logs; they are stored locally in a salted, machine-bound, SHA-256 encrypted and MAC-authenticated `player.hash` file and masked in UI responses. Release packaging (`package_release.py`) also strips API keys automatically.
 
 ## Prerequisites & First-Time Setup
@@ -61,7 +62,7 @@ Ensure **Rust** (`cargo`, `rustc`), **Node.js** (`npm`), and **Python 3** are in
    ```
 2. **Build the local SQLite dictionary (`dict.db`) and FST lexicon index (`lexicon.fst`):**
    ```powershell
-   python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin
+   python scripts/app_scripts/build_dict_db.py --out-dir assets
    ```
 3. **Build the Rust workspace** (including `gremlin-mcp-tools`):
    ```powershell
@@ -98,7 +99,7 @@ Pass `--zip` to also generate `release/WordGremlin-v<version>-Portable.zip`, or 
 
 * [`config.default.json`](config.default.json) — Unified app, LLM, MCP, TTS, theme, and hotkey configuration.
 * [`mcp_servers.default.json`](mcp_servers.default.json) — Built-in and user-installed stdio MCP server registry.
-* [Configuration Guide](docs/CONFIGURATION.md) · [Supported Models & Tuning](docs/SUPPORTED_MODELS.md) · [Architecture Spec](docs/ARCHITECTURE.md) · [Skin Pipeline](docs/SKIN_PIPELINE.md) · [`.wgs` Binary Spec](docs/WGS_SKIN_BIN_FORMAL_SPEC.md)
+* [For Dummies Guide](docs/FOR_DUMMIES.md) · [Configuration Guide](docs/CONFIGURATION.md) · [Supported Models & Tuning](docs/SUPPORTED_MODELS.md) · [Architecture Spec](docs/ARCHITECTURE.md) · [Skin Pipeline](docs/SKIN_PIPELINE.md) · [`.wgs` Binary Spec](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [Release Notes](RELEASE_NOTES.md)
 
 ## Verification
 
@@ -110,12 +111,13 @@ npm run build
 ## Acknowledgments & Attribution
 
 * **Dictionary & Lexicon Data:** Compiled from [Kaikki.org](https://kaikki.org/) English Wiktionary JSONL (`tatuylonen/wiktextract`), licensed under **CC BY-SA 4.0** (separate from the MIT-licensed source code).
-* **Skin Art & Animation Pipeline:** Pixel-art skins (`skins/*.wgs`) authored by Humiditron using **Google Gemini** (`gemini-nano-banana-2.1`, `gemini-omni-1.2-flash`), **Agnes AI** (`Agnes 2.5 Flash`), **GIMP 3**, `ffmpeg`, Pillow, and NumPy.
+* **Skin Art & Animation Pipeline:** Pixel-art skins (`assets/skins/*.wgs`) authored by Humiditron using **Google Gemini** (`gemini-nano-banana-2.1`, `gemini-omni-1.2-flash`), **Agnes AI** (`Agnes 2.5 Flash`), **GIMP 3**, `ffmpeg`, Pillow, and NumPy.
 * **Google & Google DeepMind Developers:** Thank you to the engineers and researchers behind Gemini, Antigravity, and the developer tools used to build Word Gremlin.
 * **Offline Neural TTS:** [Kyutai Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (`english_18m_refl_2026-10`, **CC BY 4.0** weights / **MIT** inference) via [`gradium-ai/xn-ptts`](https://github.com/gradium-ai/xn-ptts) & [`LaurentMazare/xn`](https://github.com/LaurentMazare/xn).
 * **Offline Grammar & Linting:** [Harper (`harper-core`)](https://github.com/automattic/harper) (**Apache-2.0**).
 * **Local LLM Runtime (Optional):** [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (**MIT**).
 * **Pandora Radio Protocol (`crates/gremlin-radio-mcp`):** Pure-Rust port of the `libpiano` Pandora JSON API and Blowfish-ECB C implementation from [`pianobar`](https://codeberg.org/purplesym/pianobar) (**MIT**).
+* **Weather & Geocoding (Optional):** [MET Norway (`api.met.no`)](https://api.met.no/) global weather forecasts (**CC BY 4.0**) and [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/) ZIP/city geocoding (**ODbL**).
 * **Full License & Dependency Notices:** See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Contributors

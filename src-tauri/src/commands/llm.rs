@@ -146,9 +146,21 @@ pub async fn chat_send(
     let sys = system_prompt.unwrap_or_else(|| {
         "You are Pixel Word Gremlin, a crisp, helpful desktop writing co-pilot.".to_string()
     });
+    let (tts_enabled, expressive_enabled) = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        (cfg.tts.enabled, cfg.tts.expressive_enabled)
+    };
+    let expressive_prosody = if tts_enabled && expressive_enabled {
+        crate::commands::tts::is_active_voice_expressive(&state).unwrap_or(false)
+    } else {
+        false
+    };
     state
         .sidecar
-        .chat_completion(&prompt, &sys)
+        .chat_completion(&prompt, &sys, expressive_prosody)
         .await
         .map_err(|e| e.to_string())
 }

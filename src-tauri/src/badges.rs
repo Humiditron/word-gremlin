@@ -43,6 +43,8 @@ pub struct ExternalBadge {
     pub click_action: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<BadgeAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
 }
 
 fn now_ms() -> u64 {
@@ -275,6 +277,7 @@ mod tests {
             updated_at_ms: fresh_ms,
             click_action: Some("radio_toggle".to_string()),
             actions: Vec::new(),
+            details: None,
         };
         let badge_path = dir.join("radio.json");
         fs::write(&badge_path, serde_json::to_string(&active_badge).unwrap()).unwrap();
@@ -288,6 +291,7 @@ mod tests {
             updated_at_ms: fresh_ms.saturating_sub(STALE_BADGE_MS + 10_000),
             click_action: None,
             actions: Vec::new(),
+            details: None,
         };
         fs::write(
             dir.join("stale.json"),

@@ -12,8 +12,8 @@
 //! Chat completion loop and multi-turn MCP tool execution.
 
 use crate::sidecar::{
-    log_tool_call, make_tool_record, ChatReply, RemoteModelInfo, SidecarError, SidecarSupervisor,
-    ToolCallRecord,
+    log_tool_call, make_tool_record, ChatReply, LlmReplyMetrics, RemoteModelInfo, SidecarError,
+    SidecarSupervisor, ToolCallRecord,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -33,7 +33,7 @@ impl SidecarSupervisor {
             return Err(SidecarError::InvalidInput("Nothing to fix".to_string()));
         }
         let sys = "Correct spelling, phonetic typos, and grammar in the user's text. Preserve original intent, tone, and formatting. Reply with ONLY the corrected text, with no explanation or surrounding quotes.";
-        let reply = self.complete_messages(trimmed, sys, false).await?;
+        let reply = self.complete_messages(trimmed, sys, false, false).await?;
         let cleaned = reply.content.trim().trim_matches('"').trim().to_string();
         if cleaned.is_empty() {
             return Err(SidecarError::Http(
@@ -53,16 +53,37 @@ impl SidecarSupervisor {
         &self,
         prompt: &str,
         system_prompt: &str,
+        expressive_prosody: bool,
     ) -> Result<ChatReply, SidecarError> {
-        self.complete_messages(prompt, system_prompt, true).await
+        self.complete_messages(prompt, system_prompt, true, expressive_prosody)
+            .await
     }
 
-    #[tracing::instrument(skip(self, prompt, system_prompt), fields(allow_tools))]
+    /// Runs a single-turn LLM completion with MCP tools disabled for runtime benchmarking.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if reading config fails or the sidecar/remote HTTP request fails.
+    pub async fn bench_completion(
+        &self,
+        prompt: &str,
+        system_prompt: &str,
+        expressive_prosody: bool,
+    ) -> Result<ChatReply, SidecarError> {
+        self.complete_messages(prompt, system_prompt, false, expressive_prosody)
+            .await
+    }
+
+    #[tracing::instrument(
+        skip(self, prompt, system_prompt),
+        fields(allow_tools, expressive_prosody)
+    )]
     async fn complete_messages(
         &self,
         prompt: &str,
         system_prompt: &str,
         allow_tools: bool,
+        expressive_prosody: bool,
     ) -> Result<ChatReply, SidecarError> {
         let cfg = self.config_snapshot()?;
         if allow_tools && cfg.mcp.enabled {
@@ -94,9 +115,11 @@ impl SidecarSupervisor {
                     }
                     return Ok(ChatReply {
                         content: out,
+                        tts_content: None,
                         used_mcp_tools: true,
                         tool_calls: vec![rec],
                         resolved_model: None,
+                        metrics: None,
                     });
                 }
             }
@@ -138,6 +161,9 @@ impl SidecarSupervisor {
                 full_system_prompt,
                 "\n\nAvailable MCP tools (call them when helpful):\n{tool_list}"
             );
+        }
+        if expressive_prosody {
+            full_system_prompt.push_str(crate::expressive_tts::PROSODY_SYSTEM_PROMPT_ADDENDUM);
         }
 
         let mut messages = vec![json!({ "role": "system", "content": full_system_prompt })];
@@ -251,21 +277,33 @@ impl SidecarSupervisor {
             self.touch_activity();
 
             let resolved_model = val["model"].as_str().map(String::from);
+            let reply_metrics = extract_reply_metrics(&val);
             let msg = &val["choices"][0]["message"];
             let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
 
             if tool_calls.is_empty() {
-                let content = extract_message_content(msg);
-                if content.is_empty()
+                let raw_content = extract_message_content(msg);
+                if raw_content.is_empty()
                     && val["choices"][0]["finish_reason"].as_str() == Some("length")
                 {
                     return Err(SidecarError::Http(format!(
                         "Model exhausted max_tokens ({max_tokens}) before producing visible output (likely during reasoning). Increase max_tokens in Settings -> LLM & Models."
                     )));
                 }
+                let (display_content, tts_content, history_content) = if expressive_prosody {
+                    let sanitized = crate::expressive_tts::sanitize_truncated_reply(&raw_content);
+                    let clean = crate::expressive_tts::strip_emotion_tags(&sanitized);
+                    if sanitized.is_empty() {
+                        (raw_content.clone(), None, raw_content)
+                    } else {
+                        (clean, Some(sanitized.clone()), sanitized)
+                    }
+                } else {
+                    (raw_content.clone(), None, raw_content)
+                };
                 if allow_tools && self.is_persist_context() {
                     if let Ok(mut hist) = self.chat_history.lock() {
-                        hist.push((prompt.to_string(), content.clone()));
+                        hist.push((prompt.to_string(), history_content));
                         if hist.len() > 6 {
                             let excess = hist.len() - 6;
                             hist.drain(0..excess);
@@ -273,10 +311,12 @@ impl SidecarSupervisor {
                     }
                 }
                 return Ok(ChatReply {
-                    content,
+                    content: display_content,
+                    tts_content,
                     used_mcp_tools,
                     tool_calls: recorded_calls,
                     resolved_model,
+                    metrics: reply_metrics,
                 });
             }
 
@@ -666,6 +706,45 @@ pub fn validate_tool_call_args(fn_name: &str, args: &Value) -> Result<(), Sideca
     Ok(())
 }
 
+fn extract_reply_metrics(val: &Value) -> Option<LlmReplyMetrics> {
+    let timings = &val["timings"];
+    let usage = &val["usage"];
+    let prompt_tokens = timings["prompt_n"]
+        .as_u64()
+        .or_else(|| usage["prompt_tokens"].as_u64())
+        .map(|v| v as u32);
+    let completion_tokens = timings["predicted_n"]
+        .as_u64()
+        .or_else(|| usage["completion_tokens"].as_u64())
+        .map(|v| v as u32);
+    let cache_n = timings["cache_n"].as_u64().map(|v| v as u32);
+    let prompt_ms = timings["prompt_ms"].as_f64();
+    let prompt_per_second = timings["prompt_per_second"].as_f64();
+    let predicted_ms = timings["predicted_ms"].as_f64();
+    let predicted_per_second = timings["predicted_per_second"].as_f64();
+
+    if prompt_tokens.is_none()
+        && completion_tokens.is_none()
+        && cache_n.is_none()
+        && prompt_ms.is_none()
+        && prompt_per_second.is_none()
+        && predicted_ms.is_none()
+        && predicted_per_second.is_none()
+    {
+        return None;
+    }
+
+    Some(LlmReplyMetrics {
+        prompt_tokens,
+        completion_tokens,
+        cache_n,
+        prompt_ms,
+        prompt_per_second,
+        predicted_ms,
+        predicted_per_second,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -882,7 +961,7 @@ mod tests {
             SidecarSupervisor::with_transports(remote_test_config(), llm.clone(), mcp.clone());
 
         let reply = sup
-            .chat_completion("define ephemeral?", "sys")
+            .chat_completion("define ephemeral?", "sys", false)
             .await
             .expect("direct intent should succeed");
         assert!(reply.used_mcp_tools);
@@ -930,7 +1009,7 @@ mod tests {
             SidecarSupervisor::with_transports(remote_test_config(), llm.clone(), mcp.clone());
 
         let reply = sup
-            .chat_completion("Tell me about gremlin", "You are helpful.")
+            .chat_completion("Tell me about gremlin", "You are helpful.", false)
             .await
             .expect("multi-turn chat ok");
         assert!(reply.used_mcp_tools);
@@ -970,13 +1049,13 @@ mod tests {
         );
 
         let err_429 = sup
-            .chat_completion("hello", "sys")
+            .chat_completion("hello", "sys", false)
             .await
             .expect_err("429 should fail");
         assert!(err_429.to_string().contains("retry after: 12s"));
 
         let err_404 = sup
-            .chat_completion("hello", "sys")
+            .chat_completion("hello", "sys", false)
             .await
             .expect_err("404 data policy should fail");
         assert!(err_404

@@ -131,13 +131,36 @@ pub struct RemoteModelInfo {
     pub max_completion_tokens: Option<u32>,
 }
 
+/// Empirical token and throughput metrics reported by `llama-server` (`timings`/`usage`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LlmReplyMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_n: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_per_second: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted_per_second: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatReply {
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tts_content: Option<String>,
     pub used_mcp_tools: bool,
     pub tool_calls: Vec<ToolCallRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<LlmReplyMetrics>,
 }
 
 pub struct RunningSidecar {
@@ -519,8 +542,18 @@ pub fn log_tool_call(record: &ToolCallRecord) {
         "MCP tool call"
     );
     let log_path = resolve_data_dir().join("mcp_tool_calls.log");
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {
-        if let Ok(line) = serde_json::to_string(record) {
+    if let Ok(line) = serde_json::to_string(record) {
+        let next_bytes = line.len() as u64 + 1;
+        if let Ok(meta) = std::fs::metadata(&log_path) {
+            if meta.len().saturating_add(next_bytes) > crate::logging::MAX_LOG_BYTES {
+                let backup = resolve_data_dir().join("mcp_tool_calls.log.1");
+                if backup.exists() {
+                    let _ = std::fs::remove_file(&backup);
+                }
+                let _ = std::fs::rename(&log_path, &backup);
+            }
+        }
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {
             if let Err(err) = writeln!(f, "{line}") {
                 tracing::warn!(error = %err, "Failed to write MCP tool call log");
             }

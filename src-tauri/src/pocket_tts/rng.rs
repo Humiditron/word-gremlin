@@ -33,19 +33,23 @@ pub struct NoiseRng {
     clamp: Option<f32>,
 }
 
+fn normalize_clamp(noise_clamp: Option<f32>) -> Option<f32> {
+    noise_clamp.filter(|&c| c.is_finite() && c > 0.0)
+}
+
 impl NoiseRng {
     pub fn new(temperature: f32, noise_clamp: Option<f32>) -> anyhow::Result<Self> {
         let normal = Normal::new(0.0, temperature.max(0.0).sqrt())?;
         Ok(Self {
             rng: rand::rngs::StdRng::seed_from_u64(seed()),
             normal,
-            clamp: noise_clamp,
+            clamp: normalize_clamp(noise_clamp),
         })
     }
 
     pub fn configure(&mut self, temperature: f32, noise_clamp: Option<f32>) -> anyhow::Result<()> {
         self.normal = Normal::new(0.0, temperature.max(0.0).sqrt())?;
-        self.clamp = noise_clamp;
+        self.clamp = normalize_clamp(noise_clamp);
         Ok(())
     }
 
@@ -93,5 +97,17 @@ mod tests {
         let n = 20000;
         let var = (0..n).map(|_| rng.sample().powi(2)).sum::<f32>() / n as f32;
         assert!((var - 0.25).abs() < 0.02, "{var}");
+    }
+
+    #[test]
+    fn zero_clamp_means_unclamped_gaussian() {
+        let mut rng = NoiseRng::new(0.3, Some(0.0)).unwrap();
+        let n = 20000;
+        let var = (0..n).map(|_| rng.sample().powi(2)).sum::<f32>() / n as f32;
+        assert!((var - 0.3).abs() < 0.03, "{var}");
+
+        rng.configure(0.5, Some(0.0)).unwrap();
+        let var2 = (0..n).map(|_| rng.sample().powi(2)).sum::<f32>() / n as f32;
+        assert!((var2 - 0.5).abs() < 0.04, "{var2}");
     }
 }

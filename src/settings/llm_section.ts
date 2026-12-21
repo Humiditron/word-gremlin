@@ -332,7 +332,7 @@ export class LlmSection {
         const opt = document.createElement("option");
         opt.value = b.name;
         const kind = b.n_gpu_layers > 0 ? "GPU" : "CPU";
-        const icon = b.available ? "✓ " : b.installable ? "↓ " : "⚠ ";
+        const icon = b.available ? "✓ " : b.installable ? "↓ " : "[!] ";
         opt.textContent = `${icon}${b.name} (${kind})`;
         opt.title = b.server_exe
           ? `${b.server_exe} (n_gpu_layers=${b.n_gpu_layers})`

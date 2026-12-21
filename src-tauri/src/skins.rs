@@ -13,7 +13,9 @@
 
 use crate::wgs::WgsArchive;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -81,6 +83,31 @@ pub struct SkinVoiceParams {
     pub eos_threshold: Option<f32>,
     #[serde(default)]
     pub frames_after_eos: Option<usize>,
+    /// Optional 1-based slot (`1..=32`) in the skin-only built-in character FX table.
+    /// Slot `1` = frozen `SPEC-DSP-PROTO-VOX-001` (`#3`) android voice-box processor.
+    #[serde(default)]
+    pub skin_fx_slot: Option<u8>,
+    /// Optional glitch probability override (`0.0..=1.0`) for Slot `1` (`Proto-VOX`).
+    #[serde(default)]
+    pub skin_fx_glitch: Option<f64>,
+    /// Optional base PRNG seed override for Slot `1` (`Proto-VOX`).
+    #[serde(default)]
+    pub skin_fx_seed: Option<u64>,
+}
+
+impl SkinVoiceParams {
+    /// Returns the runtime [`crate::expressive_tts::SkinFxConfig`] when `skin_fx_slot` is set.
+    #[must_use]
+    pub const fn skin_fx_config(&self) -> Option<crate::expressive_tts::SkinFxConfig> {
+        let Some(slot) = self.skin_fx_slot else {
+            return None;
+        };
+        Some(crate::expressive_tts::SkinFxConfig {
+            slot,
+            glitch_override: self.skin_fx_glitch,
+            seed: self.skin_fx_seed,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,10 +131,70 @@ pub struct SkinManifest {
     #[serde(default)]
     pub voice_bundled: bool,
     #[serde(default)]
+    pub expressive_voice_bundled: bool,
+    #[serde(default)]
     pub theme_path: Option<String>,
     pub states: HashMap<String, SkinStateConfig>,
     pub anchors: SkinAnchors,
     pub persona: SkinPersona,
+}
+
+/// Zero-copy-verified bytes for an optional expressive voice pack bundled inside a `.wgs` archive.
+#[derive(Debug, Clone)]
+pub struct ExpressiveVoicePackBytes {
+    pub skin_id: String,
+    pub manifest_json: Vec<u8>,
+    pub anchor_bytes: Arc<[u8]>,
+    pub head_b_bytes: Option<Arc<[u8]>>,
+    pub fallback_18m_bytes: Option<Arc<[u8]>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VoicePackFileEntry {
+    filename: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct VoicePackFilesManifest {
+    files: HashMap<String, VoicePackFileEntry>,
+    #[serde(default)]
+    fallback_18m: Option<VoicePackFileEntry>,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn read_verified_voice_blob(
+    archive: &WgsArchive,
+    skin_id: &str,
+    key: &str,
+    meta: &VoicePackFileEntry,
+) -> Result<Arc<[u8]>, SkinError> {
+    let vpath = format!("voice/{}", meta.filename);
+    let slice = archive.raw_slice(&vpath)?;
+    if slice.len() as u64 != meta.bytes {
+        return Err(SkinError::Validation(format!(
+            "{skin_id}.wgs: expressive voice '{key}' ({vpath}) size mismatch: got {} bytes, expected {}",
+            slice.len(),
+            meta.bytes
+        )));
+    }
+    let actual_sha = sha256_hex(slice);
+    if !actual_sha.eq_ignore_ascii_case(&meta.sha256) {
+        return Err(SkinError::Validation(format!(
+            "{skin_id}.wgs: expressive voice '{key}' ({vpath}) SHA-256 mismatch: got {actual_sha}, expected {}",
+            meta.sha256
+        )));
+    }
+    Ok(Arc::from(slice))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -213,6 +300,20 @@ fn validate_manifest_basics(manifest: &SkinManifest) -> Result<(), SkinError> {
             )));
         }
     }
+    if let Some(params) = &manifest.persona.voice_params {
+        if let Some(slot) = params.skin_fx_slot {
+            crate::expressive_tts::resolve_skin_fx_slot(slot)
+                .map_err(|e| SkinError::Validation(format!("Skin '{}': {e}", manifest.id)))?;
+        }
+        if let Some(glitch) = params.skin_fx_glitch {
+            if !glitch.is_finite() || !(0.0..=1.0).contains(&glitch) {
+                return Err(SkinError::Validation(format!(
+                    "Skin '{}': skin_fx_glitch must be finite and in 0.0..=1.0, got {glitch}",
+                    manifest.id
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -239,6 +340,7 @@ fn validate_frame_bytes(
 pub struct SkinManager {
     search_dirs: Vec<PathBuf>,
     archives: HashMap<String, Arc<WgsArchive>>,
+    expressive_packs: HashMap<String, Option<ExpressiveVoicePackBytes>>,
 }
 
 impl SkinManager {
@@ -248,6 +350,7 @@ impl SkinManager {
         Self {
             search_dirs,
             archives: HashMap::new(),
+            expressive_packs: HashMap::new(),
         }
     }
 
@@ -314,6 +417,7 @@ impl SkinManager {
     pub fn reload_archive(&mut self, skin_id: &str) -> Result<Arc<WgsArchive>, SkinError> {
         validate_skin_id(skin_id)?;
         self.archives.remove(skin_id);
+        self.expressive_packs.remove(skin_id);
         self.open_archive(skin_id)
     }
 
@@ -373,6 +477,7 @@ impl SkinManager {
             manifest.persona.voice = Some(manifest.id.clone());
         }
         manifest.voice_bundled = archive.has_entry("voice.safetensors");
+        manifest.expressive_voice_bundled = archive.has_entry("voice/voice_manifest.json");
 
         Ok(LoadedSkin {
             manifest,
@@ -462,7 +567,76 @@ impl SkinManager {
         Ok(Some(Arc::from(slice)))
     }
 
+    /// Loads and SHA-256 verifies the optional expressive voice pack (`voice/*`) for `skin_id`.
+    ///
+    /// Returns `Ok(None)` when the skin does not bundle `voice/voice_manifest.json`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the archive cannot be opened, the voice manifest is malformed,
+    /// the required `anchor` entry is missing, or any entry fails size/SHA-256 verification.
+    /// `head_b` is optional at the archive layer and validated against `hybrid_mode` by
+    /// `LoadedExpressiveVoice::ensure_modes_ready`.
+    pub fn load_expressive_voice_pack(
+        &mut self,
+        skin_id: &str,
+    ) -> Result<Option<ExpressiveVoicePackBytes>, SkinError> {
+        validate_skin_id(skin_id)?;
+        if let Some(cached) = self.expressive_packs.get(skin_id) {
+            return Ok(cached.clone());
+        }
+        let archive = self.open_archive(skin_id)?;
+        if !archive.has_entry("voice/voice_manifest.json") {
+            self.expressive_packs.insert(skin_id.to_string(), None);
+            return Ok(None);
+        }
+        let manifest_json = archive.read_entry("voice/voice_manifest.json")?;
+        let parsed: VoicePackFilesManifest =
+            serde_json::from_slice(&manifest_json).map_err(|source| SkinError::ManifestParse {
+                context: format!("Failed to parse voice/voice_manifest.json in {skin_id}.wgs"),
+                source,
+            })?;
+
+        let anchor_meta = parsed.files.get("anchor").ok_or_else(|| {
+            SkinError::Validation(format!(
+                "{skin_id}.wgs: voice_manifest.json missing required 'anchor' entry"
+            ))
+        })?;
+        let anchor_bytes = read_verified_voice_blob(&archive, skin_id, "anchor", anchor_meta)?;
+        let head_b_bytes = match parsed.files.get("head_b") {
+            Some(meta) => Some(read_verified_voice_blob(&archive, skin_id, "head_b", meta)?),
+            None => None,
+        };
+        let fallback_18m_bytes = match parsed.fallback_18m.as_ref() {
+            Some(meta) => Some(read_verified_voice_blob(
+                &archive,
+                skin_id,
+                "fallback_18m",
+                meta,
+            )?),
+            None => None,
+        };
+
+        let pack = ExpressiveVoicePackBytes {
+            skin_id: skin_id.to_string(),
+            manifest_json,
+            anchor_bytes,
+            head_b_bytes,
+            fallback_18m_bytes,
+        };
+        self.expressive_packs
+            .insert(skin_id.to_string(), Some(pack.clone()));
+        Ok(Some(pack))
+    }
+
     /// Lists all unique skin voice names bundled inside discovered `.wgs` archives.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retained for skin-voice discovery tests; runtime enumerates expressive + legacy voices via list_skins"
+        )
+    )]
     #[must_use]
     pub fn discover_all_skin_voices(&mut self) -> Vec<String> {
         let mut out = Vec::new();
@@ -588,6 +762,7 @@ mod tests {
             frame_height: frame_h,
             fps: 8,
             voice_bundled: include_voice,
+            expressive_voice_bundled: false,
             theme_path: Some("theme.css".to_string()),
             states,
             anchors: SkinAnchors {
@@ -736,5 +911,222 @@ mod tests {
     fn rejects_external_url_in_theme_css() {
         let res = validate_theme_css("body { background: url(https://evil.example/bg.png); }");
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn loads_and_verifies_expressive_voice_pack_and_rejects_tamper() {
+        let dir = TempDir::new().expect("tempdir");
+        let anchor = b"synthetic-anchor-weights";
+        let head_b = b"synthetic-head-b-weights";
+
+        let write_pack = |name: &str, bad_sha: bool| {
+            let png = make_synthetic_png(32, 32, 6);
+            let mut entries: Vec<(String, u8, u8, Vec<u8>)> = Vec::new();
+            let mut states = serde_json::Map::new();
+            for st in REQUIRED_STATES {
+                states.insert(
+                    (*st).to_string(),
+                    serde_json::json!({
+                        "frames": 1,
+                        "loop": true,
+                        "pattern": format!("frames/{st}/{{index:03}}.png"),
+                    }),
+                );
+                entries.push((
+                    format!("frames/{st}/000.png"),
+                    CODEC_RAW,
+                    KIND_FRAME,
+                    png.clone(),
+                ));
+            }
+            let manifest = serde_json::json!({
+                "schema_version": 2,
+                "id": name,
+                "name": name,
+                "author": "test",
+                "frame_width": 32,
+                "frame_height": 32,
+                "fps": 8,
+                "voice_bundled": false,
+                "expressive_voice_bundled": true,
+                "states": states,
+                "anchors": { "mascot_origin": [0, 0], "bubble_offset": [0, 0], "chat_offset": [0, 0] },
+                "persona": { "system_prompt": "test" },
+            });
+            let anchor_sha = if bad_sha {
+                "0".repeat(64)
+            } else {
+                sha256_hex(anchor)
+            };
+            let mut vm_files = serde_json::Map::new();
+            vm_files.insert(
+                "anchor".to_string(),
+                serde_json::json!({ "filename": "anchor.safetensors", "bytes": anchor.len(), "sha256": anchor_sha }),
+            );
+            vm_files.insert(
+                "head_b".to_string(),
+                serde_json::json!({ "filename": "head_b.safetensors", "bytes": head_b.len(), "sha256": sha256_hex(head_b) }),
+            );
+            let fallback_18m = b"synthetic-18m-refl";
+            let fallback_sha = if bad_sha {
+                "1".repeat(64)
+            } else {
+                sha256_hex(fallback_18m)
+            };
+            let voice_manifest = serde_json::json!({
+                "schema_version": 1,
+                "inference": {
+                    "steer_mode": "bures",
+                    "hybrid_mode": "dual-hybrid"
+                },
+                "files": vm_files,
+                "fallback_18m": {
+                    "filename": "voice_18m_refl.safetensors",
+                    "bytes": fallback_18m.len(),
+                    "sha256": fallback_sha
+                }
+            });
+            entries.insert(
+                0,
+                (
+                    "manifest.json".to_string(),
+                    CODEC_RAW,
+                    KIND_MANIFEST,
+                    serde_json::to_vec(&manifest).expect("manifest"),
+                ),
+            );
+            entries.push((
+                "voice/voice_manifest.json".to_string(),
+                CODEC_ZSTD,
+                KIND_MANIFEST,
+                serde_json::to_vec(&voice_manifest).expect("vm"),
+            ));
+            entries.push((
+                "voice/anchor.safetensors".to_string(),
+                CODEC_RAW,
+                KIND_SAFETENSORS,
+                anchor.to_vec(),
+            ));
+            entries.push((
+                "voice/head_b.safetensors".to_string(),
+                CODEC_RAW,
+                KIND_SAFETENSORS,
+                head_b.to_vec(),
+            ));
+            entries.push((
+                "voice/voice_18m_refl.safetensors".to_string(),
+                CODEC_RAW,
+                KIND_SAFETENSORS,
+                fallback_18m.to_vec(),
+            ));
+
+            let mut out = vec![0u8; WGS_ALIGNMENT as usize];
+            let mut toc = Vec::new();
+            for (vpath, codec, kind, raw) in &entries {
+                while !(out.len() as u64).is_multiple_of(WGS_ALIGNMENT) {
+                    out.push(0);
+                }
+                let data_offset = out.len() as u64;
+                let stored = if *codec == CODEC_ZSTD {
+                    zstd::bulk::compress(raw, 3).expect("compress")
+                } else {
+                    raw.clone()
+                };
+                let crc = crc32_ieee(raw);
+                out.extend_from_slice(&stored);
+                let pb = vpath.as_bytes();
+                toc.extend_from_slice(&(pb.len() as u16).to_le_bytes());
+                toc.extend_from_slice(pb);
+                toc.push(*codec);
+                toc.push(*kind);
+                toc.extend_from_slice(&0u16.to_le_bytes());
+                toc.extend_from_slice(&crc.to_le_bytes());
+                toc.extend_from_slice(&data_offset.to_le_bytes());
+                toc.extend_from_slice(&(stored.len() as u64).to_le_bytes());
+                toc.extend_from_slice(&(raw.len() as u64).to_le_bytes());
+            }
+            let toc_offset = out.len() as u64;
+            let toc_length = toc.len() as u64;
+            out.extend_from_slice(&toc);
+            out[0..8].copy_from_slice(WGS_MAGIC);
+            out[8..12].copy_from_slice(&crate::wgs::FLAG_HAS_EXPRESSIVE_VOICE.to_le_bytes());
+            out[12..16].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+            out[16..24].copy_from_slice(&toc_offset.to_le_bytes());
+            out[24..32].copy_from_slice(&toc_length.to_le_bytes());
+            fs::write(dir.path().join(format!("{name}.wgs")), out).expect("write");
+        };
+
+        write_pack("expr_ok", false);
+        write_pack("expr_bad", true);
+
+        let mut mgr = SkinManager::new(vec![dir.path().to_path_buf()]);
+        let loaded = mgr.load_skin("expr_ok").expect("load expr_ok");
+        assert!(loaded.manifest.expressive_voice_bundled);
+
+        let pack = mgr
+            .load_expressive_voice_pack("expr_ok")
+            .expect("pack read")
+            .expect("pack present");
+        assert_eq!(&*pack.anchor_bytes, anchor);
+        assert_eq!(pack.head_b_bytes.as_deref(), Some(&head_b[..]));
+        assert_eq!(
+            pack.fallback_18m_bytes.as_deref(),
+            Some(&b"synthetic-18m-refl"[..])
+        );
+
+        assert!(matches!(
+            mgr.load_expressive_voice_pack("expr_bad"),
+            Err(SkinError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn validates_skin_only_fx_slot_and_glitch_bounds() {
+        let mut states = HashMap::new();
+        for &req in REQUIRED_STATES {
+            states.insert(
+                req.to_string(),
+                SkinStateConfig {
+                    frames: 1,
+                    loop_anim: false,
+                    next: None,
+                    pattern: format!("frames/{req}/{{index:03}}.png"),
+                },
+            );
+        }
+        let make_manifest = |slot: Option<u8>, glitch: Option<f64>| SkinManifest {
+            schema_version: 2,
+            id: "cybernetic".to_string(),
+            name: "cybernetic".to_string(),
+            author: "Test".to_string(),
+            frame_width: 64,
+            frame_height: 64,
+            fps: 8,
+            voice_bundled: false,
+            expressive_voice_bundled: false,
+            theme_path: None,
+            states: states.clone(),
+            anchors: SkinAnchors {
+                mascot_origin: [0, 0],
+                bubble_offset: [0, 0],
+                chat_offset: [0, 0],
+            },
+            persona: SkinPersona {
+                system_prompt: "test".to_string(),
+                voice: None,
+                voice_params: Some(SkinVoiceParams {
+                    skin_fx_slot: slot,
+                    skin_fx_glitch: glitch,
+                    ..SkinVoiceParams::default()
+                }),
+            },
+        };
+
+        assert!(validate_manifest_basics(&make_manifest(Some(1), Some(0.14))).is_ok());
+        assert!(validate_manifest_basics(&make_manifest(None, None)).is_ok());
+        assert!(validate_manifest_basics(&make_manifest(Some(0), None)).is_err());
+        assert!(validate_manifest_basics(&make_manifest(Some(2), None)).is_err());
+        assert!(validate_manifest_basics(&make_manifest(Some(33), None)).is_err());
+        assert!(validate_manifest_basics(&make_manifest(Some(1), Some(1.5))).is_err());
     }
 }

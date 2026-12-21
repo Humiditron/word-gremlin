@@ -14,13 +14,13 @@ export class SpriteAnimator {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private skin: LoadedSkin | null = null;
-  private frames: Map<string, HTMLImageElement[]> = new Map();
+  private frames: Map<string, (ImageBitmap | HTMLImageElement)[]> = new Map();
   private state: GremlinState = "idle";
   private oneShotNext: GremlinState | null = null;
   private stateFps: Record<string, number> = {};
   private frameIdx = 0;
-  private lastTick = 0;
-  private rafId: number | null = null;
+  private timerId: number | null = null;
+  private paused = false;
   private idleLoops = 0;
 
   private originX = 320;
@@ -41,6 +41,8 @@ export class SpriteAnimator {
     }
     this.ctx = context;
     this.ctx.imageSmoothingEnabled = false;
+    this.canvas.style.left = "0px";
+    this.canvas.style.top = "0px";
     this.bindPointerEvents();
   }
 
@@ -108,10 +110,10 @@ export class SpriteAnimator {
   }
 
   public async loadSkin(skin: LoadedSkin): Promise<void> {
-    const nextFrames: Map<string, HTMLImageElement[]> = new Map();
+    const nextFrames: Map<string, (ImageBitmap | HTMLImageElement)[]> = new Map();
     const loads: Promise<void>[] = [];
     for (const [stateName, urls] of Object.entries(skin.frame_urls)) {
-      const stateImages: HTMLImageElement[] = new Array(urls.length);
+      const stateImages: (ImageBitmap | HTMLImageElement)[] = new Array(urls.length);
       nextFrames.set(stateName, stateImages);
       urls.forEach((url, idx) => {
         loads.push(
@@ -119,8 +121,20 @@ export class SpriteAnimator {
             const img = new Image();
             img.crossOrigin = "anonymous";
             img.onload = () => {
-              stateImages[idx] = img;
-              resolve();
+              if (typeof createImageBitmap === "function") {
+                createImageBitmap(img)
+                  .then((bitmap) => {
+                    stateImages[idx] = bitmap;
+                    resolve();
+                  })
+                  .catch(() => {
+                    stateImages[idx] = img;
+                    resolve();
+                  });
+              } else {
+                stateImages[idx] = img;
+                resolve();
+              }
             };
             img.onerror = () =>
               reject(new Error(`Failed to decode frame ${idx} for ${stateName} (${url})`));
@@ -130,6 +144,14 @@ export class SpriteAnimator {
       });
     }
     await Promise.all(loads);
+
+    for (const stateList of this.frames.values()) {
+      for (const frame of stateList) {
+        if (typeof ImageBitmap !== "undefined" && frame instanceof ImageBitmap) {
+          frame.close();
+        }
+      }
+    }
 
     this.skin = skin;
     this.frames = nextFrames;
@@ -142,8 +164,6 @@ export class SpriteAnimator {
     this.setOrigin(ox, oy);
 
     this.setState("idle");
-    this.lastTick = 0;
-    this.tick(performance.now());
     this.start();
   }
 
@@ -157,17 +177,22 @@ export class SpriteAnimator {
     const maxY = Math.max(minY, window.innerHeight - dh + padY);
     this.originX = Math.max(minX, Math.min(x, maxX));
     this.originY = Math.max(minY, Math.min(y, maxY));
-    this.canvas.style.left = `${this.originX}px`;
-    this.canvas.style.top = `${this.originY}px`;
+    this.canvas.style.transform = `translate3d(${this.originX}px, ${this.originY}px, 0)`;
     this.onMoveCallback?.(this.originX, this.originY);
   }
 
   public setStateFps(fpsMap: Record<string, number>): void {
     this.stateFps = { ...fpsMap };
+    if (!this.paused && this.skin) {
+      this.scheduleNext(this.currentFrameDurationMs());
+    }
   }
 
   public setSingleStateFps(stateName: string, fps: number): void {
     this.stateFps[stateName] = Math.max(1, Math.min(24, fps));
+    if (!this.paused && this.skin && this.state === stateName) {
+      this.scheduleNext(this.currentFrameDurationMs());
+    }
   }
 
   public setState(nextState: GremlinState, oneShotNext?: GremlinState): void {
@@ -178,6 +203,21 @@ export class SpriteAnimator {
     this.oneShotNext = oneShotNext ?? null;
     this.frameIdx = 0;
     this.idleLoops = 0;
+    if (!this.paused && this.skin) {
+      this.scheduleNext(0);
+    }
+  }
+
+  public setPaused(paused: boolean): void {
+    if (this.paused === paused) {
+      return;
+    }
+    this.paused = paused;
+    if (paused) {
+      this.clearTimer();
+    } else if (this.skin) {
+      this.scheduleNext(0);
+    }
   }
 
   public isOpaqueAtClient(clientX: number, clientY: number): boolean {
@@ -195,28 +235,40 @@ export class SpriteAnimator {
   }
 
   public start(): void {
-    if (this.rafId !== null) {
+    if (this.paused || !this.skin) {
       return;
     }
-    this.lastTick = performance.now();
-    const loop = (now: number) => {
-      this.rafId = null;
-      this.tick(now);
-      this.rafId = requestAnimationFrame(loop);
-    };
-    this.rafId = requestAnimationFrame(loop);
+    this.scheduleNext(0);
   }
 
-  private tick(now: number): void {
-    if (!this.skin) {
+  private clearTimer(): void {
+    if (this.timerId !== null) {
+      window.clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+  }
+
+  private currentFrameDurationMs(): number {
+    const baseFps = this.stateFps[this.state] ?? this.skin?.manifest.fps ?? 8;
+    return 1000 / Math.max(1, baseFps);
+  }
+
+  private scheduleNext(delayMs: number): void {
+    this.clearTimer();
+    if (this.paused || !this.skin) {
       return;
     }
-    const baseFps = this.stateFps[this.state] ?? this.skin.manifest.fps ?? 8;
-    const frameDuration = 1000 / Math.max(1, baseFps);
-    if (now - this.lastTick < frameDuration) {
+    this.timerId = window.setTimeout(() => {
+      this.timerId = null;
+      this.drawAndAdvance();
+      this.scheduleNext(this.currentFrameDurationMs());
+    }, delayMs);
+  }
+
+  private drawAndAdvance(): void {
+    if (!this.skin || this.paused) {
       return;
     }
-    this.lastTick = now;
 
     const stateCfg = this.skin.manifest.states[this.state];
     const stateFrames = this.frames.get(this.state);

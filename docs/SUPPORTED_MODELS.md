@@ -75,7 +75,7 @@ Word Gremlin checks each provider's environment variable first, then falls back 
 ### General & Skin
 | Control | Range / Type | Default | What It Does & Good Settings |
 | :--- | :--- | :--- | :--- |
-| **Skin** | Dropdown | `gremlin` | Active `.wgs` skin archive (`skins/<id>.wgs`). |
+| **Skin** | Dropdown | `gremlin` | Active `.wgs` skin archive (`assets/skins/<id>.wgs` in dev; `skins/<id>.wgs` in portable releases). |
 | **Size** | `0.10×` – `3.00×` | Per-skin (`0.20–0.35`) | Display size of the desktop mascot. |
 | **Clipboard Inspector** | Toggle | `true` | Runs Tier 1/2 local spellcheck (`< 15 ms`) whenever you copy text. |
 | **Auto-paste on Accept (Ctrl+V)** | Toggle | `false` | Automatically sends `Ctrl+V` into the source app after accepting a fix. |
@@ -85,7 +85,7 @@ Word Gremlin checks each provider's environment variable first, then falls back 
 | Control | Type | Default | What It Does & Good Settings |
 | :--- | :--- | :--- | :--- |
 | **Enable MCP Tools** | Toggle | `true` | Enables stdio tool calling (`dict_lookup`, `user_dict_add`, `notes_*`, plus user MCP servers). |
-| **Allow Web Lookup (web_dict / wiki)** | Toggle | `false` | Enables `web_dict_lookup` and `wiki_lookup`. Leave `false` for strict offline privacy; enable when you want live Wikipedia/dictionary lookups. |
+| **Allow Web Lookup (web_dict / wiki / weather)** | Toggle | `false` | Enables `web_dict_lookup`, `wiki_lookup`, `geocode_place`, `get_current_weather`, and `get_forecast`. Leave `false` for strict offline privacy; enable when you want live web or MET Norway weather lookups. |
 | **Per-Server / Per-Tool Toggles** | Checkboxes | Enabled | Disables noisy tools so small local models don't waste context or misfire. |
 
 ### LLM Sampling & Generation

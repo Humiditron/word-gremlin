@@ -23,6 +23,7 @@ export interface SkinManifest {
   frame_height: number;
   fps: number;
   voice_bundled?: boolean;
+  expressive_voice_bundled?: boolean;
   theme_path?: string | null;
   states: Record<string, SkinStateConfig>;
   anchors: {
@@ -213,6 +214,7 @@ export interface ToolCallRecord {
 
 export interface ChatReply {
   content: string;
+  tts_content?: string | null;
   used_mcp_tools: boolean;
   tool_calls: ToolCallRecord[];
   resolved_model?: string;
@@ -220,6 +222,7 @@ export interface ChatReply {
 
 export interface TtsVoiceOption {
   name: string;
+  label?: string;
   language: string;
   description: string;
 }
@@ -235,9 +238,17 @@ export interface TtsParamOverrides {
 export interface TtsStatus {
   enabled: boolean;
   auto_speak: boolean;
+  expressive_supported: boolean;
+  expressive_enabled: boolean;
+  expressive_model: string | null;
+  expressive_steer_mode: string | null;
+  expressive_hybrid_mode: string | null;
+  dsp_profile: string;
   loaded: boolean;
   model: string;
   quant: string;
+  quantize_mimi: boolean;
+  randomize_seed: boolean;
   flow_type: string;
   supports_decode_steps: boolean;
   default_temperature: number;
@@ -270,6 +281,38 @@ export interface BadgeAction {
   tooltip: string;
 }
 
+export interface WeatherForecastDay {
+  date: string;
+  symbol_code?: string;
+  wmo_code?: number;
+  label: string;
+  hi: number;
+  lo: number;
+  precip_mm?: number | null;
+  precip_pct?: number | null;
+}
+
+export interface WeatherAirQualitySummary {
+  us_aqi?: number | null;
+  pm2_5?: number | null;
+  pm10?: number | null;
+}
+
+export interface WeatherBadgeDetails {
+  schema_version: number;
+  place: string;
+  stale: boolean;
+  fetched_at_unix_s: number;
+  symbol_code?: string;
+  wmo_code?: number;
+  unit: "fahrenheit" | "celsius" | string;
+  air_quality?: WeatherAirQualitySummary | null;
+  forecast_3day?: WeatherForecastDay[];
+  attribution?: string;
+  attribution_url?: string;
+  license?: string;
+}
+
 export interface ExternalBadge {
   id: string;
   icon: string;
@@ -279,6 +322,25 @@ export interface ExternalBadge {
   updated_at_ms?: number;
   click_action?: string | null;
   actions?: BadgeAction[];
+  details?: WeatherBadgeDetails | Record<string, unknown> | null;
+}
+
+export interface WeatherSettings {
+  latitude: number | null;
+  longitude: number | null;
+  place_label: string;
+  unit: string;
+  allow_web: boolean;
+}
+
+export interface GeocodeCandidate {
+  name: string;
+  admin1: string;
+  country_code: string;
+  latitude: number;
+  longitude: number;
+  timezone: string;
+  label: string;
 }
 
 export interface RadioSettings {

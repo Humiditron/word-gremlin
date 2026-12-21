@@ -1,3 +1,4 @@
+import { Icons } from "../icons";
 import type { RadioSettings } from "../types";
 import {
   type ConfigHandlers,
@@ -23,9 +24,10 @@ export class RadioSection {
 
   constructor(private handlers: ConfigHandlers) {
     const { details, body } = makeCollapsibleSection(
-      "🎵 Radio & Music (Pandora)",
+      "Radio & Music (Pandora)",
       false,
       () => this.handlers.onLayoutChange?.(),
+      Icons.music(13),
     );
     this.details = details;
     this.render(body);
@@ -146,7 +148,11 @@ export class RadioSection {
     this.stopBtn = document.createElement("button");
     this.stopBtn.type = "button";
     this.stopBtn.className = "gremlin-btn";
-    this.stopBtn.textContent = "⏹ Stop";
+    this.stopBtn.style.display = "inline-flex";
+    this.stopBtn.style.alignItems = "center";
+    this.stopBtn.style.gap = "4px";
+    this.stopBtn.appendChild(Icons.stop(9));
+    this.stopBtn.appendChild(document.createTextNode("Stop"));
     this.stopBtn.title = "Stop the background Pandora core";
     this.stopBtn.onclick = async () => {
       this.stopBtn.disabled = true;

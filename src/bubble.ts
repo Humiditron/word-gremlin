@@ -1,3 +1,4 @@
+import { Icons } from "./icons";
 import type { LexicalIssue, LexicalReport } from "./types";
 
 export interface BubbleHandlers {
@@ -73,10 +74,11 @@ export class DiffBubble {
     this.activeSpeakId = id;
     if (!this.speakBtnEl) return;
     const isPlaying = id === "bubble";
-    this.speakBtnEl.textContent = isPlaying ? "⏹" : "🔊";
+    this.speakBtnEl.innerHTML = "";
+    this.speakBtnEl.appendChild(isPlaying ? Icons.stop(10) : Icons.volume(12));
     this.speakBtnEl.title = isPlaying
       ? "Click to stop speaking"
-      : "Speak aloud via local Pocket TTS (18M)";
+      : "Speak aloud via local Pocket TTS";
   }
 
   public setAutoHideSeconds(seconds: number): void {
@@ -343,7 +345,11 @@ export class DiffBubble {
 
       if (sortedIssues.length === 0) {
         const cleanDiv = document.createElement("div");
-        cleanDiv.textContent = "No spelling or grammar issues found ✓";
+        cleanDiv.style.display = "inline-flex";
+        cleanDiv.style.alignItems = "center";
+        cleanDiv.style.gap = "5px";
+        cleanDiv.appendChild(document.createTextNode("No spelling or grammar issues found"));
+        cleanDiv.appendChild(Icons.check(12));
         const snippet = document.createElement("div");
         snippet.className = "diff-issue-msg";
         snippet.textContent = report.original;
@@ -516,10 +522,12 @@ export class DiffBubble {
       const speakBtn = document.createElement("button");
       speakBtn.className = "gremlin-btn";
       const isPlaying = this.activeSpeakId === "bubble";
-      speakBtn.textContent = isPlaying ? "⏹" : "🔊";
+      speakBtn.style.display = "inline-flex";
+      speakBtn.style.alignItems = "center";
+      speakBtn.appendChild(isPlaying ? Icons.stop(10) : Icons.volume(12));
       speakBtn.title = isPlaying
         ? "Click to stop speaking"
-        : "Speak aloud via local Pocket TTS (18M)";
+        : "Speak aloud via local Pocket TTS";
       speakBtn.onclick = () => {
         const spokenText = report.dict_entry
           ? `${report.dict_entry.word}. ${this.splitDefinitions(report.dict_entry.definition)[0] ?? ""}`
@@ -534,7 +542,11 @@ export class DiffBubble {
     if (this.handlers.onSmartFix && !report.dict_entry) {
       const smartBtn = document.createElement("button");
       smartBtn.className = "gremlin-btn";
-      smartBtn.textContent = "✨ Smart Fix";
+      smartBtn.style.display = "inline-flex";
+      smartBtn.style.alignItems = "center";
+      smartBtn.style.gap = "4px";
+      smartBtn.appendChild(Icons.sparkles(11));
+      smartBtn.appendChild(document.createTextNode("Smart Fix"));
       smartBtn.title = "Rewrite with active LLM (local or remote)";
       smartBtn.onclick = async () => {
         const t0 = performance.now();

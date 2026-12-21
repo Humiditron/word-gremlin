@@ -86,4 +86,163 @@ export const Icons = {
       "M0 128C0 92.7 28.7 64 64 64H320c35.3 0 64 28.7 64 64V384c0 35.3-28.7 64-64 64H64c-35.3 0-64-28.7-64-64V128z",
       size,
     ),
+  volume: (size = 12) =>
+    strokeSvgIcon(
+      [
+        "M11 5L6 9H2v6h4l5 4V5z",
+        "M15.54 8.46a5 5 0 0 1 0 7.07",
+        "M19.07 4.93a10 10 0 0 1 0 14.14",
+      ],
+      size,
+    ),
+  hourglass: (size = 11) =>
+    strokeSvgIcon(
+      [
+        "M5 22h14",
+        "M5 2h14",
+        "M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22",
+        "M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2",
+      ],
+      size,
+    ),
+  alertTriangle: (size = 11) =>
+    strokeSvgIcon(
+      [
+        "M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z",
+        "M12 9v4",
+        "M12 17h.01",
+      ],
+      size,
+    ),
+  sparkles: (size = 11) =>
+    strokeSvgIcon(
+      [
+        "M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z",
+      ],
+      size,
+    ),
+  wrench: (size = 11) =>
+    strokeSvgIcon(
+      [
+        "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z",
+      ],
+      size,
+    ),
+  clipboard: (size = 12) =>
+    strokeSvgIcon(
+      [
+        "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2",
+        "M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z",
+      ],
+      size,
+    ),
+  globe: (size = 11) =>
+    strokeSvgIcon(
+      [
+        "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z",
+        "M2 12h20",
+        "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z",
+      ],
+      size,
+    ),
+  pin: (size = 11) =>
+    strokeSvgIcon(
+      [
+        "M12 17v5",
+        "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z",
+      ],
+      size,
+    ),
+  check: (size = 11) => strokeSvgIcon(["M20 6L9 17l-5-5"], size),
+  weather: (code: string, size = 12) => weatherSvgIcon(code, size),
 };
+
+function strokeSvgIcon(paths: string[], size = 12): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("gremlin-icon");
+  for (const d of paths) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    svg.appendChild(path);
+  }
+  return svg;
+}
+
+function weatherSvgIcon(code: string, size = 12): SVGSVGElement {
+  const key = code.trim().toLowerCase();
+  if (key.includes("thunder")) {
+    return strokeSvgIcon(
+      [
+        "M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973",
+        "M13 12l-3 5h4l-3 5",
+      ],
+      size,
+    );
+  }
+  if (key === "sun" || key.startsWith("clearsky")) {
+    return strokeSvgIcon(
+      [
+        "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
+        "M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41",
+      ],
+      size,
+    );
+  }
+  if (key === "cloud-sun" || key.startsWith("fair") || key.startsWith("partlycloudy")) {
+    return strokeSvgIcon(
+      [
+        "M12 2v2M4.93 4.93l1.41 1.41M20 12h2M19.07 4.93l-1.41 1.41",
+        "M15.947 12.65a4 4 0 0 0-5.925-4.128",
+        "M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6z",
+      ],
+      size,
+    );
+  }
+  if (key === "fog" || key.includes("fog")) {
+    return strokeSvgIcon(
+      [
+        "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242",
+        "M4 18h16M6 22h12",
+      ],
+      size,
+    );
+  }
+  if (key === "snow" || key.includes("snow")) {
+    return strokeSvgIcon(
+      [
+        "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242",
+        "M8 19h.01M12 19h.01M16 19h.01M10 22h.01M14 22h.01",
+      ],
+      size,
+    );
+  }
+  if (key === "sleet" || key.includes("sleet") || key === "rain" || key.includes("rain")) {
+    return strokeSvgIcon(
+      [
+        "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242",
+        "M8 19l-1 3M12 19l-1 3M16 19l-1 3",
+      ],
+      size,
+    );
+  }
+  if (key === "cloud" || key.includes("cloud")) {
+    return strokeSvgIcon(
+      ["M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"],
+      size,
+    );
+  }
+  return strokeSvgIcon(
+    ["M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0z"],
+    size,
+  );
+}

@@ -37,16 +37,30 @@ pub fn get_allow_web(state: State<'_, AppState>) -> Result<bool, String> {
 /// Returns an error if the config mutex is poisoned, saving config fails, or updating the sidecar fails.
 #[tauri::command]
 pub fn set_allow_web(state: State<'_, AppState>, allow: bool) -> Result<bool, String> {
-    let mut cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?;
-    cfg.mcp.allow_web = allow;
-    cfg.save().map_err(|e| e.to_string())?;
+    let updated = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.mcp.allow_web = allow;
+        cfg.save().map_err(|e| e.to_string())?;
+        cfg.clone()
+    };
     state
         .sidecar
         .set_allow_web(allow)
         .map_err(|e| e.to_string())?;
+    if crate::commands::weather::is_weather_reporting_enabled(&updated) {
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) =
+                crate::commands::weather::refresh_weather_badge_from_config(&updated).await
+            {
+                tracing::warn!(error = %err, "Failed refreshing weather badge after enabling web");
+            }
+        });
+    } else {
+        crate::commands::weather::clear_weather_badge();
+    }
     Ok(allow)
 }
 
@@ -89,10 +103,22 @@ pub async fn save_mcp_settings(
         cfg.save().map_err(|e| e.to_string())?;
         cfg.clone()
     };
+    let weather_sync_cfg = updated.clone();
     state
         .sidecar
         .update_config(updated)
         .map_err(|e| e.to_string())?;
+    if crate::commands::weather::is_weather_reporting_enabled(&weather_sync_cfg) {
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) =
+                crate::commands::weather::refresh_weather_badge_from_config(&weather_sync_cfg).await
+            {
+                tracing::warn!(error = %err, "Failed refreshing weather badge after MCP save");
+            }
+        });
+    } else {
+        crate::commands::weather::clear_weather_badge();
+    }
     state
         .sidecar
         .inspect_mcp_overview()
@@ -151,10 +177,22 @@ pub async fn remove_mcp_server(
         cfg.clone()
     };
     remove_user_mcp_server(&updated, &name).map_err(|e| e.to_string())?;
+    let weather_sync_cfg = updated.clone();
     state
         .sidecar
         .update_config(updated)
         .map_err(|e| e.to_string())?;
+    if crate::commands::weather::is_weather_reporting_enabled(&weather_sync_cfg) {
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) =
+                crate::commands::weather::refresh_weather_badge_from_config(&weather_sync_cfg).await
+            {
+                tracing::warn!(error = %err, "Failed refreshing weather badge after MCP save");
+            }
+        });
+    } else {
+        crate::commands::weather::clear_weather_badge();
+    }
     state
         .sidecar
         .inspect_mcp_overview()

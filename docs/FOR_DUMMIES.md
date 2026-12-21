@@ -58,7 +58,7 @@ Run these two commands once after cloning or unzipping the repo:
 npm install
 
 # 2. Build the local SQLite dictionary (dict.db) and FST lexicon index (lexicon.fst)
-python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin
+python scripts/app_scripts/build_dict_db.py --out-dir assets
 ```
 
 ---
@@ -86,12 +86,12 @@ Once running, the pixel-art mascot floats on your desktop and a **Word Gremlin**
 | :--- | :--- |
 | `src/` | Floating UI: mascot canvas, Diff Bubble, Chat Drawer, and Settings panels (TypeScript + CSS). |
 | `src-tauri/` | Rust desktop engine: clipboard watcher, spell/grammar engine, Pocket TTS, `llama-server` manager, tray menu, and rotating logs. |
-| `crates/gremlin-mcp-tools/` | Built-in local tool server (dictionary lookup, custom words, local notes, optional web lookup). |
+| `crates/gremlin-mcp-tools/` | Built-in local tool server (dictionary lookup, custom words, local notes, optional web & MET Norway weather lookup). |
 | `crates/gremlin-radio-mcp/` | Optional Pandora radio player daemon and MCP server. |
 | `crates/gremlin-protocol/` | Shared radio state and encrypted credential (`player.hash`) helpers used by both the app and radio daemon. |
-| `skins/` | Single-file `.wgs` v1 portable skin archives (frames, `theme.css`, `manifest.json`, and optional `voice.safetensors`). |
-| `scripts/` | Python helper scripts to build `dict.db`, bump version numbers, and package portable `.zip` releases. |
-| `.word-gremlin/` | Local runtime data folder: `config.user.json`, `dict.db`, `lexicon.fst`, `logs/`, downloaded models, and notes. |
+| `assets/` | Project assets: Git-tracked `assets/skins/*.wgs` skin archives plus gitignored `dict.db`, `lexicon.fst`, `pocket_tts/`, and `.kaikki/` dev data. |
+| `scripts/` | Python helper scripts to build `dict.db`, bump version numbers, author skins, and package portable `.zip` releases. |
+| `.word-gremlin/` | Local runtime data folder: `config.user.json`, `badges/`, `logs/` (`5 MiB` rotating), downloaded models, notes, and portable `dict.db`/`lexicon.fst`. |
 
 ---
 
@@ -156,9 +156,9 @@ npm run build
 | :--- | :--- | :--- |
 | `error: linker 'link.exe' not found` | Missing Windows C++ linker | Open Visual Studio Installer and install **Desktop development with C++**. |
 | `'cargo' is not recognized` | `PATH` not refreshed | Close and reopen PowerShell after running `rustup-init.exe`. |
-| Spellcheck bubble never triggers / `dict.db` missing | Dictionary hasn't been built yet | Run `python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin`. Note that URLs, file paths, JSON, and code snippets are intentionally ignored. |
+| Spellcheck bubble never triggers / `dict.db` missing | Dictionary hasn't been built yet | Run `python scripts/app_scripts/build_dict_db.py --out-dir assets`. Note that URLs, file paths, JSON, and code snippets are intentionally ignored. |
 | First `cargo` build takes 5–10 minutes | Compiling `harper-core` and `ptts` with optimizations | Normal on the first run; Cargo caches the compiled artifacts in `target/` for future builds. |
 | `npm run build` fails with `Cannot find module` | `node_modules/` missing or stale | Run `npm install` again. |
 | Hid the mascot and can't find Settings | `#overlay-root` is hidden | Right-click the **Word Gremlin** tray icon and click **Open Settings & Speeds**—it restores the overlay and opens Settings automatically. |
 | Chat says no model or `llama-server` is missing | No local backend/model installed yet | Open **Settings → LLM & Models** to install a backend (`vulkan` or `cpu`) and download a model, or switch to a remote API provider. |
-| Need to inspect runtime or tool logs | Diagnostics needed | Check `.word-gremlin/logs/word-gremlin.log` for daily rotating logs and `.word-gremlin/mcp_tool_calls.log` for MCP tool call history. |
+| Need to inspect runtime or tool logs | Diagnostics needed | Check `.word-gremlin/logs/word-gremlin.log` (`5 MiB` size-capped rotating log) and `.word-gremlin/mcp_tool_calls.log` for MCP tool call history. |

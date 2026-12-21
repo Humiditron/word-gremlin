@@ -1,2 +1,2 @@
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+avx2,+fma"]
+rustflags = ["-C", "target-feature=+avx2,+fma,+bmi1,+bmi2,+f16c,+lzcnt,+popcnt"]

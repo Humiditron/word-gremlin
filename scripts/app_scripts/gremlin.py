@@ -34,9 +34,9 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parents[2]
 
     if args.command == "setup":
-        dict_db = repo_root / ".word-gremlin" / "dict.db"
+        dict_db = repo_root / "assets" / "dict.db"
         if args.rebuild_dict or not dict_db.is_file():
-            rc = run([sys.executable, "scripts/app_scripts/build_dict_db.py", "--out-dir", ".word-gremlin"], repo_root)
+            rc = run([sys.executable, "scripts/app_scripts/build_dict_db.py", "--out-dir", "assets"], repo_root)
             if rc != 0:
                 return rc
         print("Dictionary ready. Install local llama-server backends and GGUF models in-app via Settings -> LLM & Models.")

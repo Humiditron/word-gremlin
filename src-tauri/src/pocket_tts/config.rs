@@ -25,6 +25,14 @@ use std::collections::BTreeMap;
 pub const CONFIGS: &[(&str, &str)] = &[
     ("english", include_str!("configs/english.yaml")),
     (
+        "english_2026-10",
+        include_str!("configs/english_2026-10.yaml"),
+    ),
+    (
+        "english_2026-10_wer_rl",
+        include_str!("configs/english_2026-10_wer_rl.yaml"),
+    ),
+    (
         "english_18m_2026-10",
         include_str!("configs/english_18m_2026-10.yaml"),
     ),
@@ -553,7 +561,7 @@ mod tests {
             (f.z_dim, f.attn_dim, f.num_kv_heads),
             (Some(64), Some(192), Some(1))
         );
-        assert_eq!((f.dim_feedforward, f.lut_rank), (96, Some(32)));
+        assert_eq!(f.dim_feedforward, 96);
         // The decoder's dims go to `mimi`, the encoder's to `speaker_mimi`.
         assert_eq!(ptts.mimi.dimension, 128);
         assert_eq!(ptts.mimi.transformer_context, 49);

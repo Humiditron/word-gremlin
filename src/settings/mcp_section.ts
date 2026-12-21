@@ -1,3 +1,4 @@
+import { Icons } from "../icons";
 import type { McpOverview, McpServerInfo } from "../types";
 import { ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
 
@@ -224,7 +225,11 @@ export class McpSection {
     if (srv.error) {
       const errEl = document.createElement("div");
       errEl.className = "config-status-text";
-      errEl.textContent = `⚠ ${srv.error}`;
+      errEl.style.display = "inline-flex";
+      errEl.style.alignItems = "center";
+      errEl.style.gap = "4px";
+      errEl.appendChild(Icons.alertTriangle(11));
+      errEl.appendChild(document.createTextNode(srv.error));
       container.appendChild(errEl);
     }
 
@@ -244,7 +249,15 @@ export class McpSection {
 
       const nameSpan = document.createElement("span");
       nameSpan.className = "mcp-tool-name";
-      nameSpan.textContent = tool.requires_web ? `${tool.name} 🌐` : tool.name;
+      if (tool.requires_web) {
+        nameSpan.style.display = "inline-flex";
+        nameSpan.style.alignItems = "center";
+        nameSpan.style.gap = "4px";
+        nameSpan.appendChild(document.createTextNode(tool.name));
+        nameSpan.appendChild(Icons.globe(10));
+      } else {
+        nameSpan.textContent = tool.name;
+      }
 
       const descSpan = document.createElement("span");
       descSpan.className = "mcp-tool-desc";

@@ -25,7 +25,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--input", required=True, help="Input audio clip (.wav, .mp3, .flac)")
     dest = parser.add_mutually_exclusive_group(required=True)
-    dest.add_argument("--skin", help="Target skin ID (writes to skins/<skin>/voice/<skin>.safetensors)")
+    dest.add_argument("--skin", help="Target skin ID (writes to assets/skins/<skin>/voice/<skin>.safetensors)")
     dest.add_argument("--output", help="Explicit output .safetensors file path")
     parser.add_argument(
         "--language",
@@ -57,7 +57,7 @@ def main() -> int:
         return 1
 
     if args.skin:
-        skin_dir = repo_root / "skins" / args.skin
+        skin_dir = repo_root / "assets" / "skins" / args.skin
         if not skin_dir.is_dir():
             print(f"ERROR: Skin directory not found: {skin_dir}", file=sys.stderr)
             return 1

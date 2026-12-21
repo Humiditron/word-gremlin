@@ -1,13 +1,13 @@
 [package]
 name = "word-gremlin"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 rust-version.workspace = true
 license.workspace = true
 default-run = "word-gremlin"
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2.13.1", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,8 +19,8 @@ arboard = "3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "blocking"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 base64 = "0.22"
-ptts = { git = "https://github.com/gabrieldemarmiesse/xn-ptts", rev = "7efa26973f81bba42cf2ace8da2c1eb9b605d54d", default-features = false, features = ["hf", "audio"] }
-xn = "0.2.11"
+ptts = { git = "https://github.com/Humiditron/xn-ptts", branch = "main", default-features = false, features = ["hf", "audio"] }
+xn = "0.2.16"
 anyhow = "1"
 gremlin-protocol = { path = "../crates/gremlin-protocol" }
 notify = "7"

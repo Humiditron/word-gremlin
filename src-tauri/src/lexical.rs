@@ -420,7 +420,7 @@ impl LexicalEngine {
 
             // Follow lemma pointer for inflected forms (e.g. "dictionaries" -> "dictionary")
             let mut lstmt = conn
-                .prepare("SELECT lemma, flags FROM lexicon WHERE word = ?1")
+                .prepare_cached("SELECT lemma, flags FROM lexicon WHERE word = ?1")
                 .map_err(|source| LexicalError::Sqlite {
                     context: "Failed to prepare lexicon lemma query".to_string(),
                     source,
@@ -451,7 +451,7 @@ impl LexicalEngine {
             }
 
             let mut ustmt = conn
-                .prepare("SELECT word, pos, definition FROM user_dictionary WHERE word = ?1")
+                .prepare_cached("SELECT word, pos, definition FROM user_dictionary WHERE word = ?1")
                 .map_err(|source| LexicalError::Sqlite {
                     context: "Failed to prepare user_dictionary query".to_string(),
                     source,
@@ -502,7 +502,7 @@ impl LexicalEngine {
         redirected_lemma: &str,
     ) -> Result<Option<DictEntry>, LexicalError> {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology FROM entries WHERE word = ?1",
             )
             .map_err(|source| LexicalError::Sqlite {
@@ -625,9 +625,19 @@ impl LexicalEngine {
     }
 
     /// Inspect text deterministically: Tier 1 for single words, Tier 2 (Harper + morphology) for multi-word text.
+    ///
+    /// Preserves leading and trailing whitespace on `original`, `corrected`, and issue offsets so
+    /// auto-pasting a fix after double-click word selection does not drop surrounding spaces.
     pub fn inspect(&self, text: &str) -> Result<LexicalReport, LexicalError> {
         let start = Instant::now();
         let trimmed = text.trim();
+        let (leading, trailing) = if trimmed.is_empty() {
+            (text, "")
+        } else {
+            let lead_end = text.len() - text.trim_start().len();
+            let trail_start = text.trim_end().len();
+            (&text[..lead_end], &text[trail_start..])
+        };
 
         if Self::is_noise_or_code(trimmed) {
             return Ok(LexicalReport {
@@ -646,11 +656,23 @@ impl LexicalEngine {
                 .chars()
                 .all(|c| c.is_ascii_alphabetic() || c == '\'' || c == '-');
 
-        if is_single_word {
-            return self.inspect_single_word(trimmed, start);
+        let mut report = if is_single_word {
+            self.inspect_single_word(trimmed, start)?
+        } else {
+            self.inspect_multi_word(trimmed, start)?
+        };
+
+        if !leading.is_empty() || !trailing.is_empty() {
+            let lead_chars = leading.chars().count();
+            report.original = format!("{leading}{}{trailing}", report.original);
+            report.corrected = format!("{leading}{}{trailing}", report.corrected);
+            for issue in &mut report.issues {
+                issue.start += lead_chars;
+                issue.end += lead_chars;
+            }
         }
 
-        self.inspect_multi_word(trimmed, start)
+        Ok(report)
     }
 
     fn inspect_single_word(
@@ -985,7 +1007,7 @@ impl LexicalEngine {
     fn lookup_lexicon_ipa_batch(&self, words: &[String]) -> HashMap<String, String> {
         let mut out = HashMap::new();
         let _ = self.with_db_conn(|conn| {
-            if let Ok(mut stmt) = conn.prepare("SELECT ipa FROM lexicon WHERE word = ?1") {
+            if let Ok(mut stmt) = conn.prepare_cached("SELECT ipa FROM lexicon WHERE word = ?1") {
                 for w in words {
                     if let Ok(ipa) = stmt.query_row(params![w], |r| r.get::<_, String>(0)) {
                         if !ipa.is_empty() {
@@ -1305,6 +1327,63 @@ fn phonetic_skeleton(word: &str) -> String {
 }
 
 fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    const STACK_MAX: usize = 64;
+    let mut a_buf = ['\0'; STACK_MAX];
+    let mut b_buf = ['\0'; STACK_MAX];
+    let mut n = 0usize;
+    let mut m = 0usize;
+    let mut fits_stack = true;
+
+    for ch in a.chars() {
+        if n >= STACK_MAX {
+            fits_stack = false;
+            break;
+        }
+        a_buf[n] = ch;
+        n += 1;
+    }
+    if fits_stack {
+        for ch in b.chars() {
+            if m >= STACK_MAX {
+                fits_stack = false;
+                break;
+            }
+            b_buf[m] = ch;
+            m += 1;
+        }
+    }
+
+    if fits_stack {
+        if n == 0 {
+            return m;
+        }
+        if m == 0 {
+            return n;
+        }
+        // Three rolling rows on the stack (~390 bytes) eliminate all heap allocations.
+        let mut prev2 = [0u16; STACK_MAX + 1];
+        let mut prev = [0u16; STACK_MAX + 1];
+        let mut curr = [0u16; STACK_MAX + 1];
+        for (j, cell) in prev.iter_mut().enumerate().take(m + 1) {
+            *cell = j as u16;
+        }
+        for i in 1..=n {
+            curr[0] = i as u16;
+            let a_i = a_buf[i - 1];
+            for j in 1..=m {
+                let cost = u16::from(a_i != b_buf[j - 1]);
+                let mut best = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
+                if i > 1 && j > 1 && a_i == b_buf[j - 2] && a_buf[i - 2] == b_buf[j - 1] {
+                    best = best.min(prev2[j - 2] + 1);
+                }
+                curr[j] = best;
+            }
+            std::mem::swap(&mut prev2, &mut prev);
+            std::mem::swap(&mut prev, &mut curr);
+        }
+        return usize::from(prev[m]);
+    }
+
     let a_chars: Vec<char> = a.chars().collect();
     let b_chars: Vec<char> = b.chars().collect();
     let n = a_chars.len();
@@ -1315,30 +1394,25 @@ fn damerau_levenshtein(a: &str, b: &str) -> usize {
     if m == 0 {
         return n;
     }
-    let mut dp = vec![vec![0usize; m + 1]; n + 1];
-    for (i, row) in dp.iter_mut().enumerate().take(n + 1) {
-        row[0] = i;
-    }
-    for (j, cell) in dp[0].iter_mut().enumerate().take(m + 1) {
-        *cell = j;
-    }
+    let cols = m + 1;
+    let mut prev2 = vec![0usize; cols];
+    let mut prev = (0..cols).collect::<Vec<_>>();
+    let mut curr = vec![0usize; cols];
     for i in 1..=n {
+        curr[0] = i;
+        let a_i = a_chars[i - 1];
         for j in 1..=m {
-            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
-            let mut best = (dp[i - 1][j] + 1)
-                .min(dp[i][j - 1] + 1)
-                .min(dp[i - 1][j - 1] + cost);
-            if i > 1
-                && j > 1
-                && a_chars[i - 1] == b_chars[j - 2]
-                && a_chars[i - 2] == b_chars[j - 1]
-            {
-                best = best.min(dp[i - 2][j - 2] + 1);
+            let cost = usize::from(a_i != b_chars[j - 1]);
+            let mut best = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
+            if i > 1 && j > 1 && a_i == b_chars[j - 2] && a_chars[i - 2] == b_chars[j - 1] {
+                best = best.min(prev2[j - 2] + 1);
             }
-            dp[i][j] = best;
+            curr[j] = best;
         }
+        std::mem::swap(&mut prev2, &mut prev);
+        std::mem::swap(&mut prev, &mut curr);
     }
-    dp[n][m]
+    prev[m]
 }
 
 fn capitalize_first(s: &str) -> String {
@@ -1661,5 +1735,37 @@ mod tests {
         assert_eq!(std::fs::read(&db_path).expect("read"), payload);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preserves_leading_and_trailing_whitespace_on_single_and_multi_word() {
+        let (_fix, engine) = test_engine();
+
+        let single_trailing = engine.inspect("definately ").expect("inspect single");
+        assert_eq!(single_trailing.original, "definately ");
+        assert_eq!(single_trailing.corrected, "definitely ");
+        assert_eq!(single_trailing.issues.len(), 1);
+        assert_eq!(single_trailing.issues[0].start, 0);
+        assert_eq!(single_trailing.issues[0].end, 10);
+
+        let single_both = engine.inspect(" definately ").expect("inspect both");
+        assert_eq!(single_both.original, " definately ");
+        assert_eq!(single_both.corrected, " definitely ");
+        assert_eq!(single_both.issues.len(), 1);
+        assert_eq!(single_both.issues[0].start, 1);
+        assert_eq!(single_both.issues[0].end, 11);
+
+        let multi_trailing = engine.inspect("teh cat ").expect("inspect multi");
+        assert_eq!(multi_trailing.original, "teh cat ");
+        assert!(
+            multi_trailing.corrected.ends_with(' '),
+            "Expected trailing space preserved in {:?}",
+            multi_trailing.corrected
+        );
+        assert!(
+            multi_trailing.corrected.contains("the"),
+            "Expected typo fix in {:?}",
+            multi_trailing.corrected
+        );
     }
 }

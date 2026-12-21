@@ -26,7 +26,9 @@ pub const WGS_ALIGNMENT: u64 = 64;
 pub const FLAG_HAS_VOICE: u32 = 0x0000_0001;
 pub const FLAG_HAS_THEME_CSS: u32 = 0x0000_0002;
 pub const FLAG_HAS_ZSTD_DICT: u32 = 0x0000_0004;
-const ALLOWED_FLAGS_MASK: u32 = FLAG_HAS_VOICE | FLAG_HAS_THEME_CSS | FLAG_HAS_ZSTD_DICT;
+pub const FLAG_HAS_EXPRESSIVE_VOICE: u32 = 0x0000_0008;
+const ALLOWED_FLAGS_MASK: u32 =
+    FLAG_HAS_VOICE | FLAG_HAS_THEME_CSS | FLAG_HAS_ZSTD_DICT | FLAG_HAS_EXPRESSIVE_VOICE;
 
 pub const CODEC_RAW: u8 = 0;
 pub const CODEC_ZSTD: u8 = 1;
@@ -65,7 +67,10 @@ pub struct TocEntry {
 #[derive(Debug)]
 pub struct WgsArchive {
     mmap: Mmap,
-    #[expect(dead_code, reason = "Retained for .wgs v1 header format inspection")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Retained for .wgs v1 header format inspection")
+    )]
     pub flags: u32,
     #[expect(dead_code, reason = "Retained for .wgs v1 header format inspection")]
     pub toc_offset: u64,
@@ -483,5 +488,61 @@ mod tests {
         let tmp2 = NamedTempFile::new().expect("temp2");
         std::fs::write(tmp2.path(), &compressed_st).expect("write");
         assert!(WgsArchive::open(tmp2.path()).is_err());
+
+        let compressed_anchor = build_test_wgs(&[
+            ("manifest.json", CODEC_RAW, KIND_MANIFEST, b"{}"),
+            (
+                "voice/anchor.safetensors",
+                CODEC_ZSTD,
+                KIND_SAFETENSORS,
+                b"anchorbytes",
+            ),
+        ]);
+        let tmp3 = NamedTempFile::new().expect("temp3");
+        std::fs::write(tmp3.path(), &compressed_anchor).expect("write");
+        assert!(WgsArchive::open(tmp3.path()).is_err());
+    }
+
+    #[test]
+    fn round_trip_expressive_voice_flag_and_raw_blobs() {
+        let manifest = br#"{"schema_version":2,"id":"expressive","expressive_voice_bundled":true}"#;
+        let voice_manifest = br#"{"schema_version":1,"skin_id":"expressive"}"#;
+        let anchor = b"anchor-safetensors-stub";
+        let mut bytes = build_test_wgs(&[
+            ("manifest.json", CODEC_RAW, KIND_MANIFEST, manifest),
+            (
+                "voice/voice_manifest.json",
+                CODEC_ZSTD,
+                KIND_MANIFEST,
+                voice_manifest,
+            ),
+            (
+                "voice/anchor.safetensors",
+                CODEC_RAW,
+                KIND_SAFETENSORS,
+                anchor,
+            ),
+        ]);
+        bytes[8..12].copy_from_slice(&FLAG_HAS_EXPRESSIVE_VOICE.to_le_bytes());
+
+        let tmp = NamedTempFile::new().expect("temp expressive wgs");
+        std::fs::write(tmp.path(), &bytes).expect("write expressive wgs");
+        let archive = WgsArchive::open(tmp.path()).expect("open expressive wgs");
+        assert_eq!(
+            archive.flags & FLAG_HAS_EXPRESSIVE_VOICE,
+            FLAG_HAS_EXPRESSIVE_VOICE
+        );
+        assert_eq!(
+            archive
+                .read_entry("voice/voice_manifest.json")
+                .expect("read voice manifest"),
+            voice_manifest
+        );
+        assert_eq!(
+            archive
+                .raw_slice("voice/anchor.safetensors")
+                .expect("raw anchor"),
+            anchor
+        );
     }
 }

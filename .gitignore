@@ -9,3 +9,5 @@ release/
 __pycache__/
 *.pyc
 .mcp-vector-search/
+assets/*
+!assets/skins/

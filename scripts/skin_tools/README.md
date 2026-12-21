@@ -144,8 +144,8 @@ Validates all 8 required states and uniform PNG frame dimensions (`color_type` 3
 * **Options:** `--codec {raw,zstd}` (default `zstd`), `--verify <wgs_file>`
 * **Examples:**
   ```powershell
-  python scripts/skin_tools/scripts/pack_wgs.py work/v3_stage/sourCherry skins/sourCherry.wgs
-  python scripts/skin_tools/scripts/pack_wgs.py --verify skins/sourCherry.wgs
+  python scripts/skin_tools/scripts/pack_wgs.py work/v3_stage/sourCherry assets/skins/sourCherry.wgs
+  python scripts/skin_tools/scripts/pack_wgs.py --verify assets/skins/sourCherry.wgs
   ```
 
 ---
@@ -158,7 +158,7 @@ Exports a Kyutai Pocket TTS v4.0 `.safetensors` voice KV-cache directly from a r
 * **Note:** `pocket-tts export-voice` encodes only the reference audio's KV-cache. Runtime generation settings (**Speed**, **Temperature**, **Decode Steps**, **Noise Clamp**, **EOS Threshold**) are configured in **Settings → Voice & TTS** or `skin.json`.
 * **Examples:**
   ```powershell
-  # Export directly into skins/cybernetic/voice/cybernetic.safetensors
+  # Export directly into assets/skins/cybernetic/voice/cybernetic.safetensors
   python scripts/skin_tools/scripts/create_voice.py --input my_voice.wav --skin cybernetic
 
   # Export and synthesize a stock-settings preview WAV

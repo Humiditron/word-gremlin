@@ -203,7 +203,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
         // steps asked.
         let decode_steps = match config.flow_type() {
             FlowType::Drifting | FlowType::Pointwise => 1,
-            FlowType::Lsd | FlowType::FlowMatching => options.sampler_decode_steps,
+            FlowType::Lsd => options.sampler_decode_steps,
         };
         if decode_steps == 0 {
             bail!("the number of sampler decode steps must be positive")
@@ -390,6 +390,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
                 k_cache: take(0)?,
                 v_cache: take(plane)?,
                 current_end: used,
+                ring: None,
             }));
         }
         Ok(VoiceState {
@@ -503,10 +504,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
         let seq_budget = voice.len() + tokens.len() + max_gen_len;
         let transformer_state = voice.transformer_state.with_seq_budget(seq_budget)?;
         let mut state = TTSState {
-            flow_lm_state: FlowLMState {
-                transformer_state,
-                conditions: None,
-            },
+            flow_lm_state: FlowLMState::new(transformer_state, None),
         };
 
         let t_generating = Instant::now();

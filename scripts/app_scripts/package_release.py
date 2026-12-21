@@ -2,6 +2,7 @@
 """Build and assemble a self-contained portable Word Gremlin release package."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -18,13 +19,13 @@ def run_step(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> No
         raise RuntimeError(f"Command failed with exit code {proc.returncode}: {' '.join(cmd)}")
 
 
-def verify_dict_assets(data_dir: Path) -> None:
-    db_path = data_dir / "dict.db"
-    fst_path = data_dir / "lexicon.fst"
+def verify_dict_assets(dict_dir: Path) -> None:
+    db_path = dict_dir / "dict.db"
+    fst_path = dict_dir / "lexicon.fst"
     if not db_path.is_file():
-        raise RuntimeError(f"Missing {db_path}. Run: python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin")
+        raise RuntimeError(f"Missing {db_path}. Run: python scripts/app_scripts/build_dict_db.py --out-dir assets")
     if not fst_path.is_file():
-        raise RuntimeError(f"Missing {fst_path}. Run: python scripts/app_scripts/build_dict_db.py --out-dir .word-gremlin")
+        raise RuntimeError(f"Missing {fst_path}. Run: python scripts/app_scripts/build_dict_db.py --out-dir assets")
 
     conn = sqlite3.connect(db_path)
     count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
@@ -150,23 +151,38 @@ def verify_staged_release(out_dir: Path, ext: str) -> None:
     print("Verified staged release binaries, skins, config, and MCP stdio tools.")
 
 
+def write_sha256_file(archive_path: Path) -> tuple[Path, str]:
+    hasher = hashlib.sha256()
+    with archive_path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    digest = hasher.hexdigest()
+    sha_path = archive_path.with_name(f"{archive_path.name}.sha256")
+    # Standard sha256sum format: "<hex>  <filename>\n" with LF line ending.
+    sha_path.write_text(f"{digest}  {archive_path.name}\n", encoding="utf-8", newline="\n")
+    return sha_path, digest
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build and package Word Gremlin portable release.")
     parser.add_argument("--out-dir", type=Path, default=Path("release/WordGremlin-Portable"))
     parser.add_argument("--rebuild-dict", action="store_true", help="Rebuild dict.db before packaging.")
     parser.add_argument("--include-model", action="store_true", help="Bundle the configured .gguf model into the release package.")
     parser.add_argument("--skip-model-copy", action="store_true", help="(Default) Omit .gguf model from release package.")
-    parser.add_argument("--zip", action="store_true", help="Also create a .zip archive next to --out-dir.")
+    parser.add_argument("--zip", action="store_true", help="Also create a .zip archive and .sha256 checksum next to --out-dir.")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[2]
     data_dir = repo_root / ".word-gremlin"
+    assets_dir = repo_root / "assets"
+    dict_assets_dir = assets_dir if (assets_dir / "dict.db").is_file() else data_dir
 
     try:
         if args.rebuild_dict:
-            run_step([sys.executable, "scripts/app_scripts/build_dict_db.py", "--out-dir", ".word-gremlin"], repo_root)
+            run_step([sys.executable, "scripts/app_scripts/build_dict_db.py", "--out-dir", "assets"], repo_root)
+            dict_assets_dir = assets_dir
 
-        verify_dict_assets(data_dir)
+        verify_dict_assets(dict_assets_dir)
         app_cfg = json.loads((repo_root / "config.default.json").read_text(encoding="utf-8"))
         provider = str(app_cfg.get("llm", {}).get("provider", "local")).lower()
         include_model = args.include_model and not args.skip_model_copy and provider == "local"
@@ -209,7 +225,8 @@ def main() -> int:
 
         out_skins = out_dir / "skins"
         out_skins.mkdir(parents=True, exist_ok=True)
-        for wgs_file in sorted((repo_root / "skins").glob("*.wgs")):
+        src_skins = (repo_root / "assets" / "skins") if (repo_root / "assets" / "skins").is_dir() else (repo_root / "skins")
+        for wgs_file in sorted(src_skins.glob("*.wgs")):
             shutil.copy2(wgs_file, out_skins / wgs_file.name)
         out_scripts = out_dir / "scripts" / "app_scripts"
         out_scripts.mkdir(parents=True, exist_ok=True)
@@ -221,10 +238,11 @@ def main() -> int:
         out_data = out_dir / ".word-gremlin"
         out_models = out_data / "models"
         out_models.mkdir(parents=True, exist_ok=True)
-        compress_dict_db_zst(data_dir / "dict.db", out_data / "dict.db.zst")
-        shutil.copy2(data_dir / "lexicon.fst", out_data / "lexicon.fst")
+        compress_dict_db_zst(dict_assets_dir / "dict.db", out_data / "dict.db.zst")
+        shutil.copy2(dict_assets_dir / "lexicon.fst", out_data / "lexicon.fst")
 
-        src_pocket_tts = data_dir / "pocket_tts"
+        assets_pocket_tts = repo_root / "assets" / "pocket_tts"
+        src_pocket_tts = assets_pocket_tts if assets_pocket_tts.is_dir() else (data_dir / "pocket_tts")
         req_tts_model = src_pocket_tts / "languages" / "english_18m_refl_2026-10" / "model.safetensors"
         req_tts_license = src_pocket_tts / "LICENSE-POCKET-TTS.md"
         if not req_tts_model.is_file() or not req_tts_license.is_file():
@@ -264,6 +282,8 @@ def main() -> int:
             zip_base = out_dir.parent / zip_stem
             archive_path = shutil.make_archive(str(zip_base), "zip", root_dir=out_dir.parent, base_dir=out_dir.name)
             print(f"Created zip archive: {archive_path}")
+            sha_path, digest = write_sha256_file(Path(archive_path))
+            print(f"Created SHA-256 checksum: {sha_path} ({digest})")
 
         return 0
     except Exception as exc:

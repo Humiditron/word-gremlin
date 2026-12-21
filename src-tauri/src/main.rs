@@ -34,6 +34,7 @@ mod badges;
 mod clipboard;
 mod commands;
 mod config;
+mod expressive_tts;
 mod lexical;
 mod logging;
 mod pocket_tts;
@@ -554,6 +555,9 @@ fn main() {
             commands::tts::tts_speak,
             commands::tts::tts_speak_stream,
             commands::tts::tts_stop,
+            commands::bench::bench_run_tts,
+            commands::bench::bench_run_llm,
+            commands::bench::bench_run_e2e,
             commands::radio::get_radio_settings,
             commands::radio::get_radio_state,
             commands::radio::radio_control,
@@ -562,6 +566,9 @@ fn main() {
             commands::radio::badge_click,
             commands::radio::relaunch_radio_daemon,
             commands::radio::stop_radio_daemon,
+            commands::weather::get_weather_settings,
+            commands::weather::save_weather_settings,
+            commands::weather::lookup_weather_location,
             quit_app,
         ])
         .setup(move |app| {
@@ -737,6 +744,11 @@ fn main() {
             let badges_dir = config::resolve_data_dir().join("badges");
             let _ = std::fs::create_dir_all(&badges_dir);
             badges::spawn_badge_watcher(handle.clone(), badges_dir, Arc::clone(&shutdown));
+            commands::weather::spawn_weather_refresh_loop(
+                handle.clone(),
+                Arc::clone(&shutdown),
+                Arc::clone(&shutdown_notify_setup),
+            );
             if let Some(radio_cfg) = radio_autostart_cfg {
                 if let Ok(handle) = std::thread::Builder::new()
                     .name("gremlin-radio-autostart".to_string())

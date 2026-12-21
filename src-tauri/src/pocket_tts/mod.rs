@@ -24,7 +24,7 @@ mod text;
 mod tokenizer;
 mod weights;
 
-pub use self::config::{Config as PocketConfig, FlowType};
+pub use self::config::{Config as PocketConfig, FlowType, CONFIGS as POCKET_CONFIGS};
 pub use self::defaults::{
     get_default_voice_for_language, predefined_voice_names, MAX_TOKEN_PER_CHUNK,
 };

@@ -581,13 +581,22 @@ impl McpConfig {
         if !self.enabled {
             return false;
         }
-        if !self.allow_web && matches!(tool_name, "web_dict_lookup" | "wiki_lookup") {
+        if !self.allow_web
+            && matches!(
+                tool_name,
+                "web_dict_lookup"
+                    | "wiki_lookup"
+                    | "geocode_place"
+                    | "get_current_weather"
+                    | "get_forecast"
+            )
+        {
             return false;
         }
-        !self
-            .disabled_tools
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(tool_name))
+        !self.disabled_tools.iter().any(|t| {
+            let bare = t.rsplit_once("::").map_or(t.as_str(), |(_, name)| name);
+            t.eq_ignore_ascii_case(tool_name) || bare.eq_ignore_ascii_case(tool_name)
+        })
     }
 }
 
@@ -603,16 +612,28 @@ fn default_tts_lang() -> String {
     "en".to_string()
 }
 
+fn default_tts_dsp_profile() -> String {
+    "post-gen-tts".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtsConfig {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub auto_speak: bool,
+    #[serde(default = "default_true")]
+    pub expressive_enabled: bool,
+    #[serde(default = "default_tts_dsp_profile")]
+    pub dsp_profile: String,
     #[serde(default = "default_tts_model")]
     pub model: String,
     #[serde(default = "default_tts_quant")]
     pub quant: String,
+    #[serde(default)]
+    pub quantize_mimi: bool,
+    #[serde(default)]
+    pub randomize_seed: bool,
     #[serde(default)]
     pub skin_voices: HashMap<String, String>,
     #[serde(default = "default_tts_lang")]
@@ -634,8 +655,12 @@ impl Default for TtsConfig {
         Self {
             enabled: false,
             auto_speak: false,
+            expressive_enabled: true,
+            dsp_profile: default_tts_dsp_profile(),
             model: default_tts_model(),
             quant: default_tts_quant(),
+            quantize_mimi: false,
+            randomize_seed: false,
             skin_voices: HashMap::new(),
             lang: default_tts_lang(),
             speed: None,
@@ -701,6 +726,34 @@ impl Default for RadioConfig {
     }
 }
 
+fn default_weather_unit() -> String {
+    "fahrenheit".to_string()
+}
+
+/// Manual city-level weather configuration consumed by `gremlin-mcp-tools`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WeatherConfig {
+    #[serde(default)]
+    pub latitude: Option<f64>,
+    #[serde(default)]
+    pub longitude: Option<f64>,
+    #[serde(default)]
+    pub place_label: String,
+    #[serde(default = "default_weather_unit")]
+    pub unit: String,
+}
+
+impl Default for WeatherConfig {
+    fn default() -> Self {
+        Self {
+            latitude: None,
+            longitude: None,
+            place_label: String::new(),
+            unit: default_weather_unit(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[cfg_attr(
@@ -735,6 +788,8 @@ pub struct AppConfig {
     pub tts: TtsConfig,
     #[serde(default)]
     pub radio: RadioConfig,
+    #[serde(default)]
+    pub weather: WeatherConfig,
 }
 
 fn current_utc_iso8601() -> String {
@@ -1015,9 +1070,12 @@ impl AppPaths {
     pub fn discover() -> Self {
         let repo_root = resolve_repo_root();
         let data_dir = resolve_data_dir();
-        let mut skins_dirs = vec![repo_root.join("skins")];
+        let mut skins_dirs = vec![
+            repo_root.join("skins"),
+            repo_root.join("assets").join("skins"),
+        ];
         let user_skins = data_dir.join("skins");
-        if user_skins != skins_dirs[0] {
+        if !skins_dirs.contains(&user_skins) {
             skins_dirs.push(user_skins);
         }
         Self {
@@ -1043,7 +1101,11 @@ impl AppPaths {
         Self {
             default_config: repo_root.join("config.default.json"),
             user_config: data_dir.join("config.user.json"),
-            skins_dirs: vec![repo_root.join("skins"), data_dir.join("skins")],
+            skins_dirs: vec![
+                repo_root.join("skins"),
+                repo_root.join("assets").join("skins"),
+                data_dir.join("skins"),
+            ],
             repo_root,
             data_dir,
         }
@@ -1102,21 +1164,29 @@ pub fn resolve_server_exe_path(raw: &str) -> PathBuf {
 pub fn resolve_repo_root() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
-            if exe_dir.join("config.default.json").is_file() && exe_dir.join("skins").is_dir() {
+            let has_skins =
+                exe_dir.join("skins").is_dir() || exe_dir.join("assets").join("skins").is_dir();
+            if exe_dir.join("config.default.json").is_file() && has_skins {
                 return exe_dir.to_path_buf();
             }
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
         for ancestor in cwd.ancestors() {
-            if ancestor.join("config.default.json").is_file() || ancestor.join("skins").is_dir() {
+            if ancestor.join("config.default.json").is_file()
+                || ancestor.join("skins").is_dir()
+                || ancestor.join("assets").join("skins").is_dir()
+            {
                 return ancestor.to_path_buf();
             }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         for ancestor in exe.ancestors() {
-            if ancestor.join("config.default.json").is_file() || ancestor.join("skins").is_dir() {
+            if ancestor.join("config.default.json").is_file()
+                || ancestor.join("skins").is_dir()
+                || ancestor.join("assets").join("skins").is_dir()
+            {
                 return ancestor.to_path_buf();
             }
         }
@@ -1137,24 +1207,47 @@ pub fn resolve_data_dir() -> PathBuf {
     repo_data
 }
 
-/// Returns the path to `.word-gremlin/dict.db`.
+/// Returns the path to `dict.db` (preferring `.word-gremlin/dict.db` or `.zst`,
+/// falling back to `<repo_root>/assets/dict.db` for local dev).
 #[must_use]
 pub fn resolve_dict_db_path() -> PathBuf {
-    resolve_data_dir().join("dict.db")
+    let data_dir = resolve_data_dir();
+    let runtime_db = data_dir.join("dict.db");
+    if runtime_db.is_file() || data_dir.join("dict.db.zst").is_file() {
+        return runtime_db;
+    }
+    let assets_db = resolve_repo_root().join("assets").join("dict.db");
+    if assets_db.is_file() {
+        return assets_db;
+    }
+    runtime_db
 }
 
-/// Returns the path to `.word-gremlin/lexicon.fst`.
+/// Returns the path to `lexicon.fst` (preferring `.word-gremlin/lexicon.fst`,
+/// falling back to `<repo_root>/assets/lexicon.fst` for local dev).
 #[must_use]
 pub fn resolve_lexicon_fst_path() -> PathBuf {
-    resolve_data_dir().join("lexicon.fst")
+    let runtime_fst = resolve_data_dir().join("lexicon.fst");
+    if runtime_fst.is_file() {
+        return runtime_fst;
+    }
+    let assets_fst = resolve_repo_root().join("assets").join("lexicon.fst");
+    if assets_fst.is_file() {
+        return assets_fst;
+    }
+    runtime_fst
 }
 
-/// Returns the ordered list of skin search directories (repo `skins/` then user `.word-gremlin/skins/`).
+/// Returns the ordered list of skin search directories (portable `skins/`, repo `assets/skins/`, then user `.word-gremlin/skins/`).
 #[must_use]
 pub fn resolve_skins_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![resolve_repo_root().join("skins")];
+    let repo_root = resolve_repo_root();
+    let mut dirs = vec![
+        repo_root.join("skins"),
+        repo_root.join("assets").join("skins"),
+    ];
     let user_skins = resolve_data_dir().join("skins");
-    if user_skins != dirs[0] {
+    if !dirs.contains(&user_skins) {
         dirs.push(user_skins);
     }
     dirs
@@ -1278,7 +1371,11 @@ mod tests {
         assert!(mcp.is_tool_enabled("dict_lookup"));
         assert!(!mcp.is_tool_enabled("web_dict_lookup"));
         assert!(!mcp.is_tool_enabled("notes_append"));
+        mcp.disabled_tools
+            .push("gremlin_tools::get_current_weather".to_string());
+        assert!(!mcp.is_tool_enabled("get_current_weather"));
         mcp.allow_web = true;
         assert!(mcp.is_tool_enabled("web_dict_lookup"));
+        assert!(!mcp.is_tool_enabled("get_current_weather"));
     }
 }

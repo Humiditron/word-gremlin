@@ -86,7 +86,13 @@ def find_local_kaikki(out_dir: Path, explicit_path: Path | None) -> Path:
             raise FileNotFoundError(f"Specified Kaikki dataset not found: {explicit_path}")
         return explicit_path
 
+    repo_root = Path(__file__).resolve().parents[2]
+    assets_kaikki = repo_root / "assets" / ".kaikki"
     candidates = [
+        assets_kaikki / "kaikki.org-dictionary-English-words.jsonl",
+        assets_kaikki / "kaikki.org-dictionary-English-words.jsonl.gz",
+        out_dir.parent / "assets" / ".kaikki" / "kaikki.org-dictionary-English-words.jsonl",
+        out_dir.parent / "assets" / ".kaikki" / "kaikki.org-dictionary-English-words.jsonl.gz",
         out_dir / ".kaikki" / "kaikki.org-dictionary-English-words.jsonl",
         out_dir / ".kaikki" / "kaikki.org-dictionary-English-words.jsonl.gz",
         out_dir / "cache" / "kaikki.org-dictionary-English-words.jsonl",
@@ -96,7 +102,7 @@ def find_local_kaikki(out_dir: Path, explicit_path: Path | None) -> Path:
         if candidate.is_file() and candidate.stat().st_size > 0:
             return candidate
     raise FileNotFoundError(
-        f"No Kaikki JSONL found in {out_dir / '.kaikki'}. "
+        f"No Kaikki JSONL found in {assets_kaikki} (or {out_dir / '.kaikki'}). "
         "Place kaikki.org-dictionary-English-words.jsonl(.gz) there or pass --kaikki-path."
     )
 
@@ -466,7 +472,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Build single-source Kaikki SQLite dictionary (dict.db) and compile lexicon.fst."
     )
-    parser.add_argument("--out-dir", type=Path, default=Path(".word-gremlin"))
+    parser.add_argument("--out-dir", type=Path, default=Path("assets"))
     parser.add_argument(
         "--kaikki-path",
         type=Path,

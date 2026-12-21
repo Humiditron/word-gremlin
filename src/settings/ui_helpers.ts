@@ -1,4 +1,5 @@
 import type {
+  GeocodeCandidate,
   LlmSettings,
   McpOverview,
   ModelDownloadProgress,
@@ -9,6 +10,7 @@ import type {
   ThemeColorSettings,
   TtsDownloadProgress,
   TtsStatus,
+  WeatherSettings,
 } from "../types";
 
 export const ACTION_STATES = [
@@ -72,6 +74,11 @@ export interface ConfigHandlers {
     samplerDecodeSteps?: number | null,
     noiseClamp?: number | null,
     eosThreshold?: number | null,
+    expressiveEnabled?: boolean | null,
+    dspProfile?: string | null,
+    quant?: string | null,
+    quantizeMimi?: boolean | null,
+    randomizeSeed?: boolean | null,
   ) => Promise<TtsStatus>;
   onWarmupTts: () => Promise<TtsStatus>;
   onTestSpeak: (text: string, sourceId?: string) => Promise<void>;
@@ -85,6 +92,13 @@ export interface ConfigHandlers {
   ) => Promise<RadioSettings>;
   onRelaunchRadio: () => Promise<RadioSettings>;
   onStopRadio: () => Promise<RadioSettings>;
+  onSaveWeatherSettings: (
+    latitude: number | null,
+    longitude: number | null,
+    placeLabel: string,
+    unit: string,
+  ) => Promise<WeatherSettings>;
+  onLookupWeatherLocation: (query: string) => Promise<GeocodeCandidate[]>;
   onQuickInspect: () => Promise<void>;
   onShowLogs: () => Promise<void>;
   onStopSidecar: () => Promise<void>;
@@ -97,6 +111,7 @@ export function makeCollapsibleSection(
   titleText: string,
   defaultOpen: boolean,
   onToggle?: () => void,
+  iconEl?: SVGSVGElement,
 ): { details: HTMLDetailsElement; body: HTMLDivElement } {
   const details = document.createElement("details");
   details.className = "config-accordion";
@@ -106,7 +121,10 @@ export function makeCollapsibleSection(
   });
   const summary = document.createElement("summary");
   summary.className = "config-accordion-summary";
-  summary.textContent = titleText;
+  if (iconEl) {
+    summary.appendChild(iconEl);
+  }
+  summary.appendChild(document.createTextNode(titleText));
   const body = document.createElement("div");
   body.className = "config-section config-accordion-body";
   details.appendChild(summary);

@@ -615,8 +615,14 @@ impl SidecarSupervisor {
                             .filter_map(|t| {
                                 let tname = t["name"].as_str()?.to_string();
                                 let desc = t["description"].as_str().unwrap_or("").to_string();
-                                let requires_web =
-                                    matches!(tname.as_str(), "web_dict_lookup" | "wiki_lookup");
+                                let requires_web = matches!(
+                                    tname.as_str(),
+                                    "web_dict_lookup"
+                                        | "wiki_lookup"
+                                        | "geocode_place"
+                                        | "get_current_weather"
+                                        | "get_forecast"
+                                );
                                 let tool_enabled = mcp_cfg.is_tool_enabled(&tname);
                                 Some(McpToolInfo {
                                     name: tname,

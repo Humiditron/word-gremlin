@@ -13,7 +13,7 @@
 //! Hugging Face cache, shared with the Python package, and `http(s)://` URLs through
 //! `~/.cache/pocket_tts`.
 
-use crate::config::resolve_data_dir;
+use crate::config::{resolve_data_dir, resolve_repo_root};
 use anyhow::{bail, Context, Result};
 use hf_hub::progress::{DownloadEvent, FileStatus, ProgressEvent, ProgressHandler};
 use sha2::{Digest, Sha256};
@@ -173,6 +173,13 @@ pub fn download_if_necessary(file_path: &str) -> Result<PathBuf> {
         let bundled = resolve_data_dir().join("pocket_tts").join(&filename);
         if bundled.is_file() {
             return Ok(bundled);
+        }
+        let assets_bundled = resolve_repo_root()
+            .join("assets")
+            .join("pocket_tts")
+            .join(&filename);
+        if assets_bundled.is_file() {
+            return Ok(assets_bundled);
         }
         download_hf(repo_id, &filename, revision)
             .with_context(|| format!("cannot download {file_path}"))

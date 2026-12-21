@@ -11,9 +11,11 @@
 
 //! Tauri IPC command modules.
 
+pub mod bench;
 pub mod lexical;
 pub mod llm;
 pub mod mcp;
 pub mod radio;
 pub mod skin;
 pub mod tts;
+pub mod weather;

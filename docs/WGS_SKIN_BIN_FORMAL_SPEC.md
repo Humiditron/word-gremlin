@@ -40,7 +40,8 @@ Placing the TOC at the end of the file allows single-pass streaming builders to 
 > * **Bit 0 (0x0000_0001):** `HAS_VOICE — 1` if voice.safetensors is included in the archive; 0 otherwise.  
 > * **Bit 1 (0x0000_0002):** `HAS_THEME_CSS — 1` if theme.css is included; 0 otherwise.  
 > * **Bit 2 (0x0000_0004):** `HAS_ZSTD_DICT — 1` if a shared Zstd dictionary (dict.zstd) is included for frame decompression; 0 otherwise.  
-> * **Bits 3–31:** Reserved (must be 0).
+> * **Bit 3 (0x0000_0008):** `HAS_EXPRESSIVE_VOICE — 1` if an optional expressive voice pack (`voice/voice_manifest.json` + uncompressed `voice/*.safetensors`) is included in the archive; 0 otherwise.  
+> * **Bits 4–31:** Reserved (must be 0).
 
 ## **4. Payload Region & Alignment Rules**
 
@@ -76,7 +77,9 @@ Starting at toc_offset, the TOC contains entry_count packed records with no inte
 		> 1. theme.css (`kind = 2`)  
 		> 2. voice.safetensors (`kind = 3`, `codec = 0`)  
 		> 3. dict.zstd (`kind = 5`, `codec = 0`)  
-		> 4. `frames/<action>/<index:03>.png` (`kind = 4`, zero-padded 3-digit index `000–999`, PNG `color_type` 3 or 6)
+		> 4. `voice/voice_manifest.json` (`kind = 1`, `codec = 0|1`) — optional expressive voice pack manifest (schema_version = 1) with SHA-256 digests  
+		> 5. `voice/anchor.safetensors`, optional `voice/head_b.safetensors`, and optional `fallback_18m` entry (`voice/voice_18m_refl.safetensors`, `kind = 3`, `codec = 0`, 64-byte aligned, SHA-256 verified against `voice_manifest.json`)  
+		> 6. `frames/<action>/<index:03>.png` (`kind = 4`, zero-padded 3-digit index `000–999`, PNG `color_type` 3 or 6)
 
 ## 
 
@@ -92,6 +95,7 @@ Starting at toc_offset, the TOC contains entry_count packed records with no inte
   "frame_height": 1312,
   "fps": 8,
   "voice_bundled": true,
+  "expressive_voice_bundled": false,
   "theme_path": "theme.css",
   "states": {
     "idle":     { "frames": 6, "loop": true,  "pattern": "frames/idle/{index:03}.png" },
@@ -115,7 +119,10 @@ Starting at toc_offset, the TOC contains entry_count packed records with no inte
       "eos_threshold": -1.0,
       "noise_clamp": 1.0,
       "temperature": 0.35,
-      "sampler_decode_steps": 1
+      "sampler_decode_steps": 1,
+      "skin_fx_slot": 1,
+      "skin_fx_glitch": 0.14,
+      "skin_fx_seed": 42
     }
   }
 }
@@ -126,6 +133,19 @@ Starting at toc_offset, the TOC contains entry_count packed records with no inte
 > * All 8 required states (`idle`, `blink`, `sniff`, `smug`, `thinking`, `casting`, `fixed`, `drag`) **must** be present in `states` with `1..=32` frames each.
 > * Every frame PNG across all states **must** match `frame_width × frame_height` and use PNG `color_type` `3` (indexed + `tRNS`) or `6` (RGBA).
 > * Missing states, missing frames, or mismatched dimensions fail loudly on load (zero fallbacks).
+
+### **6.2 Skin-Only Built-In Character FX Table (`1..=32`)**
+
+`persona.voice_params.skin_fx_slot` addresses Word Gremlin's fixed 32-slot built-in character DSP table. These slots are intentionally skin-only and are **not** exposed in the user Settings UI. Active slots execute strictly post-synthesis and hand their `f64` buffer directly to `SPEC-DSP-ORCH-001` Slots `S8–S9` (single-pass loudness calibration and `4x` true-peak limiting; standalone `P5` is omitted).
+
+| Slot | Identifier | Specification | Status |
+| :---: | :--- | :--- | :--- |
+| `1` | `proto-vox` | `SPEC-DSP-PROTO-VOX-001` Rev 1.0.0 (`#3` frozen defaults: `210–5900 Hz`, comb `4.9 ms / 0.39 / 0.27`, buzz `0.38`, ring `85 Hz / 0.22`, glitch `0.14`) | Allocated (`cybernetic`) |
+| `2..=32` | — | Reserved for future skin-only character DSP processors | Unallocated (rejected on load) |
+
+Optional overrides inside `persona.voice_params` for Slot `1`:
+- `skin_fx_glitch` (`f64`, `0.0..=1.0`, default `0.14`)
+- `skin_fx_seed` (`u64`, base PRNG seed mixed per utterance via `SplitMix64`, default `42`)
 
 ## **7. theme.css Contract**
 
