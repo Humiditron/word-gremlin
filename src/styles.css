@@ -516,30 +516,12 @@ input[type="range"]:hover::-webkit-slider-thumb {
 #chat-drawer {
   width: 340px;
   height: 360px;
+  max-height: calc(100vh - 16px);
   display: flex;
   flex-direction: column;
   gap: 8px;
   overflow: hidden;
   background: var(--gremlin-bg);
-}
-
-#chat-drawer:has(.chat-radio-player:not(.hidden)) {
-  height: 452px;
-}
-
-#chat-drawer:has(.chat-weather-popover:not(.hidden)) {
-  --weather-drawer-h: 132px;
-  height: calc(360px + var(--weather-drawer-h));
-  margin-top: calc(-1 * var(--weather-drawer-h));
-}
-
-#chat-drawer:has(.chat-radio-player:not(.hidden)):has(.chat-weather-popover:not(.hidden)) {
-  height: calc(452px + var(--weather-drawer-h));
-  margin-top: calc(-1 * var(--weather-drawer-h));
-}
-
-#chat-drawer.weather-expand-down:has(.chat-weather-popover:not(.hidden)) {
-  margin-top: 0;
 }
 
 .chat-badge-marquee.weather-hover-paused .chat-badge-track {

@@ -64,6 +64,9 @@ export class ChatDrawer {
   private weatherPopoverOpen = false;
   private weatherPopoverHideTimer: number | null = null;
   private weatherBadge: ExternalBadge | null = null;
+  private weatherAddedHeight = 0;
+  private weatherShiftedUp = 0;
+  private radioAddedHeight = 0;
   private offsetX = -350;
   private offsetY = -380;
   private pinnedPos: [number, number] | null = null;
@@ -154,6 +157,7 @@ export class ChatDrawer {
       this.el.classList.add("hidden");
     } else {
       this.el.classList.remove("hidden");
+      this.syncExpansionGeometry();
       this.inputEl.focus();
       await this.refreshStatus();
     }
@@ -162,6 +166,7 @@ export class ChatDrawer {
   public async open(): Promise<void> {
     if (!this.isVisible()) {
       this.el.classList.remove("hidden");
+      this.syncExpansionGeometry();
       this.inputEl.focus();
       await this.refreshStatus();
     }
@@ -208,6 +213,7 @@ export class ChatDrawer {
       }
       this.lastTrackSeq = 0;
       this.radioEl.classList.add("hidden");
+      this.syncExpansionGeometry();
       if (notifyLayout) {
         this.handlers.onLayoutChange?.();
       }
@@ -278,6 +284,7 @@ export class ChatDrawer {
     }
 
     this.updateRadioTime();
+    this.syncExpansionGeometry();
     if (notifyLayout) {
       this.handlers.onLayoutChange?.();
     }
@@ -320,20 +327,69 @@ export class ChatDrawer {
     return remM > 0 ? `${hrs}h ${remM}m` : `${hrs}h`;
   }
 
+  private measureAttachedDelta(el: HTMLElement): number {
+    const rectH = el.getBoundingClientRect().height;
+    if (rectH <= 0) {
+      return 0;
+    }
+    const cs = window.getComputedStyle(el);
+    const parentCs = window.getComputedStyle(this.el);
+    const marginTop = Number.parseFloat(cs.marginTop) || 0;
+    const marginBottom = Number.parseFloat(cs.marginBottom) || 0;
+    const rowGap = Number.parseFloat(parentCs.rowGap);
+    const gap = Number.isFinite(rowGap) ? rowGap : 8;
+    return Math.ceil(rectH + marginTop + marginBottom + gap);
+  }
+
+  private syncExpansionGeometry(): void {
+    if (this.el.classList.contains("hidden")) {
+      return;
+    }
+    const rect = this.el.getBoundingClientRect();
+    if (rect.height <= 0) {
+      return;
+    }
+    const coreHeight = Math.max(140, rect.height - this.weatherAddedHeight - this.radioAddedHeight);
+    const coreTop = rect.top + this.weatherShiftedUp;
+
+    const rawWeatherDelta =
+      this.weatherPopoverEl && !this.weatherPopoverEl.classList.contains("hidden")
+        ? this.measureAttachedDelta(this.weatherPopoverEl)
+        : 0;
+    const rawRadioDelta =
+      this.radioEl && !this.radioEl.classList.contains("hidden")
+        ? this.measureAttachedDelta(this.radioEl)
+        : 0;
+
+    const maxAllowedH = Math.max(140, window.innerHeight - 16);
+    const roundedCore = Math.round(coreHeight);
+    const nextTotalHeight = Math.min(maxAllowedH, Math.round(coreHeight + rawWeatherDelta + rawRadioDelta));
+    const nextRadioAdded = Math.min(rawRadioDelta, Math.max(0, nextTotalHeight - roundedCore));
+    const nextWeatherAdded = Math.min(rawWeatherDelta, Math.max(0, nextTotalHeight - roundedCore - nextRadioAdded));
+    const nextWeatherShift =
+      nextWeatherAdded > 0 ? Math.min(nextWeatherAdded, Math.max(0, Math.floor(coreTop - 8))) : 0;
+
+    if (
+      nextWeatherAdded !== this.weatherAddedHeight ||
+      nextRadioAdded !== this.radioAddedHeight ||
+      nextWeatherShift !== this.weatherShiftedUp
+    ) {
+      this.el.style.height = `${nextTotalHeight}px`;
+      this.el.style.marginTop = nextWeatherShift > 0 ? `${-nextWeatherShift}px` : "";
+      this.weatherAddedHeight = nextWeatherAdded;
+      this.radioAddedHeight = nextRadioAdded;
+      this.weatherShiftedUp = nextWeatherShift;
+    }
+  }
+
   private setWeatherPopoverVisible(visible: boolean): void {
     if (!this.weatherPopoverEl) {
       return;
     }
     const wasHidden = this.weatherPopoverEl.classList.contains("hidden");
-    if (visible && wasHidden) {
-      const rect = this.el.getBoundingClientRect();
-      this.el.classList.toggle("weather-expand-down", rect.top < 148);
-    }
     this.weatherPopoverOpen = visible;
     this.weatherPopoverEl.classList.toggle("hidden", !visible);
-    if (!visible) {
-      this.el.classList.remove("weather-expand-down");
-    }
+    this.syncExpansionGeometry();
     this.marqueeEl?.classList.toggle("weather-hover-paused", visible);
     if (wasHidden !== !visible) {
       this.handlers.onLayoutChange?.();
@@ -890,7 +946,7 @@ export class ChatDrawer {
       startX = ev.clientX;
       startY = ev.clientY;
       origLeft = rect.left;
-      origTop = rect.top;
+      origTop = rect.top + this.weatherShiftedUp;
       this.handlers.onLayoutChange?.();
     });
 
