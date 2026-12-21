@@ -81,8 +81,6 @@ Starting at toc_offset, the TOC contains entry_count packed records with no inte
 		> 5. `voice/anchor.safetensors`, optional `voice/head_b.safetensors`, and optional `fallback_18m` entry (`voice/voice_18m_refl.safetensors`, `kind = 3`, `codec = 0`, 64-byte aligned, SHA-256 verified against `voice_manifest.json`)  
 		> 6. `frames/<action>/<index:03>.png` (`kind = 4`, zero-padded 3-digit index `000–999`, PNG `color_type` 3 or 6)
 
-## 
-
 ## **6. manifest.json Schema (v2)**
 
 ```json

@@ -41,7 +41,7 @@ Word Gremlin runs **local-first** with zero telemetry:
    - Includes **Auto-speak**, universal 10-slot studio mastering presets (`SPEC-DSP-ORCH-001`), skin-only character FX (`Proto-VOX #3` on `cybernetic.wgs`), and runtime voice controls (**Speed** `0.5×–2.0×`, **Temperature**, **Decode Steps**, **Noise Clamp**, **EOS Threshold**).
 6. **Theme-Synced Overlay, `.wgs` v1 Skins, Weather Pill & Live HSV Hue Cycling:**
    - Skins are distributed as single-file, memory-mapped `.wgs` v1 archives (`assets/skins/*.wgs`) served over the `wgs://` custom protocol with strict header, alignment, and CRC-32 validation.
-   - Optional **MET Norway** weather pill cycles inside the chat-header marquee with monochrome SVG icons, a hover-to-expand 3-day outlook popup, and automatic startup + 15-minute background refresh.
+   - Optional **MET Norway** weather pill cycles inside the chat-header marquee with monochrome SVG icons, an attached top-expanding 3-day forecast hood, and automatic startup + 15-minute background refresh.
    - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 20`) and customizable in **Settings → Theme & Colors**.
 
 ## Privacy & Data Handling
@@ -83,7 +83,7 @@ Build optimized release binaries (`word-gremlin.exe`, `gremlin-mcp-tools.exe`, a
 ```powershell
 python scripts/app_scripts/package_release.py
 ```
-Pass `--zip` to also generate `release/WordGremlin-v<version>-Portable.zip`, or `--include-model` to bundle the configured `.gguf` model. Release packaging automatically resets window coordinates, strips API keys, and enables `clipboard_watch` and `mcp.enabled` (with `hue_cycle`, `allow_web`, `tts.enabled`, and `auto_speak` defaulting to `false`).
+Pass `--zip` to also generate `release/WordGremlin-v<version>-Portable.zip` and its matching `.sha256` checksum sidecar (`release/WordGremlin-v<version>-Portable.zip.sha256`), or `--include-model` to bundle the configured `.gguf` model. Release packaging automatically resets window coordinates, strips API keys, and enables `clipboard_watch` and `mcp.enabled` (with `hue_cycle`, `allow_web`, `tts.enabled`, and `auto_speak` defaulting to `false`).
 
 ## Using Word Gremlin
 
@@ -113,7 +113,7 @@ npm run build
 * **Dictionary & Lexicon Data:** Compiled from [Kaikki.org](https://kaikki.org/) English Wiktionary JSONL (`tatuylonen/wiktextract`), licensed under **CC BY-SA 4.0** (separate from the MIT-licensed source code).
 * **Skin Art & Animation Pipeline:** Pixel-art skins (`assets/skins/*.wgs`) authored by Humiditron using **Google Gemini** (`gemini-nano-banana-2.1`, `gemini-omni-1.2-flash`), **Agnes AI** (`Agnes 2.5 Flash`), **GIMP 3**, `ffmpeg`, Pillow, and NumPy.
 * **Google & Google DeepMind Developers:** Thank you to the engineers and researchers behind Gemini, Antigravity, and the developer tools used to build Word Gremlin.
-* **Offline Neural TTS:** [Kyutai Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (`english_18m_refl_2026-10`, **CC BY 4.0** weights / **MIT** inference) via [`gradium-ai/xn-ptts`](https://github.com/gradium-ai/xn-ptts) & [`LaurentMazare/xn`](https://github.com/LaurentMazare/xn).
+* **Offline Neural TTS:** [Kyutai Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (`english_18m_refl_2026-10` and `100m-v2`, **CC BY 4.0** weights / **MIT** inference) via [`Humiditron/xn-ptts`](https://github.com/Humiditron/xn-ptts) (fork of `gradium-ai/xn-ptts`) & [`LaurentMazare/xn`](https://github.com/LaurentMazare/xn).
 * **Offline Grammar & Linting:** [Harper (`harper-core`)](https://github.com/automattic/harper) (**Apache-2.0**).
 * **Local LLM Runtime (Optional):** [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (**MIT**).
 * **Pandora Radio Protocol (`crates/gremlin-radio-mcp`):** Pure-Rust port of the `libpiano` Pandora JSON API and Blowfish-ECB C implementation from [`pianobar`](https://codeberg.org/purplesym/pianobar) (**MIT**).
