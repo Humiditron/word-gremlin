@@ -209,4 +209,16 @@ skins_src/
 
 > 1. Run `normalize_sprites.py` to align brightness, hue, and saturation across per-action frames into `000..NNN.png`.  
 > 2. Run `bayer_dither.py` to apply ordered Bayer dithering (`--mode channel` or `--mode palette`).  
-> 3. Run `pack_wgs.py <staged_skin_dir> skins/<skin_id>.wgs` to validate all states/dimensions, compress payloads, pad all blobs to 64-byte alignment, compute CRC-32 checksums, and emit the final binary.
+> 3. Run `pack_wgs.py <staged_skin_dir> assets/skins/<skin_id>.wgs` to validate all states/dimensions, compress payloads, pad all blobs to 64-byte alignment, compute CRC-32 checksums, and emit the final binary.
+
+## **10. Pixel-Art Authoring & Validation Guardrails**
+
+Word Gremlin skins target crisp pixel art (`image-rendering: pixelated`, nearest-neighbor scaling, straight alpha transparency):
+
+1. **Grid-Constrained Scaling:** Author at a compact base resolution (`32x32` or `64x64`) or downscale strictly via **nearest-neighbor** (`Resampling.NEAREST`)—never bilinear, bicubic, or Lanczos. Keep a 1–2 px dark outline for legibility over light and dark windows.
+2. **Required Animation States:** `idle` (loop), `blink`, `sniff`, `smug`, `thinking` (loop), `casting` (loop), `fixed`, `drag` (loop).
+3. **Exact Geometry & Alpha Hygiene:** Every frame PNG in a skin must share identical `frame_width × frame_height` dimensions (`32..=2048`, `frames <= 32`) using `RGBA` (`color_type=6`) or indexed palette + `tRNS` (`color_type=3`). Snap pixels with `0 < alpha < 64` to `0` to prevent alpha halo fringes.
+4. **Theme CSS & Dynamic Prompts:** Define `--gremlin-bg`, `--gremlin-fg`, `--gremlin-accent`, `--gremlin-border`, `--gremlin-danger`, and `--gremlin-ok` in `theme.css` without external URLs or scripts. Do **not** hardcode MCP tool lists inside `manifest.json` `persona.system_prompt`—enabled tools are injected dynamically at runtime.
+5. **Decompression Bounds:** Runtime Zstd decompression enforces a `64 MiB` per-entry cap (`MAX_ENTRY_BYTES`) alongside strict mmap slice bounds checks.
+
+For the full authoring scripts and GIMP 3 plug-ins, see [scripts/skin_tools/README.md](../scripts/skin_tools/README.md).

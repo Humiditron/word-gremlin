@@ -1,14 +1,7 @@
-import type { LoadedSkin } from "./types";
+import { DisposableBag } from "./lifecycle";
+import type { GremlinState, LoadedSkin } from "./types";
 
-export type GremlinState =
-  | "idle"
-  | "blink"
-  | "sniff"
-  | "smug"
-  | "thinking"
-  | "casting"
-  | "fixed"
-  | "drag";
+export type { GremlinState };
 
 export class SpriteAnimator {
   private canvas: HTMLCanvasElement;
@@ -32,6 +25,7 @@ export class SpriteAnimator {
   private onMoveCallback?: (x: number, y: number) => void;
   private onClickCallback?: () => void;
   private onDragChangeCallback?: (dragging: boolean) => void;
+  private bag = new DisposableBag();
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -314,18 +308,19 @@ export class SpriteAnimator {
     let downX = 0;
     let downY = 0;
 
-    this.canvas.addEventListener("mousedown", (ev: MouseEvent) => {
-      if (ev.button !== 0) {
+    this.bag.listen(this.canvas, "mousedown", (ev: Event) => {
+      const mev = ev as MouseEvent;
+      if (mev.button !== 0) {
         return;
       }
       pointerDown = true;
-      downX = ev.clientX;
-      downY = ev.clientY;
-      this.dragOffsetX = ev.clientX - this.originX;
-      this.dragOffsetY = ev.clientY - this.originY;
+      downX = mev.clientX;
+      downY = mev.clientY;
+      this.dragOffsetX = mev.clientX - this.originX;
+      this.dragOffsetY = mev.clientY - this.originY;
     });
 
-    window.addEventListener("mousemove", (ev: MouseEvent) => {
+    this.bag.listen(window, "mousemove", (ev: MouseEvent) => {
       if (!pointerDown) {
         return;
       }
@@ -340,7 +335,7 @@ export class SpriteAnimator {
       this.setOrigin(ev.clientX - this.dragOffsetX, ev.clientY - this.dragOffsetY);
     });
 
-    window.addEventListener("mouseup", (ev: MouseEvent) => {
+    this.bag.listen(window, "mouseup", (ev: MouseEvent) => {
       if (!pointerDown || ev.button !== 0) {
         return;
       }
@@ -352,9 +347,17 @@ export class SpriteAnimator {
       }
     });
 
-    this.canvas.addEventListener("dblclick", (ev: MouseEvent) => {
+    this.bag.listen(this.canvas, "dblclick", (ev: MouseEvent) => {
       ev.preventDefault();
       this.onClickCallback?.();
     });
+  }
+
+  public dispose(): void {
+    if (this.timerId !== null) {
+      window.clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+    this.bag.dispose();
   }
 }

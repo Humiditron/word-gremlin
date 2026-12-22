@@ -2,6 +2,7 @@
 """Build single-source Kaikki SQLite dictionary (dict.db) and compile lexicon.fst."""
 
 import argparse
+import contextlib
 import gzip
 import json
 import os
@@ -199,6 +200,7 @@ def parse_kaikki(kaikki_path: Path):
     lexicon_agg: dict[str, list] = {}
 
     lines_read = 0
+    malformed_json = 0
 
     with open_kaikki_stream(kaikki_path) as fh:
         for raw_line in fh:
@@ -214,6 +216,7 @@ def parse_kaikki(kaikki_path: Path):
             try:
                 entry = json.loads(line)
             except json.JSONDecodeError:
+                malformed_json += 1
                 continue
 
             if entry.get("lang_code") != "en":
@@ -438,6 +441,11 @@ def parse_kaikki(kaikki_path: Path):
     for word, (lemma, pos_mask, flags, ipa, weight) in lexicon_agg.items():
         lexicon_rows.append((word, lemma, pos_mask, flags, ipa, weight))
 
+    if malformed_json > 0:
+        print(
+            f"WARN: Skipped {malformed_json:,} malformed JSON lines in {kaikki_path}",
+            file=sys.stderr,
+        )
     print(
         f"Parsed {lines_read:,} Kaikki lines -> "
         f"{len(lexicon_rows):,} lexicon keys, {len(entry_rows):,} cold-path entries"
@@ -464,15 +472,16 @@ def compile_fst(db_path: Path, fst_path: Path) -> int:
         str(fst_path),
     ]
     print(f"Compiling FST: {' '.join(cmd)}")
-    proc = subprocess.run(cmd, cwd=repo_root)
+    proc = subprocess.run(cmd, cwd=repo_root, check=False)
     return proc.returncode
 
 
 def main() -> int:
+    repo_root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(
         description="Build single-source Kaikki SQLite dictionary (dict.db) and compile lexicon.fst."
     )
-    parser.add_argument("--out-dir", type=Path, default=Path("assets"))
+    parser.add_argument("--out-dir", type=Path, default=repo_root / "assets")
     parser.add_argument(
         "--kaikki-path",
         type=Path,
@@ -508,90 +517,94 @@ def main() -> int:
     if tmp_db_path.exists():
         tmp_db_path.unlink()
 
-    conn = sqlite3.connect(tmp_db_path)
-    cur = conn.cursor()
-    cur.execute("PRAGMA page_size = 8192;")
-    cur.execute("PRAGMA journal_mode = OFF;")
-    cur.execute("PRAGMA synchronous = OFF;")
-    cur.execute("PRAGMA temp_store = MEMORY;")
+    with contextlib.closing(sqlite3.connect(tmp_db_path)) as conn:
+        cur = conn.cursor()
+        cur.execute("PRAGMA page_size = 8192;")
+        cur.execute("PRAGMA journal_mode = OFF;")
+        cur.execute("PRAGMA synchronous = OFF;")
+        cur.execute("PRAGMA temp_store = MEMORY;")
 
-    cur.execute(
-        """
-        CREATE TABLE lexicon (
-            word TEXT PRIMARY KEY,
-            lemma TEXT NOT NULL,
-            pos_mask INTEGER NOT NULL,
-            flags INTEGER NOT NULL,
-            ipa TEXT NOT NULL,
-            weight INTEGER NOT NULL
-        ) WITHOUT ROWID
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE entries (
-            word TEXT PRIMARY KEY,
-            pos TEXT NOT NULL,
-            ipa TEXT NOT NULL,
-            hyphenation TEXT NOT NULL,
-            senses_json TEXT NOT NULL,
-            thesaurus_json TEXT NOT NULL,
-            etymology TEXT NOT NULL
-        ) WITHOUT ROWID
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE user_dictionary (
-            word TEXT PRIMARY KEY,
-            pos TEXT NOT NULL DEFAULT 'custom',
-            definition TEXT NOT NULL DEFAULT '',
-            added_at TEXT NOT NULL DEFAULT (datetime('now'))
-        ) WITHOUT ROWID
-        """
-    )
-
-    cur.executemany(
-        "INSERT INTO lexicon (word, lemma, pos_mask, flags, ipa, weight) VALUES (?, ?, ?, ?, ?, ?)",
-        lexicon_rows,
-    )
-    cur.executemany(
-        "INSERT INTO entries (word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        entry_rows,
-    )
-
-    # Overlay curated entries
-    curated_entries = [
-        (
-            w,
-            pos,
-            ipa,
-            hyph,
-            json.dumps(senses, separators=(",", ":"), ensure_ascii=False),
-            json.dumps(thes, separators=(",", ":"), ensure_ascii=False),
-            etym,
+        cur.execute(
+            """
+            CREATE TABLE lexicon (
+                word TEXT PRIMARY KEY,
+                lemma TEXT NOT NULL,
+                pos_mask INTEGER NOT NULL,
+                flags INTEGER NOT NULL,
+                ipa TEXT NOT NULL,
+                weight INTEGER NOT NULL
+            ) WITHOUT ROWID
+            """
         )
-        for (w, pos, ipa, hyph, senses, thes, etym, _pm, _wt) in CURATED_OVERRIDES
-    ]
-    curated_lexicon = [
-        (w, "", pos_mask, 0, ipa, weight)
-        for (w, _pos, ipa, _hyph, _senses, _thes, _etym, pos_mask, weight) in CURATED_OVERRIDES
-    ]
-    cur.executemany(
-        "INSERT OR REPLACE INTO entries (word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        curated_entries,
-    )
-    cur.executemany(
-        "INSERT OR REPLACE INTO lexicon (word, lemma, pos_mask, flags, ipa, weight) VALUES (?, ?, ?, ?, ?, ?)",
-        curated_lexicon,
-    )
+        cur.execute(
+            """
+            CREATE TABLE entries (
+                word TEXT PRIMARY KEY,
+                pos TEXT NOT NULL,
+                ipa TEXT NOT NULL,
+                hyphenation TEXT NOT NULL,
+                senses_json TEXT NOT NULL,
+                thesaurus_json TEXT NOT NULL,
+                etymology TEXT NOT NULL
+            ) WITHOUT ROWID
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE user_dictionary (
+                word TEXT PRIMARY KEY,
+                pos TEXT NOT NULL DEFAULT 'custom',
+                definition TEXT NOT NULL DEFAULT '',
+                added_at TEXT NOT NULL DEFAULT (datetime('now'))
+            ) WITHOUT ROWID
+            """
+        )
 
-    conn.commit()
-    total_entries = cur.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-    total_lexicon = cur.execute("SELECT COUNT(*) FROM lexicon").fetchone()[0]
+        cur.executemany(
+            "INSERT INTO lexicon (word, lemma, pos_mask, flags, ipa, weight) VALUES (?, ?, ?, ?, ?, ?)",
+            lexicon_rows,
+        )
+        cur.executemany(
+            "INSERT INTO entries (word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            entry_rows,
+        )
 
-    if total_entries < args.min_entries or total_lexicon < args.min_entries:
-        conn.close()
+        # Overlay curated entries
+        curated_entries = [
+            (
+                w,
+                pos,
+                ipa,
+                hyph,
+                json.dumps(senses, separators=(",", ":"), ensure_ascii=False),
+                json.dumps(thes, separators=(",", ":"), ensure_ascii=False),
+                etym,
+            )
+            for (w, pos, ipa, hyph, senses, thes, etym, _pm, _wt) in CURATED_OVERRIDES
+        ]
+        curated_lexicon = [
+            (w, "", pos_mask, 0, ipa, weight)
+            for (w, _pos, ipa, _hyph, _senses, _thes, _etym, pos_mask, weight) in CURATED_OVERRIDES
+        ]
+        cur.executemany(
+            "INSERT OR REPLACE INTO entries (word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            curated_entries,
+        )
+        cur.executemany(
+            "INSERT OR REPLACE INTO lexicon (word, lemma, pos_mask, flags, ipa, weight) VALUES (?, ?, ?, ?, ?, ?)",
+            curated_lexicon,
+        )
+
+        conn.commit()
+        total_entries = cur.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+        total_lexicon = cur.execute("SELECT COUNT(*) FROM lexicon").fetchone()[0]
+
+        too_few = total_entries < args.min_entries or total_lexicon < args.min_entries
+        if not too_few:
+            cur.execute("VACUUM;")
+            cur.execute("ANALYZE;")
+
+    if too_few:
         tmp_db_path.unlink(missing_ok=True)
         print(
             f"ALERT: Built dict.db has {total_entries} entries / {total_lexicon} lexicon keys (expected >= {args.min_entries})",
@@ -599,9 +612,6 @@ def main() -> int:
         )
         return 1
 
-    cur.execute("VACUUM;")
-    cur.execute("ANALYZE;")
-    conn.close()
     tmp_db_path.replace(db_path)
 
     db_mb = db_path.stat().st_size / (1024 * 1024)

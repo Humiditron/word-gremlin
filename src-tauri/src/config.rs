@@ -16,7 +16,68 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Coalesce window for [`AppConfig::save_debounced`] background writes.
+pub const CONFIG_SAVE_DEBOUNCE_MS: u64 = 150;
+
+#[derive(Default)]
+struct PendingConfigWrite {
+    snapshot: Option<AppConfig>,
+    flush_at: Option<Instant>,
+}
+
+fn config_writer() -> &'static Arc<(Mutex<PendingConfigWrite>, Condvar)> {
+    static WRITER: OnceLock<Arc<(Mutex<PendingConfigWrite>, Condvar)>> = OnceLock::new();
+    WRITER.get_or_init(|| {
+        let pair = Arc::new((Mutex::new(PendingConfigWrite::default()), Condvar::new()));
+        let thread_pair = Arc::clone(&pair);
+        // Spawn a single daemon thread to coalesce rapid saves in order.
+        if let Err(err) = thread::Builder::new()
+            .name("wg-config-writer".to_string())
+            .spawn(move || loop {
+                let (lock, cvar) = &*thread_pair;
+                let to_write = {
+                    let Ok(mut pending) = lock.lock() else {
+                        return;
+                    };
+                    loop {
+                        let Some(deadline) = pending.flush_at else {
+                            let Ok(next) = cvar.wait(pending) else {
+                                return;
+                            };
+                            pending = next;
+                            continue;
+                        };
+                        let now = Instant::now();
+                        if now >= deadline {
+                            pending.flush_at = None;
+                            break pending.snapshot.take();
+                        }
+                        let wait = deadline.saturating_duration_since(now);
+                        let Ok((next, _)) = cvar.wait_timeout(pending, wait) else {
+                            return;
+                        };
+                        pending = next;
+                    }
+                };
+                if let Some(cfg) = to_write {
+                    if let Err(err) = cfg.save() {
+                        tracing::warn!(error = %err, "Debounced config save failed");
+                    }
+                }
+            })
+        {
+            tracing::error!(
+                error = %err,
+                "Failed to spawn wg-config-writer thread; debounced config saves disabled"
+            );
+        }
+        pair
+    })
+}
 
 /// Validated non-zero TCP port number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,7 +381,11 @@ const fn default_llm_top_p() -> f32 {
 }
 
 const fn default_llm_local_max_tokens() -> u32 {
-    512
+    2048
+}
+
+const fn default_llm_reasoning_budget() -> u32 {
+    384
 }
 
 fn default_openai_base_url() -> String {
@@ -462,6 +527,8 @@ pub struct LlmConfig {
     pub top_p: f32,
     #[serde(default = "default_llm_local_max_tokens")]
     pub max_tokens: u32,
+    #[serde(default = "default_llm_reasoning_budget")]
+    pub reasoning_budget: u32,
     pub model_filename: String,
     pub models_dir: String,
     pub active_backend: String,
@@ -971,10 +1038,26 @@ impl AppConfig {
             merge_json_values(&mut merged, &user_val);
         }
 
-        serde_json::from_value(merged).map_err(|source| ConfigError::Parse {
-            context: "Failed to deserialize merged config".to_string(),
-            source,
-        })
+        let mut cfg: Self =
+            serde_json::from_value(merged).map_err(|source| ConfigError::Parse {
+                context: "Failed to deserialize merged config".to_string(),
+                source,
+            })?;
+
+        if let Some(data_dir) = user_path.parent() {
+            let stored = gremlin_protocol::creds::load_api_keys_hash(data_dir);
+            if !stored.gemini.trim().is_empty() {
+                cfg.llm.gemini.api_key = stored.gemini.trim().to_string();
+            }
+            if !stored.openrouter.trim().is_empty() {
+                cfg.llm.openrouter.api_key = stored.openrouter.trim().to_string();
+            }
+            if !stored.agnes.trim().is_empty() {
+                cfg.llm.agnes.api_key = stored.agnes.trim().to_string();
+            }
+        }
+
+        Ok(cfg)
     }
 
     /// Persist user overrides (settings differing from `config.default.json`) to
@@ -990,11 +1073,50 @@ impl AppConfig {
         self.save_to_user_path(&default_path, &user_path)
     }
 
+    /// Coalesces rapid config writes onto a single background writer thread (`WG-PAT-006`)
+    /// so slider/drag/toggle bursts flush once after [`CONFIG_SAVE_DEBOUNCE_MS`] of quiet.
+    pub fn save_debounced(&self) {
+        let (lock, cvar) = &**config_writer();
+        if let Ok(mut pending) = lock.lock() {
+            pending.snapshot = Some(self.clone());
+            pending.flush_at =
+                Some(Instant::now() + Duration::from_millis(CONFIG_SAVE_DEBOUNCE_MS));
+            cvar.notify_one();
+        }
+    }
+
+    /// Synchronously writes any pending debounced config snapshot to disk (call on quit).
+    pub fn flush_pending_saves() {
+        let snapshot = {
+            let (lock, _) = &**config_writer();
+            lock.lock().ok().and_then(|mut pending| {
+                pending.flush_at = None;
+                pending.snapshot.take()
+            })
+        };
+        if let Some(cfg) = snapshot {
+            if let Err(err) = cfg.save() {
+                tracing::warn!(error = %err, "Failed to flush pending config save on shutdown");
+            }
+        }
+    }
+
     fn save_to_user_path(&self, default_path: &Path, user_path: &Path) -> Result<(), ConfigError> {
-        let current_val = serde_json::to_value(self).map_err(|source| ConfigError::Serialize {
-            context: "Failed to serialize config".to_string(),
-            source,
-        })?;
+        let mut sanitized = self.clone();
+        let keys = gremlin_protocol::creds::StoredApiKeys {
+            gemini: sanitized.llm.gemini.api_key.trim().to_string(),
+            openrouter: sanitized.llm.openrouter.api_key.trim().to_string(),
+            agnes: sanitized.llm.agnes.api_key.trim().to_string(),
+        };
+        sanitized.llm.gemini.api_key.clear();
+        sanitized.llm.openrouter.api_key.clear();
+        sanitized.llm.agnes.api_key.clear();
+
+        let current_val =
+            serde_json::to_value(&sanitized).map_err(|source| ConfigError::Serialize {
+                context: "Failed to serialize config".to_string(),
+                source,
+            })?;
 
         let diff_val = if default_path.is_file() {
             let raw_default =
@@ -1026,6 +1148,12 @@ impl AppConfig {
             fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
                 context: format!("Failed to create config directory {}", parent.display()),
                 source,
+            })?;
+            gremlin_protocol::creds::save_api_keys_hash(parent, &keys).map_err(|err| {
+                ConfigError::Io {
+                    context: format!("Failed to write encrypted api_keys.hash: {err}"),
+                    source: std::io::Error::other(err),
+                }
             })?;
         }
         let json = serde_json::to_string_pretty(&serde_json::Value::Object(out_map)).map_err(
@@ -1377,5 +1505,38 @@ mod tests {
         mcp.allow_web = true;
         assert!(mcp.is_tool_enabled("web_dict_lookup"));
         assert!(!mcp.is_tool_enabled("get_current_weather"));
+    }
+
+    #[test]
+    fn api_keys_persist_encrypted_in_hash_not_user_json() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let default_path = AppConfig::config_file_path();
+        let user_path = dir.path().join("config.user.json");
+        let hash_path = dir.path().join("api_keys.hash");
+
+        let mut cfg = AppConfig::load_with_user_overlay(&default_path, &user_path)
+            .expect("load default config");
+        cfg.llm.gemini.api_key = "AIza-encrypted-secret".to_string();
+        cfg.llm.openrouter.api_key = "sk-or-encrypted".to_string();
+        cfg.llm.agnes.api_key = "agnes-encrypted".to_string();
+        cfg.save_to_user_path(&default_path, &user_path)
+            .expect("save config with encrypted keys");
+
+        let user_raw = fs::read_to_string(&user_path).expect("read config.user.json");
+        assert!(!user_raw.contains("AIza-encrypted-secret"));
+        assert!(!user_raw.contains("sk-or-encrypted"));
+        assert!(!user_raw.contains("agnes-encrypted"));
+
+        let hash_raw = fs::read_to_string(&hash_path).expect("read api_keys.hash");
+        assert!(hash_raw.starts_with("WGPH1:"));
+        assert!(!hash_raw.contains("AIza-encrypted-secret"));
+        assert!(!hash_raw.contains("sk-or-encrypted"));
+        assert!(!hash_raw.contains("agnes-encrypted"));
+
+        let reloaded = AppConfig::load_with_user_overlay(&default_path, &user_path)
+            .expect("reload encrypted keys");
+        assert_eq!(reloaded.llm.gemini.api_key, "AIza-encrypted-secret");
+        assert_eq!(reloaded.llm.openrouter.api_key, "sk-or-encrypted");
+        assert_eq!(reloaded.llm.agnes.api_key, "agnes-encrypted");
     }
 }

@@ -133,6 +133,7 @@ export interface LlmSettings {
   top_k: number;
   top_p: number;
   max_tokens: number;
+  reasoning_budget: number;
   remotes: Record<string, RemoteProviderSettings>;
 }
 
@@ -245,6 +246,7 @@ export interface TtsStatus {
   expressive_hybrid_mode: string | null;
   dsp_profile: string;
   loaded: boolean;
+  loading: boolean;
   model: string;
   quant: string;
   quantize_mimi: boolean;
@@ -382,3 +384,42 @@ export interface RadioPlayerState {
   last_error: string | null;
   updated_at_ms: number;
 }
+
+export type GremlinState =
+  | "idle"
+  | "blink"
+  | "sniff"
+  | "smug"
+  | "thinking"
+  | "casting"
+  | "fixed"
+  | "drag";
+
+export interface HitRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type PanelsAction =
+  | { type: "animator-state"; state: GremlinState; nextState?: GremlinState }
+  | { type: "apply-skin"; skin: LoadedSkin; preservePos: boolean; scale?: number }
+  | { type: "skin-scale"; scale: number }
+  | { type: "state-fps"; map: Record<string, number> }
+  | { type: "bubble-auto-hide"; seconds: number }
+  | { type: "quick-inspect"; report: LexicalReport }
+  | { type: "speak-text"; text: string; sourceId?: string }
+  | { type: "stop-speak" }
+  | { type: "theme-color"; themeColor: ThemeColorSettings }
+  | { type: "tts-auto-speak"; enabled: boolean }
+  | { type: "radio-squelch"; enabled: boolean }
+  | { type: "tts-status"; status: TtsStatus }
+  | { type: "bubble-alert"; title: string; message: string; level?: "info" | "warn" | "error" };
+
+export type MainEvent =
+  | { type: "speak-state"; id: string | null }
+  | { type: "tts-status"; status: TtsStatus }
+  | { type: "mascot-origin"; x: number; y: number }
+  | { type: "mascot-toggle-chat" }
+  | { type: "radio-squelch"; squelched: boolean };

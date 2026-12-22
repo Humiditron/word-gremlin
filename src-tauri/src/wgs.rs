@@ -313,11 +313,34 @@ impl WgsArchive {
         self.entries.contains_key(vpath)
     }
 
+    /// Maximum permitted uncompressed size for a single `.wgs` entry (`64 MiB`, WG-PAT-016).
+    pub const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+
+    /// Bounds-checked slice lookup into the memory-mapped `.wgs` archive (WG-PAT-023).
+    fn entry_mmap_slice(&self, vpath: &str, entry: &TocEntry) -> Result<&[u8], SkinError> {
+        let start = usize::try_from(entry.data_offset).map_err(|_| {
+            SkinError::Validation(format!("Entry '{vpath}' data_offset overflows usize"))
+        })?;
+        let len = usize::try_from(entry.stored_size).map_err(|_| {
+            SkinError::Validation(format!("Entry '{vpath}' stored_size overflows usize"))
+        })?;
+        let end = start.checked_add(len).ok_or_else(|| {
+            SkinError::Validation(format!("Entry '{vpath}' byte range overflows usize"))
+        })?;
+        self.mmap.get(start..end).ok_or_else(|| {
+            SkinError::Validation(format!(
+                "Entry '{vpath}' range {start}..{end} exceeds archive length {}",
+                self.mmap.len()
+            ))
+        })
+    }
+
     /// Returns a zero-copy slice for an uncompressed (`codec == 0`) entry after verifying CRC-32.
     ///
     /// # Errors
     ///
-    /// Returns an error if `vpath` is missing, is compressed, or fails CRC-32 verification.
+    /// Returns an error if `vpath` is missing, is compressed, exceeds archive bounds,
+    /// or fails CRC-32 verification.
     pub fn raw_slice(&self, vpath: &str) -> Result<&[u8], SkinError> {
         let entry = self
             .entries
@@ -329,9 +352,7 @@ impl WgsArchive {
                 entry.codec
             )));
         }
-        let start = entry.data_offset as usize;
-        let end = start + entry.stored_size as usize;
-        let slice = &self.mmap[start..end];
+        let slice = self.entry_mmap_slice(vpath, entry)?;
         let actual_crc = crc32_ieee(slice);
         if actual_crc != entry.crc32 {
             return Err(SkinError::Validation(format!(
@@ -342,31 +363,46 @@ impl WgsArchive {
         Ok(slice)
     }
 
-    /// Reads and decompresses `vpath`, verifying uncompressed size and IEEE CRC-32.
+    /// Reads and decompresses `vpath`, verifying uncompressed size cap and IEEE CRC-32.
     ///
     /// # Errors
     ///
-    /// Returns an error if `vpath` is missing, uses an unsupported codec, fails decompression,
-    /// or fails size/CRC-32 verification.
+    /// Returns an error if `vpath` is missing, exceeds [`Self::MAX_ENTRY_BYTES`],
+    /// uses an unsupported codec, fails decompression, or fails size/CRC-32 verification.
     pub fn read_entry(&self, vpath: &str) -> Result<Vec<u8>, SkinError> {
         let entry = self
             .entries
             .get(vpath)
             .ok_or_else(|| SkinError::Validation(format!("Missing .wgs entry '{vpath}'")))?;
-        let start = entry.data_offset as usize;
-        let end = start + entry.stored_size as usize;
-        let stored = &self.mmap[start..end];
+        if entry.uncompressed_size > Self::MAX_ENTRY_BYTES {
+            return Err(SkinError::Validation(format!(
+                "Entry '{vpath}' uncompressed size {} exceeds limit {} bytes",
+                entry.uncompressed_size,
+                Self::MAX_ENTRY_BYTES
+            )));
+        }
+        let stored = self.entry_mmap_slice(vpath, entry)?;
 
         let raw = match entry.codec {
             CODEC_RAW => stored.to_vec(),
             CODEC_ZSTD => {
-                let mut decoder = zstd::stream::Decoder::new(stored).map_err(|e| {
+                let decoder = zstd::stream::Decoder::new(stored).map_err(|e| {
                     SkinError::Validation(format!("Zstd decoder init failed on '{vpath}': {e}"))
                 })?;
-                let mut out = Vec::with_capacity(entry.uncompressed_size as usize);
-                decoder.read_to_end(&mut out).map_err(|e| {
+                let cap = usize::try_from(entry.uncompressed_size)
+                    .unwrap_or(0)
+                    .min(4 * 1024 * 1024);
+                let mut out = Vec::with_capacity(cap);
+                let limit = Self::MAX_ENTRY_BYTES.saturating_add(1);
+                decoder.take(limit).read_to_end(&mut out).map_err(|e| {
                     SkinError::Validation(format!("Zstd decompress failed on '{vpath}': {e}"))
                 })?;
+                if out.len() as u64 > Self::MAX_ENTRY_BYTES {
+                    return Err(SkinError::Validation(format!(
+                        "Entry '{vpath}' decompressed stream exceeds limit {} bytes",
+                        Self::MAX_ENTRY_BYTES
+                    )));
+                }
                 out
             }
             other => {
@@ -544,5 +580,21 @@ mod tests {
                 .expect("raw anchor"),
             anchor
         );
+    }
+
+    #[test]
+    fn rejects_oversized_uncompressed_entry() {
+        let payload = b"hello world";
+        let bytes = build_test_wgs(&[("manifest.json", CODEC_ZSTD, KIND_MANIFEST, payload)]);
+        let tmp = NamedTempFile::new().expect("temp oversized wgs");
+        std::fs::write(tmp.path(), &bytes).expect("write oversized wgs");
+        let mut archive = WgsArchive::open(tmp.path()).expect("open oversized wgs");
+        if let Some(entry) = archive.entries.get_mut("manifest.json") {
+            entry.uncompressed_size = WgsArchive::MAX_ENTRY_BYTES + 1;
+        }
+        let err = archive
+            .read_entry("manifest.json")
+            .expect_err("must reject entry above MAX_ENTRY_BYTES");
+        assert!(err.to_string().contains("exceeds limit"));
     }
 }

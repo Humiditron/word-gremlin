@@ -500,7 +500,7 @@ pub fn get_weather_settings(state: State<'_, AppState>) -> Result<WeatherSetting
 /// Returns an error if coordinates are half-specified, non-finite, out of WGS84 bounds,
 /// `unit` is unrecognized, or saving `config.user.json` fails.
 #[tauri::command]
-pub fn save_weather_settings(
+pub async fn save_weather_settings(
     state: State<'_, AppState>,
     latitude: Option<f64>,
     longitude: Option<f64>,
@@ -545,13 +545,20 @@ pub fn save_weather_settings(
         cfg.weather.longitude = lon_opt;
         cfg.weather.place_label = place_label.trim().to_string();
         cfg.weather.unit = normalized_unit;
-        cfg.save().map_err(|e| e.to_string())?;
         cfg.clone()
     };
 
-    if let Err(err) = state.sidecar.update_config(updated_cfg.clone()) {
-        tracing::warn!("Failed to sync weather config to sidecar: {err}");
-    }
+    let cfg_for_worker = updated_cfg.clone();
+    let sidecar = std::sync::Arc::clone(&state.sidecar);
+    tokio::task::spawn_blocking(move || {
+        cfg_for_worker.save().map_err(|e| e.to_string())?;
+        if let Err(err) = sidecar.update_config(cfg_for_worker) {
+            tracing::warn!("Failed to sync weather config to sidecar: {err}");
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("Save weather settings task failed: {e}"))??;
 
     if is_weather_reporting_enabled(&updated_cfg) {
         let refresh_cfg = updated_cfg.clone();

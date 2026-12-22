@@ -1,3 +1,5 @@
+import { logIpcError } from "../ipc_errors";
+import { DisposableBag } from "../lifecycle";
 import type { SkinPreview } from "../types";
 import { ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
 
@@ -23,14 +25,22 @@ export class GeneralSection {
   private nativeHeight = 128;
   private highlightedSkinIdx = -1;
   private previewReqSeq = 0;
+  private skinsReqSeq = 0;
   private previewCache = new Map<string, SkinPreview>();
   private previewImageCache = new Map<string, HTMLImageElement>();
+  private bodyEl: HTMLDivElement;
+  private bag = new DisposableBag();
+
+  public dispose(): void {
+    this.bag.dispose();
+  }
 
   constructor(private handlers: ConfigHandlers) {
     const { details, body } = makeCollapsibleSection("General & Skin", true, () =>
       this.handlers.onLayoutChange?.(),
     );
     this.details = details;
+    this.bodyEl = body;
     this.build(body);
   }
 
@@ -98,7 +108,7 @@ export class GeneralSection {
     mountRoot.appendChild(this.skinPickerMenuEl);
     mountRoot.appendChild(this.skinPreviewEl);
 
-    window.addEventListener("mousedown", (ev: MouseEvent) => {
+    this.bag.listen(window, "mousedown", (ev: MouseEvent) => {
       if (!this.isSkinMenuOpen()) return;
       const target = ev.target as Node | null;
       if (
@@ -236,8 +246,10 @@ export class GeneralSection {
   }
 
   public async refreshSkins(): Promise<void> {
+    const reqId = ++this.skinsReqSeq;
     try {
       const skins = await this.handlers.onListSkins();
+      if (reqId !== this.skinsReqSeq) return;
       this.skinList = skins;
       if (this.skinPickerBtnEl && this.activeSkinId) {
         this.skinPickerBtnEl.textContent = this.activeSkinId;
@@ -245,8 +257,10 @@ export class GeneralSection {
         this.skinPickerBtnEl.textContent = skins[0];
       }
       this.renderSkinMenuOptions();
-    } catch {
-      // Ignore if offline
+    } catch (err) {
+      if (reqId === this.skinsReqSeq) {
+        logIpcError("refreshSkins", err);
+      }
     }
   }
 
@@ -340,6 +354,8 @@ export class GeneralSection {
       }
     }
     if (reqId !== this.previewReqSeq || !this.isSkinMenuOpen()) return;
+    const resolvedPreview = preview;
+    if (!resolvedPreview) return;
     let img = this.previewImageCache.get(skinId);
     if (!img) {
       try {
@@ -348,10 +364,11 @@ export class GeneralSection {
           decoded.crossOrigin = "anonymous";
           decoded.onload = () => resolve(decoded);
           decoded.onerror = () => reject(new Error(`Failed to decode idle preview for ${skinId}`));
-          decoded.src = preview!.idle_frame_url;
+          decoded.src = resolvedPreview.idle_frame_url;
         });
         this.previewImageCache.set(skinId, img);
-      } catch {
+      } catch (err) {
+        logIpcError(`decodeSkinPreview(${skinId})`, err);
         return;
       }
     }
@@ -377,6 +394,13 @@ export class GeneralSection {
   private async selectSkinFromPicker(skinId: string): Promise<void> {
     this.closeSkinPicker(false);
     this.setActiveSkin(skinId);
-    await this.handlers.onSelectSkin(skinId);
+    this.bodyEl.classList.add("config-section-busy");
+    this.bodyEl.setAttribute("aria-busy", "true");
+    try {
+      await this.handlers.onSelectSkin(skinId);
+    } finally {
+      this.bodyEl.classList.remove("config-section-busy");
+      this.bodyEl.setAttribute("aria-busy", "false");
+    }
   }
 }

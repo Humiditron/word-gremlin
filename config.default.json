@@ -36,9 +36,9 @@
     "provider": "openrouter",
     "host": "127.0.0.1",
     "port": 8088,
-    "ctx_size": 2048,
+    "ctx_size": 8192,
     "idle_unload_seconds": 300,
-    "model_filename": "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+    "model_filename": "Qwen3.5-2B-Q4_K_M.gguf",
     "models_dir": ".word-gremlin/models",
     "active_backend": "vulkan",
     "backends": {
@@ -56,7 +56,7 @@
       "model": "openrouter/free",
       "api_key_env": "OPENROUTER_API_KEY",
       "api_key": "",
-      "max_tokens": 2048,
+      "max_tokens": 4096,
       "extra_headers": {
         "X-Title": "Word Gremlin"
       },
@@ -78,7 +78,8 @@
     "temperature": 0.3,
     "top_k": 40,
     "top_p": 0.9,
-    "max_tokens": 512,
+    "max_tokens": 2048,
+    "reasoning_budget": 384,
     "gemini": {
       "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
       "model": "gemini-3.5-flash-lite",
@@ -87,7 +88,7 @@
       "temperature": 1.0,
       "top_k": 40,
       "top_p": 0.95,
-      "max_tokens": 2048,
+      "max_tokens": 4096,
       "extra_headers": {}
     }
   },

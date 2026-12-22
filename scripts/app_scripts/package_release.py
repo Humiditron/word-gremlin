@@ -2,6 +2,7 @@
 """Build and assemble a self-contained portable Word Gremlin release package."""
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -9,14 +10,46 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def atomic_write_text(path: Path, content: str, newline: str | None = "\n") -> None:
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline=newline,
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(content)
+            tmp_path = Path(tmp.name)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def run_step(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
+    resolved = list(cmd)
+    if resolved:
+        exe = shutil.which(resolved[0])
+        if exe is None and os.name == "nt":
+            exe = shutil.which(f"{resolved[0]}.cmd") or shutil.which(f"{resolved[0]}.exe")
+        if exe is not None:
+            resolved[0] = exe
     print(f"==> Running: {' '.join(cmd)}")
-    proc = subprocess.run(cmd, cwd=cwd, env=env, shell=(os.name == "nt" and cmd[0] == "npm"))
-    if proc.returncode != 0:
-        raise RuntimeError(f"Command failed with exit code {proc.returncode}: {' '.join(cmd)}")
+    try:
+        subprocess.run(resolved, cwd=cwd, env=env, check=True)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"Command failed with exit code {exc.returncode}: {' '.join(cmd)}") from exc
 
 
 def verify_dict_assets(dict_dir: Path) -> None:
@@ -27,10 +60,9 @@ def verify_dict_assets(dict_dir: Path) -> None:
     if not fst_path.is_file():
         raise RuntimeError(f"Missing {fst_path}. Run: python scripts/app_scripts/build_dict_db.py --out-dir assets")
 
-    conn = sqlite3.connect(db_path)
-    count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-    lex_count = conn.execute("SELECT COUNT(*) FROM lexicon").fetchone()[0]
-    conn.close()
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+        lex_count = conn.execute("SELECT COUNT(*) FROM lexicon").fetchone()[0]
     if count < 50_000 or lex_count < 50_000:
         raise RuntimeError(f"{db_path} has only {count} entries / {lex_count} lexicon keys (expected >= 50,000)")
     print(f"Verified dictionary assets: {count:,} SQLite entries, {lex_count:,} lexicon keys, {fst_path.name} ({fst_path.stat().st_size // (1024 * 1024)} MB)")
@@ -64,27 +96,33 @@ def sanitize_release_config(src_cfg_path: Path, dst_cfg_path: Path) -> dict:
         remote["api_key"] = ""
     radio = cfg.setdefault("radio", {})
     radio["enabled"] = False
-    dst_cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(dst_cfg_path, json.dumps(cfg, indent=2) + "\n")
     return cfg
-
 
 
 def compress_dict_db_zst(src_db: Path, dst_zst: Path) -> None:
     print(f"Compressing {src_db} -> {dst_zst} (zstd level 19)...")
+    tmp_zst = dst_zst.with_name(f".{dst_zst.name}.tmp")
+    tmp_zst.unlink(missing_ok=True)
     try:
-        import zstandard as zstd  # type: ignore
+        try:
+            import zstandard as zstd  # type: ignore
 
-        cctx = zstd.ZstdCompressor(level=19, threads=-1)
-        with src_db.open("rb") as fin, dst_zst.open("wb") as fout:
-            cctx.copy_stream(fin, fout)
-    except ImportError:
-        zstd_bin = shutil.which("zstd")
-        if not zstd_bin:
-            raise RuntimeError(
-                "zstd compression requires either Python 'zstandard' (pip install zstandard) "
-                "or the 'zstd' CLI on PATH."
-            )
-        run_step([zstd_bin, "-19", "-f", "-q", str(src_db), "-o", str(dst_zst)], src_db.parent)
+            cctx = zstd.ZstdCompressor(level=19, threads=-1)
+            with src_db.open("rb") as fin, tmp_zst.open("wb") as fout:
+                cctx.copy_stream(fin, fout)
+        except ImportError:
+            zstd_bin = shutil.which("zstd")
+            if not zstd_bin:
+                raise RuntimeError(
+                    "zstd compression requires either Python 'zstandard' (pip install zstandard) "
+                    "or the 'zstd' CLI on PATH."
+                )
+            run_step([zstd_bin, "-19", "-f", "-q", str(src_db), "-o", str(tmp_zst)], src_db.parent)
+        os.replace(tmp_zst, dst_zst)
+    except BaseException:
+        tmp_zst.unlink(missing_ok=True)
+        raise
     src_mb = src_db.stat().st_size / (1024 * 1024)
     dst_mb = dst_zst.stat().st_size / (1024 * 1024)
     print(f"Compressed {src_db.name}: {src_mb:.1f} MB -> {dst_zst.name}: {dst_mb:.1f} MB")
@@ -103,6 +141,9 @@ def verify_staged_release(out_dir: Path, ext: str) -> None:
         out_dir / ".word-gremlin" / "lexicon.fst",
         out_dir / ".word-gremlin" / "pocket_tts" / "LICENSE-POCKET-TTS.md",
         out_dir / ".word-gremlin" / "pocket_tts" / "languages" / "english_18m_refl_2026-10" / "model.safetensors",
+        out_dir / ".word-gremlin" / "pocket_tts" / "languages" / "english_18m_refl_2026-10" / "tokenizer.model",
+        out_dir / ".word-gremlin" / "pocket_tts" / "languages" / "english_2026-10" / "model.safetensors",
+        out_dir / ".word-gremlin" / "pocket_tts" / "languages" / "english_2026-09" / "tokenizer.model",
     ]
     for path in required_files:
         if not path.is_file():
@@ -130,6 +171,7 @@ def verify_staged_release(out_dir: Path, ext: str) -> None:
         text=True,
         capture_output=True,
         timeout=15,
+        check=False,
     )
     if proc.returncode != 0 or "dict_lookup" not in proc.stdout:
         raise RuntimeError(
@@ -143,12 +185,62 @@ def verify_staged_release(out_dir: Path, ext: str) -> None:
         text=True,
         capture_output=True,
         timeout=15,
+        check=False,
     )
     if radio_proc.returncode != 0 or "radio_now_playing" not in radio_proc.stdout:
         raise RuntimeError(
             f"Release verification failed: gremlin-radio-mcp smoke test failed (rc={radio_proc.returncode}): {radio_proc.stderr}"
         )
     print("Verified staged release binaries, skins, config, and MCP stdio tools.")
+
+
+def compute_frontend_input_hash(repo_root: Path) -> str:
+    """Computes a deterministic SHA-256 digest of all frontend build inputs (matches ensure_dist.mjs)."""
+    hasher = hashlib.sha256()
+    build_date_override = os.environ.get("WG_BUILD_DATE", "").strip()
+    if build_date_override:
+        hasher.update(f"WG_BUILD_DATE={build_date_override}\0".encode("utf-8"))
+    input_files: list[Path] = []
+    src_dir = repo_root / "src"
+    if src_dir.is_dir():
+        input_files.extend(p for p in src_dir.rglob("*") if p.is_file())
+    for rel in ("package.json", "package-lock.json", "tsconfig.json", "vite.config.ts", "assets/splash.png"):
+        candidate = repo_root / rel
+        if candidate.is_file():
+            input_files.append(candidate)
+
+    for file_path in sorted(set(input_files), key=lambda p: p.relative_to(repo_root).as_posix()):
+        rel_posix = file_path.relative_to(repo_root).as_posix()
+        hasher.update(rel_posix.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(file_path.read_bytes())
+        hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
+def ensure_frontend_built(repo_root: Path, skip_frontend: bool, force_frontend: bool) -> None:
+    """Builds `dist/` unless `--skip-frontend` is set or `dist/.input-hash` matches."""
+    dist_dir = repo_root / "dist"
+    dist_index = dist_dir / "index.html"
+    hash_file = dist_dir / ".input-hash"
+
+    if skip_frontend:
+        if not dist_index.is_file():
+            raise RuntimeError(f"--skip-frontend specified, but {dist_index} does not exist.")
+        print("Skipping frontend build (--skip-frontend).")
+        return
+
+    current_hash = compute_frontend_input_hash(repo_root)
+    if not force_frontend and dist_index.is_file() and hash_file.is_file():
+        cached_hash = hash_file.read_text(encoding="utf-8").strip()
+        if cached_hash == current_hash:
+            print(f"Frontend inputs unchanged ({current_hash[:12]}); skipping npm run build.")
+            return
+
+    run_step(["npm", "run", "build"], repo_root)
+    if not dist_index.is_file():
+        raise RuntimeError(f"Frontend build completed without producing {dist_index}")
+    atomic_write_text(hash_file, f"{current_hash}\n", newline="\n")
 
 
 def write_sha256_file(archive_path: Path) -> tuple[Path, str]:
@@ -159,17 +251,25 @@ def write_sha256_file(archive_path: Path) -> tuple[Path, str]:
     digest = hasher.hexdigest()
     sha_path = archive_path.with_name(f"{archive_path.name}.sha256")
     # Standard sha256sum format: "<hex>  <filename>\n" with LF line ending.
-    sha_path.write_text(f"{digest}  {archive_path.name}\n", encoding="utf-8", newline="\n")
+    atomic_write_text(sha_path, f"{digest}  {archive_path.name}\n", newline="\n")
     return sha_path, digest
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build and package Word Gremlin portable release.")
-    parser.add_argument("--out-dir", type=Path, default=Path("release/WordGremlin-Portable"))
+    parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "release" / "WordGremlin-Portable")
     parser.add_argument("--rebuild-dict", action="store_true", help="Rebuild dict.db before packaging.")
     parser.add_argument("--include-model", action="store_true", help="Bundle the configured .gguf model into the release package.")
     parser.add_argument("--skip-model-copy", action="store_true", help="(Default) Omit .gguf model from release package.")
     parser.add_argument("--zip", action="store_true", help="Also create a .zip archive and .sha256 checksum next to --out-dir.")
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="Use Cargo 'release-fast' profile (lto = false, codegen-units = 16) for quick local staging.",
+    )
+    fe_group = parser.add_mutually_exclusive_group()
+    fe_group.add_argument("--skip-frontend", action="store_true", help="Skip npm run build and reuse existing dist/.")
+    fe_group.add_argument("--force-frontend", action="store_true", help="Force npm run build even if dist/.input-hash matches.")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -198,13 +298,20 @@ def main() -> int:
                     raise RuntimeError(f"Configured model failed GGUF magic check: {src_model}")
 
         # Build frontend & release Rust binaries
-        run_step(["npm", "run", "build"], repo_root)
-        run_step(["cargo", "build", "--release", "--workspace"], repo_root)
+        ensure_frontend_built(repo_root, skip_frontend=args.skip_frontend, force_frontend=args.force_frontend)
+        cargo_profile = "release-fast" if args.fast else "release"
+        cargo_cmd = (
+            ["cargo", "build", "--profile", "release-fast", "--workspace"]
+            if args.fast
+            else ["cargo", "build", "--release", "--workspace"]
+        )
+        run_step(cargo_cmd, repo_root)
 
         ext = ".exe" if os.name == "nt" else ""
-        app_bin = repo_root / "target" / "release" / f"word-gremlin{ext}"
-        mcp_bin = repo_root / "target" / "release" / f"gremlin-mcp-tools{ext}"
-        radio_bin = repo_root / "target" / "release" / f"gremlin-radio-mcp{ext}"
+        target_dir = repo_root / "target" / cargo_profile
+        app_bin = target_dir / f"word-gremlin{ext}"
+        mcp_bin = target_dir / f"gremlin-mcp-tools{ext}"
+        radio_bin = target_dir / f"gremlin-radio-mcp{ext}"
         for b in (app_bin, mcp_bin, radio_bin):
             if not b.is_file():
                 raise RuntimeError(f"Expected release binary not found: {b}")

@@ -105,7 +105,7 @@ def main() -> int:
         return 0
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(export_cmd)
+    proc = subprocess.run(export_cmd, check=False)
     if proc.returncode != 0:
         print(
             "\nNote: voice cloning weights are gated on Hugging Face. Accept the terms at "
@@ -116,7 +116,7 @@ def main() -> int:
 
     if demo_cmd and demo_path is not None:
         demo_path.parent.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.run(demo_cmd)
+        proc = subprocess.run(demo_cmd, check=False)
         if proc.returncode != 0:
             print(f"ERROR: pocket-tts generate failed with exit code {proc.returncode}.", file=sys.stderr)
             return proc.returncode

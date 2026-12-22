@@ -36,20 +36,23 @@ pub fn get_allow_web(state: State<'_, AppState>) -> Result<bool, String> {
 ///
 /// Returns an error if the config mutex is poisoned, saving config fails, or updating the sidecar fails.
 #[tauri::command]
-pub fn set_allow_web(state: State<'_, AppState>, allow: bool) -> Result<bool, String> {
+pub async fn set_allow_web(state: State<'_, AppState>, allow: bool) -> Result<bool, String> {
     let updated = {
         let mut cfg = state
             .config
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
         cfg.mcp.allow_web = allow;
-        cfg.save().map_err(|e| e.to_string())?;
         cfg.clone()
     };
-    state
-        .sidecar
-        .set_allow_web(allow)
-        .map_err(|e| e.to_string())?;
+    let cfg_to_save = updated.clone();
+    let sidecar = std::sync::Arc::clone(&state.sidecar);
+    tokio::task::spawn_blocking(move || {
+        cfg_to_save.save().map_err(|e| e.to_string())?;
+        sidecar.set_allow_web(allow).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Update allow_web task failed: {e}"))??;
     if crate::commands::weather::is_weather_reporting_enabled(&updated) {
         tauri::async_runtime::spawn(async move {
             if let Err(err) =
@@ -206,20 +209,42 @@ pub async fn remove_mcp_server(
 ///
 /// Returns an error if reading the log file fails due to an I/O error.
 #[tauri::command]
-pub fn get_tool_call_logs(limit: Option<usize>) -> Result<Vec<ToolCallRecord>, String> {
-    let log_path = resolve_data_dir().join("mcp_tool_calls.log");
-    if !log_path.is_file() {
-        return Ok(Vec::new());
-    }
-    let raw = std::fs::read_to_string(&log_path)
+pub async fn get_tool_call_logs(limit: Option<usize>) -> Result<Vec<ToolCallRecord>, String> {
+    tokio::task::spawn_blocking(move || {
+        let log_path = resolve_data_dir().join("mcp_tool_calls.log");
+        if !log_path.is_file() {
+            return Ok(Vec::new());
+        }
+        let max_items = limit.unwrap_or(20);
+        let tail_lines = crate::logging::read_tail_lines(
+            &log_path,
+            max_items.saturating_mul(4).max(32),
+            256 * 1024,
+        )
         .map_err(|e| format!("Failed to read {}: {e}", log_path.display()))?;
-    let max_items = limit.unwrap_or(20);
-    let mut records: Vec<ToolCallRecord> = raw
-        .lines()
-        .filter_map(|line| serde_json::from_str::<ToolCallRecord>(line).ok())
-        .collect();
-    if records.len() > max_items {
-        records = records.split_off(records.len() - max_items);
-    }
-    Ok(records)
+        let mut records: Vec<ToolCallRecord> = Vec::new();
+        let mut malformed_lines: usize = 0;
+        for line in &tail_lines {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<ToolCallRecord>(line) {
+                Ok(rec) => records.push(rec),
+                Err(_) => malformed_lines += 1,
+            }
+        }
+        if malformed_lines > 0 {
+            tracing::warn!(
+                path = %log_path.display(),
+                malformed_lines,
+                "Skipped malformed JSONL lines in MCP tool call log"
+            );
+        }
+        if records.len() > max_items {
+            records = records.split_off(records.len() - max_items);
+        }
+        Ok(records)
+    })
+    .await
+    .map_err(|e| format!("Tool call log task failed: {e}"))?
 }

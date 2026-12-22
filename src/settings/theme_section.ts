@@ -25,6 +25,7 @@ export class ThemeSection {
     value: 90,
     cycle_seconds: 20,
   };
+  private saveReqSeq = 0;
 
   constructor(private handlers: ConfigHandlers) {
     const { details, body } = makeCollapsibleSection("Theme & Colors", false, () => {
@@ -39,12 +40,16 @@ export class ThemeSection {
 
   private build(colorSec: HTMLDivElement): void {
     this.hueCycleInput = makeToggle(colorSec, "HSV Hue Cycle", async (v) => {
+      const reqId = ++this.saveReqSeq;
       this.themeColorState = { ...this.themeColorState, hue_cycle: v };
       await this.handlers.onSaveThemeColor({ ...this.themeColorState }, true);
+      if (reqId !== this.saveReqSeq) return;
     });
     this.customColorInput = makeToggle(colorSec, "Custom Color Override", async (v) => {
+      const reqId = ++this.saveReqSeq;
       this.themeColorState = { ...this.themeColorState, custom_enabled: v };
       await this.handlers.onSaveThemeColor({ ...this.themeColorState }, true);
+      if (reqId !== this.saveReqSeq) return;
     });
 
     const swatchRow = document.createElement("div");

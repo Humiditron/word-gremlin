@@ -65,7 +65,7 @@ scripts/skin_tools/
 
 ## Skin Production Pipeline (`scripts/skin_tools/scripts/`)
 
-For the full pipeline specification, see [SKIN_PIPELINE.md](../../docs/SKIN_PIPELINE.md).
+For the full `.wgs` binary and pixel-art pipeline specification, see [WGS_SKIN_BIN_FORMAL_SPEC.md](../../docs/WGS_SKIN_BIN_FORMAL_SPEC.md).
 
 ### 1. `init_skin.py` — Scaffold Skin Workspace
 Creates `work/skins/<skin_id>/` with `ref/`, `master_img/`, and `assets/` subdirectories.

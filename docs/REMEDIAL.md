@@ -26,9 +26,9 @@ Install these tools once (in this order). After installing, **close and reopen P
 2. **Rust (`rustup`)**
    * Download and run [`rustup-init.exe`](https://rustup.rs/) and press **Enter** for the default install.
    * This installs `rustc` (the compiler), `cargo` (the build & test tool), `rustfmt` (code formatter), and `clippy` (linter).
-3. **Node.js (LTS)**
-   * Download and install the **LTS** version from [nodejs.org](https://nodejs.org/).
-   * This installs `node` and `npm`.
+3. **Node.js 24 (LTS)**
+   * Download and install **Node.js 24 LTS** from [nodejs.org](https://nodejs.org/).
+   * This installs `node` and `npm` (required for Vite 8).
 4. **Python 3**
    * Install Python 3.10+ from [python.org](https://www.python.org/downloads/) (check **"Add Python to PATH"** during setup).
 5. **WebView2 Runtime**
@@ -104,11 +104,12 @@ npm run tauri dev
 * **First run warning:** The very first compile takes several minutes because Cargo downloads and builds all Rust crates (including `harper-core` and `ptts`). Subsequent runs only recompile what changed and take a few seconds.
 * Editing files in `src/` hot-reloads the UI automatically. Editing `.rs` files triggers an automatic Rust rebuild.
 
-### Check Frontend TypeScript & UI Bundle
+### Check Frontend IPC Parity, TypeScript & UI Bundle
 ```powershell
+npm run check:ipc
 npm run build
 ```
-Runs `tsc` (TypeScript type-checker) and `vite build` (bundles the UI into `dist/`).
+`check:ipc` verifies every TypeScript `invoke()` call matches a registered Rust Tauri command; `build` runs `tsc` and `vite build` (bundles the UI into `dist/`). During `tauri build`, `scripts/app_scripts/ensure_dist.mjs` automatically skips redundant frontend rebuilds when inputs have not changed.
 
 ### Check Rust Formatting, Lints & Tests
 ```powershell
@@ -139,12 +140,13 @@ python scripts/app_scripts/package_release.py --zip
 Pass `--include-model` if you also want your configured `.gguf` model bundled into the portable folder. Packaging automatically strips API keys and resets window coordinates so you never leak personal settings.
 
 ### Quick Pre-Release Checklist
-Before tagging or publishing a release, run these four commands in order and make sure all four pass:
+Before tagging or publishing a release, run these five commands in order (use `;` rather than `&&` if chaining on one line in Windows PowerShell 5.1) and make sure all five pass:
 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+npm run check:ipc
 npm run build
 ```
 

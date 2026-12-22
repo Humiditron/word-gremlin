@@ -54,6 +54,7 @@ export interface ConfigHandlers {
     topK?: number,
     topP?: number,
     maxTokens?: number,
+    reasoningBudget?: number,
   ) => Promise<LlmSettings>;
   onListRemoteModels: (
     provider: string,
@@ -103,7 +104,10 @@ export interface ConfigHandlers {
   onShowLogs: () => Promise<void>;
   onStopSidecar: () => Promise<void>;
   onQuitApp: () => Promise<void>;
+  onOpenBench?: () => void;
   onLayoutChange?: () => void;
+  onSnapPreview?: (rawX: number, rawY: number) => { x: number; y: number } | null;
+  onDragDelta?: (dx: number, dy: number, detach: boolean) => void;
   onPositionCommit?: (x: number, y: number) => void;
 }
 

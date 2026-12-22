@@ -21,6 +21,33 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
+const MAX_RELEASES_JSON_BYTES: usize = 4 * 1024 * 1024;
+
+/// RAII cleanup guard that deletes a temporary `.part` download file if the function
+/// exits early before `defuse()` is called (WG-PAT-029).
+struct PartFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl PartFileGuard {
+    const fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    const fn defuse(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PartFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelProfile {
     pub num: u8,
@@ -160,25 +187,25 @@ pub struct ModelDownloadProgress {
 pub const MODEL_PROFILES: &[ModelProfile] = &[
     ModelProfile {
         num: 1,
-        key: "gemma-4-E2B-it-Q4_K_M.gguf",
-        label: "Gemma 4 E2B IT (Q4_K_M)",
+        key: "Qwen3.5-4B-Q3_K_M.gguf",
+        label: "Qwen3.5 4B (Q3_K_M)",
         backend: "",
         n_gpu_layers: 0,
-        ctx_size: 4096,
-        filename: "gemma-4-E2B-it-Q4_K_M.gguf",
-        size_hint: "~2.9 GB",
-        url: "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf",
+        ctx_size: 8192,
+        filename: "Qwen3.5-4B-Q3_K_M.gguf",
+        size_hint: "~2.1 GB",
+        url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q3_K_M.gguf",
     },
     ModelProfile {
         num: 2,
-        key: "granite-4.2-3b-Q4_K_M.gguf",
-        label: "Granite 4.2 3B (Q4_K_M)",
+        key: "Qwen3.5-2B-Q4_K_M.gguf",
+        label: "Qwen3.5 2B (Q4_K_M)",
         backend: "",
         n_gpu_layers: 0,
-        ctx_size: 4096,
-        filename: "granite-4.2-3b-Q4_K_M.gguf",
-        size_hint: "~2.1 GB",
-        url: "https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF/resolve/main/granite-4.2-3b-Q4_K_M.gguf",
+        ctx_size: 8192,
+        filename: "Qwen3.5-2B-Q4_K_M.gguf",
+        size_hint: "~1.2 GB",
+        url: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
     },
     ModelProfile {
         num: 3,
@@ -186,21 +213,21 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         label: "LFM3 1.7B QAD (Q4_0)",
         backend: "",
         n_gpu_layers: 0,
-        ctx_size: 4096,
+        ctx_size: 8192,
         filename: "LFM3-1.7B-QAD-Q4_0.gguf",
         size_hint: "~1.0 GB",
         url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf",
     },
     ModelProfile {
         num: 4,
-        key: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
-        label: "Qwen2.5 1.5B Instruct (Q4_K_M)",
+        key: "Qwen3.5-0.8B-Q6_K.gguf",
+        label: "Qwen3.5 0.8B (Q6_K)",
         backend: "",
         n_gpu_layers: 0,
-        ctx_size: 2048,
-        filename: "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
-        size_hint: "~1.0 GB",
-        url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        ctx_size: 8192,
+        filename: "Qwen3.5-0.8B-Q6_K.gguf",
+        size_hint: "~0.6 GB",
+        url: "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q6_K.gguf",
     },
 ];
 
@@ -452,6 +479,7 @@ impl SidecarSupervisor {
 
         let dl_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
+            .read_timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| SidecarError::Http(format!("Failed to create download client: {e}")))?;
         let mut resp = dl_client
@@ -473,6 +501,7 @@ impl SidecarSupervisor {
 
         let total_bytes = resp.content_length();
         let part = dest.with_extension("gguf.part");
+        let mut part_guard = PartFileGuard::new(part.clone());
         let mut out = File::create(&part).map_err(|source| SidecarError::Io {
             context: format!("Failed to create {}", part.display()),
             source,
@@ -516,7 +545,6 @@ impl SidecarSupervisor {
         drop(out);
 
         if let Err(e) = validate_gguf_file(&part) {
-            let _ = fs::remove_file(&part);
             return Err(SidecarError::InvalidInput(format!(
                 "Downloaded file failed GGUF verification: {e}"
             )));
@@ -529,6 +557,7 @@ impl SidecarSupervisor {
             ),
             source,
         })?;
+        part_guard.defuse();
 
         let _ = app.emit(
             "gremlin://model-download-progress",
@@ -565,11 +594,13 @@ impl SidecarSupervisor {
 
         let api_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
+            .read_timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| SidecarError::Http(format!("Failed to create HTTP client: {e}")))?;
 
         let mut req = api_client
             .get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15")
+            .timeout(Duration::from_secs(30))
             .header("User-Agent", "word-gremlin/0.1")
             .header("Accept", "application/vnd.github+json");
         if let Ok(token) = std::env::var("GITHUB_TOKEN") {
@@ -579,7 +610,7 @@ impl SidecarSupervisor {
             }
         }
 
-        let release_resp = req
+        let mut release_resp = req
             .send()
             .await
             .map_err(|e| SidecarError::Http(format!("Failed to query llama.cpp releases: {e}")))?;
@@ -590,7 +621,20 @@ impl SidecarSupervisor {
             )));
         }
 
-        let releases_json: Vec<Value> = release_resp.json().await.map_err(|e| {
+        let mut release_bytes = Vec::new();
+        while let Some(chunk) = release_resp
+            .chunk()
+            .await
+            .map_err(|e| SidecarError::Http(format!("Failed reading GitHub releases body: {e}")))?
+        {
+            if release_bytes.len().saturating_add(chunk.len()) > MAX_RELEASES_JSON_BYTES {
+                return Err(SidecarError::Http(format!(
+                    "GitHub releases response exceeded {MAX_RELEASES_JSON_BYTES} bytes"
+                )));
+            }
+            release_bytes.extend_from_slice(&chunk);
+        }
+        let releases_json: Vec<Value> = serde_json::from_slice(&release_bytes).map_err(|e| {
             SidecarError::Json(format!("Failed to parse GitHub releases JSON: {e}"))
         })?;
 
@@ -654,6 +698,7 @@ impl SidecarSupervisor {
 
         for (asset_name, asset_url) in downloads {
             let part = dest_dir.join(format!("{asset_name}.part"));
+            let _part_guard = PartFileGuard::new(part.clone());
             let mut resp = api_client
                 .get(&asset_url)
                 .header("User-Agent", "word-gremlin/0.1")
@@ -797,5 +842,39 @@ mod tests {
             extract_zip_safely(&corrupt, &out_dir),
             Err(SidecarError::Zip(_))
         ));
+    }
+
+    #[test]
+    fn part_file_guard_deletes_part_file_on_drop() {
+        let dir = TempDir::new().expect("tempdir");
+        let part = dir.path().join("model.gguf.part");
+        fs::write(&part, b"partial-download").expect("write part");
+
+        {
+            let _guard = PartFileGuard::new(part.clone());
+            assert!(part.is_file());
+        }
+
+        assert!(
+            !part.exists(),
+            "dropping armed PartFileGuard should delete .part file"
+        );
+    }
+
+    #[test]
+    fn part_file_guard_preserves_part_file_when_defused() {
+        let dir = TempDir::new().expect("tempdir");
+        let part = dir.path().join("model.gguf.part");
+        fs::write(&part, b"completed-download").expect("write part");
+
+        {
+            let mut guard = PartFileGuard::new(part.clone());
+            guard.defuse();
+        }
+
+        assert!(
+            part.is_file(),
+            "dropping defused PartFileGuard should preserve .part file"
+        );
     }
 }

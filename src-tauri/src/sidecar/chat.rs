@@ -70,20 +70,47 @@ impl SidecarSupervisor {
         system_prompt: &str,
         expressive_prosody: bool,
     ) -> Result<ChatReply, SidecarError> {
-        self.complete_messages(prompt, system_prompt, false, expressive_prosody)
-            .await
+        self.complete_messages_with_options(
+            prompt,
+            system_prompt,
+            false,
+            expressive_prosody,
+            Some(1536),
+            true,
+        )
+        .await
     }
 
-    #[tracing::instrument(
-        skip(self, prompt, system_prompt),
-        fields(allow_tools, expressive_prosody)
-    )]
     async fn complete_messages(
         &self,
         prompt: &str,
         system_prompt: &str,
         allow_tools: bool,
         expressive_prosody: bool,
+    ) -> Result<ChatReply, SidecarError> {
+        self.complete_messages_with_options(
+            prompt,
+            system_prompt,
+            allow_tools,
+            expressive_prosody,
+            None,
+            false,
+        )
+        .await
+    }
+
+    #[tracing::instrument(
+        skip(self, prompt, system_prompt),
+        fields(allow_tools, expressive_prosody, bench_mode)
+    )]
+    async fn complete_messages_with_options(
+        &self,
+        prompt: &str,
+        system_prompt: &str,
+        allow_tools: bool,
+        expressive_prosody: bool,
+        min_max_tokens: Option<u32>,
+        bench_mode: bool,
     ) -> Result<ChatReply, SidecarError> {
         let cfg = self.config_snapshot()?;
         if allow_tools && cfg.mcp.enabled {
@@ -107,8 +134,8 @@ impl SidecarSupervisor {
                     if allow_tools && self.is_persist_context() {
                         if let Ok(mut hist) = self.chat_history.lock() {
                             hist.push((prompt.to_string(), out.clone()));
-                            if hist.len() > 6 {
-                                let excess = hist.len() - 6;
+                            if hist.len() > 3 {
+                                let excess = hist.len() - 3;
                                 hist.drain(0..excess);
                             }
                         }
@@ -139,10 +166,11 @@ impl SidecarSupervisor {
             }
             None => format!("{}/v1/chat/completions", self.endpoint_base()),
         };
-        let max_tokens = match remote_cfg {
+        let base_max_tokens = match remote_cfg {
             Some((_, remote)) => remote.max_tokens.clamp(128, 8192),
             None => cfg.llm.max_tokens.clamp(128, 8192),
         };
+        let max_tokens = min_max_tokens.map_or(base_max_tokens, |floor| base_max_tokens.max(floor));
 
         let (tools_schema, tool_routes, tool_summaries) = if allow_tools && cfg.mcp.enabled {
             self.mcp_executor.discover_tools(&cfg).await?
@@ -169,9 +197,39 @@ impl SidecarSupervisor {
         let mut messages = vec![json!({ "role": "system", "content": full_system_prompt })];
         if allow_tools && self.is_persist_context() {
             if let Ok(hist) = self.chat_history.lock() {
-                for (u, a) in hist.iter() {
+                // Estimate prompt token budget (~3 chars/token) and drop oldest turns if needed
+                // so accumulated chat history never overflows local llama-server n_ctx.
+                let prompt_budget_tokens = if remote_cfg.is_none() {
+                    cfg.llm
+                        .ctx_size
+                        .max(8192)
+                        .saturating_sub(max_tokens)
+                        .max(1024) as usize
+                } else {
+                    16_384
+                };
+                let fixed_chars = full_system_prompt.len() + prompt.len() + 1200;
+                let max_hist_chars = prompt_budget_tokens
+                    .saturating_mul(3)
+                    .saturating_sub(fixed_chars);
+                let mut kept: Vec<(&str, &str)> = Vec::new();
+                let mut used_chars = 0usize;
+                for (u, a) in hist.iter().rev() {
+                    let pair_chars = u.len() + a.len() + 32;
+                    if used_chars + pair_chars > max_hist_chars {
+                        break;
+                    }
+                    used_chars += pair_chars;
+                    kept.push((u.as_str(), a.as_str()));
+                }
+                for (u, a) in kept.into_iter().rev() {
                     messages.push(json!({ "role": "user", "content": u }));
-                    messages.push(json!({ "role": "assistant", "content": a }));
+                    if expressive_prosody || !a.contains("[<") {
+                        messages.push(json!({ "role": "assistant", "content": a }));
+                    } else {
+                        let stripped = crate::expressive_tts::strip_emotion_tags(a);
+                        messages.push(json!({ "role": "assistant", "content": stripped }));
+                    }
                 }
             }
         }
@@ -216,10 +274,16 @@ impl SidecarSupervisor {
                     }
                 }
             } else {
+                let model_lc = cfg.llm.model_filename.to_ascii_lowercase();
+                let repeat_penalty = local_model_repeat_penalty(&model_lc);
                 body["temperature"] = json!(if allow_tools { temperature } else { 0.1 });
                 body["top_p"] = json!(top_p);
                 body["top_k"] = json!(top_k);
+                body["repeat_penalty"] = json!(repeat_penalty);
                 body["max_tokens"] = json!(max_tokens);
+                if bench_mode || should_disable_local_thinking(&model_lc, allow_tools) {
+                    body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+                }
             }
 
             if turn < 4 && has_tools {
@@ -298,14 +362,17 @@ impl SidecarSupervisor {
                     } else {
                         (clean, Some(sanitized.clone()), sanitized)
                     }
+                } else if raw_content.contains("[<") {
+                    let clean = crate::expressive_tts::strip_emotion_tags(&raw_content);
+                    (clean.clone(), None, clean)
                 } else {
                     (raw_content.clone(), None, raw_content)
                 };
                 if allow_tools && self.is_persist_context() {
                     if let Ok(mut hist) = self.chat_history.lock() {
                         hist.push((prompt.to_string(), history_content));
-                        if hist.len() > 6 {
-                            let excess = hist.len() - 6;
+                        if hist.len() > 3 {
+                            let excess = hist.len() - 3;
                             hist.drain(0..excess);
                         }
                     }
@@ -470,6 +537,32 @@ pub fn is_sampling_omitted(provider: &str, model: &str) -> bool {
         || m.starts_with("gemini-4")
 }
 
+/// Returns the model-specific `repeat_penalty` tuned for local sub-3B GGUF architectures.
+fn local_model_repeat_penalty(model_lc: &str) -> f32 {
+    if model_lc.contains("lfm3") || model_lc.contains("lfm-3") {
+        1.1
+    } else if model_lc.contains("qwen2.5") || model_lc.contains("qwen-2.5") {
+        1.05
+    } else {
+        // Gemma 4 (PLE) and Granite 4.2 degrade under high repetition penalties.
+        1.0
+    }
+}
+
+/// Disables `<think>` reasoning overhead on fast non-tool local calls (`smart_fix`) for
+/// reasoning-capable compact models (`qwen3.5`, `granite-4.2`, `lfm3`).
+fn should_disable_local_thinking(model_lc: &str, allow_tools: bool) -> bool {
+    if allow_tools {
+        return false;
+    }
+    model_lc.contains("qwen3.5")
+        || model_lc.contains("qwen-3.5")
+        || model_lc.contains("granite-4.2")
+        || model_lc.contains("granite4.2")
+        || model_lc.contains("lfm3")
+        || model_lc.contains("lfm-3")
+}
+
 fn is_chat_compatible_model(id: &str) -> bool {
     const NON_CHAT_MARKERS: &[&str] = &[
         "embedding",
@@ -591,8 +684,34 @@ pub fn parse_remote_models_json(
     Ok(models)
 }
 
+fn strip_think_blocks(raw: &str) -> String {
+    let mut text = raw.to_string();
+    while let Some(start) = text.find("<think>") {
+        if let Some(rel_end) = text.get(start..).and_then(|s| s.find("</think>")) {
+            let end = start + rel_end + "</think>".len();
+            if end <= text.len() && text.is_char_boundary(end) {
+                text.replace_range(start..end, "");
+            } else {
+                text.truncate(start);
+                break;
+            }
+        } else {
+            // Unclosed <think> block (cut off mid-reasoning): drop trailing thought.
+            text.truncate(start);
+            break;
+        }
+    }
+    if let Some(close_idx) = text.rfind("</think>") {
+        let after = close_idx + "</think>".len();
+        if let Some(rest) = text.get(after..) {
+            text = rest.to_string();
+        }
+    }
+    text.trim().to_string()
+}
+
 fn extract_message_content(msg: &Value) -> String {
-    match &msg["content"] {
+    let raw = match &msg["content"] {
         Value::String(s) => s.trim().to_string(),
         Value::Array(parts) => parts
             .iter()
@@ -602,7 +721,8 @@ fn extract_message_content(msg: &Value) -> String {
             .trim()
             .to_string(),
         _ => String::new(),
-    }
+    };
+    strip_think_blocks(&raw)
 }
 
 pub fn parse_direct_tool_intent(prompt: &str) -> Option<(String, Value)> {

@@ -260,17 +260,35 @@ pub fn active_skin_voice_info(state: &AppState) -> Result<ActiveSkinVoiceInfo, S
 ///
 /// Returns an error if the config or skin-manager mutex is poisoned.
 #[tauri::command]
-pub fn get_tts_status(state: State<'_, AppState>) -> Result<TtsStatus, String> {
-    let bundle = active_skin_voice_bundle(&state)?;
-    Ok(state.tts.status(
-        &bundle.tts_cfg,
-        &bundle.active_skin,
-        bundle.skin_default_voice.as_deref(),
-        bundle.voice_params.as_ref(),
-        &bundle.custom_voices,
-        &bundle.extra_voice_options,
-        bundle.expressive_pack.as_ref(),
-    ))
+pub async fn get_tts_status(state: State<'_, AppState>) -> Result<TtsStatus, String> {
+    let (active_skin, tts_cfg) = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        (cfg.active_skin.clone(), cfg.tts.clone())
+    };
+    let skins = std::sync::Arc::clone(&state.skins);
+    let supervisor = state.tts.clone();
+    tokio::task::spawn_blocking(move || {
+        let bundle = {
+            let mut mgr = skins
+                .lock()
+                .map_err(|_| "SkinManager lock poisoned".to_string())?;
+            resolve_skin_voice_bundle(&mut mgr, active_skin, tts_cfg)?
+        };
+        Ok(supervisor.status(
+            &bundle.tts_cfg,
+            &bundle.active_skin,
+            bundle.skin_default_voice.as_deref(),
+            bundle.voice_params.as_ref(),
+            &bundle.custom_voices,
+            &bundle.extra_voice_options,
+            bundle.expressive_pack.as_ref(),
+        ))
+    })
+    .await
+    .map_err(|e| format!("TTS status task failed: {e}"))?
 }
 
 /// Request payload for [`save_tts_settings`].
@@ -363,36 +381,41 @@ fn apply_tts_settings_request(
 ///
 /// Returns an error if the config or skin-manager mutex is poisoned, or saving config fails.
 #[tauri::command]
-pub fn save_tts_settings(
+pub async fn save_tts_settings(
     state: State<'_, AppState>,
     request: SaveTtsSettingsRequest,
 ) -> Result<TtsStatus, String> {
-    let (active_skin, tts_cfg) = {
+    let (active_skin, full_cfg, tts_cfg) = {
         let mut cfg = state
             .config
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
         let skin = cfg.active_skin.clone();
         apply_tts_settings_request(&mut cfg.tts, &skin, request)?;
-        cfg.save().map_err(|e| e.to_string())?;
-        (skin, cfg.tts.clone())
+        (skin, cfg.clone(), cfg.tts.clone())
     };
-    let bundle = {
-        let mut mgr = state
-            .skins
-            .lock()
-            .map_err(|_| "SkinManager lock poisoned".to_string())?;
-        resolve_skin_voice_bundle(&mut mgr, active_skin, tts_cfg)?
-    };
-    Ok(state.tts.status(
-        &bundle.tts_cfg,
-        &bundle.active_skin,
-        bundle.skin_default_voice.as_deref(),
-        bundle.voice_params.as_ref(),
-        &bundle.custom_voices,
-        &bundle.extra_voice_options,
-        bundle.expressive_pack.as_ref(),
-    ))
+    let skins = std::sync::Arc::clone(&state.skins);
+    let supervisor = state.tts.clone();
+    tokio::task::spawn_blocking(move || {
+        full_cfg.save().map_err(|e| e.to_string())?;
+        let bundle = {
+            let mut mgr = skins
+                .lock()
+                .map_err(|_| "SkinManager lock poisoned".to_string())?;
+            resolve_skin_voice_bundle(&mut mgr, active_skin, tts_cfg)?
+        };
+        Ok(supervisor.status(
+            &bundle.tts_cfg,
+            &bundle.active_skin,
+            bundle.skin_default_voice.as_deref(),
+            bundle.voice_params.as_ref(),
+            &bundle.custom_voices,
+            &bundle.extra_voice_options,
+            bundle.expressive_pack.as_ref(),
+        ))
+    })
+    .await
+    .map_err(|e| format!("Save TTS settings task failed: {e}"))?
 }
 
 /// Preloads the active TTS model and voice weights on a blocking worker thread.

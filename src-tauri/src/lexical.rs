@@ -288,7 +288,7 @@ impl LexicalEngine {
         } else if zst_path.is_file() {
             let bg_zst = zst_path;
             let bg_db = db_path.clone();
-            let _ = std::thread::Builder::new()
+            if let Err(err) = std::thread::Builder::new()
                 .name("dict-inflate".to_string())
                 .spawn(move || {
                     tracing::info!("Decompressing {} -> {}", bg_zst.display(), bg_db.display());
@@ -296,7 +296,10 @@ impl LexicalEngine {
                         Ok(()) => tracing::info!("Finished unpacking {}", bg_db.display()),
                         Err(e) => tracing::error!("Background dict.db unpack failed: {e}"),
                     }
-                });
+                })
+            {
+                tracing::error!(error = %err, "Failed to spawn background dict.db inflate thread");
+            }
             None
         } else {
             return Err(LexicalError::Other(format!(
@@ -634,9 +637,12 @@ impl LexicalEngine {
         let (leading, trailing) = if trimmed.is_empty() {
             (text, "")
         } else {
-            let lead_end = text.len() - text.trim_start().len();
+            let lead_end = text.len().saturating_sub(text.trim_start().len());
             let trail_start = text.trim_end().len();
-            (&text[..lead_end], &text[trail_start..])
+            (
+                text.get(..lead_end).unwrap_or(""),
+                text.get(trail_start..).unwrap_or(""),
+            )
         };
 
         if Self::is_noise_or_code(trimmed) {

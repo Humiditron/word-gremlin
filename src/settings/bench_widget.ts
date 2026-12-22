@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import type { PanelWidget, WindowHostContext } from "../windowing/widget";
 
 interface BenchHardwareInfo {
   cpuModel: string;
@@ -77,8 +78,12 @@ const ICONS = {
   copy: "M8 8h10v12H8zM6 16H4V4h10v2",
 };
 
-export class BenchModal {
-  public readonly overlay: HTMLElement;
+export class BenchWidget implements PanelWidget {
+  public readonly id = "benchmark";
+  public readonly defaultTitle = "Word Gremlin — Runtime Benchmarks";
+
+  private ctx: WindowHostContext | null = null;
+  private rootEl: HTMLElement | null = null;
   private envEl!: HTMLElement;
   private statusEl!: HTMLElement;
   private tableWrapEl!: HTMLElement;
@@ -99,50 +104,78 @@ export class BenchModal {
   private activeSources: AudioBufferSourceNode[] = [];
   private audioChain: Promise<void> = Promise.resolve();
 
-  constructor() {
-    this.overlay = this.build();
+  public mount(container: HTMLElement, ctx: WindowHostContext): void {
+    this.ctx = ctx;
+    this.runButtons = [];
+    const el = this.build(ctx);
+    this.rootEl = el;
+    container.appendChild(el);
   }
 
-  public show(): void {
-    this.overlay.classList.remove("hidden");
-  }
-
-  public hide(): void {
+  public async dispose(): Promise<void> {
     if (this.running) {
-      void this.stop();
+      await this.stop();
     } else {
       this.stopAudio();
     }
-    this.overlay.classList.add("hidden");
+    if (this.audioCtx) {
+      const ctx = this.audioCtx;
+      this.audioCtx = null;
+      try {
+        await ctx.close();
+      } catch {
+        // Ignore already-closed audio context.
+      }
+    }
+    this.rootEl?.remove();
+    this.rootEl = null;
+    this.ctx?.setBusy(false);
+    this.ctx = null;
   }
 
-  private build(): HTMLElement {
+  private build(ctx: WindowHostContext): HTMLElement {
+    const isWindow = ctx.mode === "window";
+    const isDocked = ctx.mode === "docked";
     const overlay = document.createElement("div");
-    overlay.className = "about-overlay hidden";
-    overlay.addEventListener("click", (ev) => {
-      if (ev.target === overlay && !this.running) {
-        this.hide();
-      }
-    });
+    overlay.className = isWindow
+      ? "tool-window-overlay"
+      : isDocked
+        ? "bench-docked-wrap"
+        : "about-overlay";
+    if (!isWindow && !isDocked) {
+      overlay.addEventListener("click", (ev) => {
+        if (ev.target === overlay && !this.running) {
+          void ctx.close();
+        }
+      });
+    }
 
     const card = document.createElement("div");
-    card.className = "about-card bench-card";
+    card.className = isWindow
+      ? "about-card bench-card tool-window-card"
+      : isDocked
+        ? "bench-docked-card"
+        : "about-card bench-card";
 
-    const head = document.createElement("div");
-    head.className = "about-header";
-    const title = document.createElement("span");
-    title.className = "chat-title bench-title";
-    title.appendChild(svgIcon(ICONS.gauge));
-    title.appendChild(document.createTextNode("Runtime Benchmarks"));
+    if (!isDocked) {
+      const head = document.createElement("div");
+      head.className = "about-header";
+      const title = document.createElement("span");
+      title.className = "chat-title bench-title";
+      title.appendChild(svgIcon(ICONS.gauge));
+      title.appendChild(document.createTextNode("Runtime Benchmarks"));
+      head.appendChild(title);
 
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "gremlin-btn";
-    closeBtn.textContent = "×";
-    closeBtn.onclick = () => this.hide();
-    head.appendChild(title);
-    head.appendChild(closeBtn);
-    card.appendChild(head);
+      if (!isWindow) {
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "gremlin-btn";
+        closeBtn.textContent = "×";
+        closeBtn.onclick = () => void ctx.close();
+        head.appendChild(closeBtn);
+      }
+      card.appendChild(head);
+    }
 
     const controls = document.createElement("div");
     controls.className = "bench-controls";
@@ -232,6 +265,7 @@ export class BenchModal {
 
   private setRunning(active: boolean): void {
     this.running = active;
+    this.ctx?.setBusy(active);
     for (const btn of this.runButtons) {
       btn.disabled = active;
     }

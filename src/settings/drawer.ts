@@ -13,7 +13,8 @@ import type {
   WeatherSettings,
 } from "../types";
 import { Icons } from "../icons";
-import { BenchModal } from "./bench_modal";
+import { logIpcError } from "../ipc_errors";
+import { DisposableBag } from "../lifecycle";
 import { GeneralSection } from "./general_section";
 import { LlmSection } from "./llm_section";
 import { McpSection } from "./mcp_section";
@@ -29,9 +30,9 @@ export class ConfigDrawer {
   private dragging = false;
   private scrolling = false;
   private scrollIdleTimer: number | null = null;
+  private bag = new DisposableBag();
   private aboutOverlayEl: HTMLElement | null = null;
   private aboutTitleEl: HTMLElement | null = null;
-  private benchModal!: BenchModal;
   private currentVersion = "";
 
   private generalSection!: GeneralSection;
@@ -54,7 +55,11 @@ export class ConfigDrawer {
     this.pinnedPos = [x, y];
   }
 
-  public anchorTo(ox: number, oy: number, chatRect?: DOMRect | null): void {
+  public anchorTo(
+    ox: number,
+    oy: number,
+    chatRect?: { left: number; right: number; top: number } | null,
+  ): void {
     if (this.dragging) return;
     if (this.pinnedPos) {
       const w = this.el.offsetWidth || 344;
@@ -67,14 +72,20 @@ export class ConfigDrawer {
     }
     const w = this.el.offsetWidth || 344;
     const h = this.el.offsetHeight || 480;
-    let left = ox - w - 12;
+    let left = ox + 140;
+    let top = Math.max(8, Math.min(oy - 80, window.innerHeight - h - 8));
     if (chatRect) {
-      left = chatRect.left - w - 10;
+      const rightCandidate = Math.round(chatRect.right);
+      if (rightCandidate + w <= window.innerWidth - 8) {
+        left = rightCandidate;
+      } else {
+        left = Math.round(chatRect.left - w);
+      }
+      top = Math.max(8, Math.min(Math.round(chatRect.top), window.innerHeight - h - 8));
     }
     if (left < 8) {
       left = Math.min(window.innerWidth - w - 8, ox + 140);
     }
-    const top = Math.max(8, Math.min(oy - 80, window.innerHeight - h - 8));
     this.el.style.left = `${left}px`;
     this.el.style.top = `${top}px`;
   }
@@ -102,7 +113,6 @@ export class ConfigDrawer {
 
   public close(): void {
     this.hideAbout();
-    this.benchModal?.hide();
     this.generalSection.closeSkinPicker(false);
     this.el.classList.add("hidden");
   }
@@ -247,7 +257,7 @@ export class ConfigDrawer {
           this.aboutTitleEl.textContent = `Word Gremlin ${this.currentVersion}`;
         }
       })
-      .catch(() => {});
+      .catch((err) => logIpcError("getVersion", err));
     titleWrap.appendChild(title);
     titleWrap.appendChild(versionBadge);
     const closeBtn = document.createElement("button");
@@ -255,7 +265,6 @@ export class ConfigDrawer {
     closeBtn.textContent = "×";
     closeBtn.onclick = () => {
       this.hideAbout();
-      this.benchModal?.hide();
       this.generalSection.closeSkinPicker(false);
       this.el.classList.add("hidden");
       this.handlers.onLayoutChange?.();
@@ -323,8 +332,6 @@ export class ConfigDrawer {
     mkBtn("Quit", this.handlers.onQuitApp);
     this.el.appendChild(footer);
     this.el.appendChild(this.buildAboutOverlay());
-    this.benchModal = new BenchModal();
-    this.el.appendChild(this.benchModal.overlay);
   }
 
   private buildAboutOverlay(): HTMLElement {
@@ -430,7 +437,7 @@ export class ConfigDrawer {
     benchBtn.appendChild(document.createTextNode("Benchmarks"));
     benchBtn.onclick = () => {
       this.hideAbout();
-      this.benchModal.show();
+      this.handlers.onOpenBench?.();
     };
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
@@ -453,11 +460,13 @@ export class ConfigDrawer {
     let startY = 0;
     let origLeft = 0;
     let origTop = 0;
+    let dragDetach = false;
 
-    handle.addEventListener("mousedown", (ev: MouseEvent) => {
+    this.bag.listen(handle, "mousedown", (ev: MouseEvent) => {
       if (ev.target === closeBtn || ev.target === versionBadge || ev.button !== 0) return;
       ev.preventDefault();
       this.dragging = true;
+      dragDetach = ev.altKey;
       const rect = this.el.getBoundingClientRect();
       startX = ev.clientX;
       startY = ev.clientY;
@@ -466,25 +475,51 @@ export class ConfigDrawer {
       this.handlers.onLayoutChange?.();
     });
 
-    window.addEventListener("mousemove", (ev: MouseEvent) => {
+    this.bag.listen(window, "mousemove", (ev: MouseEvent) => {
       if (!this.dragging) return;
       const w = this.el.offsetWidth || 344;
       const h = this.el.offsetHeight || 480;
-      const nextLeft = Math.max(8, Math.min(origLeft + (ev.clientX - startX), window.innerWidth - w - 8));
-      const nextTop = Math.max(8, Math.min(origTop + (ev.clientY - startY), window.innerHeight - h - 8));
+      const prevLeft = this.pinnedPos ? this.pinnedPos[0] : origLeft;
+      const prevTop = this.pinnedPos ? this.pinnedPos[1] : origTop;
+      let nextLeft = Math.round(
+        Math.max(8, Math.min(origLeft + (ev.clientX - startX), window.innerWidth - w - 8)),
+      );
+      let nextTop = Math.round(
+        Math.max(8, Math.min(origTop + (ev.clientY - startY), window.innerHeight - h - 8)),
+      );
+      const snapped = this.handlers.onSnapPreview?.(nextLeft, nextTop);
+      if (snapped) {
+        nextLeft = Math.round(snapped.x);
+        nextTop = Math.round(snapped.y);
+      }
       this.pinnedPos = [nextLeft, nextTop];
       this.el.style.left = `${nextLeft}px`;
       this.el.style.top = `${nextTop}px`;
+      const dx = nextLeft - prevLeft;
+      const dy = nextTop - prevTop;
+      if (dx !== 0 || dy !== 0) {
+        this.handlers.onDragDelta?.(dx, dy, dragDetach);
+      }
       this.handlers.onLayoutChange?.();
     });
 
-    window.addEventListener("mouseup", () => {
+    this.bag.listen(window, "mouseup", () => {
       if (!this.dragging) return;
       this.dragging = false;
+      dragDetach = false;
       if (this.pinnedPos) {
         this.handlers.onPositionCommit?.(Math.round(this.pinnedPos[0]), Math.round(this.pinnedPos[1]));
       }
       this.handlers.onLayoutChange?.();
     });
+  }
+
+  public dispose(): void {
+    if (this.scrollIdleTimer !== null) {
+      window.clearTimeout(this.scrollIdleTimer);
+      this.scrollIdleTimer = null;
+    }
+    this.generalSection.dispose();
+    this.bag.dispose();
   }
 }

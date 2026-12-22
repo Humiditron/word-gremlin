@@ -968,7 +968,9 @@ pub async fn tool_geocode_place(
             payload: payload.clone(),
         },
     );
-    let _ = save_disk_cache(data_dir, &cache);
+    if let Err(err) = save_disk_cache(data_dir, &cache) {
+        eprintln!("[weather-mcp] failed to save geocode disk cache: {err}");
+    }
 
     serde_json::to_string_pretty(&payload).map_err(|e| WeatherError::ApiDecode(e.to_string()))
 }
@@ -1014,7 +1016,9 @@ pub async fn tool_get_current_weather(
                     false,
                     &forecast_arr,
                 );
-                let _ = write_atomic_json(&badge_file_path(data_dir), &badge);
+                if let Err(err) = write_atomic_json(&badge_file_path(data_dir), &badge) {
+                    eprintln!("[weather-mcp] failed to write fresh weather badge: {err}");
+                }
             }
             let mut out = rec.payload.clone();
             out["stale"] = Value::Bool(false);
@@ -1054,7 +1058,9 @@ pub async fn tool_get_current_weather(
                         true,
                         &forecast_arr,
                     );
-                    let _ = write_atomic_json(&badge_file_path(data_dir), &badge);
+                    if let Err(err) = write_atomic_json(&badge_file_path(data_dir), &badge) {
+                        eprintln!("[weather-mcp] failed to write stale weather badge: {err}");
+                    }
                 }
             }
             return Err(WeatherError::HttpTransport(format_stale_error_payload(

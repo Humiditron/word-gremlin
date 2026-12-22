@@ -1,0 +1,299 @@
+/*
+######################################################
+||                                                  ||
+||  File:       win32_ffi.rs                        ||
+||  Abstract:   Centralized Win32 FFI bindings.     ||
+||  Date:       12/21/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
+//! Single source of truth for Win32 `kernel32` / `user32` ABI structs, constants,
+//! and `extern "system"` declarations used across `main`, `clipboard`, and `job_object`.
+
+#![expect(
+    clippy::upper_case_acronyms,
+    reason = "Win32 FFI structs and constants match Microsoft SDK names."
+)]
+
+use std::ffi::c_void;
+
+// ---------------------------------------------------------------------------
+// Clipboard, windowing, message loop, and virtual-screen constants
+// ---------------------------------------------------------------------------
+
+pub const CF_UNICODETEXT: u32 = 13;
+
+pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_QUIT: u32 = 0x0012;
+pub const WM_NCDESTROY: u32 = 0x0082;
+pub const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+
+pub const HWND_MESSAGE: isize = -3;
+pub const GWLP_USERDATA: i32 = -21;
+
+pub const SW_RESTORE: i32 = 9;
+pub const ASFW_ANY: u32 = u32::MAX;
+pub const PM_NOREMOVE: u32 = 0x0000;
+
+pub const SM_XVIRTUALSCREEN: i32 = 76;
+pub const SM_YVIRTUALSCREEN: i32 = 77;
+pub const SM_CXVIRTUALSCREEN: i32 = 78;
+pub const SM_CYVIRTUALSCREEN: i32 = 79;
+
+// ---------------------------------------------------------------------------
+// Hooks and synchronization constants
+// ---------------------------------------------------------------------------
+
+pub const WH_MOUSE_LL: i32 = 14;
+pub const INFINITE: u32 = 0xFFFF_FFFF;
+
+// ---------------------------------------------------------------------------
+// Input synthesis constants
+// ---------------------------------------------------------------------------
+
+pub const INPUT_KEYBOARD: u32 = 1;
+pub const KEYEVENTF_KEYUP: u32 = 0x0002;
+
+pub const VK_LBUTTON: i32 = 0x01;
+pub const VK_RBUTTON: i32 = 0x02;
+pub const VK_SHIFT: i32 = 0x10;
+pub const VK_CONTROL: u16 = 0x11;
+pub const VK_MENU: i32 = 0x12;
+pub const VK_V: u16 = 0x56;
+pub const VK_LWIN: i32 = 0x5B;
+pub const VK_RWIN: i32 = 0x5C;
+
+// ---------------------------------------------------------------------------
+// Job Object constants
+// ---------------------------------------------------------------------------
+
+pub const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+pub const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+// ---------------------------------------------------------------------------
+// Win32 ABI structs & unions
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct POINT {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct MSG {
+    pub hwnd: isize,
+    pub message: u32,
+    pub w_param: usize,
+    pub l_param: isize,
+    pub time: u32,
+    pub pt: POINT,
+}
+
+#[repr(C)]
+pub struct WNDCLASSEXW {
+    pub cb_size: u32,
+    pub style: u32,
+    pub lpfn_wnd_proc: Option<unsafe extern "system" fn(isize, u32, usize, isize) -> isize>,
+    pub cb_cls_extra: i32,
+    pub cb_wnd_extra: i32,
+    pub h_instance: isize,
+    pub h_icon: isize,
+    pub h_cursor: isize,
+    pub hbr_background: isize,
+    pub lpsz_menu_name: *const u16,
+    pub lpsz_class_name: *const u16,
+    pub h_icon_sm: isize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MOUSEINPUT {
+    pub dx: i32,
+    pub dy: i32,
+    pub mouse_data: u32,
+    pub dw_flags: u32,
+    pub time: u32,
+    pub dw_extra_info: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KEYBDINPUT {
+    pub w_vk: u16,
+    pub w_scan: u16,
+    pub dw_flags: u32,
+    pub time: u32,
+    pub dw_extra_info: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union INPUT_UNION {
+    pub mi: MOUSEINPUT,
+    pub ki: KEYBDINPUT,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct INPUT {
+    pub r#type: u32,
+    pub u: INPUT_UNION,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct JobObjectBasicLimitInformation {
+    pub per_process_user_time_limit: i64,
+    pub per_job_user_time_limit: i64,
+    pub limit_flags: u32,
+    pub minimum_working_set_size: usize,
+    pub maximum_working_set_size: usize,
+    pub active_process_limit: u32,
+    pub affinity: usize,
+    pub priority_class: u32,
+    pub scheduling_class: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct IoCounters {
+    pub read_operation_count: u64,
+    pub write_operation_count: u64,
+    pub other_operation_count: u64,
+    pub read_transfer_count: u64,
+    pub write_transfer_count: u64,
+    pub other_transfer_count: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct JobObjectExtendedLimitInformation {
+    pub basic_limit_information: JobObjectBasicLimitInformation,
+    pub io_info: IoCounters,
+    pub process_memory_limit: usize,
+    pub job_memory_limit: usize,
+    pub peak_process_memory_used: usize,
+    pub peak_job_memory_used: usize,
+}
+
+// ---------------------------------------------------------------------------
+// kernel32.dll
+// ---------------------------------------------------------------------------
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn GetCurrentThreadId() -> u32;
+    pub fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+    pub fn CreateEventW(
+        lp_event_attributes: *const c_void,
+        b_manual_reset: i32,
+        b_initial_state: i32,
+        lp_name: *const u16,
+    ) -> isize;
+    pub fn SetEvent(h_event: isize) -> i32;
+    pub fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
+    pub fn CloseHandle(h_object: isize) -> i32;
+    pub fn CreateJobObjectW(lp_job_attributes: *const c_void, lp_name: *const u16) -> *mut c_void;
+    pub fn SetInformationJobObject(
+        h_job: *mut c_void,
+        job_object_information_class: u32,
+        lp_job_object_information: *const c_void,
+        cb_job_object_information_length: u32,
+    ) -> i32;
+    pub fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
+}
+
+// ---------------------------------------------------------------------------
+// user32.dll
+// ---------------------------------------------------------------------------
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn GetClipboardSequenceNumber() -> u32;
+    pub fn IsClipboardFormatAvailable(format: u32) -> i32;
+    pub fn AddClipboardFormatListener(hwnd: isize) -> i32;
+    pub fn RemoveClipboardFormatListener(hwnd: isize) -> i32;
+
+    pub fn IsWindow(hwnd: isize) -> i32;
+    pub fn IsIconic(hwnd: isize) -> i32;
+    pub fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+    pub fn GetForegroundWindow() -> isize;
+    pub fn SetForegroundWindow(hwnd: isize) -> i32;
+    pub fn BringWindowToTop(hwnd: isize) -> i32;
+    pub fn SwitchToThisWindow(hwnd: isize, f_alt_tab: i32);
+    pub fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
+    pub fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+    pub fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+    pub fn GetSystemMetrics(n_index: i32) -> i32;
+
+    pub fn RegisterClassExW(lpwcx: *const WNDCLASSEXW) -> u16;
+    pub fn CreateWindowExW(
+        dw_ex_style: u32,
+        lp_class_name: *const u16,
+        lp_window_name: *const u16,
+        dw_style: u32,
+        x: i32,
+        y: i32,
+        n_width: i32,
+        n_height: i32,
+        h_wnd_parent: isize,
+        h_menu: isize,
+        h_instance: isize,
+        lp_param: *const c_void,
+    ) -> isize;
+    pub fn DestroyWindow(hwnd: isize) -> i32;
+    pub fn DefWindowProcW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+    pub fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
+    pub fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
+
+    pub fn GetMessageW(
+        lp_msg: *mut MSG,
+        hwnd: isize,
+        w_msg_filter_min: u32,
+        w_msg_filter_max: u32,
+    ) -> i32;
+    pub fn PeekMessageW(
+        lp_msg: *mut MSG,
+        hwnd: isize,
+        w_msg_filter_min: u32,
+        w_msg_filter_max: u32,
+        w_remove_msg: u32,
+    ) -> i32;
+    pub fn TranslateMessage(lp_msg: *const MSG) -> i32;
+    pub fn DispatchMessageW(lp_msg: *const MSG) -> isize;
+    pub fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    pub fn PostThreadMessageW(id_thread: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
+    pub fn PostQuitMessage(n_exit_code: i32);
+
+    pub fn SetWindowsHookExW(
+        id_hook: i32,
+        lpfn: unsafe extern "system" fn(i32, usize, isize) -> isize,
+        h_mod: isize,
+        dw_thread_id: u32,
+    ) -> isize;
+    pub fn UnhookWindowsHookEx(hhk: isize) -> i32;
+    pub fn CallNextHookEx(hhk: isize, n_code: i32, w_param: usize, l_param: isize) -> isize;
+
+    pub fn GetAsyncKeyState(v_key: i32) -> i16;
+    pub fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::{JobObjectExtendedLimitInformation, INPUT, MSG, WNDCLASSEXW};
+    use std::mem::size_of;
+
+    #[test]
+    fn win32_abi_struct_sizes_match_win64() {
+        assert_eq!(size_of::<INPUT>(), 40);
+        assert_eq!(size_of::<JobObjectExtendedLimitInformation>(), 144);
+        assert_eq!(size_of::<MSG>(), 48);
+        assert_eq!(size_of::<WNDCLASSEXW>(), 80);
+    }
+}

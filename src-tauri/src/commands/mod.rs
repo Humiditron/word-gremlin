@@ -19,3 +19,4 @@ pub mod radio;
 pub mod skin;
 pub mod tts;
 pub mod weather;
+pub mod windows;

@@ -45,10 +45,23 @@ pub struct RadioSettings {
 
 fn read_radio_state_file(data_dir: &Path) -> RadioPlayerState {
     let path = data_dir.join("radio_state.json");
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<RadioPlayerState>(&raw).ok())
-        .unwrap_or_default()
+    let raw = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return RadioPlayerState::default()
+        }
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "Failed to read radio_state.json");
+            return RadioPlayerState::default();
+        }
+    };
+    match serde_json::from_str::<RadioPlayerState>(&raw) {
+        Ok(state) => state,
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "Failed to parse radio_state.json");
+            RadioPlayerState::default()
+        }
+    }
 }
 
 fn build_radio_settings(cfg: &AppConfig) -> RadioSettings {
@@ -83,11 +96,15 @@ fn send_daemon_command(data_dir: &Path, command: &DaemonCommand) -> Result<(), S
         .map_err(|_| "Invalid radio_daemon.port".to_string())?;
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .map_err(|e| format!("Failed to connect to radio daemon: {e}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
+    if let Err(err) = stream.set_read_timeout(Some(Duration::from_secs(15))) {
+        tracing::warn!(error = %err, "Failed to set read timeout on radio daemon socket");
+    }
     let payload = serde_json::to_string(command)
         .map_err(|e| format!("Failed serializing daemon command: {e}"))?;
     writeln!(stream, "{payload}").map_err(|e| format!("Failed sending command: {e}"))?;
-    stream.flush().ok();
+    stream
+        .flush()
+        .map_err(|e| format!("Failed flushing daemon command: {e}"))?;
     let mut reader = BufReader::new(stream);
     let mut resp = String::new();
     reader
@@ -128,6 +145,7 @@ pub fn spawn_radio_daemon_if_ready(cfg: &AppConfig) -> Result<(), String> {
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start radio daemon: {e}"))?;
+    crate::job_object::assign_child_to_daemon_job(&child);
 
     let stdout = child
         .stdout
@@ -193,7 +211,7 @@ pub fn get_radio_settings(state: State<'_, AppState>) -> Result<RadioSettings, S
 /// Returns an error if the configuration mutex is poisoned, config persistence fails,
 /// or writing `player.hash` fails.
 #[tauri::command]
-pub fn save_radio_settings(
+pub async fn save_radio_settings(
     state: State<'_, AppState>,
     enabled: bool,
     username: String,
@@ -224,26 +242,31 @@ pub fn save_radio_settings(
             });
         }
 
-        cfg.save().map_err(|e| e.to_string())?;
         cfg.clone()
     };
 
-    if let Err(err) = state.sidecar.update_config(updated_cfg.clone()) {
-        tracing::warn!("Failed to sync MCP runtime config: {err}");
-    }
-    let data_dir = resolve_data_dir();
-    let effective_password = if password.is_empty() {
-        load_player_hash(&data_dir).password
-    } else {
-        password
-    };
-    save_player_hash(&data_dir, &username, &effective_password).map_err(|e| e.to_string())?;
+    let cfg_for_worker = updated_cfg.clone();
+    let sidecar = std::sync::Arc::clone(&state.sidecar);
+    tokio::task::spawn_blocking(move || {
+        cfg_for_worker.save().map_err(|e| e.to_string())?;
+        if let Err(err) = sidecar.update_config(cfg_for_worker.clone()) {
+            tracing::warn!("Failed to sync MCP runtime config: {err}");
+        }
+        let data_dir = resolve_data_dir();
+        let effective_password = if password.is_empty() {
+            load_player_hash(&data_dir).password
+        } else {
+            password
+        };
+        save_player_hash(&data_dir, &username, &effective_password).map_err(|e| e.to_string())?;
 
-    if !enabled {
-        stop_radio_daemon_if_running();
-    }
-
-    Ok(build_radio_settings(&updated_cfg))
+        if !enabled {
+            stop_radio_daemon_if_running();
+        }
+        Ok(build_radio_settings(&cfg_for_worker))
+    })
+    .await
+    .map_err(|e| format!("Save radio settings task failed: {e}"))?
 }
 
 /// Returns the latest persisted Pandora player state snapshot.

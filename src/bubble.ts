@@ -1,4 +1,6 @@
 import { Icons } from "./icons";
+import { fireAndLog, logFrontendError } from "./ipc_errors";
+import { DisposableBag } from "./lifecycle";
 import type { LexicalIssue, LexicalReport } from "./types";
 
 export interface BubbleHandlers {
@@ -8,6 +10,8 @@ export interface BubbleHandlers {
   onSpeak?: (text: string, sourceId?: string) => Promise<void>;
   onDismiss: () => void;
   onLayoutChange?: () => void;
+  onSnapPreview?: (rawX: number, rawY: number) => { x: number; y: number } | null;
+  onDragDelta?: (dx: number, dy: number, detach: boolean) => void;
   onPositionCommit?: (x: number, y: number) => void;
 }
 
@@ -18,6 +22,7 @@ export class DiffBubble {
   private offsetY = -150;
   private pinnedPos: [number, number] | null = null;
   private dragging = false;
+  private dragDetach = false;
   private acceptTrigger: (() => Promise<boolean>) | null = null;
   private autoHideSeconds = 0;
   private autoHideTimer: number | null = null;
@@ -28,38 +33,56 @@ export class DiffBubble {
   private dragStartY = 0;
   private dragOrigLeft = 0;
   private dragOrigTop = 0;
+  private bag = new DisposableBag();
 
   constructor(el: HTMLElement, handlers: BubbleHandlers) {
     this.el = el;
     this.handlers = handlers;
-    this.el.addEventListener("mouseenter", () => {
+    this.bag.listen(this.el, "mouseenter", () => {
       this.hovered = true;
       this.clearAutoHideTimer();
     });
-    this.el.addEventListener("mouseleave", () => {
+    this.bag.listen(this.el, "mouseleave", () => {
       this.hovered = false;
       this.scheduleAutoHide();
     });
-    window.addEventListener("mousemove", (ev: MouseEvent) => {
+    this.bag.listen(window, "mousemove", (ev: MouseEvent) => {
       if (!this.dragging) return;
       const w = this.el.offsetWidth || 340;
       const h = this.el.offsetHeight || 200;
-      const nextLeft = Math.max(
-        8,
-        Math.min(this.dragOrigLeft + (ev.clientX - this.dragStartX), window.innerWidth - w - 8),
+      const prevLeft = this.pinnedPos ? this.pinnedPos[0] : this.dragOrigLeft;
+      const prevTop = this.pinnedPos ? this.pinnedPos[1] : this.dragOrigTop;
+      let nextLeft = Math.round(
+        Math.max(
+          8,
+          Math.min(this.dragOrigLeft + (ev.clientX - this.dragStartX), window.innerWidth - w - 8),
+        ),
       );
-      const nextTop = Math.max(
-        8,
-        Math.min(this.dragOrigTop + (ev.clientY - this.dragStartY), window.innerHeight - h - 8),
+      let nextTop = Math.round(
+        Math.max(
+          8,
+          Math.min(this.dragOrigTop + (ev.clientY - this.dragStartY), window.innerHeight - h - 8),
+        ),
       );
+      const snapped = this.handlers.onSnapPreview?.(nextLeft, nextTop);
+      if (snapped) {
+        nextLeft = Math.round(snapped.x);
+        nextTop = Math.round(snapped.y);
+      }
       this.pinnedPos = [nextLeft, nextTop];
       this.el.style.left = `${nextLeft}px`;
       this.el.style.top = `${nextTop}px`;
+      const dx = nextLeft - prevLeft;
+      const dy = nextTop - prevTop;
+      if (dx !== 0 || dy !== 0) {
+        this.handlers.onDragDelta?.(dx, dy, this.dragDetach);
+      }
       this.handlers.onLayoutChange?.();
     });
-    window.addEventListener("mouseup", () => {
+    this.bag.listen(window, "mouseup", () => {
       if (!this.dragging) return;
       this.dragging = false;
+      this.dragDetach = false;
       if (this.pinnedPos) {
         this.handlers.onPositionCommit?.(
           Math.round(this.pinnedPos[0]),
@@ -192,7 +215,12 @@ export class DiffBubble {
     this.acceptTrigger = null;
   }
 
-  public showAlert(title: string, detail: string): void {
+  public showAlert(
+    title: string,
+    detail: string,
+    opts?: { fatal?: boolean; level?: "info" | "warn" | "error"; onAcknowledge?: () => void },
+  ): void {
+    logFrontendError(opts?.level ?? "error", `ALERT: ${title}`, detail);
     this.clearAutoHideTimer();
     this.el.innerHTML = "";
     this.el.classList.add("alert-mode");
@@ -213,8 +241,14 @@ export class DiffBubble {
     actions.className = "bubble-actions";
     const dismissBtn = document.createElement("button");
     dismissBtn.className = "gremlin-btn";
-    dismissBtn.textContent = "Acknowledge";
-    dismissBtn.onclick = () => this.handlers.onDismiss();
+    dismissBtn.textContent = opts?.fatal ? "Quit" : "Acknowledge";
+    dismissBtn.onclick = () => {
+      if (opts?.onAcknowledge) {
+        opts.onAcknowledge();
+      } else {
+        this.handlers.onDismiss();
+      }
+    };
     actions.appendChild(dismissBtn);
     this.el.appendChild(actions);
 
@@ -532,14 +566,15 @@ export class DiffBubble {
         const spokenText = report.dict_entry
           ? `${report.dict_entry.word}. ${this.splitDefinitions(report.dict_entry.definition)[0] ?? ""}`
           : buildSelectedText();
-        if (!spokenText.trim()) return;
-        void this.handlers.onSpeak!(spokenText, "bubble");
+        if (!spokenText.trim() || !this.handlers.onSpeak) return;
+        fireAndLog(this.handlers.onSpeak(spokenText, "bubble"), "bubble.onSpeak");
       };
       this.speakBtnEl = speakBtn;
       actions.appendChild(speakBtn);
     }
 
-    if (this.handlers.onSmartFix && !report.dict_entry) {
+    const onSmartFix = this.handlers.onSmartFix;
+    if (onSmartFix && !report.dict_entry) {
       const smartBtn = document.createElement("button");
       smartBtn.className = "gremlin-btn";
       smartBtn.style.display = "inline-flex";
@@ -553,7 +588,7 @@ export class DiffBubble {
         smartBtn.disabled = true;
         smartBtn.textContent = "Fixing...";
         try {
-          const fixed = await this.handlers.onSmartFix!(report.original);
+          const fixed = await onSmartFix(report.original);
           const elapsedMicros = Math.round((performance.now() - t0) * 1000);
           this.showReport({
             skipped_as_noise: false,
@@ -601,6 +636,7 @@ export class DiffBubble {
       if (ev.button !== 0) return;
       ev.preventDefault();
       this.dragging = true;
+      this.dragDetach = ev.altKey;
       const rect = this.el.getBoundingClientRect();
       this.dragStartX = ev.clientX;
       this.dragStartY = ev.clientY;
@@ -616,6 +652,11 @@ export class DiffBubble {
       .map((s) => s.trim())
       .filter(Boolean);
     return parts.length > 0 ? parts : [raw.trim()];
+  }
+
+  public dispose(): void {
+    this.clearAutoHideTimer();
+    this.bag.dispose();
   }
 
   private escapeHtml(raw: string): string {

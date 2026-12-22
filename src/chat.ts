@@ -1,5 +1,8 @@
-import MarkdownIt from "markdown-it-ts";
+import type MarkdownIt from "markdown-it-ts";
+import { RadioDeck } from "./chat/radio_deck";
+import { WeatherHood, formatStaleAge } from "./chat/weather_hood";
 import { Icons } from "./icons";
+import { fireAndLog, logIpcError } from "./ipc_errors";
 import type {
   ChatReply,
   ExternalBadge,
@@ -23,6 +26,8 @@ export interface ChatHandlers {
   onStopSpeak?: () => void;
   shouldAutoSpeak?: () => boolean;
   onLayoutChange?: () => void;
+  onSnapPreview?: (rawX: number, rawY: number) => { x: number; y: number } | null;
+  onDragDelta?: (dx: number, dy: number, detach: boolean) => void;
   onPositionCommit?: (x: number, y: number) => void;
 }
 
@@ -38,19 +43,8 @@ export class ChatDrawer {
     title: string;
     stale?: boolean;
   }> = [];
-  private radioEl!: HTMLElement;
-  private radioArtEl!: HTMLImageElement;
-  private radioArtFallbackEl!: HTMLElement;
-  private radioTitleEl!: HTMLElement;
-  private radioTimeEl!: HTMLElement;
-  private radioStationEl!: HTMLSelectElement;
-  private radioProgressFillEl!: HTMLElement;
-  private radioPlayBtn!: HTMLButtonElement;
-  private radioLoveBtn!: HTMLButtonElement;
-  private radioVolEl!: HTMLInputElement;
-  private radioAudio = new Audio();
-  private lastTrackSeq = 0;
-  private radioState: RadioPlayerState | null = null;
+  private radioDeck!: RadioDeck;
+  private weatherHood!: WeatherHood;
   private llmBadgeText = "Idle";
   private llmBadgeTitle = "";
   private ttsStatus: TtsStatus | null = null;
@@ -60,10 +54,6 @@ export class ChatDrawer {
   private inputEl!: HTMLInputElement;
   private headerStopBtn!: HTMLButtonElement;
   private radioHeaderBtn!: HTMLButtonElement;
-  private weatherPopoverEl!: HTMLElement;
-  private weatherPopoverOpen = false;
-  private weatherPopoverHideTimer: number | null = null;
-  private weatherBadge: ExternalBadge | null = null;
   private weatherAddedHeight = 0;
   private weatherShiftedUp = 0;
   private radioAddedHeight = 0;
@@ -149,7 +139,7 @@ export class ChatDrawer {
   }
 
   public isRadioPlaying(): boolean {
-    return Boolean(this.radioState?.active && this.radioState.playing && !this.radioState.paused);
+    return this.radioDeck.isPlaying();
   }
 
   public async toggle(): Promise<void> {
@@ -200,131 +190,17 @@ export class ChatDrawer {
   }
 
   public setRadioState(state: RadioPlayerState, notifyLayout = true): void {
-    this.radioState = state;
-    this.radioHeaderBtn.classList.toggle("primary", Boolean(state.active));
-    this.radioHeaderBtn.title = state.active
-      ? "Pandora Radio Active (click to pause/play)"
-      : "Launch Pandora Radio Player";
-    if (!state.active) {
-      this.radioAudio.pause();
-      if (this.radioAudio.hasAttribute("src")) {
-        this.radioAudio.removeAttribute("src");
-        this.radioAudio.load();
-      }
-      this.lastTrackSeq = 0;
-      this.radioEl.classList.add("hidden");
-      this.syncExpansionGeometry();
-      if (notifyLayout) {
-        this.handlers.onLayoutChange?.();
-      }
-      return;
-    }
-
-    this.radioEl.classList.remove("hidden");
-    const trackText = [state.title, state.artist].filter(Boolean).join(" • ") || "Pandora Ready • Press ▶";
-    this.radioTitleEl.textContent = trackText;
-    this.radioTitleEl.title = state.album ? `${trackText} (${state.album})` : trackText;
-
-    if (state.artwork_url) {
-      if (this.radioArtEl.src !== state.artwork_url) {
-        this.radioArtEl.src = state.artwork_url;
-      }
-      this.radioArtEl.classList.remove("hidden");
-      this.radioArtFallbackEl.classList.add("hidden");
-    } else {
-      this.radioArtEl.classList.add("hidden");
-      this.radioArtFallbackEl.classList.remove("hidden");
-    }
-
-    if (document.activeElement !== this.radioStationEl) {
-      this.radioStationEl.innerHTML = "";
-      for (const st of state.available_stations ?? []) {
-        const opt = document.createElement("option");
-        opt.value = st.id;
-        opt.textContent = st.name;
-        if (st.id === state.station_id || st.name === state.station) {
-          opt.selected = true;
-        }
-        this.radioStationEl.appendChild(opt);
-      }
-    }
-
-    this.radioPlayBtn.replaceChildren(state.paused ? Icons.play() : Icons.pause());
-    this.radioPlayBtn.title = state.paused ? "Resume playback" : "Pause playback";
-    this.radioLoveBtn.classList.toggle("primary", Boolean(state.loved));
-
-    if (document.activeElement !== this.radioVolEl) {
-      this.radioVolEl.value = String(state.volume ?? 0.85);
-    }
-    this.radioAudio.volume = Math.max(0, Math.min(1, state.volume ?? 0.85));
-
-    if (state.track_seq !== this.lastTrackSeq && state.stream_url) {
-      this.lastTrackSeq = state.track_seq;
-      this.radioAudio.pause();
-      this.radioAudio.src = state.stream_url;
-      this.radioAudio.load();
-      if (!state.paused) {
-        const tryPlay = () => {
-          if (this.radioState && !this.radioState.paused && this.radioState.track_seq === state.track_seq) {
-            void this.radioAudio.play().catch(() => {});
-          }
-        };
-        if (this.radioAudio.readyState >= 2) {
-          tryPlay();
-        } else {
-          this.radioAudio.addEventListener("canplay", tryPlay, { once: true });
-        }
-      }
-    } else if (this.radioAudio.src) {
-      if (state.paused && !this.radioAudio.paused) {
-        this.radioAudio.pause();
-      } else if (!state.paused && this.radioAudio.paused && this.radioAudio.readyState >= 2) {
-        void this.radioAudio.play().catch(() => {});
-      }
-    }
-
-    this.updateRadioTime();
-    this.syncExpansionGeometry();
-    if (notifyLayout) {
-      this.handlers.onLayoutChange?.();
-    }
+    this.radioDeck.setState(state, notifyLayout);
   }
 
-  private formatSec(sec: number): string {
-    if (!Number.isFinite(sec) || sec < 0) return "0:00";
-    const s = Math.floor(sec);
-    const m = Math.floor(s / 60);
-    const rem = s % 60;
-    return `${m}:${rem < 10 ? "0" : ""}${rem}`;
-  }
-
-  private updateRadioTime(): void {
-    const cur = this.radioAudio.currentTime || 0;
-    const dur =
-      Number.isFinite(this.radioAudio.duration) && this.radioAudio.duration > 0
-        ? this.radioAudio.duration
-        : (this.radioState?.duration_sec ?? 0);
-    this.radioTimeEl.textContent =
-      dur > 0 ? `${this.formatSec(cur)} / ${this.formatSec(dur)}` : this.formatSec(cur);
-    const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
-    this.radioProgressFillEl.style.width = `${pct.toFixed(1)}%`;
+  public setRadioSquelched(squelched: boolean): void {
+    this.radioDeck.setSquelched(squelched);
   }
 
   public setExternalBadges(badges: ExternalBadge[]): void {
     const nextWeather = badges.find((b) => b.id === "weather" && b.active) ?? null;
-    this.weatherBadge = nextWeather;
-    this.renderWeatherBadge();
-  }
-
-  private formatStaleAge(fetchedAtUnixS: number): string {
-    const nowS = Math.floor(Date.now() / 1000);
-    const ageS = Math.max(0, nowS - fetchedAtUnixS);
-    if (ageS < 60) return `${ageS}s`;
-    const mins = Math.floor(ageS / 60);
-    if (mins < 60) return `${mins}m`;
-    const hrs = Math.floor(mins / 60);
-    const remM = mins % 60;
-    return remM > 0 ? `${hrs}h ${remM}m` : `${hrs}h`;
+    this.weatherHood.setBadge(nextWeather);
+    this.renderHeaderBadges();
   }
 
   private measureAttachedDelta(el: HTMLElement): number {
@@ -352,14 +228,12 @@ export class ChatDrawer {
     const coreHeight = Math.max(140, rect.height - this.weatherAddedHeight - this.radioAddedHeight);
     const coreTop = rect.top + this.weatherShiftedUp;
 
-    const rawWeatherDelta =
-      this.weatherPopoverEl && !this.weatherPopoverEl.classList.contains("hidden")
-        ? this.measureAttachedDelta(this.weatherPopoverEl)
-        : 0;
-    const rawRadioDelta =
-      this.radioEl && !this.radioEl.classList.contains("hidden")
-        ? this.measureAttachedDelta(this.radioEl)
-        : 0;
+    const rawWeatherDelta = this.weatherHood?.isVisible()
+      ? this.measureAttachedDelta(this.weatherHood.el)
+      : 0;
+    const rawRadioDelta = this.radioDeck?.isVisible()
+      ? this.measureAttachedDelta(this.radioDeck.el)
+      : 0;
 
     const maxAllowedH = Math.max(140, window.innerHeight - 16);
     const roundedCore = Math.round(coreHeight);
@@ -380,155 +254,6 @@ export class ChatDrawer {
       this.radioAddedHeight = nextRadioAdded;
       this.weatherShiftedUp = nextWeatherShift;
     }
-  }
-
-  private setWeatherPopoverVisible(visible: boolean): void {
-    if (!this.weatherPopoverEl) {
-      return;
-    }
-    const wasHidden = this.weatherPopoverEl.classList.contains("hidden");
-    this.weatherPopoverOpen = visible;
-    this.weatherPopoverEl.classList.toggle("hidden", !visible);
-    this.syncExpansionGeometry();
-    this.marqueeEl?.classList.toggle("weather-hover-paused", visible);
-    if (wasHidden !== !visible) {
-      this.handlers.onLayoutChange?.();
-    }
-  }
-
-  private showWeatherPopover(): void {
-    if (this.weatherPopoverHideTimer !== null) {
-      window.clearTimeout(this.weatherPopoverHideTimer);
-      this.weatherPopoverHideTimer = null;
-    }
-    this.setWeatherPopoverVisible(true);
-  }
-
-  private scheduleHideWeatherPopover(): void {
-    if (this.weatherPopoverHideTimer !== null) {
-      window.clearTimeout(this.weatherPopoverHideTimer);
-    }
-    this.weatherPopoverHideTimer = window.setTimeout(() => {
-      this.weatherPopoverHideTimer = null;
-      this.setWeatherPopoverVisible(false);
-    }, 200);
-  }
-
-  private formatForecastDayLabel(dateIso: string): string {
-    const parts = dateIso.split("-").map(Number);
-    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
-      return dateIso;
-    }
-    const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
-    const weekday = dt.toLocaleDateString(undefined, { weekday: "short", timeZone: "UTC" });
-    return `${weekday} ${parts[1]}/${parts[2]}`;
-  }
-
-  private renderWeatherBadge(): void {
-    if (!this.weatherPopoverEl) {
-      return;
-    }
-    const badge = this.weatherBadge;
-    this.renderHeaderBadges();
-    if (!badge) {
-      this.setWeatherPopoverVisible(false);
-      return;
-    }
-
-    const details = (badge.details ?? null) as WeatherBadgeDetails | null;
-    const stale = Boolean(details?.stale);
-    const place = details?.place || "Local Weather";
-    const iconKey = badge.icon || details?.symbol_code || "thermometer";
-
-    this.weatherPopoverEl.innerHTML = "";
-    this.weatherPopoverEl.classList.toggle("stale", stale);
-
-    const headerRow = document.createElement("div");
-    headerRow.className = "weather-hood-header";
-
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "weather-hood-title-wrap";
-    titleWrap.appendChild(Icons.weather(iconKey, 15));
-
-    const titleText = document.createElement("span");
-    titleText.className = "weather-hood-place";
-    titleText.textContent = place;
-    titleWrap.appendChild(titleText);
-
-    const nowPill = document.createElement("span");
-    nowPill.className = stale ? "weather-hood-now stale" : "weather-hood-now";
-    const ageSuffix =
-      stale && details?.fetched_at_unix_s
-        ? ` · ${this.formatStaleAge(details.fetched_at_unix_s)} old`
-        : "";
-    nowPill.textContent = `${badge.text}${ageSuffix}`;
-
-    const headerRight = document.createElement("div");
-    headerRight.className = "weather-hood-right";
-    headerRight.appendChild(nowPill);
-
-    headerRow.appendChild(titleWrap);
-    headerRow.appendChild(headerRight);
-    this.weatherPopoverEl.appendChild(headerRow);
-
-    if (details?.air_quality?.us_aqi != null) {
-      const aqRow = document.createElement("div");
-      aqRow.className = "weather-popover-row weather-popover-aq";
-      const pm25 =
-        details.air_quality.pm2_5 != null ? ` · PM2.5 ${details.air_quality.pm2_5.toFixed(1)}` : "";
-      aqRow.textContent = `Air Quality: US AQI ${Math.round(details.air_quality.us_aqi)}${pm25}`;
-      this.weatherPopoverEl.appendChild(aqRow);
-    }
-
-    const unitSym = details?.unit === "celsius" ? "°C" : "°F";
-    const days = details?.forecast_3day ?? [];
-    if (days.length > 0) {
-      const grid = document.createElement("div");
-      grid.className = "weather-hood-grid";
-      for (const day of days) {
-        const card = document.createElement("div");
-        card.className = "weather-day-card";
-
-        const dateEl = document.createElement("div");
-        dateEl.className = "weather-day-date";
-        dateEl.textContent = this.formatForecastDayLabel(day.date);
-
-        const iconRow = document.createElement("div");
-        iconRow.className = "weather-day-cond";
-        iconRow.appendChild(Icons.weather(day.symbol_code || "cloud", 14));
-        const condSpan = document.createElement("span");
-        condSpan.textContent = day.label;
-        condSpan.title = day.label;
-        iconRow.appendChild(condSpan);
-
-        const tempEl = document.createElement("div");
-        tempEl.className = "weather-day-temps";
-        tempEl.textContent = `${day.hi}° / ${day.lo}${unitSym}`;
-
-        const metaEl = document.createElement("div");
-        metaEl.className = "weather-day-meta";
-        metaEl.textContent =
-          day.precip_mm != null && day.precip_mm > 0
-            ? `${day.precip_mm.toFixed(1)} mm`
-            : day.precip_pct != null
-              ? `${day.precip_pct}%`
-              : "Dry";
-
-        card.appendChild(dateEl);
-        card.appendChild(iconRow);
-        card.appendChild(tempEl);
-        card.appendChild(metaEl);
-        grid.appendChild(card);
-      }
-      this.weatherPopoverEl.appendChild(grid);
-    } else {
-      const emptyRow = document.createElement("div");
-      emptyRow.className = "weather-popover-row";
-      emptyRow.textContent = badge.text;
-      this.weatherPopoverEl.appendChild(emptyRow);
-    }
-
-    this.weatherPopoverEl.classList.toggle("hidden", !this.weatherPopoverOpen);
   }
 
   private renderHeaderBadges(): void {
@@ -570,18 +295,19 @@ export class ChatDrawer {
         });
       }
     }
-    if (this.weatherBadge && this.weatherBadge.active) {
-      const details = (this.weatherBadge.details ?? null) as WeatherBadgeDetails | null;
+    const weatherBadge = this.weatherHood?.getBadge() ?? null;
+    if (weatherBadge && weatherBadge.active) {
+      const details = (weatherBadge.details ?? null) as WeatherBadgeDetails | null;
       const stale = Boolean(details?.stale);
       const ageSuffix =
         stale && details?.fetched_at_unix_s
-          ? ` (stale · ${this.formatStaleAge(details.fetched_at_unix_s)})`
+          ? ` (stale · ${formatStaleAge(details.fetched_at_unix_s)})`
           : "";
       badges.push({
         kind: "weather",
-        iconKey: this.weatherBadge.icon || details?.symbol_code || "thermometer",
-        text: `${this.weatherBadge.text}${ageSuffix}`,
-        title: this.weatherBadge.tooltip || this.weatherBadge.text,
+        iconKey: weatherBadge.icon || details?.symbol_code || "thermometer",
+        text: `${weatherBadge.text}${ageSuffix}`,
+        title: weatherBadge.tooltip || weatherBadge.text,
         stale,
       });
     }
@@ -613,8 +339,8 @@ export class ChatDrawer {
         const label = document.createElement("span");
         label.textContent = b.text;
         pill.appendChild(label);
-        pill.addEventListener("mouseenter", () => this.showWeatherPopover());
-        pill.addEventListener("mouseleave", () => this.scheduleHideWeatherPopover());
+        pill.addEventListener("mouseenter", () => this.weatherHood.show());
+        pill.addEventListener("mouseleave", () => this.weatherHood.scheduleHide());
       } else if (b.kind === "loading") {
         pill.appendChild(Icons.hourglass(10));
         pill.appendChild(document.createTextNode(b.text));
@@ -702,7 +428,7 @@ export class ChatDrawer {
     this.radioHeaderBtn.appendChild(Icons.music());
     this.radioHeaderBtn.title = "Open Pandora Radio Player";
     this.radioHeaderBtn.onclick = () => {
-      const act = this.radioState?.active ? "toggle" : "open";
+      const act = this.radioDeck.isActive() ? "toggle" : "open";
       void this.handlers.onRadioControl?.(act);
     };
 
@@ -746,10 +472,27 @@ export class ChatDrawer {
     clearBtn.setAttribute("aria-label", "New Chat");
     clearBtn.onclick = () => this.clearChat();
 
-    this.weatherPopoverEl = document.createElement("div");
-    this.weatherPopoverEl.className = "chat-weather-popover hidden";
-    this.weatherPopoverEl.addEventListener("mouseenter", () => this.showWeatherPopover());
-    this.weatherPopoverEl.addEventListener("mouseleave", () => this.scheduleHideWeatherPopover());
+    this.weatherHood = new WeatherHood((visible, changed) => {
+      this.syncExpansionGeometry();
+      this.marqueeEl?.classList.toggle("weather-hover-paused", visible);
+      if (changed) {
+        this.handlers.onLayoutChange?.();
+      }
+    });
+
+    this.radioDeck = new RadioDeck({
+      onControl: this.handlers.onRadioControl,
+      onStateChange: (active, notifyLayout) => {
+        this.radioHeaderBtn.classList.toggle("primary", active);
+        this.radioHeaderBtn.title = active
+          ? "Pandora Radio Active (click to pause/play)"
+          : "Launch Pandora Radio Player";
+        this.syncExpansionGeometry();
+        if (notifyLayout) {
+          this.handlers.onLayoutChange?.();
+        }
+      },
+    });
 
     headerBtns.appendChild(this.headerStopBtn);
     headerBtns.appendChild(this.radioHeaderBtn);
@@ -762,9 +505,8 @@ export class ChatDrawer {
     header.appendChild(title);
     header.appendChild(headerBtns);
     this.renderHeaderBadges();
-    this.renderWeatherBadge();
     this.bindDrag(header, headerBtns);
-    this.el.appendChild(this.weatherPopoverEl);
+    this.el.appendChild(this.weatherHood.el);
     this.el.appendChild(header);
     this.el.appendChild(this.marqueeEl);
 
@@ -808,125 +550,7 @@ export class ChatDrawer {
       await this.refreshStatus();
     };
     this.el.appendChild(row);
-
-    this.radioEl = document.createElement("div");
-    this.radioEl.className = "chat-radio-player hidden";
-
-    const mainRow = document.createElement("div");
-    mainRow.className = "radio-player-main";
-
-    const artWrap = document.createElement("div");
-    artWrap.className = "radio-art-wrap";
-    this.radioArtEl = document.createElement("img");
-    this.radioArtEl.className = "radio-art hidden";
-    this.radioArtEl.alt = "Album art";
-    this.radioArtFallbackEl = document.createElement("div");
-    this.radioArtFallbackEl.className = "radio-art-fallback";
-    this.radioArtFallbackEl.appendChild(Icons.music(18));
-    artWrap.appendChild(this.radioArtEl);
-    artWrap.appendChild(this.radioArtFallbackEl);
-
-    const metaCol = document.createElement("div");
-    metaCol.className = "radio-meta";
-
-    const titleRow = document.createElement("div");
-    titleRow.className = "radio-title-row";
-    this.radioTitleEl = document.createElement("span");
-    this.radioTitleEl.className = "radio-title";
-    this.radioTitleEl.textContent = "Pandora Radio";
-    this.radioTimeEl = document.createElement("span");
-    this.radioTimeEl.className = "radio-time";
-    this.radioTimeEl.textContent = "0:00";
-    titleRow.appendChild(this.radioTitleEl);
-    titleRow.appendChild(this.radioTimeEl);
-
-    this.radioStationEl = document.createElement("select");
-    this.radioStationEl.className = "gremlin-select radio-station-select";
-    this.radioStationEl.title = "Switch Pandora station";
-    this.radioStationEl.onchange = () => {
-      const val = this.radioStationEl.value;
-      if (val) {
-        void this.handlers.onRadioControl?.("play_station", val);
-      }
-    };
-
-    const progTrack = document.createElement("div");
-    progTrack.className = "radio-progress-track";
-    this.radioProgressFillEl = document.createElement("div");
-    this.radioProgressFillEl.className = "radio-progress-fill";
-    progTrack.appendChild(this.radioProgressFillEl);
-
-    metaCol.appendChild(titleRow);
-    metaCol.appendChild(this.radioStationEl);
-    metaCol.appendChild(progTrack);
-
-    mainRow.appendChild(artWrap);
-    mainRow.appendChild(metaCol);
-
-    const ctrlRow = document.createElement("div");
-    ctrlRow.className = "radio-controls-row";
-
-    const mkCtrl = (icon: SVGSVGElement, title: string, fn: () => void): HTMLButtonElement => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "gremlin-btn radio-ctrl-btn";
-      b.appendChild(icon);
-      b.title = title;
-      b.onclick = (ev) => {
-        ev.stopPropagation();
-        fn();
-      };
-      return b;
-    };
-
-    this.radioPlayBtn = mkCtrl(Icons.play(), "Pause / Play", () => {
-      void this.handlers.onRadioControl?.("toggle");
-    });
-    const skipBtn = mkCtrl(Icons.forwardStep(), "Skip track", () => {
-      void this.handlers.onRadioControl?.("next");
-    });
-    this.radioLoveBtn = mkCtrl(Icons.thumbsUp(), "Love track", () => {
-      void this.handlers.onRadioControl?.("love");
-    });
-    const banBtn = mkCtrl(Icons.thumbsDown(), "Ban track & skip", () => {
-      void this.handlers.onRadioControl?.("ban");
-    });
-
-    this.radioVolEl = document.createElement("input");
-    this.radioVolEl.type = "range";
-    this.radioVolEl.className = "radio-vol-slider";
-    this.radioVolEl.min = "0";
-    this.radioVolEl.max = "1";
-    this.radioVolEl.step = "0.05";
-    this.radioVolEl.value = "0.85";
-    this.radioVolEl.title = "Volume";
-    this.radioVolEl.oninput = () => {
-      const v = Number(this.radioVolEl.value);
-      this.radioAudio.volume = Math.max(0, Math.min(1, v));
-    };
-    this.radioVolEl.onchange = () => {
-      void this.handlers.onRadioControl?.("volume", this.radioVolEl.value);
-    };
-
-    const quitBtn = mkCtrl(Icons.stop(), "Quit radio player", () => {
-      void this.handlers.onRadioControl?.("quit");
-    });
-
-    ctrlRow.appendChild(this.radioPlayBtn);
-    ctrlRow.appendChild(skipBtn);
-    ctrlRow.appendChild(this.radioLoveBtn);
-    ctrlRow.appendChild(banBtn);
-    ctrlRow.appendChild(this.radioVolEl);
-    ctrlRow.appendChild(quitBtn);
-
-    this.radioEl.appendChild(mainRow);
-    this.radioEl.appendChild(ctrlRow);
-    this.el.appendChild(this.radioEl);
-
-    this.radioAudio.ontimeupdate = () => this.updateRadioTime();
-    this.radioAudio.onended = () => {
-      void this.handlers.onRadioControl?.("next");
-    };
+    this.el.appendChild(this.radioDeck.el);
   }
 
   private bindDrag(handle: HTMLElement, skipEl: HTMLElement): void {
@@ -934,6 +558,7 @@ export class ChatDrawer {
     let startY = 0;
     let origLeft = 0;
     let origTop = 0;
+    let dragDetach = false;
 
     handle.addEventListener("mousedown", (ev: MouseEvent) => {
       const targetEl = ev.target as HTMLElement | null;
@@ -942,6 +567,7 @@ export class ChatDrawer {
       }
       ev.preventDefault();
       this.dragging = true;
+      dragDetach = ev.altKey;
       const rect = this.el.getBoundingClientRect();
       startX = ev.clientX;
       startY = ev.clientY;
@@ -954,17 +580,34 @@ export class ChatDrawer {
       if (!this.dragging) return;
       const w = this.el.offsetWidth || 340;
       const h = this.el.offsetHeight || 360;
-      const nextLeft = Math.max(8, Math.min(origLeft + (ev.clientX - startX), window.innerWidth - w - 8));
-      const nextTop = Math.max(8, Math.min(origTop + (ev.clientY - startY), window.innerHeight - h - 8));
+      const prevLeft = this.pinnedPos ? this.pinnedPos[0] : origLeft;
+      const prevTop = this.pinnedPos ? this.pinnedPos[1] : origTop;
+      let nextLeft = Math.round(
+        Math.max(8, Math.min(origLeft + (ev.clientX - startX), window.innerWidth - w - 8)),
+      );
+      let nextTop = Math.round(
+        Math.max(8, Math.min(origTop + (ev.clientY - startY), window.innerHeight - h - 8)),
+      );
+      const snapped = this.handlers.onSnapPreview?.(nextLeft, nextTop);
+      if (snapped) {
+        nextLeft = Math.round(snapped.x);
+        nextTop = Math.round(snapped.y);
+      }
       this.pinnedPos = [nextLeft, nextTop];
       this.el.style.left = `${nextLeft}px`;
       this.el.style.top = `${nextTop}px`;
+      const dx = nextLeft - prevLeft;
+      const dy = nextTop - prevTop;
+      if (dx !== 0 || dy !== 0) {
+        this.handlers.onDragDelta?.(dx, dy, dragDetach);
+      }
       this.handlers.onLayoutChange?.();
     });
 
     window.addEventListener("mouseup", () => {
       if (!this.dragging) return;
       this.dragging = false;
+      dragDetach = false;
       if (this.pinnedPos) {
         this.handlers.onPositionCommit?.(Math.round(this.pinnedPos[0]), Math.round(this.pinnedPos[1]));
       }
@@ -1040,7 +683,8 @@ export class ChatDrawer {
         ? "Click to stop speaking"
         : "Speak aloud via local Pocket TTS";
       speakBtn.onclick = () => {
-        void this.handlers.onSpeak!(ttsText ?? text, msgId);
+        if (!this.handlers.onSpeak) return;
+        fireAndLog(this.handlers.onSpeak(ttsText ?? text, msgId), "chat.onSpeak");
       };
       this.speakButtons.set(msgId, speakBtn);
       div.appendChild(speakBtn);
@@ -1059,26 +703,53 @@ export class ChatDrawer {
   }
 }
 
-const chatMarkdown = new MarkdownIt({
-  html: false,
-  linkify: true,
-  breaks: true,
-});
+type ChatMarkdownInstance = InstanceType<typeof MarkdownIt>;
 
-chatMarkdown.validateLink = (url: string): boolean => /^https?:\/\//i.test(url.trim());
+let chatMarkdown: ChatMarkdownInstance | null = null;
+let chatMarkdownPromise: Promise<ChatMarkdownInstance> | null = null;
 
-const defaultLinkOpen = chatMarkdown.renderer.rules.link_open;
-chatMarkdown.renderer.rules.link_open = (tokens, idx, options, env, self) => {
-  tokens[idx].attrSet("target", "_blank");
-  tokens[idx].attrSet("rel", "noopener noreferrer");
-  return defaultLinkOpen
-    ? defaultLinkOpen(tokens, idx, options, env, self)
-    : self.renderToken(tokens, idx, options);
-};
+function loadChatMarkdown(): Promise<ChatMarkdownInstance> {
+  if (chatMarkdown) return Promise.resolve(chatMarkdown);
+  if (!chatMarkdownPromise) {
+    chatMarkdownPromise = import("markdown-it-ts")
+      .then(({ default: MarkdownItCtor }) => {
+        const md = new MarkdownItCtor({
+          html: false,
+          linkify: true,
+          breaks: true,
+        });
+        md.validateLink = (url: string): boolean => /^https?:\/\//i.test(url.trim());
+        const defaultLinkOpen = md.renderer.rules.link_open;
+        md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+          tokens[idx].attrSet("target", "_blank");
+          tokens[idx].attrSet("rel", "noopener noreferrer");
+          return defaultLinkOpen
+            ? defaultLinkOpen(tokens, idx, options, env, self)
+            : self.renderToken(tokens, idx, options);
+        };
+        chatMarkdown = md;
+        return md;
+      })
+      .catch((err) => {
+        chatMarkdownPromise = null;
+        throw err;
+      });
+  }
+  return chatMarkdownPromise;
+}
 
 function renderMarkdown(text: string): HTMLElement {
   const container = document.createElement("div");
   container.className = "chat-md";
-  container.innerHTML = chatMarkdown.render(text);
+  if (chatMarkdown) {
+    container.innerHTML = chatMarkdown.render(text);
+  } else {
+    container.textContent = text;
+    void loadChatMarkdown()
+      .then((md) => {
+        container.innerHTML = md.render(text);
+      })
+      .catch((err) => logIpcError("loadChatMarkdown", err));
+  }
   return container;
 }

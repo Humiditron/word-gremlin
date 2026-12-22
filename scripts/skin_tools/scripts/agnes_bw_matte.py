@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -262,17 +263,31 @@ def main(argv: list[str] | None = None) -> int:
                 shutil.rmtree(d)
             d.mkdir(parents=True, exist_ok=True)
 
+        def _atomic_write_bytes(dst: Path, data: bytes) -> None:
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="wb", dir=dst.parent, prefix=f".{dst.name}.", suffix=".tmp", delete=False
+                ) as tmp:
+                    tmp.write(data)
+                    tmp_path = Path(tmp.name)
+                os.replace(tmp_path, dst)
+            except BaseException:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                raise
+
         alpha_paths: list[Path] = []
         for fp in frames:
             g_bytes = fp.read_bytes()
             w_bytes, w_ms = call_agnes_edit(api_key, g_bytes, WHITE_PROMPT, args.size, args.ratio, f"{st}/{fp.name}_white")
             w_out = w_dir / fp.name
-            w_out.write_bytes(w_bytes)
+            _atomic_write_bytes(w_out, w_bytes)
             print(f"  [{st}/{fp.name}] White: {w_ms/1000:.1f}s ({len(w_bytes)} bytes)", flush=True)
 
             b_bytes, b_ms = call_agnes_edit(api_key, w_bytes, BLACK_PROMPT, args.size, args.ratio, f"{st}/{fp.name}_black")
             b_out = b_dir / fp.name
-            b_out.write_bytes(b_bytes)
+            _atomic_write_bytes(b_out, b_bytes)
             print(f"  [{st}/{fp.name}] Black: {b_ms/1000:.1f}s ({len(b_bytes)} bytes)", flush=True)
 
             a_out = a_dir / fp.name

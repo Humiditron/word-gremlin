@@ -2,9 +2,12 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for Word Gremlin transparent overlay window",
-  "windows": ["main"],
+  "windows": ["main", "panels", "benchmark"],
   "permissions": [
     "core:default",
+    "core:window:allow-close",
+    "core:window:allow-destroy",
+    "core:window:allow-set-focus",
     "core:window:allow-set-ignore-cursor-events",
     "core:window:allow-start-dragging",
     "global-shortcut:allow-register",

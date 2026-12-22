@@ -42,19 +42,39 @@ export class LlmSection {
   private topPValEl!: HTMLSpanElement;
   private maxTokSlider!: HTMLInputElement;
   private maxTokValEl!: HTMLSpanElement;
+  private reasoningRowEl!: HTMLDivElement;
+  private reasoningSlider!: HTMLInputElement;
+  private reasoningValEl!: HTMLSpanElement;
   private tuningNoteEl!: HTMLDivElement;
 
   private llmSettings: LlmSettings | null = null;
   private localModels: ModelProfileStatus[] = [];
   private remoteModelsById = new Map<string, RemoteModelInfo>();
+  private bodyEl: HTMLDivElement;
   private remoteModelReqSeq = 0;
+  private saveReqSeq = 0;
+  private busyDepth = 0;
 
   constructor(private handlers: ConfigHandlers) {
     const { details, body } = makeCollapsibleSection("LLM & Models", false, () =>
       this.handlers.onLayoutChange?.(),
     );
     this.details = details;
+    this.bodyEl = body;
     this.build(body);
+  }
+
+  private pushBusy(): void {
+    this.busyDepth += 1;
+    this.bodyEl.classList.add("config-section-busy");
+    this.bodyEl.setAttribute("aria-busy", "true");
+  }
+
+  private popBusy(): void {
+    this.busyDepth = Math.max(0, this.busyDepth - 1);
+    const busy = this.busyDepth > 0;
+    this.bodyEl.classList.toggle("config-section-busy", busy);
+    this.bodyEl.setAttribute("aria-busy", busy ? "true" : "false");
   }
 
   private build(llmSec: HTMLDivElement): void {
@@ -116,6 +136,7 @@ export class LlmSection {
       const backendName = this.backendSelectEl.value;
       if (!backendName) return;
       this.backendInstallBtnEl.disabled = true;
+      this.pushBusy();
       this.modelStatusEl.textContent = `Fetching latest llama.cpp ${backendName} release...`;
       try {
         const updated = await this.handlers.onInstallBackend(backendName);
@@ -125,6 +146,7 @@ export class LlmSection {
         this.modelStatusEl.textContent = `Backend install error: ${String(err)}`;
       } finally {
         this.backendInstallBtnEl.disabled = false;
+        this.popBusy();
       }
     };
     backendRow.appendChild(backendLbl);
@@ -149,6 +171,7 @@ export class LlmSection {
       const key = this.modelSelectEl.value;
       if (!key) return;
       this.modelBtnEl.disabled = true;
+      this.pushBusy();
       this.modelStatusEl.textContent = "Checking / downloading model...";
       try {
         const updated = await this.handlers.onSelectOrDownloadModel(key);
@@ -161,6 +184,7 @@ export class LlmSection {
         hideProgressBar(this.modelProgressTrackEl, this.modelProgressFillEl);
       } finally {
         this.modelBtnEl.disabled = false;
+        this.popBusy();
       }
     };
     modelRow.appendChild(modelLbl);
@@ -316,6 +340,20 @@ export class LlmSection {
     this.maxTokSlider = maxTokRow.slider;
     this.maxTokValEl = maxTokRow.valEl;
 
+    const reasoningRow = makeTuningSliderRow(
+      llmSec,
+      "Think",
+      0,
+      2048,
+      64,
+      384,
+      (v) => (Math.round(v) === 0 ? "Off" : String(Math.round(v))),
+      () => void this.saveLlmConfig(),
+    );
+    this.reasoningRowEl = reasoningRow.row;
+    this.reasoningSlider = reasoningRow.slider;
+    this.reasoningValEl = reasoningRow.valEl;
+
     this.tuningNoteEl = document.createElement("div");
     this.tuningNoteEl.className = "config-status-text";
     llmSec.appendChild(this.tuningNoteEl);
@@ -426,7 +464,8 @@ export class LlmSection {
     const temp = remote?.temperature ?? this.llmSettings.temperature ?? 0.3;
     const topK = remote?.top_k ?? this.llmSettings.top_k ?? 40;
     const topP = remote?.top_p ?? this.llmSettings.top_p ?? 0.9;
-    const maxTok = remote?.max_tokens ?? this.llmSettings.max_tokens ?? 512;
+    const maxTok = remote?.max_tokens ?? this.llmSettings.max_tokens ?? 2048;
+    const reasoningBudget = this.llmSettings.reasoning_budget ?? 384;
 
     this.tempSlider.value = String(temp);
     this.tempValEl.textContent = temp.toFixed(2);
@@ -436,6 +475,8 @@ export class LlmSection {
     this.topPValEl.textContent = topP.toFixed(2);
     this.maxTokSlider.value = String(maxTok);
     this.maxTokValEl.textContent = String(Math.round(maxTok));
+    this.reasoningSlider.value = String(reasoningBudget);
+    this.reasoningValEl.textContent = Math.round(reasoningBudget) === 0 ? "Off" : String(Math.round(reasoningBudget));
   }
 
   private applyModelDefaultsIfPresent(modelId: string): void {
@@ -493,10 +534,13 @@ export class LlmSection {
     this.tempRowEl?.classList.toggle("hidden", !supportsTemp);
     this.topKRowEl?.classList.toggle("hidden", !supportsTopK);
     this.topPRowEl?.classList.toggle("hidden", !supportsTopP);
+    this.reasoningRowEl?.classList.toggle("hidden", isRemote);
 
     if (this.tuningNoteEl) {
       if (prov === "local") {
-        this.tuningNoteEl.textContent = "Local llama.cpp: Temp, Top-K, Top-P & Max Tokens active.";
+        const budget = Math.round(Number(this.reasoningSlider?.value ?? this.llmSettings?.reasoning_budget ?? 384));
+        const budgetLabel = budget === 0 ? "Off" : `${budget} tok`;
+        this.tuningNoteEl.textContent = `Local llama.cpp: Temp, Top-K, Top-P, Max Tokens & Think (${budgetLabel}) active.`;
       } else if (prov === "agnes") {
         this.tuningNoteEl.textContent = "Agnes AI: Temp, Top-K, Top-P & Max Tokens active.";
       } else if (prov === "openrouter") {
@@ -562,12 +606,14 @@ export class LlmSection {
   }
 
   private async saveLlmConfig(): Promise<void> {
+    const seq = ++this.saveReqSeq;
     const provider = this.providerSelectEl?.value || "local";
     const remote = this.llmSettings?.remotes?.[provider];
     const baseUrl = this.openaiUrlInput?.value || remote?.base_url || "";
     const model = this.openaiModelInput?.value || remote?.model || "";
     const apiKey = this.openaiKeyInput?.value ?? "";
     const activeBackend = this.backendSelectEl?.value || this.llmSettings?.active_backend || "";
+    this.pushBusy();
     try {
       const updated = await this.handlers.onSaveLlmSettings(
         provider,
@@ -579,10 +625,15 @@ export class LlmSection {
         Math.round(Number(this.topKSlider.value)),
         Number(this.topPSlider.value),
         Math.round(Number(this.maxTokSlider.value)),
+        Math.round(Number(this.reasoningSlider.value)),
       );
+      if (seq !== this.saveReqSeq) return;
       this.setLlmSettings(updated);
     } catch (err) {
+      if (seq !== this.saveReqSeq) return;
       this.modelStatusEl.textContent = `Error: ${String(err)}`;
+    } finally {
+      this.popBusy();
     }
   }
 }

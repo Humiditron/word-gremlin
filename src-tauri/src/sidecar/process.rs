@@ -180,7 +180,24 @@ impl SidecarSupervisor {
         }
     }
 
-    /// Returns the current [`SidecarStatus`], including process liveness, health, and preflight state.
+    /// Returns the cached preflight outcome, computing it once until invalidated by config changes (`WG-PAT-008`).
+    pub(crate) fn cached_preflight_summary(&self) -> Result<(), String> {
+        if let Ok(guard) = self.cached_preflight.lock() {
+            if let Some(cached) = guard.as_ref() {
+                return cached.clone();
+            }
+        }
+        let result = self
+            .preflight_check()
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        if let Ok(mut guard) = self.cached_preflight.lock() {
+            *guard = Some(result.clone());
+        }
+        result
+    }
+
+    /// Returns the current [`SidecarStatus`], including process liveness, health, and cached preflight state.
     pub async fn status(&self) -> SidecarStatus {
         let cfg = match self.config_snapshot() {
             Ok(c) => c,
@@ -196,7 +213,7 @@ impl SidecarSupervisor {
                 }
             }
         };
-        let preflight = self.preflight_check();
+        let preflight = self.cached_preflight_summary();
         if let Some((prov_name, remote)) = cfg.llm.active_remote_config() {
             let ok = preflight.is_ok();
             return SidecarStatus {
@@ -206,7 +223,7 @@ impl SidecarSupervisor {
                 endpoint: remote.base_url.trim_end_matches('/').to_string(),
                 idle_seconds: None,
                 preflight_ok: ok,
-                preflight_error: preflight.err().map(|e| e.to_string()),
+                preflight_error: preflight.err(),
             };
         }
 
@@ -219,7 +236,7 @@ impl SidecarSupervisor {
                     endpoint: self.endpoint_base(),
                     idle_seconds: None,
                     preflight_ok: preflight.is_ok(),
-                    preflight_error: preflight.err().map(|e| e.to_string()),
+                    preflight_error: preflight.err(),
                 };
             };
             if let Some(ref mut proc_state) = *guard {
@@ -252,7 +269,7 @@ impl SidecarSupervisor {
             endpoint: self.endpoint_base(),
             idle_seconds,
             preflight_ok: preflight.is_ok(),
-            preflight_error: preflight.err().map(|e| e.to_string()),
+            preflight_error: preflight.err(),
         }
     }
 
@@ -296,6 +313,9 @@ impl SidecarSupervisor {
             source,
         })?;
 
+        let is_cpu_only = preflight.n_gpu_layers == 0;
+        let ubatch_size = if is_cpu_only { "256" } else { "512" };
+
         let mut cmd = silent_command(&preflight.server_exe);
         cmd.arg("--host")
             .arg(&cfg.llm.host)
@@ -304,12 +324,30 @@ impl SidecarSupervisor {
             .arg("-m")
             .arg(&preflight.model_path)
             .arg("-c")
-            .arg(cfg.llm.ctx_size.to_string())
+            .arg(cfg.llm.ctx_size.max(8192).to_string())
+            .arg("-np")
+            .arg("1")
+            .arg("-b")
+            .arg("2048")
+            .arg("-ub")
+            .arg(ubatch_size)
+            .arg("-fa")
+            .arg("on")
+            .arg("--jinja")
+            .arg("--reasoning")
+            .arg("auto")
+            .arg("--reasoning-budget")
+            .arg(cfg.llm.reasoning_budget.to_string())
             .arg("--n-gpu-layers")
             .arg(preflight.n_gpu_layers.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(err_file));
+
+        if is_cpu_only {
+            let phys_cores = num_cpus::get_physical().max(1);
+            cmd.arg("-t").arg(phys_cores.to_string());
+        }
 
         if let Some(ref mcp_cfg) = preflight.mcp_config_path {
             cmd.arg("--mcp-servers-config").arg(mcp_cfg);
@@ -319,6 +357,7 @@ impl SidecarSupervisor {
             context: "Failed to spawn llama-server".to_string(),
             source,
         })?;
+        crate::job_object::assign_child_to_daemon_job(&child);
 
         {
             let mut guard = self
@@ -332,20 +371,13 @@ impl SidecarSupervisor {
             });
         }
 
-        for _ in 0..60 {
+        for _ in 0..120 {
             if let Ok(mut guard) = self.state.lock() {
                 if let Some(ref mut running) = *guard {
                     if let Ok(Some(status)) = running.child.try_wait() {
                         *guard = None;
-                        let tail = fs::read_to_string(&log_path)
+                        let tail = crate::logging::read_tail_lines(&log_path, 6, 64 * 1024)
                             .unwrap_or_default()
-                            .lines()
-                            .rev()
-                            .take(6)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .collect::<Vec<_>>()
                             .join(" | ");
                         return Err(SidecarError::Process(format!(
                             "llama-server exited ({status}) on port {}: {tail}",
@@ -363,7 +395,7 @@ impl SidecarSupervisor {
 
         self.stop();
         Err(SidecarError::Process(format!(
-            "llama-server did not become healthy within 30 seconds (see {})",
+            "llama-server did not become healthy within 60 seconds (see {})",
             log_path.display()
         )))
     }
@@ -372,8 +404,14 @@ impl SidecarSupervisor {
     pub fn stop(&self) {
         if let Ok(mut guard) = self.state.lock() {
             if let Some(mut running) = guard.take() {
-                let _ = running.child.kill();
-                let _ = running.child.wait();
+                if let Err(err) = running.child.kill() {
+                    if err.kind() != std::io::ErrorKind::InvalidInput {
+                        tracing::warn!(error = %err, "Failed to kill llama-server during stop");
+                    }
+                }
+                if let Err(err) = running.child.wait() {
+                    tracing::warn!(error = %err, "Failed to wait on llama-server during stop");
+                }
             }
         }
         self.mcp_pool.close_all();
@@ -386,8 +424,14 @@ impl SidecarSupervisor {
             if let Some(running) = guard.as_ref() {
                 if running.last_active.elapsed() >= ttl {
                     if let Some(mut victim) = guard.take() {
-                        let _ = victim.child.kill();
-                        let _ = victim.child.wait();
+                        if let Err(err) = victim.child.kill() {
+                            if err.kind() != std::io::ErrorKind::InvalidInput {
+                                tracing::warn!(error = %err, "Failed to kill idle llama-server");
+                            }
+                        }
+                        if let Err(err) = victim.child.wait() {
+                            tracing::warn!(error = %err, "Failed to wait on idle llama-server");
+                        }
                         tracing::info!("Reaped idle llama-server sidecar");
                         reaped_sidecar = true;
                     }

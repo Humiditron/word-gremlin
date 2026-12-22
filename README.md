@@ -16,7 +16,7 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 * [llama.cpp Prebuilt Releases (`llama-server` — CPU / Vulkan / CUDA / ROCm / SYCL / OpenVINO)](https://github.com/ggml-org/llama.cpp/releases)
 * [Kyutai Pocket TTS Models (Hugging Face)](https://huggingface.co/kyutai/pocket-tts)
 * [OpenRouter (Free / Remote LLM Provider)](https://openrouter.ai/)
-* Docs: [FOR_DUMMIES.md](docs/FOR_DUMMIES.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [SUPPORTED_MODELS.md](docs/SUPPORTED_MODELS.md) · [SKIN_PIPELINE.md](docs/SKIN_PIPELINE.md) · [WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [AGENTS.md](AGENTS.md)
+* Docs: [FOR_DUMMIES.md](docs/FOR_DUMMIES.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md) · [AGENTS.md](AGENTS.md)
 * Skin Authoring & GIMP Plug-ins: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
 
 ## Architecture & Capabilities
@@ -54,7 +54,7 @@ Word Gremlin collects **zero data**—there is no telemetry, no analytics, and n
 
 ## Prerequisites & First-Time Setup
 
-Ensure **Rust** (`cargo`, `rustc`), **Node.js** (`npm`), and **Python 3** are installed and on `PATH`.
+Ensure **Rust 1.92+** (`cargo`, `rustc`), **Node.js 24 LTS** (`npm`), and **Python 3** are installed and on `PATH`.
 
 1. **Install frontend dependencies:**
    ```powershell
@@ -69,7 +69,7 @@ Ensure **Rust** (`cargo`, `rustc`), **Node.js** (`npm`), and **Python 3** are in
    cargo build --workspace
    ```
 4. **Configure Local LLM or Remote Provider (In-App):**
-   Open **Settings → LLM & Models** to install a `llama.cpp` backend and download a GGUF model, or select **OpenRouter / Agnes AI / Google Gemini** and enter your API key (see [docs/SUPPORTED_MODELS.md](docs/SUPPORTED_MODELS.md) for key setup).
+   Open **Settings → LLM & Models** to install a `llama.cpp` backend and download a GGUF model, or select **OpenRouter / Agnes AI / Google Gemini** and enter your API key (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#5-remote-provider-api-keys-supported-models--tuning) for key setup).
 
 ## Running & Packaging
 
@@ -99,12 +99,14 @@ Pass `--zip` to also generate `release/WordGremlin-v<version>-Portable.zip` and 
 
 * [`config.default.json`](config.default.json) — Unified app, LLM, MCP, TTS, theme, and hotkey configuration.
 * [`mcp_servers.default.json`](mcp_servers.default.json) — Built-in and user-installed stdio MCP server registry.
-* [For Dummies Guide](docs/FOR_DUMMIES.md) · [Configuration Guide](docs/CONFIGURATION.md) · [Supported Models & Tuning](docs/SUPPORTED_MODELS.md) · [Architecture Spec](docs/ARCHITECTURE.md) · [Skin Pipeline](docs/SKIN_PIPELINE.md) · [`.wgs` Binary Spec](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [Release Notes](RELEASE_NOTES.md)
+* [For Dummies Guide](docs/FOR_DUMMIES.md) · [Configuration, Models & Tuning](docs/CONFIGURATION.md) · [Architecture Spec](docs/ARCHITECTURE.md) · [`.wgs` Skin & Pipeline Spec](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [Issue Patterns](docs/ISSUE_PATTERNS.md) · [Release Notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md)
 
 ## Verification
 
 ```powershell
 cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+npm run check:ipc
 npm run build
 ```
 

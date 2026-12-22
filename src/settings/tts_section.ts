@@ -65,13 +65,24 @@ export class TtsSection {
     noise_clamp: false,
     eos_threshold: false,
   };
+  private bodyEl: HTMLDivElement;
+  private saveReqSeq = 0;
+  private loading = false;
+  private saving = false;
 
   constructor(private handlers: ConfigHandlers) {
     const { details, body } = makeCollapsibleSection("Voice & TTS (Pocket TTS)", false, () =>
       this.handlers.onLayoutChange?.(),
     );
     this.details = details;
+    this.bodyEl = body;
     this.build(body);
+  }
+
+  private syncBusyState(): void {
+    const busy = this.loading || this.saving;
+    this.bodyEl.classList.toggle("config-section-busy", busy);
+    this.bodyEl.setAttribute("aria-busy", busy ? "true" : "false");
   }
 
   private build(ttsSec: HTMLDivElement): void {
@@ -324,9 +335,11 @@ export class TtsSection {
   }
 
   public setTtsLoading(loading: boolean, message?: string): void {
+    this.loading = loading;
     if (this.ttsLoadBtnEl) this.ttsLoadBtnEl.disabled = loading;
     if (loading && message && this.ttsStatusEl) this.ttsStatusEl.textContent = message;
     if (!loading) hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
+    this.syncBusyState();
   }
 
   public setActiveSpeakId(id: string | null): void {
@@ -347,7 +360,10 @@ export class TtsSection {
   }
 
   public setTtsStatus(status: TtsStatus): void {
-    if (this.ttsLoadBtnEl) this.ttsLoadBtnEl.disabled = false;
+    const isLoading = Boolean(status.loading) || (this.loading && !status.loaded && !status.error);
+    this.loading = isLoading;
+    if (this.ttsLoadBtnEl) this.ttsLoadBtnEl.disabled = isLoading;
+    this.syncBusyState();
     if (this.ttsEnabledInput) this.ttsEnabledInput.checked = status.enabled;
     if (this.ttsAutoSpeakInput) this.ttsAutoSpeakInput.checked = status.auto_speak;
     if (this.expressiveEnabledInput) {
@@ -508,6 +524,8 @@ export class TtsSection {
       if (status.error) {
         this.ttsStatusEl.textContent = `Error: ${status.error}`;
         hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
+      } else if (isLoading) {
+        // Preserve active loading/download progress text while checkboxes are toggled.
       } else if (status.loaded) {
         const activeLabel = formatVoiceDisplayName(status.effective_voice, status.voices);
         this.ttsStatusEl.textContent = `Loaded • ${status.voices.length} voices • Active: ${activeLabel}`;
@@ -522,7 +540,7 @@ export class TtsSection {
   public updateTtsDownloadProgress(prog: TtsDownloadProgress): void {
     if (!this.ttsStatusEl) return;
     if (prog.done) {
-      this.ttsStatusEl.textContent = "Loading Pocket TTS (18M)...";
+      this.ttsStatusEl.textContent = "Loading Pocket TTS...";
       hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
     } else {
       const mb = (prog.downloaded_bytes / (1024 * 1024)).toFixed(1);
@@ -533,6 +551,9 @@ export class TtsSection {
   }
 
   private async persistTtsSettings(): Promise<void> {
+    const seq = ++this.saveReqSeq;
+    this.saving = true;
+    this.syncBusyState();
     try {
       const noiseVal = Number(this.noiseSlider.value);
       const next = await this.handlers.onSaveTtsSettings(
@@ -550,10 +571,17 @@ export class TtsSection {
         this.quantizeMimiInput?.disabled ? null : Boolean(this.quantizeMimiInput?.checked),
         this.randomizeSeedInput?.disabled ? null : Boolean(this.randomizeSeedInput?.checked),
       );
+      if (seq !== this.saveReqSeq) return;
       this.setTtsStatus(next);
     } catch (err) {
+      if (seq !== this.saveReqSeq) return;
       if (this.ttsStatusEl) {
         this.ttsStatusEl.textContent = `TTS error: ${String(err)}`;
+      }
+    } finally {
+      if (seq === this.saveReqSeq) {
+        this.saving = false;
+        this.syncBusyState();
       }
     }
   }

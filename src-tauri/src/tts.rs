@@ -58,6 +58,7 @@ pub struct TtsStatus {
     pub expressive_hybrid_mode: Option<String>,
     pub dsp_profile: String,
     pub loaded: bool,
+    pub loading: bool,
     pub model: String,
     pub quant: String,
     pub quantize_mimi: bool,
@@ -334,6 +335,8 @@ enum LoadedBackend {
 pub struct TtsSupervisor {
     state: Mutex<Option<LoadedBackend>>,
     active_stop: Mutex<Option<Arc<AtomicBool>>>,
+    is_loading: AtomicBool,
+    last_loaded: AtomicBool,
     fx_utterance_counter: AtomicU64,
 }
 
@@ -508,6 +511,8 @@ impl TtsSupervisor {
         Self {
             state: Mutex::new(None),
             active_stop: Mutex::new(None),
+            is_loading: AtomicBool::new(false),
+            last_loaded: AtomicBool::new(false),
             fx_utterance_counter: AtomicU64::new(0),
         }
     }
@@ -542,22 +547,28 @@ impl TtsSupervisor {
         let exp_meta = ExpressiveStatusMeta::from_pack(expressive_pack);
         let has_expressive_pack = exp_meta.supported;
 
+        let loading = self.is_loading.load(Ordering::Acquire);
         let loaded = match self.state.try_lock() {
-            Ok(guard) => match guard.as_ref() {
-                Some(LoadedBackend::Expressive(exp)) if has_expressive_pack => expressive_pack
-                    .is_some_and(|p| {
-                        exp.skin_id == p.skin_id
-                            && exp.quant == normalize_expressive_quant(&cfg.quant)
-                            && exp.quantize_mimi == cfg.quantize_mimi
-                    }),
-                Some(LoadedBackend::Normal { cache_key, .. }) if !has_expressive_pack => {
-                    *cache_key == cache_key_for(cfg, voice_params)
-                }
-                _ => false,
-            },
+            Ok(guard) => {
+                let is_loaded = match guard.as_ref() {
+                    Some(LoadedBackend::Expressive(exp)) if has_expressive_pack => expressive_pack
+                        .is_some_and(|p| {
+                            exp.skin_id == p.skin_id
+                                && exp.quant == normalize_expressive_quant(&cfg.quant)
+                                && exp.quantize_mimi == cfg.quantize_mimi
+                        }),
+                    Some(LoadedBackend::Normal { cache_key, .. }) if !has_expressive_pack => {
+                        *cache_key == cache_key_for(cfg, voice_params)
+                    }
+                    _ => false,
+                };
+                self.last_loaded.store(is_loaded, Ordering::Release);
+                is_loaded
+            }
             // Never block UI settings IPC (`save_tts_settings` / `get_tts_status`) while
             // background `warmup()` or synthesis holds the heavy TTS model mutex.
-            Err(std::sync::TryLockError::WouldBlock) => false,
+            // Preserve the last known loaded snapshot instead of reporting `false`.
+            Err(std::sync::TryLockError::WouldBlock) => self.last_loaded.load(Ordering::Acquire),
             Err(std::sync::TryLockError::Poisoned(_)) => {
                 return build_status(
                     cfg,
@@ -567,6 +578,7 @@ impl TtsSupervisor {
                     voices,
                     exp_meta,
                     false,
+                    loading,
                     Some("TTS state lock poisoned".to_string()),
                 );
             }
@@ -579,6 +591,7 @@ impl TtsSupervisor {
             voices,
             exp_meta,
             loaded,
+            loading,
             None,
         )
     }
@@ -602,6 +615,30 @@ impl TtsSupervisor {
         extra_voice_options: &[TtsVoiceOption],
         expressive_pack: Option<&ExpressiveVoicePackBytes>,
     ) -> Result<TtsStatus, TtsError> {
+        struct LoadingGuard<'a>(&'a AtomicBool);
+        impl Drop for LoadingGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        // Single-flight guard: if another warmup is already in progress, return current loading status immediately.
+        if self
+            .is_loading
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(self.status(
+                cfg,
+                active_skin,
+                skin_default_voice,
+                voice_params,
+                custom_voices,
+                extra_voice_options,
+                expressive_pack,
+            ));
+        }
+        let _loading_guard = LoadingGuard(&self.is_loading);
+
         let custom = discover_custom_voices(custom_voices);
         let exp_meta = ExpressiveStatusMeta::from_pack(expressive_pack);
         let mut guard = self
@@ -622,6 +659,7 @@ impl TtsSupervisor {
             voices,
             exp_meta,
             true,
+            false,
             None,
         ))
     }
@@ -1034,6 +1072,7 @@ fn build_status(
     voices: Vec<TtsVoiceOption>,
     expressive_meta: ExpressiveStatusMeta,
     loaded: bool,
+    loading: bool,
     error: Option<String>,
 ) -> TtsStatus {
     let override_voice = cfg
@@ -1073,6 +1112,7 @@ fn build_status(
         expressive_hybrid_mode: expressive_meta.hybrid_mode,
         dsp_profile: cfg.dsp_profile.clone(),
         loaded,
+        loading,
         model: active_model,
         quant: cfg.quant.clone(),
         quantize_mimi: cfg.quantize_mimi,

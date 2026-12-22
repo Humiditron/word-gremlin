@@ -35,6 +35,7 @@ mod clipboard;
 mod commands;
 mod config;
 mod expressive_tts;
+mod job_object;
 mod lexical;
 mod logging;
 mod pocket_tts;
@@ -42,20 +43,18 @@ mod sidecar;
 mod skins;
 mod tts;
 mod wgs;
+#[cfg(windows)]
+mod win32_ffi;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(windows)]
 fn virtual_screen_bounds() -> Option<(i32, i32, u32, u32)> {
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetSystemMetrics(nIndex: i32) -> i32;
-    }
-    const SM_XVIRTUALSCREEN: i32 = 76;
-    const SM_YVIRTUALSCREEN: i32 = 77;
-    const SM_CXVIRTUALSCREEN: i32 = 78;
-    const SM_CYVIRTUALSCREEN: i32 = 79;
+    use crate::win32_ffi::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
     // SAFETY: GetSystemMetrics takes integer constants and returns screen metrics.
     unsafe {
         let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -104,6 +103,8 @@ pub(crate) struct AppState {
     pub startup_alert: Option<String>,
     pub hit_rects: Arc<Mutex<Vec<HitRect>>>,
     pub is_dragging: Arc<Mutex<bool>>,
+    pub panels_hit_rects: Arc<Mutex<Vec<HitRect>>>,
+    pub panels_is_dragging: Arc<Mutex<bool>>,
 }
 
 pub(crate) fn track_worker_handle(
@@ -128,66 +129,17 @@ fn join_worker_handles(handles: &Mutex<Vec<std::thread::JoinHandle<()>>>) {
 
 #[cfg(windows)]
 mod win_hittest {
+    use crate::win32_ffi::{
+        CallNextHookEx, CloseHandle, CreateEventW, GetCurrentThreadId, GetMessageW,
+        GetModuleHandleW, PostThreadMessageW, SetEvent, SetWindowsHookExW, UnhookWindowsHookEx,
+        WaitForSingleObject, INFINITE, MSG, WH_MOUSE_LL, WM_QUIT,
+    };
     use crate::{compute_should_ignore, HitRect};
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 
-    const WH_MOUSE_LL: i32 = 14;
-    const WM_QUIT: u32 = 0x0012;
-    const INFINITE: u32 = 0xFFFF_FFFF;
-
     static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
     static HITTEST_EVENT: AtomicIsize = AtomicIsize::new(0);
-
-    #[repr(C)]
-    struct POINT {
-        x: i32,
-        y: i32,
-    }
-
-    #[repr(C)]
-    struct MSG {
-        hwnd: isize,
-        message: u32,
-        w_param: usize,
-        l_param: isize,
-        time: u32,
-        pt: POINT,
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentThreadId() -> u32;
-        fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
-        fn CreateEventW(
-            lp_event_attributes: *const std::ffi::c_void,
-            b_manual_reset: i32,
-            b_initial_state: i32,
-            lp_name: *const u16,
-        ) -> isize;
-        fn SetEvent(h_event: isize) -> i32;
-        fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
-        fn CloseHandle(h_object: isize) -> i32;
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn SetWindowsHookExW(
-            id_hook: i32,
-            lpfn: unsafe extern "system" fn(i32, usize, isize) -> isize,
-            h_mod: isize,
-            dw_thread_id: u32,
-        ) -> isize;
-        fn UnhookWindowsHookEx(hhk: isize) -> i32;
-        fn CallNextHookEx(hhk: isize, n_code: i32, w_param: usize, l_param: isize) -> isize;
-        fn PostThreadMessageW(id_thread: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
-        fn GetMessageW(
-            lp_msg: *mut MSG,
-            hwnd: isize,
-            w_msg_filter_min: u32,
-            w_msg_filter_max: u32,
-        ) -> i32;
-    }
 
     unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: usize, lparam: isize) -> isize {
         if code >= 0 {
@@ -234,6 +186,9 @@ mod win_hittest {
         main_win: tauri::WebviewWindow,
         rects_ref: Arc<Mutex<Vec<HitRect>>>,
         drag_ref: Arc<Mutex<bool>>,
+        panels_win: Option<tauri::WebviewWindow>,
+        panels_rects_ref: Arc<Mutex<Vec<HitRect>>>,
+        panels_drag_ref: Arc<Mutex<bool>>,
         shutdown: Arc<AtomicBool>,
     ) {
         // SAFETY: Creates a Win32 auto-reset event (cleared before CloseHandle) and pumps
@@ -277,6 +232,7 @@ mod win_hittest {
             }
 
             let mut last_ignore: Option<bool> = None;
+            let mut last_panels_ignore: Option<bool> = None;
             while !shutdown.load(Ordering::Relaxed) {
                 let _ = WaitForSingleObject(ev, INFINITE);
                 if shutdown.load(Ordering::Relaxed) {
@@ -286,6 +242,14 @@ mod win_hittest {
                 if last_ignore != Some(should_ignore) {
                     last_ignore = Some(should_ignore);
                     let _ = main_win.set_ignore_cursor_events(should_ignore);
+                }
+                if let Some(ref pwin) = panels_win {
+                    let panels_ignore =
+                        compute_should_ignore(pwin, &panels_rects_ref, &panels_drag_ref);
+                    if last_panels_ignore != Some(panels_ignore) {
+                        last_panels_ignore = Some(panels_ignore);
+                        let _ = pwin.set_ignore_cursor_events(panels_ignore);
+                    }
                 }
             }
 
@@ -346,6 +310,27 @@ pub(crate) fn signal_hittest_shutdown() {
 }
 
 #[tauri::command]
+fn set_overlay_always_on_top(app: tauri::AppHandle, always_on_top: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.set_always_on_top(always_on_top)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn log_frontend_error(level: String, context: String, message: String) {
+    const MAX_LEN: usize = 2048;
+    let ctx: String = context.chars().take(128).collect();
+    let msg: String = message.chars().take(MAX_LEN).collect();
+    match level.as_str() {
+        "error" => tracing::error!(frontend_context = %ctx, "{msg}"),
+        "info" => tracing::info!(frontend_context = %ctx, "{msg}"),
+        _ => tracing::warn!(frontend_context = %ctx, "{msg}"),
+    }
+}
+
+#[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.shutdown.store(true, Ordering::Relaxed);
     state.shutdown_notify.notify_waiters();
@@ -353,11 +338,8 @@ fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), Str
     signal_hittest_shutdown();
     state.sidecar.stop();
     commands::radio::stop_radio_daemon_if_running();
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.close();
-    } else {
-        app.exit(0);
-    }
+    config::AppConfig::flush_pending_saves();
+    app.exit(0);
     Ok(())
 }
 
@@ -425,6 +407,8 @@ fn main() {
     let shutdown_notify_setup = Arc::clone(&shutdown_notify);
     let hit_rects = Arc::new(Mutex::new(Vec::new()));
     let is_dragging = Arc::new(Mutex::new(false));
+    let panels_hit_rects = Arc::new(Mutex::new(Vec::new()));
+    let panels_is_dragging = Arc::new(Mutex::new(false));
 
     let app_state = AppState {
         shutdown: Arc::clone(&shutdown),
@@ -439,6 +423,8 @@ fn main() {
         startup_alert: startup_alert.clone(),
         hit_rects: hit_rects.clone(),
         is_dragging: is_dragging.clone(),
+        panels_hit_rects: panels_hit_rects.clone(),
+        panels_is_dragging: panels_is_dragging.clone(),
     };
 
     let builder = tauri::Builder::default()
@@ -536,6 +522,7 @@ fn main() {
             commands::lexical::add_user_word,
             commands::lexical::set_click_through,
             commands::lexical::update_hit_region,
+            commands::lexical::update_panels_hit_region,
             commands::llm::chat_send,
             commands::llm::smart_fix_text,
             commands::llm::sidecar_status,
@@ -569,6 +556,10 @@ fn main() {
             commands::weather::get_weather_settings,
             commands::weather::save_weather_settings,
             commands::weather::lookup_weather_location,
+            commands::windows::open_tool_window,
+            commands::windows::detach_tool_window_bonds,
+            set_overlay_always_on_top,
+            log_frontend_error,
             quit_app,
         ])
         .setup(move |app| {
@@ -577,7 +568,65 @@ fn main() {
             pocket_tts::set_progress_listener(move |prog| {
                 let _ = tts_dl_handle.emit("gremlin://tts-download-progress", prog);
             });
+            let panels_win = app.get_webview_window("panels");
+            if let Some(ref pwin) = panels_win {
+                let p_crash_handle = handle.clone();
+                let p_crash_shutdown = Arc::clone(&shutdown);
+                pwin.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed)
+                        && !p_crash_shutdown.swap(true, Ordering::SeqCst)
+                    {
+                        tracing::error!(
+                            "Panels WebView window destroyed unexpectedly; shutting down Word Gremlin stack"
+                        );
+                        if let Some(st) = p_crash_handle.try_state::<AppState>() {
+                            st.shutdown_notify.notify_waiters();
+                            st.sidecar.stop();
+                        }
+                        clipboard::signal_clipboard_shutdown();
+                        signal_hittest_shutdown();
+                        commands::radio::stop_radio_daemon_if_running();
+                        config::AppConfig::flush_pending_saves();
+                        p_crash_handle.exit(1);
+                    }
+                });
+                let _ = pwin.set_shadow(false);
+                let _ = pwin.set_ignore_cursor_events(true);
+                if let Some((vx, vy, vw, vh)) = virtual_screen_bounds() {
+                    let _ = pwin.set_position(tauri::Position::Physical(
+                        tauri::PhysicalPosition::new(vx, vy),
+                    ));
+                    let _ = pwin.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(vw, vh)));
+                } else if let Ok(Some(monitor)) = pwin
+                    .current_monitor()
+                    .or_else(|_| pwin.primary_monitor())
+                {
+                    let _ = pwin.set_position(*monitor.position());
+                    let _ = pwin.set_size(*monitor.size());
+                }
+            }
+
             if let Some(main_win) = app.get_webview_window("main") {
+                let crash_handle = handle.clone();
+                let crash_shutdown = Arc::clone(&shutdown);
+                main_win.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed)
+                        && !crash_shutdown.swap(true, Ordering::SeqCst)
+                    {
+                        tracing::error!(
+                            "Main WebView window destroyed unexpectedly; shutting down Word Gremlin stack"
+                        );
+                        if let Some(st) = crash_handle.try_state::<AppState>() {
+                            st.shutdown_notify.notify_waiters();
+                            st.sidecar.stop();
+                        }
+                        clipboard::signal_clipboard_shutdown();
+                        signal_hittest_shutdown();
+                        commands::radio::stop_radio_daemon_if_running();
+                        config::AppConfig::flush_pending_saves();
+                        crash_handle.exit(1);
+                    }
+                });
                 let _ = main_win.set_shadow(false);
                 let _ = main_win.set_ignore_cursor_events(true);
                 if let Some((vx, vy, vw, vh)) = virtual_screen_bounds() {
@@ -595,17 +644,29 @@ fn main() {
                 }
                 let rects_ref = hit_rects.clone();
                 let drag_ref = is_dragging.clone();
+                let p_rects_ref = panels_hit_rects.clone();
+                let p_drag_ref = panels_is_dragging.clone();
+                let p_win_loop = panels_win;
                 let hittest_shutdown = Arc::clone(&shutdown);
                 if let Err(err) = std::thread::Builder::new()
                     .name("gremlin-hittest".to_string())
                     .spawn(move || {
                         #[cfg(windows)]
                         {
-                            win_hittest::run_loop(main_win, rects_ref, drag_ref, hittest_shutdown);
+                            win_hittest::run_loop(
+                                main_win,
+                                rects_ref,
+                                drag_ref,
+                                p_win_loop,
+                                p_rects_ref,
+                                p_drag_ref,
+                                hittest_shutdown,
+                            );
                         }
                         #[cfg(not(windows))]
                         {
                             let mut last_ignore: Option<bool> = None;
+                            let mut last_panels_ignore: Option<bool> = None;
                             while !hittest_shutdown.load(Ordering::Relaxed) {
                                 std::thread::sleep(Duration::from_millis(40));
                                 if hittest_shutdown.load(Ordering::Relaxed) {
@@ -616,6 +677,14 @@ fn main() {
                                 if last_ignore != Some(should_ignore) {
                                     last_ignore = Some(should_ignore);
                                     let _ = main_win.set_ignore_cursor_events(should_ignore);
+                                }
+                                if let Some(ref pwin) = p_win_loop {
+                                    let p_ignore =
+                                        compute_should_ignore(pwin, &p_rects_ref, &p_drag_ref);
+                                    if last_panels_ignore != Some(p_ignore) {
+                                        last_panels_ignore = Some(p_ignore);
+                                        let _ = pwin.set_ignore_cursor_events(p_ignore);
+                                    }
                                 }
                             }
                         }
@@ -668,7 +737,7 @@ fn main() {
                 .tooltip("Word Gremlin")
                 .on_menu_event(|app_handle, event| match event.id().as_ref() {
                     "toggle_chat" => {
-                        if let Some(w) = app_handle.get_webview_window("main") {
+                        if let Some(w) = app_handle.get_webview_window("panels") {
                             let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
@@ -679,7 +748,7 @@ fn main() {
                         let _ = app_handle.emit("gremlin://toggle-hide", ());
                     }
                     "open_settings" => {
-                        if let Some(w) = app_handle.get_webview_window("main") {
+                        if let Some(w) = app_handle.get_webview_window("panels") {
                             let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
@@ -713,11 +782,8 @@ fn main() {
                         clipboard::signal_clipboard_shutdown();
                         signal_hittest_shutdown();
                         commands::radio::stop_radio_daemon_if_running();
-                        if let Some(w) = app_handle.get_webview_window("main") {
-                            let _ = w.close();
-                        } else {
-                            app_handle.exit(0);
-                        }
+                        config::AppConfig::flush_pending_saves();
+                        app_handle.exit(0);
                     }
                     _ => {}
                 })
@@ -789,12 +855,16 @@ fn main() {
                 clipboard::signal_clipboard_shutdown();
                 signal_hittest_shutdown();
                 commands::radio::stop_radio_daemon_if_running();
+                config::AppConfig::flush_pending_saves();
                 join_worker_handles(&state.worker_handles);
             } else {
                 clipboard::signal_clipboard_shutdown();
                 signal_hittest_shutdown();
                 commands::radio::stop_radio_daemon_if_running();
+                config::AppConfig::flush_pending_saves();
             }
         }
     });
+    drop(log_guard);
+    std::process::exit(0);
 }

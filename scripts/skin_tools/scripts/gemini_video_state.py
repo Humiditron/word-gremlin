@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 import cv2
@@ -326,8 +327,8 @@ def _upsert_video_states_meta(meta_path: Path, new_results: list[dict]) -> list[
                         if st not in existing_by_state:
                             order.append(st)
                         existing_by_state[st] = item
-        except json.JSONDecodeError:
-            pass
+        except json.JSONDecodeError as exc:
+            print(f"WARN: Ignoring malformed {meta_path}: {exc}", file=sys.stderr)
     for item in new_results:
         st = item["state"]
         if st not in existing_by_state:
@@ -335,7 +336,24 @@ def _upsert_video_states_meta(meta_path: Path, new_results: list[dict]) -> list[
         existing_by_state[st] = item
     merged = [existing_by_state[st] for st in order]
     meta_path.parent.mkdir(parents=True, exist_ok=True)
-    meta_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+    tmp_meta: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=meta_path.parent,
+            prefix=f".{meta_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(json.dumps(merged, indent=2))
+            tmp_meta = Path(tmp.name)
+        os.replace(tmp_meta, meta_path)
+    except BaseException:
+        if tmp_meta is not None:
+            tmp_meta.unlink(missing_ok=True)
+        raise
     return merged
 
 
@@ -455,7 +473,22 @@ def main(argv: list[str] | None = None) -> int:
         if not v_data:
             raise RuntimeError(f"FAIL: [{st}] {MODEL_ID} returned no output_video.data (id={getattr(res, 'id', None)})")
 
-        mp4_path.write_bytes(base64.b64decode(v_data))
+        tmp_mp4: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=mp4_path.parent,
+                prefix=f".{mp4_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp.write(base64.b64decode(v_data))
+                tmp_mp4 = Path(tmp.name)
+            os.replace(tmp_mp4, mp4_path)
+        except BaseException:
+            if tmp_mp4 is not None:
+                tmp_mp4.unlink(missing_ok=True)
+            raise
         stream = probe_video(mp4_path)
         total_frames = int(stream.get("nb_read_frames") or stream.get("nb_frames") or 0)
         extracted, selected_meta = extract_smart_keyframes(mp4_path, frames_dir, job["frames"])

@@ -54,12 +54,8 @@ fn hash_text(s: &str) -> u64 {
 
 #[cfg(windows)]
 fn clipboard_sequence_number() -> u32 {
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetClipboardSequenceNumber() -> u32;
-    }
     // SAFETY: GetClipboardSequenceNumber takes no pointers and returns a u32 counter.
-    unsafe { GetClipboardSequenceNumber() }
+    unsafe { crate::win32_ffi::GetClipboardSequenceNumber() }
 }
 
 #[cfg(not(windows))]
@@ -69,11 +65,7 @@ const fn clipboard_sequence_number() -> u32 {
 
 #[cfg(windows)]
 fn clipboard_has_unicode_text() -> bool {
-    #[link(name = "user32")]
-    extern "system" {
-        fn IsClipboardFormatAvailable(format: u32) -> i32;
-    }
-    const CF_UNICODETEXT: u32 = 13;
+    use crate::win32_ffi::{IsClipboardFormatAvailable, CF_UNICODETEXT};
     // SAFETY: IsClipboardFormatAvailable queries format availability without opening the clipboard.
     unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 }
 }
@@ -115,11 +107,7 @@ impl WindowHandle {
 
 #[cfg(windows)]
 fn foreground_external_hwnd() -> WindowHandle {
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetForegroundWindow() -> isize;
-        fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
-    }
+    use crate::win32_ffi::{GetForegroundWindow, GetWindowThreadProcessId};
     // SAFETY: GetForegroundWindow and GetWindowThreadProcessId are standard Win32 user32 queries.
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -338,114 +326,12 @@ impl ClipboardSentinel {
     }
 }
 
-#[cfg(windows)]
-#[expect(
-    clippy::upper_case_acronyms,
-    reason = "Win32 FFI structs match Microsoft SDK names."
-)]
-mod win_input {
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    pub struct MOUSEINPUT {
-        pub dx: i32,
-        pub dy: i32,
-        pub mouse_data: u32,
-        pub dw_flags: u32,
-        pub time: u32,
-        pub dw_extra_info: usize,
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    pub struct KEYBDINPUT {
-        pub w_vk: u16,
-        pub w_scan: u16,
-        pub dw_flags: u32,
-        pub time: u32,
-        pub dw_extra_info: usize,
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    pub union INPUT_UNION {
-        pub mi: MOUSEINPUT,
-        pub ki: KEYBDINPUT,
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    pub struct INPUT {
-        pub r#type: u32,
-        pub u: INPUT_UNION,
-    }
-
-    pub const INPUT_KEYBOARD: u32 = 1;
-    pub const KEYEVENTF_KEYUP: u32 = 0x0002;
-    pub const VK_LBUTTON: i32 = 0x01;
-    pub const VK_RBUTTON: i32 = 0x02;
-    pub const VK_CONTROL: u16 = 0x11;
-    pub const VK_SHIFT: i32 = 0x10;
-    pub const VK_MENU: i32 = 0x12;
-    pub const VK_LWIN: i32 = 0x5B;
-    pub const VK_RWIN: i32 = 0x5C;
-    pub const VK_V: u16 = 0x56;
-    pub const SW_RESTORE: i32 = 9;
-    pub const ASFW_ANY: u32 = u32::MAX;
-    pub const PM_NOREMOVE: u32 = 0x0000;
-
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct POINT {
-        pub x: i32,
-        pub y: i32,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct MSG {
-        pub hwnd: isize,
-        pub message: u32,
-        pub w_param: usize,
-        pub l_param: isize,
-        pub time: u32,
-        pub pt: POINT,
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        pub fn IsWindow(hwnd: isize) -> i32;
-        pub fn IsIconic(hwnd: isize) -> i32;
-        pub fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
-        pub fn GetForegroundWindow() -> isize;
-        pub fn SetForegroundWindow(hwnd: isize) -> i32;
-        pub fn BringWindowToTop(hwnd: isize) -> i32;
-        pub fn SwitchToThisWindow(hwnd: isize, f_alt_tab: i32);
-        pub fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
-        pub fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
-        pub fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
-        pub fn PeekMessageW(
-            lp_msg: *mut MSG,
-            hwnd: isize,
-            w_msg_filter_min: u32,
-            w_msg_filter_max: u32,
-            w_remove_msg: u32,
-        ) -> i32;
-        pub fn GetAsyncKeyState(v_key: i32) -> i16;
-        pub fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        pub fn GetCurrentThreadId() -> u32;
-    }
-}
-
 /// Attempts to restore foreground focus to `target_hwnd` on Windows.
 ///
 /// Returns `true` if `target_hwnd` is the foreground window after the attempt.
 #[cfg(windows)]
 pub fn restore_foreground_window(target_hwnd: WindowHandle) -> bool {
-    use win_input::{
+    use crate::win32_ffi::{
         AllowSetForegroundWindow, AttachThreadInput, BringWindowToTop, GetCurrentThreadId,
         GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, PeekMessageW,
         SetForegroundWindow, ShowWindow, SwitchToThisWindow, ASFW_ANY, MSG, PM_NOREMOVE,
@@ -528,7 +414,7 @@ pub const fn restore_foreground_window(_target_hwnd: WindowHandle) -> bool {
 /// Restores focus to `target_hwnd` (if valid) and synthesizes a `Ctrl+V` paste keystroke on Windows.
 #[cfg(windows)]
 pub fn synthesize_ctrl_v(target_hwnd: WindowHandle) {
-    use win_input::{
+    use crate::win32_ffi::{
         GetAsyncKeyState, GetForegroundWindow, IsWindow, SendInput, INPUT, INPUT_KEYBOARD,
         INPUT_UNION, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU,
         VK_RBUTTON, VK_RWIN, VK_SHIFT, VK_V,
@@ -619,11 +505,7 @@ static CLIPBOARD_LISTENER_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Signals the background clipboard listener window to close and exit its message loop.
 #[cfg(windows)]
 pub fn signal_clipboard_shutdown() {
-    #[link(name = "user32")]
-    extern "system" {
-        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
-    }
-    const WM_CLOSE: u32 = 0x0010;
+    use crate::win32_ffi::{PostMessageW, WM_CLOSE};
     let hwnd = CLIPBOARD_LISTENER_HWND.swap(0, Ordering::AcqRel);
     if hwnd != 0 {
         // SAFETY: Posting WM_CLOSE to a valid message-only window handle on shutdown.
@@ -643,85 +525,13 @@ mod win_listener {
         signal_clipboard_shutdown, AppHandle, Arc, AtomicBool, ClipboardFindingEvent,
         ClipboardSentinel, Emitter, LexicalEngine, Mutex, Ordering, CLIPBOARD_LISTENER_HWND,
     };
-    use std::ffi::c_void;
-
-    const WM_DESTROY: u32 = 0x0002;
-    const WM_CLOSE: u32 = 0x0010;
-    const WM_NCDESTROY: u32 = 0x0082;
-    const WM_CLIPBOARDUPDATE: u32 = 0x031D;
-    const HWND_MESSAGE: isize = -3;
-    const GWLP_USERDATA: i32 = -21;
-
-    #[repr(C)]
-    struct WNDCLASSEXW {
-        cb_size: u32,
-        style: u32,
-        lpfn_wnd_proc: Option<unsafe extern "system" fn(isize, u32, usize, isize) -> isize>,
-        cb_cls_extra: i32,
-        cb_wnd_extra: i32,
-        h_instance: isize,
-        h_icon: isize,
-        h_cursor: isize,
-        hbr_background: isize,
-        lpsz_menu_name: *const u16,
-        lpsz_class_name: *const u16,
-        h_icon_sm: isize,
-    }
-
-    #[repr(C)]
-    struct POINT {
-        x: i32,
-        y: i32,
-    }
-
-    #[repr(C)]
-    struct MSG {
-        hwnd: isize,
-        message: u32,
-        w_param: usize,
-        l_param: isize,
-        time: u32,
-        pt: POINT,
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn RegisterClassExW(lpwcx: *const WNDCLASSEXW) -> u16;
-        fn CreateWindowExW(
-            dw_ex_style: u32,
-            lp_class_name: *const u16,
-            lp_window_name: *const u16,
-            dw_style: u32,
-            x: i32,
-            y: i32,
-            n_width: i32,
-            n_height: i32,
-            h_wnd_parent: isize,
-            h_menu: isize,
-            h_instance: isize,
-            lp_param: *const c_void,
-        ) -> isize;
-        fn DestroyWindow(hwnd: isize) -> i32;
-        fn DefWindowProcW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
-        fn GetMessageW(
-            lp_msg: *mut MSG,
-            hwnd: isize,
-            w_msg_filter_min: u32,
-            w_msg_filter_max: u32,
-        ) -> i32;
-        fn TranslateMessage(lp_msg: *const MSG) -> i32;
-        fn DispatchMessageW(lp_msg: *const MSG) -> isize;
-        fn PostQuitMessage(n_exit_code: i32);
-        fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
-        fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
-        fn AddClipboardFormatListener(hwnd: isize) -> i32;
-        fn RemoveClipboardFormatListener(hwnd: isize) -> i32;
-    }
+    use crate::win32_ffi::{
+        AddClipboardFormatListener, CreateWindowExW, DefWindowProcW, DestroyWindow,
+        DispatchMessageW, GetMessageW, GetModuleHandleW, GetWindowLongPtrW, PostQuitMessage,
+        RegisterClassExW, RemoveClipboardFormatListener, SetWindowLongPtrW, TranslateMessage,
+        GWLP_USERDATA, HWND_MESSAGE, MSG, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_NCDESTROY,
+        WNDCLASSEXW,
+    };
 
     struct ClipboardWndCtx {
         app: AppHandle,
@@ -934,7 +744,7 @@ mod tests {
     #[cfg(all(windows, target_pointer_width = "64"))]
     #[test]
     fn win32_input_struct_size_is_40_bytes() {
-        use crate::clipboard::win_input::INPUT;
+        use crate::win32_ffi::INPUT;
         assert_eq!(std::mem::size_of::<INPUT>(), 40);
     }
 

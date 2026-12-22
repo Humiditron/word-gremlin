@@ -16,6 +16,8 @@ export class SpeedsSection {
     body.appendChild(this.speedsEl);
   }
 
+  private fpsReqSeq = new Map<string, number>();
+
   public setStateFpsMap(map: Record<string, number>): void {
     this.stateFpsMap = { ...map };
     this.renderSpeedSliders();
@@ -44,12 +46,15 @@ export class SpeedsSection {
         this.stateFpsMap[st] = nextFps;
       };
       slider.onchange = async () => {
+        const reqId = (this.fpsReqSeq.get(st) ?? 0) + 1;
+        this.fpsReqSeq.set(st, reqId);
         const nextFps = Number(slider.value);
         valEl.textContent = `${nextFps} fps`;
         this.stateFpsMap[st] = nextFps;
         try {
           await this.handlers.onSetStateFps(st, nextFps);
         } catch (err) {
+          if (this.fpsReqSeq.get(st) !== reqId) return;
           console.error(`Failed to update FPS for ${st}:`, err);
         }
       };

@@ -88,6 +88,11 @@ inherits = "release"
 debug = "line-tables-only"
 strip = "none"
 
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+
 [profile.release.package.harper-core]
 opt-level = 3
 

@@ -144,13 +144,19 @@ fn is_relevant_path(path: &Path, badges_dir: &Path, radio_state_path: Option<&Pa
 
 /// Spawns the event-driven badge and radio-state file watcher thread until `shutdown` is set.
 pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf, shutdown: Arc<AtomicBool>) {
-    let _ = fs::create_dir_all(&badges_dir);
+    if let Err(err) = fs::create_dir_all(&badges_dir) {
+        tracing::warn!(
+            path = %badges_dir.display(),
+            error = %err,
+            "Failed to create badges directory"
+        );
+    }
     let radio_state_path = badges_dir.parent().map(|p| p.join("radio_state.json"));
     let watch_root = badges_dir
         .parent()
         .map_or_else(|| badges_dir.clone(), Path::to_path_buf);
 
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("gremlin-badge-watcher".to_string())
         .spawn(move || {
             let mut snapshots = WatcherSnapshots::default();
@@ -254,7 +260,13 @@ pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf, shutdown: Arc<At
                     );
                 }
             }
-        });
+        })
+    {
+        tracing::error!(
+            error = %err,
+            "Failed to spawn gremlin-badge-watcher thread"
+        );
+    }
 }
 
 #[cfg(test)]

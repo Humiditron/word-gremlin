@@ -18,6 +18,7 @@ export class McpSection {
 
   private overview: McpOverview | null = null;
   private selectedUserServer = "";
+  private saveReqSeq = 0;
 
   constructor(private handlers: ConfigHandlers) {
     const { details, body } = makeCollapsibleSection("MCP Tools Manager", false, () =>
@@ -272,6 +273,7 @@ export class McpSection {
 
   private async persistOverviewChanges(): Promise<void> {
     if (!this.overview) return;
+    const seq = ++this.saveReqSeq;
     const disabledServers: string[] = [];
     const disabledTools: string[] = [];
     for (const srv of [...this.overview.builtin_servers, ...this.overview.user_servers]) {
@@ -294,9 +296,13 @@ export class McpSection {
         disabledServers,
         disabledTools,
       );
+      if (seq !== this.saveReqSeq) return;
       this.setOverview(next);
     } catch (err) {
+      if (seq !== this.saveReqSeq) return;
       this.statusEl.textContent = `Save error: ${String(err)}`;
+      // Re-sync local overview from host so optimistic checkbox changes roll back cleanly.
+      void this.refresh();
     }
   }
 

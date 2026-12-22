@@ -75,8 +75,8 @@ def export_png_lossless(temp_img, out_path, compression_level):
     ):
         try:
             config.set_property(prop_name, val)
-        except Exception:
-            pass
+        except Exception as exc:
+            sys.stderr.write(f"wg-export-layers-by-group: skipped PNG property '{prop_name}': {exc}\n")
 
     result = proc.run(config)
     status = result.index(0)

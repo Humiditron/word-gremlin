@@ -1,0 +1,412 @@
+export type SnapEdge = "top" | "bottom" | "left" | "right";
+export type SnapCrossAlign = "none" | "start" | "end" | "center";
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface SnapNode {
+  readonly id: string;
+  readonly bounds: Rect;
+  readonly fieldRadiusPx: number;
+  readonly activeEdges: readonly SnapEdge[];
+}
+
+export interface SnapBond {
+  readonly anchorId: string;
+  readonly childId: string;
+  readonly edge: SnapEdge;
+  readonly gapPx: number;
+  readonly align?: SnapCrossAlign;
+}
+
+export interface SnapCluster extends SnapNode {
+  readonly members: readonly SnapNode[];
+  readonly bonds: readonly SnapBond[];
+}
+
+export const MIN_SNAP_FIELD_PX = 6;
+export const MAX_SNAP_FIELD_PX = 24;
+export const SNAP_THRESHOLD_PX = 12; // T_snap (px)
+export const SNAP_RELEASE_PX = 18; // T_release = 1.5 * T_snap (px)
+
+function assertValidField(radiusPx: number): void {
+  if (!Number.isFinite(radiusPx) || radiusPx < MIN_SNAP_FIELD_PX || radiusPx > MAX_SNAP_FIELD_PX) {
+    throw new RangeError(
+      `Snap threshold out of rated range [${MIN_SNAP_FIELD_PX}, ${MAX_SNAP_FIELD_PX}] px: ${radiusPx}`,
+    );
+  }
+}
+
+/**
+ * Computes the axis-aligned bounding box (AABB) union of all cluster members.
+ */
+export function computeClusterBounds(members: readonly SnapNode[]): Rect {
+  if (members.length === 0) {
+    throw new RangeError("SnapCluster must contain at least one member node");
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const m of members) {
+    minX = Math.min(minX, m.bounds.x);
+    minY = Math.min(minY, m.bounds.y);
+    maxX = Math.max(maxX, m.bounds.x + m.bounds.w);
+    maxY = Math.max(maxY, m.bounds.y + m.bounds.h);
+  }
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
+/**
+ * Resolves magnetic edge snapping for `candidate` against `targets`.
+ * Evaluates X and Y independently; picks minimum distance <= threshold.
+ * Equation: engage iff |a - b| <= threshold.
+ */
+export function solveSnap(
+  candidate: Rect,
+  targets: readonly Rect[],
+  thresholdPx: number = SNAP_THRESHOLD_PX,
+): { x: number; y: number; snappedX: boolean; snappedY: boolean } {
+  assertValidField(thresholdPx);
+
+  let bestDx: number | null = null;
+  let bestDy: number | null = null;
+
+  const tryAxis = (delta: number, current: number | null): number | null => {
+    const abs = Math.abs(delta);
+    if (abs > thresholdPx) return current;
+    if (current === null || abs < Math.abs(current)) return delta;
+    return current;
+  };
+
+  for (const t of targets) {
+    // Horizontal edge pairs: left-left, left-right, right-left, right-right
+    bestDx = tryAxis(t.x - candidate.x, bestDx);
+    bestDx = tryAxis(t.x + t.w - candidate.x, bestDx);
+    bestDx = tryAxis(t.x - (candidate.x + candidate.w), bestDx);
+    bestDx = tryAxis(t.x + t.w - (candidate.x + candidate.w), bestDx);
+
+    // Vertical edge pairs: top-top, top-bottom, bottom-top, bottom-bottom
+    bestDy = tryAxis(t.y - candidate.y, bestDy);
+    bestDy = tryAxis(t.y + t.h - candidate.y, bestDy);
+    bestDy = tryAxis(t.y - (candidate.y + candidate.h), bestDy);
+    bestDy = tryAxis(t.y + t.h - (candidate.y + candidate.h), bestDy);
+  }
+
+  return {
+    x: bestDx !== null ? candidate.x + bestDx : candidate.x,
+    y: bestDy !== null ? candidate.y + bestDy : candidate.y,
+    snappedX: bestDx !== null,
+    snappedY: bestDy !== null,
+  };
+}
+
+/**
+ * Resolves magnetic snapping between polymorphic `SnapNode`s using
+ * `effective_field = max(candidate.fieldRadiusPx, target.fieldRadiusPx)`.
+ */
+export function solveNodeSnap(
+  candidate: SnapNode,
+  targets: readonly SnapNode[],
+): { x: number; y: number; snappedX: boolean; snappedY: boolean; matchedTargetId: string | null } {
+  assertValidField(candidate.fieldRadiusPx);
+  let bestDx: number | null = null;
+  let bestDy: number | null = null;
+  let matchedTargetId: string | null = null;
+
+  for (const target of targets) {
+    if (target.id === candidate.id) continue;
+    assertValidField(target.fieldRadiusPx);
+    const effectiveField = Math.max(candidate.fieldRadiusPx, target.fieldRadiusPx);
+    const solved = solveSnap(candidate.bounds, [target.bounds], effectiveField);
+
+    if (solved.snappedX) {
+      const dx = solved.x - candidate.bounds.x;
+      if (bestDx === null || Math.abs(dx) < Math.abs(bestDx)) {
+        bestDx = dx;
+        matchedTargetId = target.id;
+      }
+    }
+    if (solved.snappedY) {
+      const dy = solved.y - candidate.bounds.y;
+      if (bestDy === null || Math.abs(dy) < Math.abs(bestDy)) {
+        bestDy = dy;
+        matchedTargetId = target.id;
+      }
+    }
+  }
+
+  return {
+    x: bestDx !== null ? candidate.bounds.x + bestDx : candidate.bounds.x,
+    y: bestDy !== null ? candidate.bounds.y + bestDy : candidate.bounds.y,
+    snappedX: bestDx !== null,
+    snappedY: bestDy !== null,
+    matchedTargetId,
+  };
+}
+
+/**
+ * Recomputes a bonded child window's origin after its anchor moves or resizes.
+ * - top:    y = anchor.y - child.h - gapPx (expands up with anchor.y)
+ * - bottom: y = anchor.y + anchor.h + gapPx (expands down with anchor.h)
+ * - left:   x = anchor.x - child.w - gapPx (expands left with anchor.x)
+ * - right:  x = anchor.x + anchor.w + gapPx (expands right with anchor.w)
+ * Optional `align` tracks the cross axis ("start" | "end" | "center").
+ * Returns `detached: true` if clamping to `workArea` would force overlap.
+ */
+export function resolveSnapBond(
+  anchor: Rect,
+  child: Rect,
+  edge: SnapEdge,
+  gapPx: number,
+  workArea?: Rect,
+  align: SnapCrossAlign = "none",
+): { x: number; y: number; detached: boolean } {
+  if (!Number.isFinite(gapPx) || gapPx < 0) {
+    throw new RangeError(`Snap bond gap must be >= 0 px: ${gapPx}`);
+  }
+
+  let x = child.x;
+  let y = child.y;
+
+  if (edge === "top") {
+    y = anchor.y - child.h - gapPx;
+    if (align === "start") x = anchor.x;
+    else if (align === "end") x = anchor.x + anchor.w - child.w;
+    else if (align === "center") x = anchor.x + (anchor.w - child.w) / 2;
+  } else if (edge === "bottom") {
+    y = anchor.y + anchor.h + gapPx;
+    if (align === "start") x = anchor.x;
+    else if (align === "end") x = anchor.x + anchor.w - child.w;
+    else if (align === "center") x = anchor.x + (anchor.w - child.w) / 2;
+  } else if (edge === "left") {
+    x = anchor.x - child.w - gapPx;
+    if (align === "start") y = anchor.y;
+    else if (align === "end") y = anchor.y + anchor.h - child.h;
+    else if (align === "center") y = anchor.y + (anchor.h - child.h) / 2;
+  } else {
+    x = anchor.x + anchor.w + gapPx;
+    if (align === "start") y = anchor.y;
+    else if (align === "end") y = anchor.y + anchor.h - child.h;
+    else if (align === "center") y = anchor.y + (anchor.h - child.h) / 2;
+  }
+
+  if (workArea) {
+    const clampedX = Math.max(workArea.x, Math.min(x, workArea.x + workArea.w - child.w));
+    const clampedY = Math.max(workArea.y, Math.min(y, workArea.y + workArea.h - child.h));
+    const overlap =
+      (edge === "top" && clampedY + child.h > anchor.y) ||
+      (edge === "bottom" && clampedY < anchor.y + anchor.h) ||
+      (edge === "left" && clampedX + child.w > anchor.x) ||
+      (edge === "right" && clampedX < anchor.x + anchor.w);
+    if (overlap) {
+      return { x: clampedX, y: clampedY, detached: true };
+    }
+    return { x: clampedX, y: clampedY, detached: false };
+  }
+
+  return { x, y, detached: false };
+}
+
+/**
+ * Returns true if adding `anchorId -> childId` would create a cycle in the bond DAG.
+ */
+export function wouldCreateCycle(
+  bonds: readonly SnapBond[],
+  anchorId: string,
+  childId: string,
+): boolean {
+  if (anchorId === childId) return true;
+  const childrenByAnchor = new Map<string, string[]>();
+  for (const b of bonds) {
+    let list = childrenByAnchor.get(b.anchorId);
+    if (!list) {
+      list = [];
+      childrenByAnchor.set(b.anchorId, list);
+    }
+    list.push(b.childId);
+  }
+  const visited = new Set<string>();
+  const stack: string[] = [childId];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (cur === undefined) break;
+    if (cur === anchorId) return true;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    for (const next of childrenByAnchor.get(cur) ?? []) {
+      stack.push(next);
+    }
+  }
+  return false;
+}
+
+/**
+ * Detects if `childRect` is flush (within `thresholdPx`) to any cardinal edge
+ * of `anchorRect`, with perpendicular overlap so adjacent panels form a `SnapBond`.
+ */
+export function detectSnapBond(
+  anchorId: string,
+  anchorRect: Rect,
+  childId: string,
+  childRect: Rect,
+  thresholdPx: number = SNAP_THRESHOLD_PX,
+): SnapBond | null {
+  if (anchorId === childId) return null;
+  const overlapX =
+    Math.min(anchorRect.x + anchorRect.w, childRect.x + childRect.w) -
+    Math.max(anchorRect.x, childRect.x);
+  const overlapY =
+    Math.min(anchorRect.y + anchorRect.h, childRect.y + childRect.h) -
+    Math.max(anchorRect.y, childRect.y);
+
+  const candidates: Array<{ edge: SnapEdge; dist: number; valid: boolean }> = [
+    { edge: "top", dist: Math.abs(childRect.y + childRect.h - anchorRect.y), valid: overlapX > 0 },
+    { edge: "bottom", dist: Math.abs(childRect.y - (anchorRect.y + anchorRect.h)), valid: overlapX > 0 },
+    { edge: "left", dist: Math.abs(childRect.x + childRect.w - anchorRect.x), valid: overlapY > 0 },
+    { edge: "right", dist: Math.abs(childRect.x - (anchorRect.x + anchorRect.w)), valid: overlapY > 0 },
+  ];
+
+  let best: { edge: SnapEdge; dist: number } | null = null;
+  for (const c of candidates) {
+    if (!c.valid || c.dist > thresholdPx) continue;
+    if (!best || c.dist < best.dist) {
+      best = { edge: c.edge, dist: c.dist };
+    }
+  }
+  if (!best) return null;
+  return { anchorId, childId, edge: best.edge, gapPx: Math.round(best.dist) };
+}
+
+/**
+ * Propagates a resize/move of `resizedAnchorId` outward across all bonded dependents
+ * in breadth-first DAG order. Any bond whose clamped placement would overlap its
+ * anchor is cleanly detached instead of jittering.
+ */
+export function propagateResizeBonds(
+  rects: Readonly<Record<string, Rect>>,
+  bonds: readonly SnapBond[],
+  resizedAnchorId: string,
+  workArea?: Rect,
+): { nextRects: Record<string, Rect>; activeBonds: SnapBond[]; detachedBonds: SnapBond[] } {
+  const nextRects: Record<string, Rect> = { ...rects };
+  const detachedSet = new Set<SnapBond>();
+  const byAnchor = new Map<string, SnapBond[]>();
+
+  for (const b of bonds) {
+    let list = byAnchor.get(b.anchorId);
+    if (!list) {
+      list = [];
+      byAnchor.set(b.anchorId, list);
+    }
+    list.push(b);
+  }
+
+  const visited = new Set<string>([resizedAnchorId]);
+  const queue: string[] = [resizedAnchorId];
+
+  while (queue.length > 0) {
+    const anchorId = queue.shift();
+    if (anchorId === undefined) break;
+    const anchorRect = nextRects[anchorId];
+    if (!anchorRect) continue;
+
+    for (const bond of byAnchor.get(anchorId) ?? []) {
+      const childRect = nextRects[bond.childId];
+      if (!childRect) continue;
+
+      const resolved = resolveSnapBond(
+        anchorRect,
+        childRect,
+        bond.edge,
+        bond.gapPx,
+        workArea,
+        bond.align ?? "none",
+      );
+      nextRects[bond.childId] = { ...childRect, x: resolved.x, y: resolved.y };
+      if (resolved.detached) {
+        detachedSet.add(bond);
+        continue;
+      }
+      if (!visited.has(bond.childId)) {
+        visited.add(bond.childId);
+        queue.push(bond.childId);
+      }
+    }
+  }
+
+  const activeBonds: SnapBond[] = [];
+  const detachedBonds: SnapBond[] = [];
+  for (const b of bonds) {
+    if (detachedSet.has(b)) detachedBonds.push(b);
+    else activeBonds.push(b);
+  }
+
+  return { nextRects, activeBonds, detachedBonds };
+}
+
+/**
+ * Translates every window connected to `draggedId` by active `SnapBond` edges
+ * by the same `(dx, dy)` delta (undirected BFS over `bonds`).
+ * Set `detachDragged = true` (e.g., Alt-drag) to move only `draggedId`.
+ */
+export function translateCluster(
+  rects: Readonly<Record<string, Rect>>,
+  bonds: readonly SnapBond[],
+  draggedId: string,
+  dx: number,
+  dy: number,
+  detachDragged = false,
+): { nextRects: Record<string, Rect>; activeBonds: SnapBond[] } {
+  const nextRects: Record<string, Rect> = { ...rects };
+  if (!nextRects[draggedId]) {
+    return { nextRects, activeBonds: [...bonds] };
+  }
+  if (detachDragged) {
+    const r = nextRects[draggedId];
+    nextRects[draggedId] = { ...r, x: r.x + dx, y: r.y + dy };
+    const activeBonds = bonds.filter(
+      (b) => b.anchorId !== draggedId && b.childId !== draggedId,
+    );
+    return { nextRects, activeBonds };
+  }
+
+  const adj = new Map<string, string[]>();
+  for (const b of bonds) {
+    let anchorAdj = adj.get(b.anchorId);
+    if (!anchorAdj) {
+      anchorAdj = [];
+      adj.set(b.anchorId, anchorAdj);
+    }
+    anchorAdj.push(b.childId);
+    let childAdj = adj.get(b.childId);
+    if (!childAdj) {
+      childAdj = [];
+      adj.set(b.childId, childAdj);
+    }
+    childAdj.push(b.anchorId);
+  }
+
+  const visited = new Set<string>([draggedId]);
+  const queue: string[] = [draggedId];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (cur === undefined) break;
+    const r = nextRects[cur];
+    if (r) {
+      nextRects[cur] = { ...r, x: r.x + dx, y: r.y + dy };
+    }
+    for (const peer of adj.get(cur) ?? []) {
+      if (!visited.has(peer)) {
+        visited.add(peer);
+        queue.push(peer);
+      }
+    }
+  }
+
+  return { nextRects, activeBonds: [...bonds] };
+}

@@ -3,9 +3,11 @@
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
@@ -51,6 +53,27 @@ def compute_next_version(current: str, target: str) -> str:
     return f"{n_major}.{n_minor}.{n_patch}"
 
 
+def atomic_write_text(path: Path, content: str) -> None:
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(content)
+            tmp_path = Path(tmp.name)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def update_json_version(path: Path, new_version: str, dry_run: bool) -> str:
     data = json.loads(path.read_text(encoding="utf-8"))
     old_version = str(data.get("version", ""))
@@ -58,7 +81,7 @@ def update_json_version(path: Path, new_version: str, dry_run: bool) -> str:
         raise RuntimeError(f"Missing 'version' field in {path}")
     if not dry_run:
         data["version"] = new_version
-        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        atomic_write_text(path, json.dumps(data, indent=2) + "\n")
     return old_version
 
 
@@ -70,7 +93,7 @@ def update_cargo_toml_version(path: Path, new_version: str, dry_run: bool) -> st
     old_version = match.group(2)
     if not dry_run:
         updated = CARGO_PKG_VERSION_RE.sub(rf"\g<1>{new_version}\g<3>", raw, count=1)
-        path.write_text(updated, encoding="utf-8")
+        atomic_write_text(path, updated)
     return old_version
 
 
@@ -80,7 +103,7 @@ def main() -> int:
     )
     parser.add_argument(
         "target",
-        help="Bump kind ('patch', 'minor', 'major') or explicit semver ('0.0.4' / 'v0.0.4').",
+        help="Bump kind ('patch', 'minor', 'major') or explicit semver ('0.1.5' / 'v0.1.5').",
     )
     parser.add_argument("--dry-run", action="store_true", help="Print planned version changes without writing files.")
     parser.add_argument("--skip-lockfile", action="store_true", help="Skip refreshing Cargo.lock via cargo metadata.")

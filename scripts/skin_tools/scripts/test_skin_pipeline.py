@@ -15,14 +15,37 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 import numpy as np
 from PIL import Image, ImageDraw
 from skimage import color
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(content)
+            tmp_path = Path(tmp.name)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKIN_TOOLS_DIR = SCRIPT_DIR.parent
@@ -598,7 +621,7 @@ startTimer();
 </body>
 </html>
 """
-    out_html.write_text(doc, encoding="utf-8")
+    _atomic_write_text(out_html, doc)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -801,7 +824,7 @@ def main(argv: list[str] | None = None) -> int:
             "alignment": align_metrics,
             "presets": preset_results,
         }
-        (out_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(out_dir / "report.json", json.dumps(report, indent=2) + "\n")
         print(f"[4/4] Writing HTML review board -> {out_dir / 'index.html'}")
         render_html_report(report, out_dir / "index.html")
         print(f"PASS: A/B/C/D test suite complete -> {out_dir / 'index.html'}")

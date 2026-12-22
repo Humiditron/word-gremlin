@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 
 import numpy as np
@@ -280,7 +281,24 @@ def main(argv: list[str] | None = None) -> int:
         "master_white": str(white_path),
         "master_green": str(green_path),
     }
-    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    tmp_meta: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=meta_path.parent,
+            prefix=f".{meta_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(json.dumps(meta, indent=2))
+            tmp_meta = Path(tmp.name)
+        os.replace(tmp_meta, meta_path)
+    except BaseException:
+        if tmp_meta is not None:
+            tmp_meta.unlink(missing_ok=True)
+        raise
     print(f"PASS: Wrote {white_path} and {green_path} ({width}x{height}) in {elapsed_ms/1000:.1f}s")
     print(json.dumps(meta, indent=2))
     return 0

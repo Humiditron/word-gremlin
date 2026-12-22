@@ -179,17 +179,22 @@ export class WeatherSection {
     void this.persistSettings();
   }
 
+  private lookupReqSeq = 0;
+  private saveReqSeq = 0;
+
   private async runLookup(): Promise<void> {
     const query = this.queryEl.value.trim();
     if (query.length < 2) {
       this.statusEl.textContent = "Enter at least 2 characters (e.g. a 5-digit ZIP or city).";
       return;
     }
+    const reqId = ++this.lookupReqSeq;
     this.lookupBtn.disabled = true;
     this.statusEl.textContent = `Looking up "${query}"...`;
     this.clearResults();
     try {
       const results = await this.handlers.onLookupWeatherLocation(query);
+      if (reqId !== this.lookupReqSeq) return;
       if (results.length === 0) {
         this.statusEl.textContent = `No matches found for "${query}".`;
         return;
@@ -210,9 +215,12 @@ export class WeatherSection {
       this.statusEl.textContent = `Select a location (${results.length} matches):`;
       this.handlers.onLayoutChange?.();
     } catch (err) {
+      if (reqId !== this.lookupReqSeq) return;
       this.statusEl.textContent = `Lookup error: ${String(err)}`;
     } finally {
-      this.lookupBtn.disabled = false;
+      if (reqId === this.lookupReqSeq) {
+        this.lookupBtn.disabled = false;
+      }
     }
   }
 
@@ -231,6 +239,7 @@ export class WeatherSection {
       }
     }
 
+    const reqId = ++this.saveReqSeq;
     this.saveBtn.disabled = true;
     try {
       const saved = await this.handlers.onSaveWeatherSettings(
@@ -239,11 +248,15 @@ export class WeatherSection {
         this.placeEl.value.trim(),
         this.unitEl.value,
       );
+      if (reqId !== this.saveReqSeq) return;
       this.setWeatherSettings(saved);
     } catch (err) {
+      if (reqId !== this.saveReqSeq) return;
       this.statusEl.textContent = `Save failed: ${String(err)}`;
     } finally {
-      this.saveBtn.disabled = false;
+      if (reqId === this.saveReqSeq) {
+        this.saveBtn.disabled = false;
+      }
     }
   }
 }

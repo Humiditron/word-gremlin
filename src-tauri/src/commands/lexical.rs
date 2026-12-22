@@ -24,12 +24,19 @@ use tauri::{State, WebviewWindow};
 ///
 /// Returns an error if the lexical engine mutex is poisoned or inspection fails.
 #[tauri::command]
-pub fn inspect_text(state: State<'_, AppState>, text: String) -> Result<LexicalReport, String> {
-    let engine = state
-        .lexical
-        .lock()
-        .map_err(|_| "Lexical lock poisoned".to_string())?;
-    engine.inspect(&text).map_err(|e| e.to_string())
+pub async fn inspect_text(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<LexicalReport, String> {
+    let lexical = Arc::clone(&state.lexical);
+    tokio::task::spawn_blocking(move || {
+        let engine = lexical
+            .lock()
+            .map_err(|_| "Lexical lock poisoned".to_string())?;
+        engine.inspect(&text).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Lexical inspect task failed: {e}"))?
 }
 
 /// Applies `corrected` text to the system clipboard and optionally triggers an auto-paste.
@@ -38,16 +45,21 @@ pub fn inspect_text(state: State<'_, AppState>, text: String) -> Result<LexicalR
 ///
 /// Returns an error if writing the corrected text to the clipboard fails.
 #[tauri::command]
-pub fn accept_fix(
+pub async fn accept_fix(
     window: WebviewWindow,
     state: State<'_, AppState>,
     corrected: String,
 ) -> Result<(), String> {
-    let target_hwnd = state.clipboard.last_source_hwnd();
-    state
-        .clipboard
-        .apply_fix(&corrected)
-        .map_err(|e| e.to_string())?;
+    let clipboard = Arc::clone(&state.clipboard);
+    let auto_paste = state.config.lock().is_ok_and(|c| c.auto_paste_on_accept);
+    let target_hwnd = tokio::task::spawn_blocking(move || {
+        let hwnd = clipboard.last_source_hwnd();
+        clipboard.apply_fix(&corrected).map_err(|e| e.to_string())?;
+        Ok::<_, String>(hwnd)
+    })
+    .await
+    .map_err(|e| format!("Clipboard apply task failed: {e}"))??;
+
     if target_hwnd.is_valid() {
         let main_win = window.clone();
         let _ = window.run_on_main_thread(move || {
@@ -55,7 +67,6 @@ pub fn accept_fix(
             let _ = clipboard::restore_foreground_window(target_hwnd);
         });
     }
-    let auto_paste = state.config.lock().is_ok_and(|c| c.auto_paste_on_accept);
     if auto_paste {
         let shutdown = Arc::clone(&state.shutdown);
         if let Ok(handle) = std::thread::Builder::new()
@@ -92,14 +103,20 @@ pub fn get_clipboard_watch(state: State<'_, AppState>) -> Result<bool, String> {
 ///
 /// Returns an error if the application config mutex is poisoned or saving config fails.
 #[tauri::command]
-pub fn set_clipboard_watch(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+pub async fn set_clipboard_watch(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
     state.clipboard.set_enabled(enabled);
-    let mut cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?;
-    cfg.clipboard_watch = enabled;
-    cfg.save().map_err(|e| e.to_string())?;
+    let snapshot = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.clipboard_watch = enabled;
+        cfg.clone()
+    };
+    snapshot.save_debounced();
     Ok(enabled)
 }
 
@@ -123,13 +140,16 @@ pub fn get_auto_paste(state: State<'_, AppState>) -> Result<bool, String> {
 ///
 /// Returns an error if the application config mutex is poisoned or saving config fails.
 #[tauri::command]
-pub fn set_auto_paste(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
-    let mut cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?;
-    cfg.auto_paste_on_accept = enabled;
-    cfg.save().map_err(|e| e.to_string())?;
+pub async fn set_auto_paste(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    let snapshot = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.auto_paste_on_accept = enabled;
+        cfg.clone()
+    };
+    snapshot.save_debounced();
     Ok(enabled)
 }
 
@@ -153,14 +173,20 @@ pub fn get_bubble_auto_hide(state: State<'_, AppState>) -> Result<u32, String> {
 ///
 /// Returns an error if the application config mutex is poisoned or saving config fails.
 #[tauri::command]
-pub fn save_bubble_auto_hide(state: State<'_, AppState>, seconds: u32) -> Result<u32, String> {
+pub async fn save_bubble_auto_hide(
+    state: State<'_, AppState>,
+    seconds: u32,
+) -> Result<u32, String> {
     let clamped = seconds.min(60);
-    let mut cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?;
-    cfg.bubble_auto_hide_seconds = clamped;
-    cfg.save().map_err(|e| e.to_string())?;
+    let snapshot = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.bubble_auto_hide_seconds = clamped;
+        cfg.clone()
+    };
+    snapshot.save_debounced();
     Ok(clamped)
 }
 
@@ -170,14 +196,18 @@ pub fn save_bubble_auto_hide(state: State<'_, AppState>, seconds: u32) -> Result
 ///
 /// Returns an error if the lexical engine mutex is poisoned or updating the dictionary fails.
 #[tauri::command]
-pub fn add_user_word(state: State<'_, AppState>, word: String) -> Result<(), String> {
-    let mut engine = state
-        .lexical
-        .lock()
-        .map_err(|_| "Lexical lock poisoned".to_string())?;
-    engine
-        .add_user_word(&word, "custom", "User-approved word")
-        .map_err(|e| e.to_string())
+pub async fn add_user_word(state: State<'_, AppState>, word: String) -> Result<(), String> {
+    let lexical = Arc::clone(&state.lexical);
+    tokio::task::spawn_blocking(move || {
+        let mut engine = lexical
+            .lock()
+            .map_err(|_| "Lexical lock poisoned".to_string())?;
+        engine
+            .add_user_word(&word, "custom", "User-approved word")
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Add user word task failed: {e}"))?
 }
 
 /// Toggles OS cursor click-through on the overlay `window`.
@@ -207,6 +237,23 @@ pub fn update_hit_region(
         *guard = rects;
     }
     if let Ok(mut drag_guard) = state.is_dragging.lock() {
+        *drag_guard = dragging;
+    }
+    notify_hittest_update();
+    Ok(())
+}
+
+/// Updates the interactive hit-test rectangles for the layered `panels` overlay window.
+#[tauri::command]
+pub fn update_panels_hit_region(
+    state: State<'_, AppState>,
+    rects: Vec<HitRect>,
+    dragging: bool,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.panels_hit_rects.lock() {
+        *guard = rects;
+    }
+    if let Ok(mut drag_guard) = state.panels_is_dragging.lock() {
         *drag_guard = dragging;
     }
     notify_hittest_update();

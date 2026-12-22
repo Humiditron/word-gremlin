@@ -14,7 +14,7 @@
 //! `~/.cache/pocket_tts`.
 
 use crate::config::{resolve_data_dir, resolve_repo_root};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use hf_hub::progress::{DownloadEvent, FileStatus, ProgressEvent, ProgressHandler};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -190,13 +190,16 @@ pub fn download_if_necessary(file_path: &str) -> Result<PathBuf> {
 
 /// `owner/name/path/in/repo[@revision]` into its parts.
 fn split_hf_path(path: &str) -> Result<(&str, String, Option<&str>)> {
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() < 3 {
-        bail!("`hf://{path}` should look like hf://<owner>/<repo>/<file>[@revision]")
-    }
-    let repo_end = parts[0].len() + 1 + parts[1].len();
-    let repo_id = &path[..repo_end];
-    let filename = &path[repo_end + 1..];
+    let (owner, rest) = path.split_once('/').ok_or_else(|| {
+        anyhow::anyhow!("`hf://{path}` should look like hf://<owner>/<repo>/<file>[@revision]")
+    })?;
+    let (repo, filename) = rest.split_once('/').ok_or_else(|| {
+        anyhow::anyhow!("`hf://{path}` should look like hf://<owner>/<repo>/<file>[@revision]")
+    })?;
+    let repo_end = owner.len() + 1 + repo.len();
+    let repo_id = path
+        .get(..repo_end)
+        .ok_or_else(|| anyhow::anyhow!("`hf://{path}` has invalid UTF-8 repo boundary"))?;
     match filename.split_once('@') {
         Some((filename, revision)) => Ok((repo_id, filename.to_string(), Some(revision))),
         None => Ok((repo_id, filename.to_string(), None)),

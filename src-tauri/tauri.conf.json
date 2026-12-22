@@ -1,16 +1,16 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Word Gremlin",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "identifier": "com.wordgremlin.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "node scripts/app_scripts/ensure_dist.mjs",
     "frontendDist": "../dist"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "windows": [
       {
         "label": "main",
@@ -23,10 +23,23 @@
         "alwaysOnTop": true,
         "resizable": true,
         "skipTaskbar": true
+      },
+      {
+        "label": "panels",
+        "title": "Word Gremlin Panels",
+        "url": "panels.html",
+        "width": 800,
+        "height": 600,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": false,
+        "resizable": true,
+        "skipTaskbar": true
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' http://wgs.localhost wgs:; img-src 'self' data: blob: https: http: wgs:; media-src 'self' data: blob: https: http:; connect-src 'self' ipc: http://ipc.localhost http://wgs.localhost wgs:"
     }
   },
   "bundle": {

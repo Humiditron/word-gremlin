@@ -58,7 +58,17 @@ jobs:
 
       - name: Run coverage report
         if: runner.os == 'Linux'
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+        run: |
+          cargo llvm-cov --workspace --lcov --output-path lcov.info
+          cargo llvm-cov report --summary-only
+
+      - name: Upload coverage artifact
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-lcov
+          path: lcov.info
+          retention-days: 14
 
   supply-chain:
     name: Supply Chain Audit
@@ -76,18 +86,49 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
   frontend:
-    name: Frontend (TypeScript & Vite)
+    name: Frontend & Scripts (TypeScript, Vite, Python)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Install dependencies
         run: npm ci
 
+      - name: Run TypeScript unit tests
+        run: npm test
+
       - name: Type-check and build
         run: npm run build
+
+      - name: Check TS/Rust IPC command parity
+        run: npm run check:ipc
+
+      - name: Compile-check Python scripts and verify frontend input-hash parity
+        run: |
+          python - <<'PY'
+          import pathlib, py_compile, subprocess, sys
+          scripts = sorted(pathlib.Path("scripts").rglob("*.py"))
+          assert scripts, "No Python scripts found under scripts/"
+          for path in scripts:
+              py_compile.compile(str(path), doraise=True)
+          print(f"py_compile OK ({len(scripts)} Python scripts)")
+
+          sys.path.insert(0, str(pathlib.Path("scripts/app_scripts").resolve()))
+          import package_release
+          py_hash = package_release.compute_frontend_input_hash(pathlib.Path("."))
+          js_hash = subprocess.check_output(
+              ["node", "scripts/app_scripts/ensure_dist.mjs", "--print-hash"],
+              text=True,
+          ).strip()
+          assert py_hash == js_hash, f"Input hash mismatch: py={py_hash} js={js_hash}"
+          print(f"Frontend input-hash parity OK ({py_hash[:12]})")
+          PY

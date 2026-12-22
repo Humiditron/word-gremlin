@@ -104,6 +104,8 @@ fn detect_cpu_model() -> &'static str {
         .get_or_init(|| {
             #[cfg(windows)]
             {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                 if let Ok(out) = std::process::Command::new("reg")
                     .args([
                         "query",
@@ -111,13 +113,14 @@ fn detect_cpu_model() -> &'static str {
                         "/v",
                         "ProcessorNameString",
                     ])
+                    .creation_flags(CREATE_NO_WINDOW)
                     .output()
                 {
                     if out.status.success() {
                         let txt = String::from_utf8_lossy(&out.stdout);
                         for line in txt.lines() {
-                            if let Some(pos) = line.find("REG_SZ") {
-                                let name = line[pos + 6..].trim();
+                            if let Some((_, rhs)) = line.split_once("REG_SZ") {
+                                let name = rhs.trim();
                                 if !name.is_empty() {
                                     return name.to_string();
                                 }

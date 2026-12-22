@@ -527,35 +527,67 @@ impl ptts::Tokenizer for SpTokenizer {
     }
 }
 
-/// Downloads or resolves cached model weights and tokenizer paths from Hugging Face.
+fn resolve_bundled_pocket_tts_asset(rel_path: &str) -> Option<PathBuf> {
+    let data_candidate = crate::config::resolve_data_dir()
+        .join("pocket_tts")
+        .join(rel_path);
+    if data_candidate.is_file() {
+        return Some(data_candidate);
+    }
+    let repo_candidate = crate::config::resolve_repo_root()
+        .join("assets")
+        .join("pocket_tts")
+        .join(rel_path);
+    if repo_candidate.is_file() {
+        return Some(repo_candidate);
+    }
+    None
+}
+
+/// Resolves bundled Pocket TTS weights/tokenizer from `.word-gremlin/pocket_tts` or
+/// `assets/pocket_tts`, falling back to Hugging Face cache/download if absent.
 ///
 /// # Errors
 ///
 /// Returns an error if Hugging Face authentication or file retrieval fails.
 pub fn fetch_cached_assets(spec: &ModelSpec) -> Result<(PathBuf, PathBuf)> {
-    let client = hf_hub::HFClientSync::new()?;
-    let (owner, name) = hf_hub::split_id(spec.model_repo);
-    let model_path = client
-        .model(owner, name)
-        .download_file()
-        .filename(spec.model_file)
-        .revision(spec.model_rev.to_string())
-        .send()
-        .with_context(|| {
-            format!(
-                "Could not download {} for {} (ensure HF_TOKEN is configured for gated {} if required)",
-                spec.model_file, spec.label, spec.model_repo
-            )
-        })?;
+    let bundled_model = resolve_bundled_pocket_tts_asset(spec.model_file);
+    let bundled_tok = resolve_bundled_pocket_tts_asset(spec.tok_file);
+    if let (Some(model_path), Some(tok_path)) = (bundled_model.as_ref(), bundled_tok.as_ref()) {
+        return Ok((model_path.clone(), tok_path.clone()));
+    }
 
-    let (t_owner, t_name) = hf_hub::split_id(spec.tok_repo);
-    let tok_path = client
-        .model(t_owner, t_name)
-        .download_file()
-        .filename(spec.tok_file)
-        .revision(spec.tok_rev.to_string())
-        .send()
-        .with_context(|| format!("Could not download {}", spec.tok_file))?;
+    let client = hf_hub::HFClientSync::new()?;
+    let model_path = if let Some(path) = bundled_model {
+        path
+    } else {
+        let (owner, name) = hf_hub::split_id(spec.model_repo);
+        client
+            .model(owner, name)
+            .download_file()
+            .filename(spec.model_file)
+            .revision(spec.model_rev.to_string())
+            .send()
+            .with_context(|| {
+                format!(
+                    "Could not download {} for {} (ensure HF_TOKEN is configured for gated {} if required)",
+                    spec.model_file, spec.label, spec.model_repo
+                )
+            })?
+    };
+
+    let tok_path = if let Some(path) = bundled_tok {
+        path
+    } else {
+        let (t_owner, t_name) = hf_hub::split_id(spec.tok_repo);
+        client
+            .model(t_owner, t_name)
+            .download_file()
+            .filename(spec.tok_file)
+            .revision(spec.tok_rev.to_string())
+            .send()
+            .with_context(|| format!("Could not download {}", spec.tok_file))?
+    };
 
     Ok((model_path, tok_path))
 }

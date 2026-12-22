@@ -452,8 +452,23 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), RadioDaemonError> {
             st.last_error = Some(err.to_string());
             st.playing = false;
             st.updated_at_ms = now_ms();
-            let _ = write_json_atomic(&data_dir.join("radio_state.json"), &st);
-            let _ = fs::remove_file(&port_file);
+            let state_path = data_dir.join("radio_state.json");
+            if let Err(write_err) = write_json_atomic(&state_path, &st) {
+                tracing::warn!(
+                    path = %state_path.display(),
+                    error = %write_err,
+                    "Failed to persist radio daemon startup error state"
+                );
+            }
+            if let Err(rm_err) = fs::remove_file(&port_file) {
+                if rm_err.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        path = %port_file.display(),
+                        error = %rm_err,
+                        "Failed to remove stale radio_daemon.port"
+                    );
+                }
+            }
             emit_readiness_line(&format!("{ERR_PREFIX}{err}"));
             return Err(err);
         }
@@ -461,8 +476,12 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), RadioDaemonError> {
     emit_readiness_line(&format!("{READY_PREFIX}{port}"));
 
     for stream in listener.incoming().flatten() {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        if let Err(err) = stream.set_read_timeout(Some(Duration::from_secs(5))) {
+            tracing::warn!(error = %err, "Failed to set read timeout on radio daemon client");
+        }
+        if let Err(err) = stream.set_write_timeout(Some(Duration::from_secs(5))) {
+            tracing::warn!(error = %err, "Failed to set write timeout on radio daemon client");
+        }
         let mut reader = BufReader::new(&stream);
         let mut line = String::new();
         if reader.read_line(&mut line).is_err() {

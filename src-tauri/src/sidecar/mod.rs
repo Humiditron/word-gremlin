@@ -222,13 +222,27 @@ struct ReqwestLlmTransport {
     http: reqwest::Client,
 }
 
+fn llm_post_timeout(url: &str) -> Duration {
+    let is_loopback = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host == "127.0.0.1" || host == "localhost" || host == "[::1]");
+    if is_loopback {
+        Duration::from_secs(180)
+    } else {
+        Duration::from_secs(60)
+    }
+}
+
 impl ReqwestLlmTransport {
     async fn send_request(
         mut req: reqwest::RequestBuilder,
         bearer: Option<&str>,
         extra_headers: &HashMap<String, String>,
+        timeout: Duration,
         err_prefix: &str,
     ) -> Result<LlmHttpResponse, SidecarError> {
+        const MAX_LLM_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
         if let Some(key) = bearer {
             req = req.bearer_auth(key);
         }
@@ -237,7 +251,8 @@ impl ReqwestLlmTransport {
                 req = req.header(hdr_name.trim(), hdr_val.trim());
             }
         }
-        let resp = req
+        let mut resp = req
+            .timeout(timeout)
             .send()
             .await
             .map_err(|e| SidecarError::Http(format!("{err_prefix}: {e}")))?;
@@ -254,11 +269,20 @@ impl ReqwestLlmTransport {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("unknown")
             .to_string();
-        let body = resp.text().await.map_err(|e| {
+        let mut raw_body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
             SidecarError::Http(format!(
                 "Failed reading LLM response body (HTTP {status}, content-type={content_type}): {e}"
             ))
-        })?;
+        })? {
+            if raw_body.len().saturating_add(chunk.len()) > MAX_LLM_RESPONSE_BYTES {
+                return Err(SidecarError::Http(format!(
+                    "LLM response body exceeded {MAX_LLM_RESPONSE_BYTES} bytes (HTTP {status}, content-type={content_type})"
+                )));
+            }
+            raw_body.extend_from_slice(&chunk);
+        }
+        let body = String::from_utf8_lossy(&raw_body).into_owned();
         Ok(LlmHttpResponse {
             status,
             retry_after,
@@ -278,7 +302,14 @@ impl LlmTransport for ReqwestLlmTransport {
     ) -> BoxFuture<'a, Result<LlmHttpResponse, SidecarError>> {
         Box::pin(async move {
             let req = self.http.post(url).json(body);
-            Self::send_request(req, bearer, extra_headers, "LLM chat request failed").await
+            Self::send_request(
+                req,
+                bearer,
+                extra_headers,
+                llm_post_timeout(url),
+                "LLM chat request failed",
+            )
+            .await
         })
     }
 
@@ -294,6 +325,7 @@ impl LlmTransport for ReqwestLlmTransport {
                 req,
                 bearer,
                 extra_headers,
+                Duration::from_secs(60),
                 &format!("Failed to fetch models from {url}"),
             )
             .await
@@ -355,6 +387,7 @@ pub struct SidecarSupervisor {
     pub(crate) persist_context: AtomicBool,
     pub(crate) chat_history: Mutex<Vec<(String, String)>>,
     pub(crate) state: Mutex<Option<RunningSidecar>>,
+    pub(crate) cached_preflight: Mutex<Option<Result<(), String>>>,
     pub(crate) mcp_pool: Arc<McpSessionPool>,
     pub(crate) http: reqwest::Client,
     pub(crate) llm_transport: Arc<dyn LlmTransport>,
@@ -366,9 +399,13 @@ impl SidecarSupervisor {
     pub fn new(config: AppConfig) -> Self {
         let allow_web = AtomicBool::new(config.mcp.allow_web);
         let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .unwrap_or_else(|err| {
+                tracing::error!("Failed to build timed reqwest client ({err}); falling back to default client with per-request timeout");
+                reqwest::Client::new()
+            });
         let mcp_pool = Arc::new(McpSessionPool::new());
         let llm_transport: Arc<dyn LlmTransport> =
             Arc::new(ReqwestLlmTransport { http: http.clone() });
@@ -381,6 +418,7 @@ impl SidecarSupervisor {
             persist_context: AtomicBool::new(true),
             chat_history: Mutex::new(Vec::new()),
             state: Mutex::new(None),
+            cached_preflight: Mutex::new(None),
             mcp_pool,
             http,
             llm_transport,
@@ -402,6 +440,7 @@ impl SidecarSupervisor {
             persist_context: AtomicBool::new(true),
             chat_history: Mutex::new(Vec::new()),
             state: Mutex::new(None),
+            cached_preflight: Mutex::new(None),
             mcp_pool: Arc::new(McpSessionPool::new()),
             http: reqwest::Client::new(),
             llm_transport,
@@ -423,6 +462,12 @@ impl SidecarSupervisor {
     ///
     /// Returns [`SidecarError`] if the sidecar config mutex is poisoned or MCP runtime
     /// materialization fails.
+    pub(crate) fn invalidate_preflight_cache(&self) {
+        if let Ok(mut cache) = self.cached_preflight.lock() {
+            *cache = None;
+        }
+    }
+
     pub fn update_config(&self, next: AppConfig) -> Result<(), SidecarError> {
         self.allow_web.store(next.mcp.allow_web, Ordering::Relaxed);
         let (should_stop, mcp_changed, snapshot) = {
@@ -439,6 +484,7 @@ impl SidecarSupervisor {
                 || guard.llm.model_filename != next.llm.model_filename
                 || guard.llm.active_backend != next.llm.active_backend
                 || guard.llm.ctx_size != next.llm.ctx_size
+                || guard.llm.reasoning_budget != next.llm.reasoning_budget
                 || guard.llm.host != next.llm.host
                 || guard.llm.port != next.llm.port
                 || guard.llm.enabled != next.llm.enabled;
@@ -450,7 +496,12 @@ impl SidecarSupervisor {
         } else if mcp_changed {
             self.mcp_pool.close_all();
         }
-        self.materialize_mcp_if_enabled(&snapshot)?;
+        // Only invalidate preflight & rewrite mcp_servers.runtime.json when
+        // LLM or MCP runtime settings actually changed (`WG-PAT-007`).
+        if should_stop || mcp_changed {
+            self.invalidate_preflight_cache();
+            self.materialize_mcp_if_enabled(&snapshot)?;
+        }
         Ok(())
     }
 
@@ -471,6 +522,7 @@ impl SidecarSupervisor {
             guard.clone()
         };
         self.mcp_pool.close_all();
+        self.invalidate_preflight_cache();
         self.materialize_mcp_if_enabled(&snapshot)?;
         Ok(())
     }

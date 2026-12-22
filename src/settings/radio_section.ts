@@ -21,6 +21,7 @@ export class RadioSection {
   private runningBadgeEl!: HTMLSpanElement;
   private statusEl!: HTMLDivElement;
   private currentSettings: RadioSettings | null = null;
+  private saveReqSeq = 0;
 
   constructor(private handlers: ConfigHandlers) {
     const { details, body } = makeCollapsibleSection(
@@ -186,6 +187,7 @@ export class RadioSection {
   }
 
   private async persistSettings(): Promise<void> {
+    const seq = ++this.saveReqSeq;
     this.saveBtn.disabled = true;
     try {
       const updated = await this.handlers.onSaveRadioSettings(
@@ -196,9 +198,11 @@ export class RadioSection {
         this.autostartEl.checked,
         this.squelchEl.checked,
       );
+      if (seq !== this.saveReqSeq) return;
       this.setRadioSettings(updated);
       this.statusEl.textContent = "Saved • Encrypted in player.hash";
     } catch (err) {
+      if (seq !== this.saveReqSeq) return;
       this.statusEl.textContent = `Save error: ${String(err)}`;
       if (this.currentSettings) {
         this.enabledEl.checked = this.currentSettings.enabled;
@@ -206,8 +210,10 @@ export class RadioSection {
         this.squelchEl.checked = this.currentSettings.squelch_on_speak ?? true;
       }
     } finally {
-      this.saveBtn.disabled = false;
-      this.handlers.onLayoutChange?.();
+      if (seq === this.saveReqSeq) {
+        this.saveBtn.disabled = false;
+        this.handlers.onLayoutChange?.();
+      }
     }
   }
 }

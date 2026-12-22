@@ -31,18 +31,22 @@ pub fn get_startup_alert(state: State<'_, AppState>) -> Option<String> {
 ///
 /// Returns an error if the config or skin-manager mutex is poisoned, or if loading/validating the active skin fails.
 #[tauri::command]
-pub fn get_active_skin(state: State<'_, AppState>) -> Result<LoadedSkin, String> {
+pub async fn get_active_skin(state: State<'_, AppState>) -> Result<LoadedSkin, String> {
     let skin_id = state
         .config
         .lock()
         .map_err(|_| "Config lock poisoned".to_string())?
         .active_skin
         .clone();
-    let mut mgr = state
-        .skins
-        .lock()
-        .map_err(|_| "SkinManager lock poisoned".to_string())?;
-    mgr.load_skin(&skin_id).map_err(|e| e.to_string())
+    let skins = std::sync::Arc::clone(&state.skins);
+    tokio::task::spawn_blocking(move || {
+        let mut mgr = skins
+            .lock()
+            .map_err(|_| "SkinManager lock poisoned".to_string())?;
+        mgr.load_skin(&skin_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Skin load task failed: {e}"))?
 }
 
 /// Lists all discovered skin identifiers across configured skin directories.
@@ -51,12 +55,16 @@ pub fn get_active_skin(state: State<'_, AppState>) -> Result<LoadedSkin, String>
 ///
 /// Returns an error if the skin-manager mutex is poisoned.
 #[tauri::command]
-pub fn list_skins(state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    let mgr = state
-        .skins
-        .lock()
-        .map_err(|_| "SkinManager lock poisoned".to_string())?;
-    Ok(mgr.list_skins())
+pub async fn list_skins(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let skins = std::sync::Arc::clone(&state.skins);
+    tokio::task::spawn_blocking(move || {
+        let mgr = skins
+            .lock()
+            .map_err(|_| "SkinManager lock poisoned".to_string())?;
+        Ok(mgr.list_skins())
+    })
+    .await
+    .map_err(|e| format!("List skins task failed: {e}"))?
 }
 
 /// Returns lightweight metadata and thumbnail preview data for `skin_id`.
@@ -65,15 +73,19 @@ pub fn list_skins(state: State<'_, AppState>) -> Result<Vec<String>, String> {
 ///
 /// Returns an error if the skin-manager mutex is poisoned or loading the skin preview fails.
 #[tauri::command]
-pub fn get_skin_preview(
+pub async fn get_skin_preview(
     state: State<'_, AppState>,
     skin_id: String,
 ) -> Result<SkinPreview, String> {
-    let mut mgr = state
-        .skins
-        .lock()
-        .map_err(|_| "SkinManager lock poisoned".to_string())?;
-    mgr.load_skin_preview(&skin_id).map_err(|e| e.to_string())
+    let skins = std::sync::Arc::clone(&state.skins);
+    tokio::task::spawn_blocking(move || {
+        let mut mgr = skins
+            .lock()
+            .map_err(|_| "SkinManager lock poisoned".to_string())?;
+        mgr.load_skin_preview(&skin_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Skin preview task failed: {e}"))?
 }
 
 /// Validates and activates `skin_id`, persists it as the active skin, and returns the loaded skin.
@@ -82,18 +94,34 @@ pub fn get_skin_preview(
 ///
 /// Returns an error if the skin-manager or config mutex is poisoned, loading the skin fails, or saving config fails.
 #[tauri::command]
-pub fn reload_skin(state: State<'_, AppState>, skin_id: String) -> Result<LoadedSkin, String> {
-    let mut mgr = state
-        .skins
-        .lock()
-        .map_err(|_| "SkinManager lock poisoned".to_string())?;
-    let loaded = mgr.reload_skin(&skin_id).map_err(|e| e.to_string())?;
-    let mut cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?;
-    cfg.active_skin = skin_id;
-    cfg.save().map_err(|e| e.to_string())?;
+pub async fn reload_skin(
+    state: State<'_, AppState>,
+    skin_id: String,
+) -> Result<LoadedSkin, String> {
+    let skins = std::sync::Arc::clone(&state.skins);
+    let skin_id_for_load = skin_id.clone();
+    let loaded = tokio::task::spawn_blocking(move || {
+        let mut mgr = skins
+            .lock()
+            .map_err(|_| "SkinManager lock poisoned".to_string())?;
+        mgr.reload_skin(&skin_id_for_load)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Skin reload task failed: {e}"))??;
+
+    // Canonical lock order: skins lock above is already released before acquiring config.
+    let updated_cfg = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.active_skin = skin_id;
+        cfg.clone()
+    };
+    tokio::task::spawn_blocking(move || updated_cfg.save().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("Config save task failed: {e}"))??;
     Ok(loaded)
 }
 
@@ -117,13 +145,21 @@ pub fn get_mascot_position(state: State<'_, AppState>) -> Result<Option<MascotPo
 ///
 /// Returns an error if the config mutex is poisoned or saving config fails.
 #[tauri::command]
-pub fn save_mascot_position(state: State<'_, AppState>, x: i32, y: i32) -> Result<(), String> {
-    let mut cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?;
-    cfg.mascot_position = Some(MascotPosition { x, y });
-    cfg.save().map_err(|e| e.to_string())
+pub async fn save_mascot_position(
+    state: State<'_, AppState>,
+    x: i32,
+    y: i32,
+) -> Result<(), String> {
+    let snapshot = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.mascot_position = Some(MascotPosition { x, y });
+        cfg.clone()
+    };
+    snapshot.save_debounced();
+    Ok(())
 }
 
 /// Returns the saved screen positions for named overlay panels (`chat`, `bubble`, `config`).
@@ -148,7 +184,7 @@ pub fn get_panel_positions(
 ///
 /// Returns an error if `panel_id` is unrecognized, the config mutex is poisoned, or saving config fails.
 #[tauri::command]
-pub fn save_panel_position(
+pub async fn save_panel_position(
     state: State<'_, AppState>,
     panel_id: String,
     x: i32,
@@ -157,13 +193,17 @@ pub fn save_panel_position(
     if !matches!(panel_id.as_str(), "chat" | "bubble" | "config") {
         return Err(format!("Unknown panel_id '{panel_id}'"));
     }
-    let mut cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?;
-    cfg.panel_positions
-        .insert(panel_id, MascotPosition { x, y });
-    cfg.save().map_err(|e| e.to_string())
+    let snapshot = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.panel_positions
+            .insert(panel_id, MascotPosition { x, y });
+        cfg.clone()
+    };
+    snapshot.save_debounced();
+    Ok(())
 }
 
 /// Returns the configured HSV theme color and hue-cycle settings.
@@ -186,7 +226,7 @@ pub fn get_theme_color(state: State<'_, AppState>) -> Result<ThemeColorConfig, S
 ///
 /// Returns an error if the config mutex is poisoned or saving config fails.
 #[tauri::command]
-pub fn save_theme_color(
+pub async fn save_theme_color(
     state: State<'_, AppState>,
     hue_cycle: bool,
     custom_enabled: bool,
@@ -203,12 +243,15 @@ pub fn save_theme_color(
         value: ValuePercent::new(value),
         cycle_seconds: CycleSeconds::new(cycle_seconds),
     };
-    let mut cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?;
-    cfg.theme_color = next.clone();
-    cfg.save().map_err(|e| e.to_string())?;
+    let snapshot = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.theme_color = next.clone();
+        cfg.clone()
+    };
+    snapshot.save_debounced();
     Ok(next)
 }
 
@@ -232,19 +275,22 @@ pub fn get_state_fps(state: State<'_, AppState>) -> Result<HashMap<String, u32>,
 ///
 /// Returns an error if the config mutex is poisoned or saving config fails.
 #[tauri::command]
-pub fn save_state_fps(
+pub async fn save_state_fps(
     state: State<'_, AppState>,
     state_name: String,
     fps: u32,
 ) -> Result<HashMap<String, u32>, String> {
     let clamped = fps.clamp(1, 24);
-    let mut cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?;
-    cfg.state_fps.insert(state_name, clamped);
-    cfg.save().map_err(|e| e.to_string())?;
-    Ok(cfg.state_fps.clone())
+    let (snapshot, out_map) = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.state_fps.insert(state_name, clamped);
+        (cfg.clone(), cfg.state_fps.clone())
+    };
+    snapshot.save_debounced();
+    Ok(out_map)
 }
 
 /// Returns per-skin display scale multipliers from config.
@@ -274,19 +320,22 @@ fn normalize_skin_scale(scale: f64) -> Result<f64, String> {
 ///
 /// Returns an error if `scale` is non-finite, the config mutex is poisoned, or saving config fails.
 #[tauri::command]
-pub fn save_skin_scale(
+pub async fn save_skin_scale(
     state: State<'_, AppState>,
     skin_id: String,
     scale: f64,
 ) -> Result<HashMap<String, f64>, String> {
     let normalized = normalize_skin_scale(scale)?;
-    let mut cfg = state
-        .config
-        .lock()
-        .map_err(|_| "Config lock poisoned".to_string())?;
-    cfg.skin_scales.insert(skin_id, normalized);
-    cfg.save().map_err(|e| e.to_string())?;
-    Ok(cfg.skin_scales.clone())
+    let (snapshot, out_map) = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.skin_scales.insert(skin_id, normalized);
+        (cfg.clone(), cfg.skin_scales.clone())
+    };
+    snapshot.save_debounced();
+    Ok(out_map)
 }
 
 #[cfg(test)]

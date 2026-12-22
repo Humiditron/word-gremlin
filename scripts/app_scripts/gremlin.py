@@ -3,15 +3,22 @@
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 
 def run(cmd: list[str], cwd: Path) -> int:
+    resolved = list(cmd)
+    if resolved:
+        exe = shutil.which(resolved[0])
+        if exe is None and os.name == "nt":
+            exe = shutil.which(f"{resolved[0]}.cmd") or shutil.which(f"{resolved[0]}.exe")
+        if exe is not None:
+            resolved[0] = exe
     print(f"==> {' '.join(cmd)}")
-    use_shell = os.name == "nt" and cmd[0] in ("npm", "npx")
-    return subprocess.run(cmd, cwd=cwd, shell=use_shell).returncode
+    return subprocess.run(resolved, cwd=cwd, check=False).returncode
 
 
 def main() -> int:

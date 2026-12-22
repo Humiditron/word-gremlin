@@ -16,6 +16,7 @@ use crate::sidecar::{self, ChatReply, ModelProfileStatus, RemoteModelInfo, Sidec
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 use tauri::State;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,6 +52,7 @@ pub struct LlmSettingsDto {
     pub top_k: u32,
     pub top_p: f32,
     pub max_tokens: u32,
+    pub reasoning_budget: u32,
     pub remotes: HashMap<String, RemoteProviderDto>,
 }
 
@@ -128,6 +130,7 @@ pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
         top_k: cfg.llm.top_k,
         top_p: cfg.llm.top_p,
         max_tokens: cfg.llm.max_tokens,
+        reasoning_budget: cfg.llm.reasoning_budget,
         remotes,
     }
 }
@@ -216,6 +219,7 @@ pub struct SaveLlmSettingsRequest {
     pub top_k: Option<u32>,
     pub top_p: Option<f32>,
     pub max_tokens: Option<u32>,
+    pub reasoning_budget: Option<u32>,
 }
 
 /// Validates and persists updated LLM provider, endpoint, API key, and sampling settings.
@@ -224,7 +228,7 @@ pub struct SaveLlmSettingsRequest {
 ///
 /// Returns an error if `provider` or `active_backend` is invalid, the config mutex is poisoned, saving config fails, or updating the sidecar fails.
 #[tauri::command]
-pub fn save_llm_settings(
+pub async fn save_llm_settings(
     state: State<'_, AppState>,
     request: SaveLlmSettingsRequest,
 ) -> Result<LlmSettingsDto, String> {
@@ -238,6 +242,7 @@ pub fn save_llm_settings(
         top_k,
         top_p,
         max_tokens,
+        reasoning_budget,
     } = request;
     let clean_provider = provider.trim().to_ascii_lowercase();
     if !matches!(
@@ -308,14 +313,22 @@ pub fn save_llm_settings(
             if let Some(mt) = max_tokens {
                 cfg.llm.max_tokens = mt.clamp(64, 8192);
             }
+            if let Some(budget) = reasoning_budget {
+                cfg.llm.reasoning_budget = budget.min(2048);
+            }
         }
-        cfg.save().map_err(|e| e.to_string())?;
         cfg.clone()
     };
-    state
-        .sidecar
-        .update_config(updated.clone())
-        .map_err(|e| e.to_string())?;
+    let cfg_for_worker = updated.clone();
+    let sidecar = std::sync::Arc::clone(&state.sidecar);
+    tokio::task::spawn_blocking(move || {
+        cfg_for_worker.save().map_err(|e| e.to_string())?;
+        sidecar
+            .update_config(cfg_for_worker)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Save LLM settings task failed: {e}"))??;
     Ok(build_llm_settings_dto(&updated))
 }
 
@@ -352,11 +365,13 @@ pub async fn list_remote_models(
 ///
 /// Returns an error if inspecting the models directory fails.
 #[tauri::command]
-pub fn list_model_profiles(state: State<'_, AppState>) -> Result<Vec<ModelProfileStatus>, String> {
-    state
-        .sidecar
-        .list_model_profiles()
-        .map_err(|e| e.to_string())
+pub async fn list_model_profiles(
+    state: State<'_, AppState>,
+) -> Result<Vec<ModelProfileStatus>, String> {
+    let sidecar = std::sync::Arc::clone(&state.sidecar);
+    tokio::task::spawn_blocking(move || sidecar.list_model_profiles().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("List model profiles task failed: {e}"))?
 }
 
 /// Selects or downloads a curated GGUF `profile_key`, switches the provider to `local`, and persists config.
@@ -439,8 +454,13 @@ pub async fn install_llama_backend(
 ///
 /// Currently infallible; returns `Result` to satisfy the Tauri command signature.
 #[tauri::command]
-pub fn sidecar_stop(state: State<'_, AppState>) -> Result<(), String> {
-    state.sidecar.stop();
+pub async fn sidecar_stop(state: State<'_, AppState>) -> Result<(), String> {
+    let sidecar = Arc::clone(&state.sidecar);
+    tokio::task::spawn_blocking(move || {
+        sidecar.stop();
+    })
+    .await
+    .map_err(|e| format!("Sidecar stop task failed: {e}"))?;
     Ok(())
 }
 
