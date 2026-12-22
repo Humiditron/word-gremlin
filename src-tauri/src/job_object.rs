@@ -17,6 +17,7 @@ use std::process::Child;
 
 /// Assigns `child` to the process-wide Windows Job Object so it is terminated when
 /// the host process exits. No-op on non-Windows platforms.
+#[cfg_attr(not(windows), allow(clippy::missing_const_for_fn))]
 pub fn assign_child_to_daemon_job(child: &Child) {
     #[cfg(windows)]
     windows_impl::assign(child);
