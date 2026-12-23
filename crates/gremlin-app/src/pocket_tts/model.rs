@@ -26,7 +26,7 @@ use ptts::flow_lm::{FlowLMState, StepInput};
 use ptts::transformer::{LayerAttentionState, StreamingMHAState, StreamingTransformerState};
 use ptts::tts_model::{MimiEnc, TTSModel, TTSState};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
@@ -169,18 +169,11 @@ impl<Q: CpuBackend> TtsModel<Q> {
         }
         if let Some(weights_path) = config.weights_path.as_deref() {
             log::info!("Loading TTSModel weights from {weights_path}");
-            let path = match download_if_necessary(weights_path) {
-                Ok(path) => path,
-                Err(e) => {
-                    let Some(fallback) = config.weights_path_without_voice_cloning.as_deref()
-                    else {
-                        return Err(e);
-                    };
-                    log::debug!("falling back to the weights without voice cloning: {e:#}");
-                    has_voice_cloning = false;
-                    download_if_necessary(fallback)?
-                }
-            };
+            let (path, cloning) = resolve_bundle_weights_path(
+                weights_path,
+                config.weights_path_without_voice_cloning.as_deref(),
+            )?;
+            has_voice_cloning = cloning;
             weight_files.bundle = Some(path);
         } else if let Some(flow_lm_path) = config.flow_lm.weights_path.as_deref() {
             if weight_files.mimi.is_none() {
@@ -406,6 +399,10 @@ impl<Q: CpuBackend> TtsModel<Q> {
     /// Port of `generate_audio_stream`: splits the text into chunks and generates them one after
     /// the other from the voice state, calling `on_chunk` with the audio as it is decoded.
     /// Setting `stop` ends the generation early.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Preserves upstream pocket_tts streaming API signature"
+    )]
     pub fn generate_audio_stream(
         &self,
         voice: &VoiceState<Q>,
@@ -431,6 +428,10 @@ impl<Q: CpuBackend> TtsModel<Q> {
 
     /// Streaming synthesis with per-utterance temperature, `noise_clamp`, `eos_threshold`, and
     /// `frames_after_eos` overrides.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Preserves upstream pocket_tts parameterized streaming API signature"
+    )]
     pub fn generate_audio_stream_with_params(
         &self,
         voice: &VoiceState<Q>,
@@ -490,6 +491,10 @@ impl<Q: CpuBackend> TtsModel<Q> {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal synthesis pass forwards borrowed voice, stop flag, and chunk callback"
+    )]
     fn generate_short_text(
         &self,
         voice: &VoiceState<Q>,
@@ -543,6 +548,10 @@ impl<Q: CpuBackend> TtsModel<Q> {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal autoregressive loop forwards generation limits, channel, and stop flag"
+    )]
     fn autoregressive_generation(
         &self,
         state: &mut TTSState<Q>,
@@ -621,31 +630,13 @@ impl<Q: CpuBackend> TtsModel<Q> {
         let mut fade_in = true;
         let mut total = 0;
         while let Ok(Some(latent)) = latent_rx.recv() {
-            let mut latents = vec![latent];
-            let mut finished = false;
-            loop {
-                match latent_rx.try_recv() {
-                    Ok(Some(latent)) => latents.push(latent),
-                    Ok(None) | Err(TryRecvError::Disconnected) => {
-                        finished = true;
-                        break;
-                    }
-                    Err(TryRecvError::Empty) => break,
-                }
-            }
+            let (latents, finished) = drain_queued_latents(&latent_rx, latent);
             let refs: Vec<&Tensor<Q::T, Q::B>> = latents.iter().collect();
             let batch = Tensor::cat(&refs, 1)?;
             let audio = self.model.decode_latent(&batch, &mut mimi_state)?;
             let mut pcm = audio.to_vec()?;
             if fade_in {
-                let n = fade_len.min(pcm.len());
-                for (i, sample) in pcm[..n].iter_mut().enumerate() {
-                    *sample *= if fade_len > 1 {
-                        i as f32 / (fade_len - 1) as f32
-                    } else {
-                        0.0
-                    };
-                }
+                apply_pcm_fade_in(&mut pcm, fade_len);
                 fade_in = false;
             }
             total += pcm.len();
@@ -655,6 +646,47 @@ impl<Q: CpuBackend> TtsModel<Q> {
             }
         }
         Ok(total)
+    }
+}
+
+fn resolve_bundle_weights_path(
+    weights_path: &str,
+    fallback: Option<&str>,
+) -> Result<(PathBuf, bool)> {
+    match download_if_necessary(weights_path) {
+        Ok(path) => Ok((path, true)),
+        Err(e) => {
+            let Some(fb) = fallback else {
+                return Err(e);
+            };
+            log::debug!("falling back to the weights without voice cloning: {e:#}");
+            Ok((download_if_necessary(fb)?, false))
+        }
+    }
+}
+
+fn drain_queued_latents<T: xn::WithDType, B: xn::Backend>(
+    latent_rx: &std::sync::mpsc::Receiver<Option<Tensor<T, B>>>,
+    first: Tensor<T, B>,
+) -> (Vec<Tensor<T, B>>, bool) {
+    let mut latents = vec![first];
+    loop {
+        match latent_rx.try_recv() {
+            Ok(Some(latent)) => latents.push(latent),
+            Ok(None) | Err(TryRecvError::Disconnected) => return (latents, true),
+            Err(TryRecvError::Empty) => return (latents, false),
+        }
+    }
+}
+
+fn apply_pcm_fade_in(pcm: &mut [f32], fade_len: usize) {
+    let n = fade_len.min(pcm.len());
+    for (i, sample) in pcm[..n].iter_mut().enumerate() {
+        *sample *= if fade_len > 1 {
+            i as f32 / (fade_len - 1) as f32
+        } else {
+            0.0
+        };
     }
 }
 

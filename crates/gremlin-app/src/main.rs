@@ -107,6 +107,170 @@ pub(crate) struct AppState {
     pub panels_is_dragging: Arc<Mutex<bool>>,
 }
 
+fn configure_overlay_window(
+    win: &tauri::WebviewWindow,
+    handle: &tauri::AppHandle,
+    shutdown: &Arc<AtomicBool>,
+    label: &'static str,
+) {
+    let crash_handle = handle.clone();
+    let crash_shutdown = Arc::clone(shutdown);
+    win.on_window_event(move |event| {
+        if !matches!(event, tauri::WindowEvent::Destroyed)
+            || crash_shutdown.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        tracing::error!(
+            "{label} WebView window destroyed unexpectedly; shutting down Word Gremlin stack"
+        );
+        if let Some(st) = crash_handle.try_state::<AppState>() {
+            st.shutdown_notify.notify_waiters();
+            st.sidecar.stop();
+        }
+        clipboard::signal_clipboard_shutdown();
+        signal_hittest_shutdown();
+        commands::radio::stop_radio_daemon_if_running();
+        config::AppConfig::flush_pending_saves();
+        crash_handle.exit(1);
+    });
+    let _ = win.set_shadow(false);
+    let _ = win.set_ignore_cursor_events(true);
+    if let Some((vx, vy, vw, vh)) = virtual_screen_bounds() {
+        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+            vx, vy,
+        )));
+        let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(vw, vh)));
+    } else if let Ok(Some(monitor)) = win.current_monitor().or_else(|_| win.primary_monitor()) {
+        let _ = win.set_position(*monitor.position());
+        let _ = win.set_size(*monitor.size());
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Hit-test worker bundles main and panels window handles and shared hit-test state"
+)]
+fn spawn_hittest_worker(
+    main_win: tauri::WebviewWindow,
+    rects_ref: Arc<Mutex<Vec<HitRect>>>,
+    drag_ref: Arc<Mutex<bool>>,
+    p_win_loop: Option<tauri::WebviewWindow>,
+    p_rects_ref: Arc<Mutex<Vec<HitRect>>>,
+    p_drag_ref: Arc<Mutex<bool>>,
+    hittest_shutdown: Arc<AtomicBool>,
+) {
+    let result = std::thread::Builder::new()
+        .name("gremlin-hittest".to_string())
+        .spawn(move || {
+            #[cfg(windows)]
+            win_hittest::run_loop(
+                main_win,
+                rects_ref,
+                drag_ref,
+                p_win_loop,
+                p_rects_ref,
+                p_drag_ref,
+                hittest_shutdown,
+            );
+            #[cfg(not(windows))]
+            {
+                let mut last_ignore: Option<bool> = None;
+                let mut last_panels_ignore: Option<bool> = None;
+                while !hittest_shutdown.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(40));
+                    if hittest_shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let should_ignore = compute_should_ignore(&main_win, &rects_ref, &drag_ref);
+                    if last_ignore != Some(should_ignore) {
+                        last_ignore = Some(should_ignore);
+                        let _ = main_win.set_ignore_cursor_events(should_ignore);
+                    }
+                    if let Some(ref pwin) = p_win_loop {
+                        let p_ignore = compute_should_ignore(pwin, &p_rects_ref, &p_drag_ref);
+                        if last_panels_ignore != Some(p_ignore) {
+                            last_panels_ignore = Some(p_ignore);
+                            let _ = pwin.set_ignore_cursor_events(p_ignore);
+                        }
+                    }
+                }
+            }
+        });
+    if let Err(err) = result {
+        tracing::warn!(error = %err, "Failed to spawn hittest thread");
+    }
+}
+
+fn focus_and_emit(app_handle: &tauri::AppHandle, window_label: &str, event: &str) {
+    if let Some(w) = app_handle.get_webview_window(window_label) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    let _ = app_handle.emit(event, ());
+}
+
+fn handle_tray_menu_event(app_handle: &tauri::AppHandle, id: &str) {
+    match id {
+        "toggle_chat" => focus_and_emit(app_handle, "panels", "gremlin://toggle-chat"),
+        "toggle_hide" => {
+            let _ = app_handle.emit("gremlin://toggle-hide", ());
+        }
+        "open_settings" => focus_and_emit(app_handle, "panels", "gremlin://open-settings"),
+        "toggle_clipboard" => toggle_clipboard_watch(app_handle),
+        "unload_llm" => {
+            if let Some(st) = app_handle.try_state::<AppState>() {
+                st.sidecar.stop();
+            }
+        }
+        "quit" => {
+            if let Some(st) = app_handle.try_state::<AppState>() {
+                st.shutdown.store(true, Ordering::Relaxed);
+                st.shutdown_notify.notify_waiters();
+                st.sidecar.stop();
+            }
+            clipboard::signal_clipboard_shutdown();
+            signal_hittest_shutdown();
+            commands::radio::stop_radio_daemon_if_running();
+            config::AppConfig::flush_pending_saves();
+            app_handle.exit(0);
+        }
+        _ => {}
+    }
+}
+
+fn toggle_clipboard_watch(app_handle: &tauri::AppHandle) {
+    let Some(st) = app_handle.try_state::<AppState>() else {
+        return;
+    };
+    let Ok(mut cfg) = st.config.lock() else {
+        return;
+    };
+    cfg.clipboard_watch = !cfg.clipboard_watch;
+    st.clipboard.set_enabled(cfg.clipboard_watch);
+    if let Err(err) = cfg.save() {
+        tracing::warn!(error = %err, "Failed to save config after toggling clipboard watch");
+    }
+    let _ = app_handle.emit("gremlin://clipboard-watch-changed", cfg.clipboard_watch);
+}
+
+fn spawn_radio_autostart(
+    worker_handles: &Mutex<Vec<std::thread::JoinHandle<()>>>,
+    radio_cfg: config::AppConfig,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("gremlin-radio-autostart".to_string())
+        .spawn(move || {
+            if let Err(e) = commands::radio::spawn_radio_daemon_if_ready(&radio_cfg) {
+                tracing::info!("Radio autostart skipped: {e}");
+            }
+        });
+    if let Ok(handle) = spawned {
+        track_worker_handle(worker_handles, handle);
+    }
+}
+
 pub(crate) fn track_worker_handle(
     handles: &Mutex<Vec<std::thread::JoinHandle<()>>>,
     handle: std::thread::JoinHandle<()>,
@@ -182,6 +346,10 @@ mod win_hittest {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Windows mouse-hook loop bundles main/panels windows and shared hit-test state"
+    )]
     pub fn run_loop(
         main_win: tauri::WebviewWindow,
         rects_ref: Arc<Mutex<Vec<HitRect>>>,
@@ -570,128 +738,19 @@ fn main() {
             });
             let panels_win = app.get_webview_window("panels");
             if let Some(ref pwin) = panels_win {
-                let p_crash_handle = handle.clone();
-                let p_crash_shutdown = Arc::clone(&shutdown);
-                pwin.on_window_event(move |event| {
-                    if matches!(event, tauri::WindowEvent::Destroyed)
-                        && !p_crash_shutdown.swap(true, Ordering::SeqCst)
-                    {
-                        tracing::error!(
-                            "Panels WebView window destroyed unexpectedly; shutting down Word Gremlin stack"
-                        );
-                        if let Some(st) = p_crash_handle.try_state::<AppState>() {
-                            st.shutdown_notify.notify_waiters();
-                            st.sidecar.stop();
-                        }
-                        clipboard::signal_clipboard_shutdown();
-                        signal_hittest_shutdown();
-                        commands::radio::stop_radio_daemon_if_running();
-                        config::AppConfig::flush_pending_saves();
-                        p_crash_handle.exit(1);
-                    }
-                });
-                let _ = pwin.set_shadow(false);
-                let _ = pwin.set_ignore_cursor_events(true);
-                if let Some((vx, vy, vw, vh)) = virtual_screen_bounds() {
-                    let _ = pwin.set_position(tauri::Position::Physical(
-                        tauri::PhysicalPosition::new(vx, vy),
-                    ));
-                    let _ = pwin.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(vw, vh)));
-                } else if let Ok(Some(monitor)) = pwin
-                    .current_monitor()
-                    .or_else(|_| pwin.primary_monitor())
-                {
-                    let _ = pwin.set_position(*monitor.position());
-                    let _ = pwin.set_size(*monitor.size());
-                }
+                configure_overlay_window(pwin, &handle, &shutdown, "Panels");
             }
-
             if let Some(main_win) = app.get_webview_window("main") {
-                let crash_handle = handle.clone();
-                let crash_shutdown = Arc::clone(&shutdown);
-                main_win.on_window_event(move |event| {
-                    if matches!(event, tauri::WindowEvent::Destroyed)
-                        && !crash_shutdown.swap(true, Ordering::SeqCst)
-                    {
-                        tracing::error!(
-                            "Main WebView window destroyed unexpectedly; shutting down Word Gremlin stack"
-                        );
-                        if let Some(st) = crash_handle.try_state::<AppState>() {
-                            st.shutdown_notify.notify_waiters();
-                            st.sidecar.stop();
-                        }
-                        clipboard::signal_clipboard_shutdown();
-                        signal_hittest_shutdown();
-                        commands::radio::stop_radio_daemon_if_running();
-                        config::AppConfig::flush_pending_saves();
-                        crash_handle.exit(1);
-                    }
-                });
-                let _ = main_win.set_shadow(false);
-                let _ = main_win.set_ignore_cursor_events(true);
-                if let Some((vx, vy, vw, vh)) = virtual_screen_bounds() {
-                    let _ = main_win.set_position(tauri::Position::Physical(
-                        tauri::PhysicalPosition::new(vx, vy),
-                    ));
-                    let _ =
-                        main_win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(vw, vh)));
-                } else if let Ok(Some(monitor)) = main_win
-                    .current_monitor()
-                    .or_else(|_| main_win.primary_monitor())
-                {
-                    let _ = main_win.set_position(*monitor.position());
-                    let _ = main_win.set_size(*monitor.size());
-                }
-                let rects_ref = hit_rects.clone();
-                let drag_ref = is_dragging.clone();
-                let p_rects_ref = panels_hit_rects.clone();
-                let p_drag_ref = panels_is_dragging.clone();
-                let p_win_loop = panels_win;
-                let hittest_shutdown = Arc::clone(&shutdown);
-                if let Err(err) = std::thread::Builder::new()
-                    .name("gremlin-hittest".to_string())
-                    .spawn(move || {
-                        #[cfg(windows)]
-                        {
-                            win_hittest::run_loop(
-                                main_win,
-                                rects_ref,
-                                drag_ref,
-                                p_win_loop,
-                                p_rects_ref,
-                                p_drag_ref,
-                                hittest_shutdown,
-                            );
-                        }
-                        #[cfg(not(windows))]
-                        {
-                            let mut last_ignore: Option<bool> = None;
-                            let mut last_panels_ignore: Option<bool> = None;
-                            while !hittest_shutdown.load(Ordering::Relaxed) {
-                                std::thread::sleep(Duration::from_millis(40));
-                                if hittest_shutdown.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                let should_ignore =
-                                    compute_should_ignore(&main_win, &rects_ref, &drag_ref);
-                                if last_ignore != Some(should_ignore) {
-                                    last_ignore = Some(should_ignore);
-                                    let _ = main_win.set_ignore_cursor_events(should_ignore);
-                                }
-                                if let Some(ref pwin) = p_win_loop {
-                                    let p_ignore =
-                                        compute_should_ignore(pwin, &p_rects_ref, &p_drag_ref);
-                                    if last_panels_ignore != Some(p_ignore) {
-                                        last_panels_ignore = Some(p_ignore);
-                                        let _ = pwin.set_ignore_cursor_events(p_ignore);
-                                    }
-                                }
-                            }
-                        }
-                    })
-                {
-                    tracing::warn!(error = %err, "Failed to spawn hittest thread");
-                }
+                configure_overlay_window(&main_win, &handle, &shutdown, "Main");
+                spawn_hittest_worker(
+                    main_win,
+                    hit_rects.clone(),
+                    is_dragging.clone(),
+                    panels_win,
+                    panels_hit_rects.clone(),
+                    panels_is_dragging.clone(),
+                    Arc::clone(&shutdown),
+                );
             }
             if let Some(ref alert) = startup_alert {
                 let _ = handle.emit("gremlin://startup-alert", alert.clone());
@@ -735,71 +794,18 @@ fn main() {
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&tray_menu)
                 .tooltip("Word Gremlin")
-                .on_menu_event(|app_handle, event| match event.id().as_ref() {
-                    "toggle_chat" => {
-                        if let Some(w) = app_handle.get_webview_window("panels") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                        let _ = app_handle.emit("gremlin://toggle-chat", ());
-                    }
-                    "toggle_hide" => {
-                        let _ = app_handle.emit("gremlin://toggle-hide", ());
-                    }
-                    "open_settings" => {
-                        if let Some(w) = app_handle.get_webview_window("panels") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                        let _ = app_handle.emit("gremlin://open-settings", ());
-                    }
-                    "toggle_clipboard" => {
-                        if let Some(st) = app_handle.try_state::<AppState>() {
-                            if let Ok(mut cfg) = st.config.lock() {
-                                cfg.clipboard_watch = !cfg.clipboard_watch;
-                                st.clipboard.set_enabled(cfg.clipboard_watch);
-                                if let Err(err) = cfg.save() {
-                                    tracing::warn!(error = %err, "Failed to save config after toggling clipboard watch");
-                                }
-                                let _ = app_handle
-                                    .emit("gremlin://clipboard-watch-changed", cfg.clipboard_watch);
-                            }
-                        }
-                    }
-                    "unload_llm" => {
-                        if let Some(st) = app_handle.try_state::<AppState>() {
-                            st.sidecar.stop();
-                        }
-                    }
-                    "quit" => {
-                        if let Some(st) = app_handle.try_state::<AppState>() {
-                            st.shutdown.store(true, Ordering::Relaxed);
-                            st.shutdown_notify.notify_waiters();
-                            st.sidecar.stop();
-                        }
-                        clipboard::signal_clipboard_shutdown();
-                        signal_hittest_shutdown();
-                        commands::radio::stop_radio_daemon_if_running();
-                        config::AppConfig::flush_pending_saves();
-                        app_handle.exit(0);
-                    }
-                    _ => {}
+                .on_menu_event(|app_handle, event| {
+                    handle_tray_menu_event(app_handle, event.id().as_ref());
                 })
                 .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        ..
-                    } = event
-                    {
-                        let app_handle = tray.app_handle();
-                        if let Some(w) = app_handle.get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
+                    if matches!(
+                        event,
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            ..
                         }
-                        let _ = app_handle.emit("gremlin://toggle-chat", ());
+                    ) {
+                        focus_and_emit(tray.app_handle(), "main", "gremlin://toggle-chat");
                     }
                 });
 
@@ -816,16 +822,7 @@ fn main() {
                 Arc::clone(&shutdown_notify_setup),
             );
             if let Some(radio_cfg) = radio_autostart_cfg {
-                if let Ok(handle) = std::thread::Builder::new()
-                    .name("gremlin-radio-autostart".to_string())
-                    .spawn(move || {
-                        if let Err(e) = commands::radio::spawn_radio_daemon_if_ready(&radio_cfg) {
-                            tracing::info!("Radio autostart skipped: {e}");
-                        }
-                    })
-                {
-                    track_worker_handle(&worker_handles_setup, handle);
-                }
+                spawn_radio_autostart(&worker_handles_setup, radio_cfg);
             }
             spawn_clipboard_watcher(handle, clipboard, lexical, Arc::clone(&shutdown));
             spawn_idle_reaper(

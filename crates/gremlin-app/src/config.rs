@@ -37,38 +37,7 @@ fn config_writer() -> &'static Arc<(Mutex<PendingConfigWrite>, Condvar)> {
         // Spawn a single daemon thread to coalesce rapid saves in order.
         if let Err(err) = thread::Builder::new()
             .name("wg-config-writer".to_string())
-            .spawn(move || loop {
-                let (lock, cvar) = &*thread_pair;
-                let to_write = {
-                    let Ok(mut pending) = lock.lock() else {
-                        return;
-                    };
-                    loop {
-                        let Some(deadline) = pending.flush_at else {
-                            let Ok(next) = cvar.wait(pending) else {
-                                return;
-                            };
-                            pending = next;
-                            continue;
-                        };
-                        let now = Instant::now();
-                        if now >= deadline {
-                            pending.flush_at = None;
-                            break pending.snapshot.take();
-                        }
-                        let wait = deadline.saturating_duration_since(now);
-                        let Ok((next, _)) = cvar.wait_timeout(pending, wait) else {
-                            return;
-                        };
-                        pending = next;
-                    }
-                };
-                if let Some(cfg) = to_write {
-                    if let Err(err) = cfg.save() {
-                        tracing::warn!(error = %err, "Debounced config save failed");
-                    }
-                }
-            })
+            .spawn(move || run_config_writer_loop(&thread_pair))
         {
             tracing::error!(
                 error = %err,
@@ -77,6 +46,33 @@ fn config_writer() -> &'static Arc<(Mutex<PendingConfigWrite>, Condvar)> {
         }
         pair
     })
+}
+
+fn wait_for_pending_config(lock: &Mutex<PendingConfigWrite>, cvar: &Condvar) -> Option<AppConfig> {
+    let mut pending = lock.lock().ok()?;
+    loop {
+        let Some(deadline) = pending.flush_at else {
+            pending = cvar.wait(pending).ok()?;
+            continue;
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            pending.flush_at = None;
+            return pending.snapshot.take();
+        }
+        let wait = deadline.saturating_duration_since(now);
+        let (next, _) = cvar.wait_timeout(pending, wait).ok()?;
+        pending = next;
+    }
+}
+
+fn run_config_writer_loop(pair: &Arc<(Mutex<PendingConfigWrite>, Condvar)>) {
+    let (lock, cvar) = &**pair;
+    while let Some(cfg) = wait_for_pending_config(lock, cvar) {
+        if let Err(err) = cfg.save() {
+            tracing::warn!(error = %err, "Debounced config save failed");
+        }
+    }
 }
 
 /// Validated non-zero TCP port number.
@@ -103,10 +99,6 @@ impl Port {
     }
 
     /// Returns the underlying `u16` port number.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Validated Port accessor for config/test callers")
-    )]
     #[must_use]
     pub const fn get(self) -> u16 {
         self.0
@@ -488,13 +480,11 @@ impl OpenAiConfig {
     /// Returns an error if both the environment variable and inline `api_key` are empty.
     pub fn resolve_api_key(&self) -> Result<(String, String), ConfigError> {
         let env_name = self.api_key_env.trim();
-        if !env_name.is_empty() {
-            if let Ok(val) = std::env::var(env_name) {
-                let trimmed = val.trim();
-                if !trimmed.is_empty() {
-                    return Ok((trimmed.to_string(), format!("env:{env_name}")));
-                }
-            }
+        let env_val = (!env_name.is_empty())
+            .then(|| std::env::var(env_name).ok())
+            .flatten();
+        if let Some(trimmed) = env_val.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return Ok((trimmed.to_string(), format!("env:{env_name}")));
         }
         let inline = self.api_key.trim();
         if !inline.is_empty() {
@@ -560,18 +550,13 @@ impl LlmConfig {
     /// Resolves the directory where local `.gguf` models are stored, honoring `WORD_GREMLIN_MODELS_DIR`.
     #[must_use]
     pub fn resolved_models_dir(&self) -> PathBuf {
-        if let Ok(env_dir) = std::env::var("WORD_GREMLIN_MODELS_DIR") {
-            let trimmed = env_dir.trim();
-            if !trimmed.is_empty() {
-                let p = PathBuf::from(trimmed);
-                return if p.is_absolute() {
-                    p
-                } else {
-                    resolve_repo_root().join(p)
-                };
-            }
-        }
-        let p = Path::new(&self.models_dir);
+        let env_dir = std::env::var("WORD_GREMLIN_MODELS_DIR").ok();
+        let raw = env_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.models_dir);
+        let p = Path::new(raw);
         if p.is_absolute() {
             p.to_path_buf()
         } else {
@@ -947,15 +932,12 @@ fn diff_json_values(
         (serde_json::Value::Object(def_map), serde_json::Value::Object(cur_map)) => {
             let mut out = serde_json::Map::new();
             for (k, cur_v) in cur_map {
-                match def_map.get(k) {
-                    Some(def_v) => {
-                        if let Some(diff_v) = diff_json_values(def_v, cur_v) {
-                            out.insert(k.clone(), diff_v);
-                        }
-                    }
-                    None => {
-                        out.insert(k.clone(), clean_json_float(cur_v));
-                    }
+                let diff_entry = def_map.get(k).map_or_else(
+                    || Some(clean_json_float(cur_v)),
+                    |def_v| diff_json_values(def_v, cur_v),
+                );
+                if let Some(v) = diff_entry {
+                    out.insert(k.clone(), v);
                 }
             }
             if out.is_empty() {
@@ -1476,7 +1458,10 @@ mod tests {
         assert_eq!(IdleSeconds::new(0).get(), 10);
         assert_eq!(CycleSeconds::new(5).get(), 10);
         assert_eq!(CycleSeconds::new(700).get(), 600);
+    }
 
+    #[test]
+    fn voice_and_mcp_tool_precedence() {
         let mut tts = TtsConfig::default();
         assert_eq!(
             tts.resolve_voice("gremlin", Some("skin_voice")),

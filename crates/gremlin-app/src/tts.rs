@@ -28,7 +28,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -217,6 +217,10 @@ impl PocketBackend {
         Ok(pcm)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal backend dispatch forwards voice, text, params, stop flag, and chunk callback"
+    )]
     fn synthesize_stream(
         &mut self,
         voice_key: &str,
@@ -227,76 +231,27 @@ impl PocketBackend {
         on_chunk: PcmChunkHandler<'_>,
     ) -> Result<(), TtsError> {
         match self {
-            Self::Q8(model, cache) => {
-                if !cache.contains_key(voice_key) {
-                    let state = match voice_prompt {
-                        VoicePrompt::AudioOrName(src) => {
-                            model.get_state_for_audio_prompt(src, false)
-                        }
-                        VoicePrompt::SafetensorsBytes { label, bytes } => {
-                            model.import_state_from_bytes(label, Arc::clone(bytes))
-                        }
-                    }
-                    .map_err(|e| {
-                        TtsError::Backend(format!(
-                            "Failed to load Pocket TTS voice '{voice_key}': {e:#}"
-                        ))
-                    })?;
-                    cache.insert(voice_key.to_string(), state);
-                }
-                let voice_state = cache.get(voice_key).ok_or_else(|| {
-                    TtsError::Backend("Voice state missing after load".to_string())
-                })?;
-                let sr = SampleRateHz::new_clamped(model.sample_rate() as u32);
-                model
-                    .generate_audio_stream_with_params(
-                        voice_state,
-                        text,
-                        MAX_TOKEN_PER_CHUNK,
-                        params,
-                        stop,
-                        &mut |chunk| on_chunk(chunk, sr).map_err(anyhow::Error::msg),
-                    )
-                    .map_err(|e| {
-                        TtsError::Backend(format!("Pocket TTS synthesis failed: {e:#}"))
-                    })?;
-            }
-            Self::F32(model, cache) => {
-                if !cache.contains_key(voice_key) {
-                    let state = match voice_prompt {
-                        VoicePrompt::AudioOrName(src) => {
-                            model.get_state_for_audio_prompt(src, false)
-                        }
-                        VoicePrompt::SafetensorsBytes { label, bytes } => {
-                            model.import_state_from_bytes(label, Arc::clone(bytes))
-                        }
-                    }
-                    .map_err(|e| {
-                        TtsError::Backend(format!(
-                            "Failed to load Pocket TTS voice '{voice_key}': {e:#}"
-                        ))
-                    })?;
-                    cache.insert(voice_key.to_string(), state);
-                }
-                let voice_state = cache.get(voice_key).ok_or_else(|| {
-                    TtsError::Backend("Voice state missing after load".to_string())
-                })?;
-                let sr = SampleRateHz::new_clamped(model.sample_rate() as u32);
-                model
-                    .generate_audio_stream_with_params(
-                        voice_state,
-                        text,
-                        MAX_TOKEN_PER_CHUNK,
-                        params,
-                        stop,
-                        &mut |chunk| on_chunk(chunk, sr).map_err(anyhow::Error::msg),
-                    )
-                    .map_err(|e| {
-                        TtsError::Backend(format!("Pocket TTS synthesis failed: {e:#}"))
-                    })?;
-            }
+            Self::Q8(model, cache) => run_pocket_stream(
+                model,
+                cache,
+                voice_key,
+                voice_prompt,
+                text,
+                params,
+                stop,
+                on_chunk,
+            ),
+            Self::F32(model, cache) => run_pocket_stream(
+                model,
+                cache,
+                voice_key,
+                voice_prompt,
+                text,
+                params,
+                stop,
+                on_chunk,
+            ),
         }
-        Ok(())
     }
 }
 
@@ -364,23 +319,7 @@ pub fn discover_custom_voices(
 
     let global_dir = resolve_data_dir().join("voices");
     if global_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&global_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file()
-                    && p.extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("safetensors"))
-                {
-                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                        let clean = stem.trim();
-                        if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
-                            merged.push((clean.to_string(), CustomVoiceSource::File(p)));
-                        }
-                    }
-                }
-            }
-        }
+        collect_global_safetensors_voices(&global_dir, &mut seen, &mut merged);
     }
 
     merged.sort_by_key(|a| a.0.to_ascii_lowercase());
@@ -714,6 +653,10 @@ impl TtsSupervisor {
             let stop = AtomicBool::new(false);
             let sr = SampleRateHz::new_clamped(24_000);
             let mut pcm = Vec::new();
+            let mut collect_seg = |seg_pcm: Vec<f32>, pause_ms: usize| {
+                push_pcm_with_pause(&mut pcm, &seg_pcm, pause_ms, sr);
+                Ok(())
+            };
             if cfg.expressive_enabled {
                 synth_expressive_into(
                     exp,
@@ -724,14 +667,7 @@ impl TtsSupervisor {
                     cfg.temperature,
                     cfg.randomize_seed,
                     &stop,
-                    |seg_pcm, pause_ms| {
-                        pcm.extend_from_slice(&seg_pcm);
-                        if pause_ms > 0 {
-                            let pad = (sr.get() as usize * pause_ms) / 1000;
-                            pcm.extend(std::iter::repeat_n(0.0f32, pad));
-                        }
-                        Ok(())
-                    },
+                    &mut collect_seg,
                 )?;
             } else {
                 synth_expressive_neutral_into(
@@ -743,14 +679,7 @@ impl TtsSupervisor {
                     cfg.temperature,
                     cfg.randomize_seed,
                     &stop,
-                    |seg_pcm, pause_ms| {
-                        pcm.extend_from_slice(&seg_pcm);
-                        if pause_ms > 0 {
-                            let pad = (sr.get() as usize * pause_ms) / 1000;
-                            pcm.extend(std::iter::repeat_n(0.0f32, pad));
-                        }
-                        Ok(())
-                    },
+                    &mut collect_seg,
                 )?;
             }
             let stretched = apply_speed_stretch(&pcm, speed, sr)?;
@@ -859,28 +788,19 @@ impl TtsSupervisor {
                 ));
             };
             let sr = SampleRateHz::new_clamped(24_000);
-            let mut emit = |mut seg_pcm: Vec<f32>, pause_ms: usize| -> Result<(), TtsError> {
-                if stop.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
-                if first_chunk_ms.is_none() {
-                    first_chunk_ms = Some(t0.elapsed().as_millis());
-                }
-                if pause_ms > 0 {
-                    let pad = (sr.get() as usize * pause_ms) / 1000;
-                    seg_pcm.extend(std::iter::repeat_n(0.0f32, pad));
-                }
-                let stretched = apply_speed_stretch(&seg_pcm, speed, sr)?;
-                total_samples += stretched.len();
-                let wav = encode_pcm_f32_to_wav(&stretched, sr)?;
-                let wav_base64 = base64::engine::general_purpose::STANDARD.encode(wav);
-                on_event(TtsStreamEvent::Chunk {
-                    seq,
-                    sample_rate: sr.get(),
-                    wav_base64,
-                })?;
-                seq += 1;
-                Ok(())
+            let mut emit = |seg_pcm: Vec<f32>, pause_ms: usize| -> Result<(), TtsError> {
+                emit_expressive_chunk(
+                    seg_pcm,
+                    pause_ms,
+                    sr,
+                    speed,
+                    &stop,
+                    t0,
+                    &mut first_chunk_ms,
+                    &mut total_samples,
+                    &mut seq,
+                    &mut on_event,
+                )
             };
             let synth_res = if cfg.expressive_enabled {
                 synth_expressive_into(
@@ -908,11 +828,7 @@ impl TtsSupervisor {
                 )
             };
             let cancelled = stop.load(Ordering::Relaxed);
-            if let Ok(mut active) = self.active_stop.lock() {
-                if active.as_ref().is_some_and(|a| Arc::ptr_eq(a, &stop)) {
-                    *active = None;
-                }
-            }
+            clear_active_stop_if_matches(&self.active_stop, &stop);
             synth_res?;
             let total_audio_secs = total_samples as f32 / sr.get() as f32;
             let elapsed_ms = t0.elapsed().as_millis() as u64;
@@ -1063,6 +979,135 @@ fn effective_speed(cfg: &TtsConfig, voice_params: Option<&SkinVoiceParams>) -> f
 
 #[expect(
     clippy::too_many_arguments,
+    reason = "Shared Pocket TTS Q8/F32 streaming helper forwards voice, params, stop flag, and callback"
+)]
+fn run_pocket_stream<Q: xn::BackendQ<B = xn::CpuDevice>>(
+    model: &TtsModel<Q>,
+    cache: &mut HashMap<String, VoiceState<Q>>,
+    voice_key: &str,
+    voice_prompt: &VoicePrompt,
+    text: &str,
+    params: &GenerationParams,
+    stop: &AtomicBool,
+    on_chunk: PcmChunkHandler<'_>,
+) -> Result<(), TtsError> {
+    if !cache.contains_key(voice_key) {
+        let state = match voice_prompt {
+            VoicePrompt::AudioOrName(src) => model.get_state_for_audio_prompt(src, false),
+            VoicePrompt::SafetensorsBytes { label, bytes } => {
+                model.import_state_from_bytes(label, Arc::clone(bytes))
+            }
+        }
+        .map_err(|e| {
+            TtsError::Backend(format!(
+                "Failed to load Pocket TTS voice '{voice_key}': {e:#}"
+            ))
+        })?;
+        cache.insert(voice_key.to_string(), state);
+    }
+    let voice_state = cache
+        .get(voice_key)
+        .ok_or_else(|| TtsError::Backend("Voice state missing after load".to_string()))?;
+    let sr = SampleRateHz::new_clamped(model.sample_rate() as u32);
+    model
+        .generate_audio_stream_with_params(
+            voice_state,
+            text,
+            MAX_TOKEN_PER_CHUNK,
+            params,
+            stop,
+            &mut |chunk| on_chunk(chunk, sr).map_err(anyhow::Error::msg),
+        )
+        .map_err(|e| TtsError::Backend(format!("Pocket TTS synthesis failed: {e:#}")))
+}
+
+fn collect_global_safetensors_voices(
+    global_dir: &Path,
+    seen: &mut HashSet<String>,
+    merged: &mut Vec<(String, CustomVoiceSource)>,
+) {
+    let Ok(entries) = fs::read_dir(global_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let is_st = p.is_file()
+            && p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("safetensors"));
+        if !is_st {
+            continue;
+        }
+        let Some(clean) = p.file_stem().and_then(|s| s.to_str()).map(str::trim) else {
+            continue;
+        };
+        if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
+            merged.push((clean.to_string(), CustomVoiceSource::File(p)));
+        }
+    }
+}
+
+fn push_pcm_with_pause(pcm: &mut Vec<f32>, seg_pcm: &[f32], pause_ms: usize, sr: SampleRateHz) {
+    pcm.extend_from_slice(seg_pcm);
+    if pause_ms > 0 {
+        let pad = (sr.get() as usize * pause_ms) / 1000;
+        pcm.extend(std::iter::repeat_n(0.0f32, pad));
+    }
+}
+
+fn clear_active_stop_if_matches(slot: &Mutex<Option<Arc<AtomicBool>>>, stop: &Arc<AtomicBool>) {
+    let Ok(mut active) = slot.lock() else {
+        return;
+    };
+    if active.as_ref().is_some_and(|a| Arc::ptr_eq(a, stop)) {
+        *active = None;
+    }
+}
+
+fn pad_segment_pause(seg_pcm: &mut Vec<f32>, pause_ms: usize, sr: SampleRateHz) {
+    if pause_ms > 0 {
+        let pad = (sr.get() as usize * pause_ms) / 1000;
+        seg_pcm.extend(std::iter::repeat_n(0.0f32, pad));
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Expressive chunk emitter updates streaming counters and invokes event callback"
+)]
+fn emit_expressive_chunk(
+    mut seg_pcm: Vec<f32>,
+    pause_ms: usize,
+    sr: SampleRateHz,
+    speed: f32,
+    stop: &AtomicBool,
+    t0: std::time::Instant,
+    first_chunk_ms: &mut Option<u128>,
+    total_samples: &mut usize,
+    seq: &mut usize,
+    on_event: &mut (dyn FnMut(TtsStreamEvent) -> Result<(), TtsError> + '_),
+) -> Result<(), TtsError> {
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    first_chunk_ms.get_or_insert_with(|| t0.elapsed().as_millis());
+    pad_segment_pause(&mut seg_pcm, pause_ms, sr);
+    let stretched = apply_speed_stretch(&seg_pcm, speed, sr)?;
+    *total_samples += stretched.len();
+    let wav = encode_pcm_f32_to_wav(&stretched, sr)?;
+    let wav_base64 = base64::engine::general_purpose::STANDARD.encode(wav);
+    on_event(TtsStreamEvent::Chunk {
+        seq: *seq,
+        sample_rate: sr.get(),
+        wav_base64,
+    })?;
+    *seq += 1;
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
     reason = "status builder aggregates validated config, skin, and expressive metadata"
 )]
 fn build_status(

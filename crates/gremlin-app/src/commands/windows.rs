@@ -270,11 +270,12 @@ pub fn cluster_peers(bonds: &[WinSnapBond], root_label: &str) -> Vec<String> {
             } else {
                 None
             };
-            if let Some(peer) = next {
-                if visited.insert(peer.clone()) {
-                    peers.push(peer.clone());
-                    queue.push_back(peer.clone());
-                }
+            let Some(peer) = next else {
+                continue;
+            };
+            if visited.insert(peer.clone()) {
+                peers.push(peer.clone());
+                queue.push_back(peer.clone());
             }
         }
     }
@@ -325,30 +326,18 @@ fn handle_window_moved(app: &AppHandle, label: &str, new_x: i32, new_y: i32) {
 
         // If bonded to a cluster, translate peers rigidly by (dx, dy).
         if let Some(prev) = prev_rect {
-            let dx = updated.x - prev.x;
-            let dy = updated.y - prev.y;
-            if dx != 0 || dy != 0 {
-                let peers = cluster_peers(&st.bonds, label);
-                if !peers.is_empty() {
-                    for peer in peers {
-                        if let Some(peer_rect) = st.last_rects.get_mut(&peer) {
-                            peer_rect.x += dx;
-                            peer_rect.y += dy;
-                            let (px, py) = (peer_rect.x, peer_rect.y);
-                            st.last_snap_at.insert(peer.clone(), now);
-                            moves.push((peer, px, py));
-                        }
-                    }
-                    // Release lock before calling OS set_position.
-                    drop(st);
-                    for (peer_label, px, py) in moves {
-                        if let Some(win) = app.get_webview_window(&peer_label) {
-                            let _ =
-                                win.set_position(Position::Physical(PhysicalPosition::new(px, py)));
-                        }
-                    }
-                    return;
-                }
+            let (dx, dy) = (updated.x - prev.x, updated.y - prev.y);
+            let peers = if dx != 0 || dy != 0 {
+                cluster_peers(&st.bonds, label)
+            } else {
+                Vec::new()
+            };
+            if !peers.is_empty() {
+                translate_cluster_peers(&mut st, &peers, (dx, dy), now, &mut moves);
+                // Release lock before calling OS set_position.
+                drop(st);
+                apply_window_moves(app, moves);
+                return;
             }
         }
 
@@ -370,16 +359,7 @@ fn handle_window_moved(app: &AppHandle, label: &str, new_x: i32, new_y: i32) {
             st.last_rects.insert(label.to_string(), snapped_rect);
             st.last_snap_at.insert(label.to_string(), now);
             st.bonds.retain(|b| b.child_label != label);
-            for (anchor_label, anchor_rect) in &targets {
-                if let Some(bond) =
-                    detect_os_bond(anchor_label, *anchor_rect, label, snapped_rect, threshold)
-                {
-                    if !would_create_cycle(&st.bonds, &bond.anchor_label, &bond.child_label) {
-                        st.bonds.push(bond);
-                        break;
-                    }
-                }
-            }
+            attach_first_valid_bond(&mut st, &targets, label, snapped_rect, threshold);
             moves.push((label.to_string(), sx, sy));
         }
     }
@@ -418,33 +398,102 @@ fn handle_window_resized(app: &AppHandle, label: &str) {
                 .filter(|b| b.anchor_label == anchor_label)
                 .cloned()
                 .collect();
-            for bond in outgoing {
-                let Some(child_rect) = st.last_rects.get(&bond.child_label).copied() else {
-                    continue;
-                };
-                let (nx, ny) = resolve_os_bond(anchor_rect, child_rect, bond.edge, bond.gap_px);
-                if nx != child_rect.x || ny != child_rect.y {
-                    st.last_rects.insert(
-                        bond.child_label.clone(),
-                        WinRect {
-                            x: nx,
-                            y: ny,
-                            ..child_rect
-                        },
-                    );
-                    st.last_snap_at.insert(bond.child_label.clone(), now);
-                    moves.push((bond.child_label.clone(), nx, ny));
-                }
-                if visited.insert(bond.child_label.clone()) {
-                    queue.push_back(bond.child_label);
-                }
-            }
+            propagate_outgoing_bonds(
+                &mut st,
+                anchor_rect,
+                outgoing,
+                now,
+                &mut visited,
+                &mut queue,
+                &mut moves,
+            );
         }
     }
 
     for (peer_label, px, py) in moves {
         if let Some(win) = app.get_webview_window(&peer_label) {
             let _ = win.set_position(Position::Physical(PhysicalPosition::new(px, py)));
+        }
+    }
+}
+
+fn apply_window_moves(app: &AppHandle, moves: Vec<(String, i32, i32)>) {
+    for (peer_label, px, py) in moves {
+        if let Some(win) = app.get_webview_window(&peer_label) {
+            let _ = win.set_position(Position::Physical(PhysicalPosition::new(px, py)));
+        }
+    }
+}
+
+fn translate_cluster_peers(
+    st: &mut WindowSnapState,
+    peers: &[String],
+    (dx, dy): (i32, i32),
+    now: Instant,
+    moves: &mut Vec<(String, i32, i32)>,
+) {
+    for peer in peers {
+        if let Some(peer_rect) = st.last_rects.get_mut(peer) {
+            peer_rect.x += dx;
+            peer_rect.y += dy;
+            let (px, py) = (peer_rect.x, peer_rect.y);
+            st.last_snap_at.insert(peer.clone(), now);
+            moves.push((peer.clone(), px, py));
+        }
+    }
+}
+
+fn attach_first_valid_bond(
+    st: &mut WindowSnapState,
+    targets: &[(String, WinRect)],
+    label: &str,
+    snapped_rect: WinRect,
+    threshold: i32,
+) {
+    for (anchor_label, anchor_rect) in targets {
+        let Some(bond) = detect_os_bond(anchor_label, *anchor_rect, label, snapped_rect, threshold)
+        else {
+            continue;
+        };
+        if !would_create_cycle(&st.bonds, &bond.anchor_label, &bond.child_label) {
+            st.bonds.push(bond);
+            break;
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "BFS propagation helper updates visited set, queue, and pending OS moves in place"
+)]
+fn propagate_outgoing_bonds(
+    st: &mut WindowSnapState,
+    anchor_rect: WinRect,
+    outgoing: Vec<WinSnapBond>,
+    now: Instant,
+    visited: &mut HashSet<String>,
+    queue: &mut VecDeque<String>,
+    moves: &mut Vec<(String, i32, i32)>,
+) {
+    for bond in outgoing {
+        let Some(child_rect) = st.last_rects.get(&bond.child_label).copied() else {
+            continue;
+        };
+        let (nx, ny) = resolve_os_bond(anchor_rect, child_rect, bond.edge, bond.gap_px);
+        if nx != child_rect.x || ny != child_rect.y {
+            st.last_rects.insert(
+                bond.child_label.clone(),
+                WinRect {
+                    x: nx,
+                    y: ny,
+                    ..child_rect
+                },
+            );
+            st.last_snap_at.insert(bond.child_label.clone(), now);
+            moves.push((bond.child_label.clone(), nx, ny));
+        }
+        if visited.insert(bond.child_label.clone()) {
+            queue.push_back(bond.child_label);
         }
     }
 }

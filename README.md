@@ -140,9 +140,12 @@ Large binary assets (`dict.db.zst`, `lexicon.fst`, `assets/pocket_tts/`, and `as
 ## Verification
 
 ```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::cognitive_complexity
 cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+npm test
 npm run check:ipc
+npm run lint
 npm run build
 ```
 
@@ -161,3 +164,11 @@ npm run build
 ## Contributors
 - **Humiditron**
 - **Antigravity (Google DeepMind)**
+
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for local setup, required verification gates, architectural guardrails, and our code review rubric. Significant design trade-offs are recorded in [`docs/decisions/`](docs/decisions/).
+
+## License
+
+MIT License — see [`LICENSE`](LICENSE) for full text. Third-party data and dependency licenses are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

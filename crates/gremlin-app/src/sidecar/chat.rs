@@ -84,6 +84,10 @@ impl SidecarSupervisor {
         .await
     }
 
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "Internal chat wrapper passes distinct tool-routing and prosody flags"
+    )]
     async fn complete_messages(
         &self,
         prompt: &str,
@@ -102,6 +106,11 @@ impl SidecarSupervisor {
         .await
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::fn_params_excessive_bools,
+        reason = "Internal completion helper keeps flat tracing::instrument fields"
+    )]
     #[tracing::instrument(
         skip(self, prompt, system_prompt),
         fields(allow_tools, expressive_prosody, bench_mode)
@@ -469,6 +478,11 @@ impl SidecarSupervisor {
     ///
     /// Returns an error if `provider` is unknown, the base URL or API key is missing,
     /// the HTTP request fails, or the response JSON cannot be parsed.
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::fn_params_excessive_bools,
+        reason = "Matches Tauri IPC list_remote_models command arguments directly"
+    )]
     pub async fn list_remote_models(
         &self,
         provider: &str,
@@ -602,6 +616,10 @@ fn is_chat_compatible_model(id: &str) -> bool {
     !NON_CHAT_MARKERS.iter().any(|m| lower.contains(m))
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "Matches remote model filter flags passed from list_remote_models"
+)]
 pub fn parse_remote_models_json(
     val: &Value,
     provider: &str,
@@ -728,57 +746,59 @@ fn extract_message_content(msg: &Value) -> String {
     strip_think_blocks(&raw)
 }
 
+fn strip_any_prefix<'a>(lower: &str, trimmed: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    prefixes
+        .iter()
+        .find(|prefix| lower.starts_with(*prefix))
+        .map(|prefix| trimmed[prefix.len()..].trim())
+        .filter(|rest| !rest.is_empty())
+}
+
 pub fn parse_direct_tool_intent(prompt: &str) -> Option<(String, Value)> {
     let trimmed = prompt.trim();
     let lower = trimmed.to_ascii_lowercase();
 
-    for prefix in ["wiki lookup ", "wiki search ", "wikipedia ", "wiki "] {
-        if lower.starts_with(prefix) {
-            let q = trimmed[prefix.len()..].trim();
-            if !q.is_empty() {
-                return Some(("wiki_lookup".to_string(), json!({ "query": q })));
-            }
+    if let Some(q) = strip_any_prefix(
+        &lower,
+        trimmed,
+        &["wiki lookup ", "wiki search ", "wikipedia ", "wiki "],
+    ) {
+        return Some(("wiki_lookup".to_string(), json!({ "query": q })));
+    }
+    if let Some(w) = strip_any_prefix(
+        &lower,
+        trimmed,
+        &[
+            "web dict lookup ",
+            "web dict ",
+            "online dict ",
+            "web_dict_lookup ",
+        ],
+    ) {
+        return Some(("web_dict_lookup".to_string(), json!({ "word": w })));
+    }
+    if let Some(raw_w) = strip_any_prefix(
+        &lower,
+        trimmed,
+        &[
+            "dict lookup ",
+            "dict ",
+            "define ",
+            "definition of ",
+            "lookup ",
+        ],
+    ) {
+        let w = raw_w.trim_end_matches(['?', '.', '!']);
+        if !w.is_empty() && !w.contains(' ') {
+            return Some(("dict_lookup".to_string(), json!({ "word": w })));
         }
     }
-
-    for prefix in [
-        "web dict lookup ",
-        "web dict ",
-        "online dict ",
-        "web_dict_lookup ",
-    ] {
-        if lower.starts_with(prefix) {
-            let w = trimmed[prefix.len()..].trim();
-            if !w.is_empty() {
-                return Some(("web_dict_lookup".to_string(), json!({ "word": w })));
-            }
-        }
-    }
-
-    for prefix in [
-        "dict lookup ",
-        "dict ",
-        "define ",
-        "definition of ",
-        "lookup ",
-    ] {
-        if lower.starts_with(prefix) {
-            let w = trimmed[prefix.len()..]
-                .trim()
-                .trim_end_matches(['?', '.', '!']);
-            if !w.is_empty() && !w.contains(' ') {
-                return Some(("dict_lookup".to_string(), json!({ "word": w })));
-            }
-        }
-    }
-
-    for prefix in ["add word ", "add to dict ", "user_dict_add "] {
-        if lower.starts_with(prefix) {
-            let w = trimmed[prefix.len()..].trim();
-            if !w.is_empty() {
-                return Some(("user_dict_add".to_string(), json!({ "word": w })));
-            }
-        }
+    if let Some(w) = strip_any_prefix(
+        &lower,
+        trimmed,
+        &["add word ", "add to dict ", "user_dict_add "],
+    ) {
+        return Some(("user_dict_add".to_string(), json!({ "word": w })));
     }
 
     for prefix in ["note:", "save note ", "notes_append "] {

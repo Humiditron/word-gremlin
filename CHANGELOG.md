@@ -2,6 +2,19 @@
 
 All notable changes to **Word Gremlin** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Strict Workspace Clippy Baseline (`clippy.toml`):** Added repo-root `clippy.toml` enforcing cognitive complexity (`15`), nesting (`4`), argument count (`5`), function length (`60`), and boolean parameter (`1`) thresholds, with `allow-unwrap-in-tests = true`, `allow-expect-in-tests = true`, and `check-private-items = false`.
+
+### Changed
+- **Rust Style & Strict Clippy Zero-Warning Remediation (`crates/`):** Resolved all 206 strict Clippy errors in `word-gremlin` (`crates/gremlin-app`) while keeping `clippy.toml` thresholds and Tauri IPC wire contracts intact, bringing all four workspace crates (`word-gremlin`, `gremlin-protocol`, `gremlin-mcp-tools`, `gremlin-radio-mcp`) to `0` errors under `cargo clippy --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::cognitive_complexity` and clean `cargo fmt --all -- --check`. Extracted cohesive helpers across `lexical.rs`, `tts.rs`, `config.rs`, `main.rs`, `badges.rs`, `skins.rs`, `clipboard.rs`, `commands/*`, `sidecar/*`, `pocket_tts/*`, and `expressive_tts/*`; added `// SAFETY:` comments on `unsafe` blocks in `crates/gremlin-app/src/clipboard.rs` and `crates/gremlin-app/src/job_object.rs`; moved `#[cfg(test)] mod tests` to the bottom of `expressive_tts/synth.rs`; normalized `Abstract:` header padding; and renamed `_dir` to `temp_dir` in `lexical.rs`.
+- **Unit Test Split (`crates/gremlin-app/src/config.rs`):** Split `validated_newtypes_enforce_bounds_and_voice_precedence` into two focused tests (`validated_newtypes_enforce_bounds` and `voice_and_mcp_tool_precedence`), bringing the workspace suite to `163` passing tests.
+
+### Fixed
+- **Stale Weather Test Fixture Path (`crates/gremlin-app/src/commands/weather.rs`):** Updated the relative `config.default.json` lookup from `.join("..")` to `.join("../..")` following the `crates/gremlin-app/` layout move.
+- **Unfulfilled Lint Expectations (`crates/gremlin-app/src/config.rs`, `crates/gremlin-app/src/expressive_tts/math/linalg.rs`):** Removed stale `#[expect(dead_code)]` on `Port::get` and `#[expect(clippy::many_single_char_names)]` on `jacobi_symmetric_eigen`.
+
 ## [0.1.4] - 2026-12-21
 
 ### Added

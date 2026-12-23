@@ -254,69 +254,24 @@ pub async fn save_llm_settings(
             "Invalid llm.provider '{provider}' (expected 'local', 'openrouter', 'agnes', or 'gemini')"
         ));
     }
+    let sampling = SamplingOverrides {
+        temperature,
+        top_k,
+        top_p,
+        max_tokens,
+        reasoning_budget,
+    };
     let updated = {
         let mut cfg = state
             .config
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
         cfg.llm.provider.clone_from(&clean_provider);
-        if let Some(backend_name) = active_backend {
-            let clean_backend = backend_name.trim();
-            if !clean_backend.is_empty() {
-                if !cfg.llm.backends.contains_key(clean_backend) {
-                    let available: Vec<&str> =
-                        cfg.llm.backends.keys().map(String::as_str).collect();
-                    return Err(format!(
-                        "Invalid llm.active_backend '{clean_backend}' (available: {available:?})"
-                    ));
-                }
-                cfg.llm.active_backend = clean_backend.to_string();
-            }
-        }
+        apply_active_backend(&mut cfg, active_backend.as_deref())?;
         if let Some(remote) = cfg.llm.remote_config_mut(&clean_provider) {
-            if !base_url.trim().is_empty() {
-                remote.base_url = base_url.trim().to_string();
-            }
-            if !model.trim().is_empty() {
-                remote.model = model.trim().to_string();
-            }
-            remote.api_key = api_key.trim().to_string();
-            if let Some(temp) = temperature {
-                if temp.is_finite() {
-                    remote.temperature = temp.clamp(0.0, 2.0);
-                }
-            }
-            if let Some(k) = top_k {
-                remote.top_k = k.clamp(1, 200);
-            }
-            if let Some(p) = top_p {
-                if p.is_finite() {
-                    remote.top_p = p.clamp(0.05, 1.0);
-                }
-            }
-            if let Some(mt) = max_tokens {
-                remote.max_tokens = mt.clamp(64, 8192);
-            }
+            apply_remote_llm_settings(remote, &base_url, &model, &api_key, sampling);
         } else {
-            if let Some(temp) = temperature {
-                if temp.is_finite() {
-                    cfg.llm.temperature = temp.clamp(0.0, 2.0);
-                }
-            }
-            if let Some(k) = top_k {
-                cfg.llm.top_k = k.clamp(1, 200);
-            }
-            if let Some(p) = top_p {
-                if p.is_finite() {
-                    cfg.llm.top_p = p.clamp(0.05, 1.0);
-                }
-            }
-            if let Some(mt) = max_tokens {
-                cfg.llm.max_tokens = mt.clamp(64, 8192);
-            }
-            if let Some(budget) = reasoning_budget {
-                cfg.llm.reasoning_budget = budget.min(2048);
-            }
+            apply_local_llm_settings(&mut cfg.llm, sampling);
         }
         cfg.clone()
     };
@@ -333,12 +288,88 @@ pub async fn save_llm_settings(
     Ok(build_llm_settings_dto(&updated))
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SamplingOverrides {
+    temperature: Option<f32>,
+    top_k: Option<u32>,
+    top_p: Option<f32>,
+    max_tokens: Option<u32>,
+    reasoning_budget: Option<u32>,
+}
+
+fn apply_active_backend(
+    cfg: &mut crate::config::AppConfig,
+    active_backend: Option<&str>,
+) -> Result<(), String> {
+    let Some(clean_backend) = active_backend.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    if !cfg.llm.backends.contains_key(clean_backend) {
+        let available: Vec<&str> = cfg.llm.backends.keys().map(String::as_str).collect();
+        return Err(format!(
+            "Invalid llm.active_backend '{clean_backend}' (available: {available:?})"
+        ));
+    }
+    cfg.llm.active_backend = clean_backend.to_string();
+    Ok(())
+}
+
+fn apply_remote_llm_settings(
+    remote: &mut crate::config::OpenAiConfig,
+    base_url: &str,
+    model: &str,
+    api_key: &str,
+    sampling: SamplingOverrides,
+) {
+    if !base_url.trim().is_empty() {
+        remote.base_url = base_url.trim().to_string();
+    }
+    if !model.trim().is_empty() {
+        remote.model = model.trim().to_string();
+    }
+    remote.api_key = api_key.trim().to_string();
+    if let Some(temp) = sampling.temperature.filter(|v| v.is_finite()) {
+        remote.temperature = temp.clamp(0.0, 2.0);
+    }
+    if let Some(k) = sampling.top_k {
+        remote.top_k = k.clamp(1, 200);
+    }
+    if let Some(p) = sampling.top_p.filter(|v| v.is_finite()) {
+        remote.top_p = p.clamp(0.05, 1.0);
+    }
+    if let Some(mt) = sampling.max_tokens {
+        remote.max_tokens = mt.clamp(64, 8192);
+    }
+}
+
+fn apply_local_llm_settings(llm: &mut crate::config::LlmConfig, sampling: SamplingOverrides) {
+    if let Some(temp) = sampling.temperature.filter(|v| v.is_finite()) {
+        llm.temperature = temp.clamp(0.0, 2.0);
+    }
+    if let Some(k) = sampling.top_k {
+        llm.top_k = k.clamp(1, 200);
+    }
+    if let Some(p) = sampling.top_p.filter(|v| v.is_finite()) {
+        llm.top_p = p.clamp(0.05, 1.0);
+    }
+    if let Some(mt) = sampling.max_tokens {
+        llm.max_tokens = mt.clamp(64, 8192);
+    }
+    if let Some(budget) = sampling.reasoning_budget {
+        llm.reasoning_budget = budget.min(2048);
+    }
+}
+
 /// Queries the configured remote OpenAI-compatible provider for available models.
 ///
 /// # Errors
 ///
 /// Returns an error if the provider is unsupported, credentials/base URL are invalid, or the HTTP request fails.
 #[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri IPC command preserves flat JSON argument wire contract"
+)]
 pub async fn list_remote_models(
     state: State<'_, AppState>,
     provider: String,

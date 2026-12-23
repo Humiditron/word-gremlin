@@ -20,8 +20,31 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+fn collect_wgs_skin_ids(dir: &Path, ids: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let is_wgs = p.is_file()
+            && p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("wgs"));
+        if !is_wgs {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let id = stem.to_string();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+}
 
 /// Errors produced when discovering, loading, or validating `.wgs` mascot skins.
 #[derive(Debug, thiserror::Error)]
@@ -362,23 +385,7 @@ impl SkinManager {
     pub fn list_skins(&self) -> Vec<String> {
         let mut ids = Vec::new();
         for dir in &self.search_dirs {
-            if let Ok(entries) = fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_file()
-                        && p.extension()
-                            .and_then(|e| e.to_str())
-                            .is_some_and(|e| e.eq_ignore_ascii_case("wgs"))
-                    {
-                        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                            let id = stem.to_string();
-                            if !ids.contains(&id) {
-                                ids.push(id);
-                            }
-                        }
-                    }
-                }
-            }
+            collect_wgs_skin_ids(dir, &mut ids);
         }
         ids.sort();
         ids
@@ -645,11 +652,11 @@ impl SkinManager {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for skin_id in self.list_skins() {
-            if let Ok(arch) = self.open_archive(&skin_id) {
-                if arch.has_entry("voice.safetensors") && seen.insert(skin_id.to_ascii_lowercase())
-                {
-                    out.push(skin_id);
-                }
+            let has_voice = self
+                .open_archive(&skin_id)
+                .is_ok_and(|arch| arch.has_entry("voice.safetensors"));
+            if has_voice && seen.insert(skin_id.to_ascii_lowercase()) {
+                out.push(skin_id);
             }
         }
         out.sort_by_key(|a| a.to_ascii_lowercase());
@@ -723,6 +730,39 @@ mod tests {
         out
     }
 
+    fn encode_wgs_entries_and_toc(entries: &[(String, u8, u8, Vec<u8>)]) -> (Vec<u8>, Vec<u8>) {
+        let mut out = vec![0u8; WGS_ALIGNMENT as usize];
+        let mut toc = Vec::new();
+        for (vpath, codec, kind, raw) in entries {
+            while !(out.len() as u64).is_multiple_of(WGS_ALIGNMENT) {
+                out.push(0);
+            }
+            let data_offset = out.len() as u64;
+            let stored = if *codec == CODEC_ZSTD {
+                zstd::bulk::compress(raw, 3).expect("compress")
+            } else {
+                raw.clone()
+            };
+            let crc = crc32_ieee(raw);
+            out.extend_from_slice(&stored);
+            let pb = vpath.as_bytes();
+            toc.extend_from_slice(&(pb.len() as u16).to_le_bytes());
+            toc.extend_from_slice(pb);
+            toc.push(*codec);
+            toc.push(*kind);
+            toc.extend_from_slice(&0u16.to_le_bytes());
+            toc.extend_from_slice(&crc.to_le_bytes());
+            toc.extend_from_slice(&data_offset.to_le_bytes());
+            toc.extend_from_slice(&(stored.len() as u64).to_le_bytes());
+            toc.extend_from_slice(&(raw.len() as u64).to_le_bytes());
+        }
+        (out, toc)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "test fixture builder configures synthetic WGS archive dimensions and flags"
+    )]
     fn write_synthetic_wgs(
         dir: &std::path::Path,
         skin_id: &str,
@@ -1023,31 +1063,7 @@ mod tests {
                 fallback_18m.to_vec(),
             ));
 
-            let mut out = vec![0u8; WGS_ALIGNMENT as usize];
-            let mut toc = Vec::new();
-            for (vpath, codec, kind, raw) in &entries {
-                while !(out.len() as u64).is_multiple_of(WGS_ALIGNMENT) {
-                    out.push(0);
-                }
-                let data_offset = out.len() as u64;
-                let stored = if *codec == CODEC_ZSTD {
-                    zstd::bulk::compress(raw, 3).expect("compress")
-                } else {
-                    raw.clone()
-                };
-                let crc = crc32_ieee(raw);
-                out.extend_from_slice(&stored);
-                let pb = vpath.as_bytes();
-                toc.extend_from_slice(&(pb.len() as u16).to_le_bytes());
-                toc.extend_from_slice(pb);
-                toc.push(*codec);
-                toc.push(*kind);
-                toc.extend_from_slice(&0u16.to_le_bytes());
-                toc.extend_from_slice(&crc.to_le_bytes());
-                toc.extend_from_slice(&data_offset.to_le_bytes());
-                toc.extend_from_slice(&(stored.len() as u64).to_le_bytes());
-                toc.extend_from_slice(&(raw.len() as u64).to_le_bytes());
-            }
+            let (mut out, toc) = encode_wgs_entries_and_toc(&entries);
             let toc_offset = out.len() as u64;
             let toc_length = toc.len() as u64;
             out.extend_from_slice(&toc);

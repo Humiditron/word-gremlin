@@ -49,10 +49,14 @@ word-gremlin/
 ├── README.md
 ├── RELEASE_NOTES.md
 ├── THIRD_PARTY_NOTICES.md
+├── biome.json
+├── clippy.toml
 ├── config.default.json
 ├── deny.toml
+├── eslint.config.mjs
 ├── mcp_servers.default.json
 ├── package.json
+├── pyproject.toml
 ├── rustfmt.toml
 ├── tsconfig.json
 ├── vite.config.ts
@@ -99,8 +103,13 @@ word-gremlin/
 │   │   ├── check_ipc_commands.mjs
 │   │   ├── ensure_dist.mjs
 │   │   ├── gremlin.py
+│   │   ├── pack_ci_assets.py
 │   │   └── package_release.py
 │   └── skin_tools/
+├── tests/
+│   ├── lifecycle.test.ts
+│   ├── snap_solver.test.ts
+│   └── theme_color.test.ts
 ├── assets/
 │   ├── skins/                      # Git-tracked (.wgs archives & previews)
 │   │   ├── cybernetic.wgs

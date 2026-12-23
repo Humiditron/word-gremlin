@@ -241,21 +241,7 @@ impl SidecarSupervisor {
                     preflight_error: preflight.err(),
                 };
             };
-            if let Some(ref mut proc_state) = *guard {
-                match proc_state.child.try_wait() {
-                    Ok(Some(_)) => {
-                        *guard = None;
-                        (false, cfg.llm.model_filename.clone(), None)
-                    }
-                    _ => (
-                        true,
-                        proc_state.model_name.clone(),
-                        Some(proc_state.last_active.elapsed().as_secs()),
-                    ),
-                }
-            } else {
-                (false, cfg.llm.model_filename.clone(), None)
-            }
+            inspect_running_sidecar(&mut guard, &cfg.llm.model_filename)
         };
 
         let healthy = if running {
@@ -374,20 +360,7 @@ impl SidecarSupervisor {
         }
 
         for _ in 0..120 {
-            if let Ok(mut guard) = self.state.lock() {
-                if let Some(ref mut running) = *guard {
-                    if let Ok(Some(status)) = running.child.try_wait() {
-                        *guard = None;
-                        let tail = read_tail_lines(&log_path, 6, 64 * 1024)
-                            .unwrap_or_default()
-                            .join(" | ");
-                        return Err(SidecarError::Process(format!(
-                            "llama-server exited ({status}) on port {}: {tail}",
-                            cfg.llm.port
-                        )));
-                    }
-                }
-            }
+            self.check_child_alive(&log_path, cfg.llm.port.get())?;
             if self.check_health().await {
                 self.touch_activity();
                 return Ok(());
@@ -404,44 +377,84 @@ impl SidecarSupervisor {
 
     /// Terminates any running `llama-server` child process and closes all pooled MCP stdio sessions.
     pub fn stop(&self) {
-        if let Ok(mut guard) = self.state.lock() {
-            if let Some(mut running) = guard.take() {
-                if let Err(err) = running.child.kill() {
-                    if err.kind() != std::io::ErrorKind::InvalidInput {
-                        tracing::warn!(error = %err, "Failed to kill llama-server during stop");
-                    }
-                }
-                if let Err(err) = running.child.wait() {
-                    tracing::warn!(error = %err, "Failed to wait on llama-server during stop");
-                }
-            }
+        let victim = self.state.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(running) = victim {
+            terminate_sidecar_child(running, "stop");
         }
         self.mcp_pool.close_all();
     }
 
     /// Terminates the `llama-server` child and idle MCP sessions if they have been idle for at least `ttl`.
     pub fn reap_if_idle(&self, ttl: Duration) -> bool {
-        let mut reaped_sidecar = false;
-        if let Ok(mut guard) = self.state.lock() {
-            if let Some(running) = guard.as_ref() {
-                if running.last_active.elapsed() >= ttl {
-                    if let Some(mut victim) = guard.take() {
-                        if let Err(err) = victim.child.kill() {
-                            if err.kind() != std::io::ErrorKind::InvalidInput {
-                                tracing::warn!(error = %err, "Failed to kill idle llama-server");
-                            }
-                        }
-                        if let Err(err) = victim.child.wait() {
-                            tracing::warn!(error = %err, "Failed to wait on idle llama-server");
-                        }
-                        tracing::info!("Reaped idle llama-server sidecar");
-                        reaped_sidecar = true;
-                    }
-                }
+        let victim = self.state.lock().ok().and_then(|mut guard| {
+            let is_idle = guard
+                .as_ref()
+                .is_some_and(|running| running.last_active.elapsed() >= ttl);
+            if is_idle {
+                guard.take()
+            } else {
+                None
             }
-        }
+        });
+        let reaped_sidecar = if let Some(running) = victim {
+            terminate_sidecar_child(running, "idle reap");
+            tracing::info!("Reaped idle llama-server sidecar");
+            true
+        } else {
+            false
+        };
         let reaped_mcp = self.mcp_pool.reap_idle(ttl) > 0;
         reaped_sidecar || reaped_mcp
+    }
+}
+
+fn inspect_running_sidecar(
+    guard: &mut Option<RunningSidecar>,
+    default_model: &str,
+) -> (bool, String, Option<u64>) {
+    let Some(proc_state) = guard.as_mut() else {
+        return (false, default_model.to_string(), None);
+    };
+    if matches!(proc_state.child.try_wait(), Ok(Some(_))) {
+        *guard = None;
+        return (false, default_model.to_string(), None);
+    }
+    (
+        true,
+        proc_state.model_name.clone(),
+        Some(proc_state.last_active.elapsed().as_secs()),
+    )
+}
+
+fn terminate_sidecar_child(mut running: RunningSidecar, context: &str) {
+    if let Err(err) = running.child.kill() {
+        if err.kind() != std::io::ErrorKind::InvalidInput {
+            tracing::warn!(error = %err, "Failed to kill llama-server during {context}");
+        }
+    }
+    if let Err(err) = running.child.wait() {
+        tracing::warn!(error = %err, "Failed to wait on llama-server during {context}");
+    }
+}
+
+impl SidecarSupervisor {
+    fn check_child_alive(&self, log_path: &Path, port: u16) -> Result<(), SidecarError> {
+        let Ok(mut guard) = self.state.lock() else {
+            return Ok(());
+        };
+        let Some(running) = guard.as_mut() else {
+            return Ok(());
+        };
+        let Ok(Some(status)) = running.child.try_wait() else {
+            return Ok(());
+        };
+        *guard = None;
+        let tail = read_tail_lines(log_path, 6, 64 * 1024)
+            .unwrap_or_default()
+            .join(" | ");
+        Err(SidecarError::Process(format!(
+            "llama-server exited ({status}) on port {port}: {tail}"
+        )))
     }
 }
 

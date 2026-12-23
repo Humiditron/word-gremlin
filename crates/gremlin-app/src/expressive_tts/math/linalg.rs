@@ -52,23 +52,7 @@ impl SpeakerSubspace {
 
         let w_spk: Vec<f64> = w_spk_f32.iter().map(|&v| f64::from(v)).collect();
 
-        // Gram matrix G = W_spk^T W_spk [latent_dim, latent_dim].
-        let mut gram = vec![0.0_f64; latent_dim * latent_dim];
-        for r in 0..emb_dim {
-            let row = &w_spk[r * latent_dim..(r + 1) * latent_dim];
-            for i in 0..latent_dim {
-                let wi = row[i];
-                for j in i..latent_dim {
-                    gram[i * latent_dim + j] += wi * row[j];
-                }
-            }
-        }
-        for i in 0..latent_dim {
-            for j in (i + 1)..latent_dim {
-                gram[j * latent_dim + i] = gram[i * latent_dim + j];
-            }
-        }
-
+        let gram = accumulate_gram_matrix(&w_spk, emb_dim, latent_dim);
         let eig = jacobi_symmetric_eigen(&gram, latent_dim);
         let min_eval = eig.values.iter().copied().fold(f64::INFINITY, f64::min);
         if !min_eval.is_finite() || min_eval <= 1e-8 {
@@ -76,39 +60,8 @@ impl SpeakerSubspace {
                 "speaker_proj_weight Gram matrix is rank-deficient (min eigenvalue={min_eval:.3e})"
             );
         }
-
-        let mut inv_vals = Vec::with_capacity(latent_dim);
-        for &lam in &eig.values {
-            inv_vals.push(1.0_f64 / lam);
-        }
-        let mut gram_inv = vec![0.0_f64; latent_dim * latent_dim];
-        for i in 0..latent_dim {
-            for j in i..latent_dim {
-                let mut sum = 0.0_f64;
-                for k in 0..latent_dim {
-                    sum += eig.vectors[i * latent_dim + k]
-                        * inv_vals[k]
-                        * eig.vectors[j * latent_dim + k];
-                }
-                gram_inv[i * latent_dim + j] = sum;
-                gram_inv[j * latent_dim + i] = sum;
-            }
-        }
-
-        // Exact Moore-Penrose pseudoinverse W_spk^+ = G^{-1} W_spk^T [latent_dim, emb_dim].
-        let mut pinv = vec![0.0_f64; latent_dim * emb_dim];
-        for i in 0..latent_dim {
-            let g_row = &gram_inv[i * latent_dim..(i + 1) * latent_dim];
-            let p_row = &mut pinv[i * emb_dim..(i + 1) * emb_dim];
-            for r in 0..emb_dim {
-                let w_row = &w_spk[r * latent_dim..(r + 1) * latent_dim];
-                let mut acc = 0.0_f64;
-                for k in 0..latent_dim {
-                    acc += g_row[k] * w_row[k];
-                }
-                p_row[r] = acc;
-            }
-        }
+        let gram_inv = invert_gram_eigen(&eig, latent_dim);
+        let pinv = compute_pseudoinverse(&gram_inv, &w_spk, emb_dim, latent_dim);
 
         Ok(Self {
             emb_dim,
@@ -146,11 +99,7 @@ impl SpeakerSubspace {
             let src = &emb[t * self.emb_dim..(t + 1) * self.emb_dim];
             for i in 0..self.latent_dim {
                 let p_row = &self.pinv[i * self.emb_dim..(i + 1) * self.emb_dim];
-                let mut acc = 0.0_f64;
-                for (&p, &v) in p_row.iter().zip(src) {
-                    acc += p * f64::from(v);
-                }
-                out.push(acc as f32);
+                out.push(dot_f64_f32(p_row, src));
             }
         }
         Ok(out)
@@ -178,11 +127,7 @@ impl SpeakerSubspace {
             let src = &latents[t * self.latent_dim..(t + 1) * self.latent_dim];
             for r in 0..self.emb_dim {
                 let w_row = &self.w_spk[r * self.latent_dim..(r + 1) * self.latent_dim];
-                let mut acc = 0.0_f64;
-                for (&w, &v) in w_row.iter().zip(src) {
-                    acc += w * f64::from(v);
-                }
-                out.push(acc as f32);
+                out.push(dot_f64_f32(w_row, src));
             }
         }
         Ok(out)
@@ -259,24 +204,9 @@ impl ThinCovFactor {
             if lam <= 1e-10 {
                 continue;
             }
-            let scale = 1.0 / (denom * lam).sqrt();
-            let mut vec_d = vec![0.0_f64; dim];
-            for i in 0..n_rows {
-                let u_ik = eig.vectors[i * n_rows + k] * scale;
-                if u_ik.abs() < 1e-16 {
-                    continue;
-                }
-                let row_i = &centered[i * dim..(i + 1) * dim];
-                for (dst, &src) in vec_d.iter_mut().zip(row_i) {
-                    *dst += u_ik * src;
-                }
-            }
-            let norm = vec_d.iter().map(|&v| v * v).sum::<f64>().sqrt();
-            if norm > 1e-10 {
-                let inv_norm = 1.0 / norm;
-                for v in &mut vec_d {
-                    *v *= inv_norm;
-                }
+            if let Some(vec_d) =
+                build_thin_basis_vec(centered, n_rows, dim, &eig.vectors, k, denom * lam)
+            {
                 eigenvalues.push(lam);
                 basis.extend_from_slice(&vec_d);
             }
@@ -311,10 +241,6 @@ impl ThinCovFactor {
 
 /// Computes all eigenvalues and eigenvectors of a symmetric `dim x dim` matrix
 /// via cyclic Jacobi rotations in `f64`.
-#[expect(
-    clippy::many_single_char_names,
-    reason = "Standard Jacobi symmetric eigensolver variable names"
-)]
 #[must_use]
 pub fn jacobi_symmetric_eigen(matrix: &[f64], dim: usize) -> SymmetricEigen {
     if dim == 0 {
@@ -347,57 +273,7 @@ pub fn jacobi_symmetric_eigen(matrix: &[f64], dim: usize) -> SymmetricEigen {
 
     let max_sweeps = 80;
     for _ in 0..max_sweeps {
-        let mut max_off = 0.0_f64;
-        for p in 0..dim {
-            for q in (p + 1)..dim {
-                let apq = a[p * dim + q];
-                let abs_apq = apq.abs();
-                if abs_apq > max_off {
-                    max_off = abs_apq;
-                }
-                if abs_apq <= 1e-14 {
-                    continue;
-                }
-
-                let app = a[p * dim + p];
-                let aqq = a[q * dim + q];
-                let tau = (aqq - app) / (2.0 * apq);
-                let t = if tau >= 0.0 {
-                    1.0 / (tau + (1.0 + tau * tau).sqrt())
-                } else {
-                    -1.0 / (-tau + (1.0 + tau * tau).sqrt())
-                };
-                let c = 1.0 / (1.0 + t * t).sqrt();
-                let s = t * c;
-
-                a[p * dim + p] = app - t * apq;
-                a[q * dim + q] = aqq + t * apq;
-                a[p * dim + q] = 0.0;
-                a[q * dim + p] = 0.0;
-
-                for k in 0..dim {
-                    if k == p || k == q {
-                        continue;
-                    }
-                    let akp = a[k * dim + p];
-                    let akq = a[k * dim + q];
-                    let new_kp = c * akp - s * akq;
-                    let new_kq = s * akp + c * akq;
-                    a[k * dim + p] = new_kp;
-                    a[p * dim + k] = new_kp;
-                    a[k * dim + q] = new_kq;
-                    a[q * dim + k] = new_kq;
-                }
-
-                for k in 0..dim {
-                    let vkp = v[k * dim + p];
-                    let vkq = v[k * dim + q];
-                    v[k * dim + p] = c * vkp - s * vkq;
-                    v[k * dim + q] = s * vkp + c * vkq;
-                }
-            }
-        }
-        if max_off < 1e-12 {
+        if jacobi_sweep(&mut a, &mut v, dim) < 1e-12 {
             break;
         }
     }
@@ -517,13 +393,7 @@ pub fn orthonormal_basis_from_rows(
     for r in 0..n_rows {
         let mut candidate = rows[r * dim..(r + 1) * dim].to_vec();
         for _ in 0..2 {
-            for b_idx in 0..rank {
-                let b_row = &basis[b_idx * dim..(b_idx + 1) * dim];
-                let dot: f64 = candidate.iter().zip(b_row).map(|(&a, &b)| a * b).sum();
-                for (c, &b) in candidate.iter_mut().zip(b_row) {
-                    *c -= dot * b;
-                }
-            }
+            project_out_basis(&mut candidate, &basis, rank, dim);
         }
         let norm = candidate.iter().map(|&v| v * v).sum::<f64>().sqrt();
         if norm > tol {
@@ -540,6 +410,168 @@ pub fn orthonormal_basis_from_rows(
     }
 
     (basis, rank)
+}
+
+fn accumulate_gram_matrix(w_spk: &[f64], emb_dim: usize, latent_dim: usize) -> Vec<f64> {
+    let mut gram = vec![0.0_f64; latent_dim * latent_dim];
+    for r in 0..emb_dim {
+        let row = &w_spk[r * latent_dim..(r + 1) * latent_dim];
+        for i in 0..latent_dim {
+            let wi = row[i];
+            for j in i..latent_dim {
+                gram[i * latent_dim + j] += wi * row[j];
+            }
+        }
+    }
+    for i in 0..latent_dim {
+        for j in (i + 1)..latent_dim {
+            gram[j * latent_dim + i] = gram[i * latent_dim + j];
+        }
+    }
+    gram
+}
+
+fn invert_gram_eigen(eig: &SymmetricEigen, latent_dim: usize) -> Vec<f64> {
+    let inv_vals: Vec<f64> = eig.values.iter().map(|&lam| 1.0_f64 / lam).collect();
+    let mut gram_inv = vec![0.0_f64; latent_dim * latent_dim];
+    for i in 0..latent_dim {
+        for j in i..latent_dim {
+            let sum: f64 = (0..latent_dim)
+                .map(|k| {
+                    eig.vectors[i * latent_dim + k] * inv_vals[k] * eig.vectors[j * latent_dim + k]
+                })
+                .sum();
+            gram_inv[i * latent_dim + j] = sum;
+            gram_inv[j * latent_dim + i] = sum;
+        }
+    }
+    gram_inv
+}
+
+fn compute_pseudoinverse(
+    gram_inv: &[f64],
+    w_spk: &[f64],
+    emb_dim: usize,
+    latent_dim: usize,
+) -> Vec<f64> {
+    let mut pinv = vec![0.0_f64; latent_dim * emb_dim];
+    for i in 0..latent_dim {
+        let g_row = &gram_inv[i * latent_dim..(i + 1) * latent_dim];
+        let p_row = &mut pinv[i * emb_dim..(i + 1) * emb_dim];
+        for r in 0..emb_dim {
+            let w_row = &w_spk[r * latent_dim..(r + 1) * latent_dim];
+            p_row[r] = g_row.iter().zip(w_row).map(|(&g, &w)| g * w).sum();
+        }
+    }
+    pinv
+}
+
+fn dot_f64_f32(row: &[f64], src: &[f32]) -> f32 {
+    let acc: f64 = row.iter().zip(src).map(|(&a, &b)| a * f64::from(b)).sum();
+    acc as f32
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal covariance helper constructs one normalized basis vector"
+)]
+fn build_thin_basis_vec(
+    centered: &[f64],
+    n_rows: usize,
+    dim: usize,
+    eig_vectors: &[f64],
+    k: usize,
+    denom_lam: f64,
+) -> Option<Vec<f64>> {
+    let scale = 1.0 / denom_lam.sqrt();
+    let mut vec_d = vec![0.0_f64; dim];
+    for i in 0..n_rows {
+        let u_ik = eig_vectors[i * n_rows + k] * scale;
+        if u_ik.abs() < 1e-16 {
+            continue;
+        }
+        let row_i = &centered[i * dim..(i + 1) * dim];
+        for (dst, &src) in vec_d.iter_mut().zip(row_i) {
+            *dst += u_ik * src;
+        }
+    }
+    let norm = vec_d.iter().map(|&v| v * v).sum::<f64>().sqrt();
+    if norm <= 1e-10 {
+        return None;
+    }
+    let inv_norm = 1.0 / norm;
+    for v in &mut vec_d {
+        *v *= inv_norm;
+    }
+    Some(vec_d)
+}
+
+fn jacobi_sweep(a: &mut [f64], v: &mut [f64], dim: usize) -> f64 {
+    let mut max_off = 0.0_f64;
+    for p in 0..dim {
+        for q in (p + 1)..dim {
+            let abs_apq = a[p * dim + q].abs();
+            max_off = max_off.max(abs_apq);
+            if abs_apq > 1e-14 {
+                apply_jacobi_rotation(a, v, dim, p, q);
+            }
+        }
+    }
+    max_off
+}
+
+#[expect(
+    clippy::many_single_char_names,
+    reason = "Standard Jacobi symmetric eigensolver variable names"
+)]
+fn apply_jacobi_rotation(a: &mut [f64], v: &mut [f64], dim: usize, p: usize, q: usize) {
+    let apq = a[p * dim + q];
+    let app = a[p * dim + p];
+    let aqq = a[q * dim + q];
+    let tau = (aqq - app) / (2.0 * apq);
+    let t = if tau >= 0.0 {
+        1.0 / (tau + (1.0 + tau * tau).sqrt())
+    } else {
+        -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+    };
+    let c = 1.0 / (1.0 + t * t).sqrt();
+    let s = t * c;
+
+    a[p * dim + p] = app - t * apq;
+    a[q * dim + q] = aqq + t * apq;
+    a[p * dim + q] = 0.0;
+    a[q * dim + p] = 0.0;
+
+    for k in 0..dim {
+        if k == p || k == q {
+            continue;
+        }
+        let akp = a[k * dim + p];
+        let akq = a[k * dim + q];
+        let new_kp = c * akp - s * akq;
+        let new_kq = s * akp + c * akq;
+        a[k * dim + p] = new_kp;
+        a[p * dim + k] = new_kp;
+        a[k * dim + q] = new_kq;
+        a[q * dim + k] = new_kq;
+    }
+
+    for k in 0..dim {
+        let vkp = v[k * dim + p];
+        let vkq = v[k * dim + q];
+        v[k * dim + p] = c * vkp - s * vkq;
+        v[k * dim + q] = s * vkp + c * vkq;
+    }
+}
+
+fn project_out_basis(candidate: &mut [f64], basis: &[f64], rank: usize, dim: usize) {
+    for b_idx in 0..rank {
+        let b_row = &basis[b_idx * dim..(b_idx + 1) * dim];
+        let dot: f64 = candidate.iter().zip(b_row).map(|(&a, &b)| a * b).sum();
+        for (c, &b) in candidate.iter_mut().zip(b_row) {
+            *c -= dot * b;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -567,7 +599,7 @@ mod tests {
         }
         for r in 0..4 {
             for c in 0..4 {
-                let expected = if r == c { 1.0 } else { 0.0 };
+                let expected = f64::from(u8::from(r == c));
                 assert!((ident[r * 4 + c] - expected).abs() < 1e-10);
             }
         }
@@ -599,7 +631,7 @@ mod tests {
         for r in 0..emb_dim {
             for c in 0..latent_dim {
                 w_spk[r * latent_dim + c] =
-                    ((r * 3 + c * 5 + 1) as f32 * 0.41).sin() + if r == c { 1.2 } else { 0.0 };
+                    ((r * 3 + c * 5 + 1) as f32 * 0.41).sin() + f32::from(u8::from(r == c)) * 1.2;
             }
         }
         let sub = SpeakerSubspace::from_weight(&w_spk, emb_dim, latent_dim)

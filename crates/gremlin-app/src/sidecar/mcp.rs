@@ -316,10 +316,8 @@ impl McpSessionPool {
             Err(_) => return,
         };
         for slot in slots {
-            if let Ok(mut guard) = slot.lock() {
-                if guard.take().is_some() {
-                    tracing::debug!("Closed persistent MCP stdio session");
-                }
+            if slot.lock().ok().and_then(|mut g| g.take()).is_some() {
+                tracing::debug!("Closed persistent MCP stdio session");
             }
         }
     }
@@ -465,28 +463,7 @@ pub fn materialize_mcp_config_filtered(
             let Some(srv_obj) = srv_val.as_object_mut() else {
                 continue;
             };
-            if let Some(args) = srv_obj.get_mut("args").and_then(|v| v.as_array_mut()) {
-                for item in args.iter_mut() {
-                    if item.as_str() == Some("${USER_DATA_DIR}") {
-                        *item = json!(data_dir_str);
-                    }
-                }
-                if srv_name == "gremlin_tools"
-                    && allow_web
-                    && !args.iter().any(|a| a.as_str() == Some("--allow-web"))
-                {
-                    args.push(json!("--allow-web"));
-                }
-            }
-            if srv_name == "gremlin_tools" {
-                srv_obj.insert("command".to_string(), json!(mcp_bin_str));
-            } else if srv_name == "radio" {
-                if let Some(radio_bin) =
-                    resolve_radio_mcp_binary().and_then(|p| p.to_str().map(String::from))
-                {
-                    srv_obj.insert("command".to_string(), json!(radio_bin));
-                }
-            }
+            patch_mcp_server_entry(srv_name, srv_obj, &data_dir_str, mcp_bin_str, allow_web);
         }
     }
 
@@ -500,6 +477,126 @@ pub fn materialize_mcp_config_filtered(
         source,
     })?;
     Ok(out_path.to_path_buf())
+}
+
+fn patch_mcp_server_entry(
+    srv_name: &str,
+    srv_obj: &mut serde_json::Map<String, Value>,
+    data_dir_str: &str,
+    mcp_bin_str: &str,
+    allow_web: bool,
+) {
+    if let Some(args) = srv_obj.get_mut("args").and_then(|v| v.as_array_mut()) {
+        for item in args.iter_mut() {
+            if item.as_str() == Some("${USER_DATA_DIR}") {
+                *item = json!(data_dir_str);
+            }
+        }
+        if srv_name == "gremlin_tools"
+            && allow_web
+            && !args.iter().any(|a| a.as_str() == Some("--allow-web"))
+        {
+            args.push(json!("--allow-web"));
+        }
+    }
+    if srv_name == "gremlin_tools" {
+        srv_obj.insert("command".to_string(), json!(mcp_bin_str));
+    } else if srv_name == "radio" {
+        if let Some(radio_bin) =
+            resolve_radio_mcp_binary().and_then(|p| p.to_str().map(String::from))
+        {
+            srv_obj.insert("command".to_string(), json!(radio_bin));
+        }
+    }
+}
+
+fn map_mcp_tool_info(t: Value, mcp_cfg: &crate::config::McpConfig) -> Option<McpToolInfo> {
+    let tname = t["name"].as_str()?.to_string();
+    let desc = t["description"].as_str().unwrap_or("").to_string();
+    let requires_web = matches!(
+        tname.as_str(),
+        "web_dict_lookup"
+            | "wiki_lookup"
+            | "geocode_place"
+            | "get_current_weather"
+            | "get_forecast"
+    );
+    let enabled = mcp_cfg.is_tool_enabled(&tname);
+    Some(McpToolInfo {
+        name: tname,
+        description: desc,
+        enabled,
+        requires_web,
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal MCP inspection helper bundles resolved binary paths and config"
+)]
+fn inspect_single_mcp_server(
+    pool: &McpSessionPool,
+    name: String,
+    srv: &Value,
+    data_dir_str: &str,
+    mcp_bin: Option<&str>,
+    radio_bin: Option<&str>,
+    mcp_cfg: &crate::config::McpConfig,
+    radio_enabled: bool,
+) -> (bool, McpServerInfo) {
+    let is_builtin = name == "gremlin_tools" || name == "radio";
+    let raw_cmd = srv["command"].as_str().unwrap_or("").to_string();
+    let mut args: Vec<String> = srv["args"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    for item in &mut args {
+        if item == "${USER_DATA_DIR}" {
+            item.clone_from(&data_dir_str.to_string());
+        }
+    }
+    let resolved_cmd = if name == "gremlin_tools" {
+        // Always pass --allow-web during inspection so web tools appear in Section A with their toggle state
+        if !args.iter().any(|a| a == "--allow-web") {
+            args.push("--allow-web".to_string());
+        }
+        mcp_bin.unwrap_or(&raw_cmd).to_string()
+    } else if name == "radio" {
+        radio_bin.unwrap_or(&raw_cmd).to_string()
+    } else {
+        raw_cmd.clone()
+    };
+    let server_enabled = if name == "radio" {
+        radio_enabled && mcp_cfg.is_server_enabled(&name)
+    } else {
+        mcp_cfg.is_server_enabled(&name)
+    };
+    let (tools, error) = match pool.list_tools(&resolved_cmd, &args) {
+        Ok(raw_tools) => (
+            raw_tools
+                .into_iter()
+                .filter_map(|t| map_mcp_tool_info(t, mcp_cfg))
+                .collect(),
+            None,
+        ),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    };
+    (
+        is_builtin,
+        McpServerInfo {
+            name,
+            builtin: is_builtin,
+            enabled: server_enabled,
+            command: raw_cmd,
+            args,
+            tools,
+            error,
+        },
+    )
 }
 
 impl SidecarSupervisor {
@@ -571,87 +668,23 @@ impl SidecarSupervisor {
         let pool = Arc::clone(&self.mcp_pool);
 
         tokio::task::spawn_blocking(move || {
-            let mut builtin_servers = Vec::new();
-            let mut user_servers = Vec::new();
-
-            for (name, srv) in servers {
-                let is_builtin = name == "gremlin_tools" || name == "radio";
-                let raw_cmd = srv["command"].as_str().unwrap_or("").to_string();
-                let mut args: Vec<String> = srv["args"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                for item in &mut args {
-                    if item == "${USER_DATA_DIR}" {
-                        item.clone_from(&data_dir_str);
-                    }
-                }
-                let resolved_cmd = if name == "gremlin_tools" {
-                    // Always pass --allow-web during inspection so web tools appear in Section A with their toggle state
-                    if !args.iter().any(|a| a == "--allow-web") {
-                        args.push("--allow-web".to_string());
-                    }
-                    mcp_bin.clone().unwrap_or_else(|| raw_cmd.clone())
-                } else if name == "radio" {
-                    radio_bin.clone().unwrap_or_else(|| raw_cmd.clone())
-                } else {
-                    raw_cmd.clone()
-                };
-
-                let server_enabled = if name == "radio" {
-                    radio_enabled && mcp_cfg.is_server_enabled(&name)
-                } else {
-                    mcp_cfg.is_server_enabled(&name)
-                };
-                let (tools, error) = match pool.list_tools(&resolved_cmd, &args) {
-                    Ok(raw_tools) => {
-                        let mapped = raw_tools
-                            .into_iter()
-                            .filter_map(|t| {
-                                let tname = t["name"].as_str()?.to_string();
-                                let desc = t["description"].as_str().unwrap_or("").to_string();
-                                let requires_web = matches!(
-                                    tname.as_str(),
-                                    "web_dict_lookup"
-                                        | "wiki_lookup"
-                                        | "geocode_place"
-                                        | "get_current_weather"
-                                        | "get_forecast"
-                                );
-                                let tool_enabled = mcp_cfg.is_tool_enabled(&tname);
-                                Some(McpToolInfo {
-                                    name: tname,
-                                    description: desc,
-                                    enabled: tool_enabled,
-                                    requires_web,
-                                })
-                            })
-                            .collect();
-                        (mapped, None)
-                    }
-                    Err(e) => (Vec::new(), Some(e.to_string())),
-                };
-
-                let info = McpServerInfo {
-                    name,
-                    builtin: is_builtin,
-                    enabled: server_enabled,
-                    command: raw_cmd,
-                    args,
-                    tools,
-                    error,
-                };
-                if is_builtin {
-                    builtin_servers.push(info);
-                } else {
-                    user_servers.push(info);
-                }
-            }
+            let (builtins, users): (Vec<_>, Vec<_>) = servers
+                .into_iter()
+                .map(|(name, srv)| {
+                    inspect_single_mcp_server(
+                        &pool,
+                        name,
+                        &srv,
+                        &data_dir_str,
+                        mcp_bin.as_deref(),
+                        radio_bin.as_deref(),
+                        &mcp_cfg,
+                        radio_enabled,
+                    )
+                })
+                .partition(|(is_builtin, _)| *is_builtin);
+            let builtin_servers = builtins.into_iter().map(|(_, info)| info).collect();
+            let mut user_servers: Vec<_> = users.into_iter().map(|(_, info)| info).collect();
 
             user_servers.sort_by_key(|s| s.name.to_ascii_lowercase());
             Ok(McpOverview {
@@ -855,22 +888,23 @@ fn discover_all_mcp_tools_sync(
             .unwrap_or_default();
         let tools = pool.list_tools(cmd, &args)?;
         for t in tools {
-            if let Some(tname) = t["name"].as_str() {
-                if !cfg.mcp.is_tool_enabled(tname) {
-                    continue;
-                }
-                let desc = t["description"].as_str().unwrap_or("").to_string();
-                routes.insert(tname.to_string(), (cmd.to_string(), args.clone()));
-                summaries.push((tname.to_string(), desc.clone()));
-                openai_tools.push(json!({
-                    "type": "function",
-                    "function": {
-                        "name": tname,
-                        "description": desc,
-                        "parameters": t["inputSchema"].clone()
-                    }
-                }));
+            let Some(tname) = t["name"].as_str() else {
+                continue;
+            };
+            if !cfg.mcp.is_tool_enabled(tname) {
+                continue;
             }
+            let desc = t["description"].as_str().unwrap_or("").to_string();
+            routes.insert(tname.to_string(), (cmd.to_string(), args.clone()));
+            summaries.push((tname.to_string(), desc.clone()));
+            openai_tools.push(json!({
+                "type": "function",
+                "function": {
+                    "name": tname,
+                    "description": desc,
+                    "parameters": t["inputSchema"].clone()
+                }
+            }));
         }
     }
 

@@ -114,21 +114,163 @@ fn emit_if_changed(
         }
     }
     if let Some(rs_path) = radio_state_path {
-        if let Ok(meta) = fs::metadata(rs_path) {
-            let stamp = (meta.modified().ok(), meta.len());
-            if state.last_radio_meta.as_ref() != Some(&stamp) {
-                state.last_radio_meta = Some(stamp);
-                if let Ok(raw) = fs::read_to_string(rs_path) {
-                    if state.last_radio_snapshot.as_deref() != Some(raw.as_str()) {
-                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                            state.last_radio_snapshot = Some(raw);
-                            if let Err(err) = app.emit("gremlin://radio-state", &val) {
-                                tracing::warn!(error = %err, "Failed emitting radio-state event");
-                            }
-                        }
-                    }
+        emit_radio_state_if_changed(app, rs_path, state);
+    }
+}
+
+fn emit_radio_state_if_changed(app: &AppHandle, rs_path: &Path, state: &mut WatcherSnapshots) {
+    let Ok(meta) = fs::metadata(rs_path) else {
+        return;
+    };
+    let stamp = (meta.modified().ok(), meta.len());
+    if state.last_radio_meta.as_ref() == Some(&stamp) {
+        return;
+    }
+    state.last_radio_meta = Some(stamp);
+    let Ok(raw) = fs::read_to_string(rs_path) else {
+        return;
+    };
+    if state.last_radio_snapshot.as_deref() == Some(raw.as_str()) {
+        return;
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    state.last_radio_snapshot = Some(raw);
+    if let Err(err) = app.emit("gremlin://radio-state", &val) {
+        tracing::warn!(error = %err, "Failed emitting radio-state event");
+    }
+}
+
+fn poll_badges_until_shutdown(
+    app: &AppHandle,
+    badges_dir: &Path,
+    radio_state_path: Option<&Path>,
+    shutdown: &AtomicBool,
+    snapshots: &mut WatcherSnapshots,
+) {
+    while !shutdown.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(500));
+        if shutdown.load(Ordering::Relaxed) {
+            break;
+        }
+        emit_if_changed(app, badges_dir, radio_state_path, snapshots);
+    }
+}
+
+fn debounce_watcher_events(
+    rx: &mpsc::Receiver<notify::Result<Event>>,
+    badges_dir: &Path,
+    radio_state_path: Option<&Path>,
+    shutdown: &AtomicBool,
+    mut should_check: bool,
+) -> bool {
+    let deadline = Instant::now() + DEBOUNCE_WINDOW;
+    while !shutdown.load(Ordering::Relaxed) {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        match rx.recv_timeout(remaining) {
+            Ok(Ok(ev)) => {
+                if ev
+                    .paths
+                    .iter()
+                    .any(|p| is_relevant_path(p, badges_dir, radio_state_path))
+                {
+                    should_check = true;
                 }
             }
+            Ok(Err(err)) => {
+                tracing::warn!(error = %err, "Filesystem watcher error during debounce");
+            }
+            Err(_) => break,
+        }
+    }
+    should_check
+}
+
+fn run_badge_watcher_loop(
+    app: AppHandle,
+    badges_dir: PathBuf,
+    radio_state_path: Option<PathBuf>,
+    watch_root: PathBuf,
+    shutdown: Arc<AtomicBool>,
+) {
+    let mut snapshots = WatcherSnapshots::default();
+    emit_if_changed(
+        &app,
+        &badges_dir,
+        radio_state_path.as_deref(),
+        &mut snapshots,
+    );
+
+    let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
+    let mut watcher = match RecommendedWatcher::new(tx, Config::default()) {
+        Ok(w) => w,
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "Failed to initialize filesystem watcher; falling back to 500ms polling"
+            );
+            poll_badges_until_shutdown(
+                &app,
+                &badges_dir,
+                radio_state_path.as_deref(),
+                &shutdown,
+                &mut snapshots,
+            );
+            return;
+        }
+    };
+
+    if let Err(err) = watcher.watch(&watch_root, RecursiveMode::Recursive) {
+        tracing::warn!(
+            path = %watch_root.display(),
+            error = %err,
+            "Failed to watch data directory; falling back to 500ms polling"
+        );
+        poll_badges_until_shutdown(
+            &app,
+            &badges_dir,
+            radio_state_path.as_deref(),
+            &shutdown,
+            &mut snapshots,
+        );
+        return;
+    }
+
+    tracing::info!(path = %watch_root.display(), "Started event-driven badge & radio watcher");
+
+    while !shutdown.load(Ordering::Relaxed) {
+        let first_res = match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(ev) => ev,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        let initial_hit = match first_res {
+            Ok(ev) => ev
+                .paths
+                .iter()
+                .any(|p| is_relevant_path(p, &badges_dir, radio_state_path.as_deref())),
+            Err(err) => {
+                tracing::warn!(error = %err, "Filesystem watcher error");
+                false
+            }
+        };
+        let should_check = debounce_watcher_events(
+            &rx,
+            &badges_dir,
+            radio_state_path.as_deref(),
+            &shutdown,
+            initial_hit,
+        );
+        if should_check && !shutdown.load(Ordering::Relaxed) {
+            emit_if_changed(
+                &app,
+                &badges_dir,
+                radio_state_path.as_deref(),
+                &mut snapshots,
+            );
         }
     }
 }
@@ -159,107 +301,7 @@ pub fn spawn_badge_watcher(app: AppHandle, badges_dir: PathBuf, shutdown: Arc<At
     if let Err(err) = std::thread::Builder::new()
         .name("gremlin-badge-watcher".to_string())
         .spawn(move || {
-            let mut snapshots = WatcherSnapshots::default();
-            emit_if_changed(
-                &app,
-                &badges_dir,
-                radio_state_path.as_deref(),
-                &mut snapshots,
-            );
-
-            let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
-            let mut watcher = match RecommendedWatcher::new(tx, Config::default()) {
-                Ok(w) => w,
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err,
-                        "Failed to initialize filesystem watcher; falling back to 500ms polling"
-                    );
-                    while !shutdown.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(500));
-                        if shutdown.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        emit_if_changed(
-                            &app,
-                            &badges_dir,
-                            radio_state_path.as_deref(),
-                            &mut snapshots,
-                        );
-                    }
-                    return;
-                }
-            };
-
-            if let Err(err) = watcher.watch(&watch_root, RecursiveMode::Recursive) {
-                tracing::warn!(
-                    path = %watch_root.display(),
-                    error = %err,
-                    "Failed to watch data directory; falling back to 500ms polling"
-                );
-                while !shutdown.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(500));
-                    if shutdown.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    emit_if_changed(
-                        &app,
-                        &badges_dir,
-                        radio_state_path.as_deref(),
-                        &mut snapshots,
-                    );
-                }
-                return;
-            }
-
-            tracing::info!(path = %watch_root.display(), "Started event-driven badge & radio watcher");
-
-            while !shutdown.load(Ordering::Relaxed) {
-                let first_res = match rx.recv_timeout(Duration::from_millis(500)) {
-                    Ok(ev) => ev,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
-                let mut should_check = match first_res {
-                    Ok(ev) => ev
-                        .paths
-                        .iter()
-                        .any(|p| is_relevant_path(p, &badges_dir, radio_state_path.as_deref())),
-                    Err(err) => {
-                        tracing::warn!(error = %err, "Filesystem watcher error");
-                        false
-                    }
-                };
-
-                let deadline = Instant::now() + DEBOUNCE_WINDOW;
-                while !shutdown.load(Ordering::Relaxed) {
-                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                        break;
-                    };
-                    match rx.recv_timeout(remaining) {
-                        Ok(Ok(ev)) => {
-                            if ev.paths.iter().any(|p| {
-                                is_relevant_path(p, &badges_dir, radio_state_path.as_deref())
-                            }) {
-                                should_check = true;
-                            }
-                        }
-                        Ok(Err(err)) => {
-                            tracing::warn!(error = %err, "Filesystem watcher error during debounce");
-                        }
-                        Err(_) => break,
-                    }
-                }
-
-                if should_check && !shutdown.load(Ordering::Relaxed) {
-                    emit_if_changed(
-                        &app,
-                        &badges_dir,
-                        radio_state_path.as_deref(),
-                        &mut snapshots,
-                    );
-                }
-            }
+            run_badge_watcher_loop(app, badges_dir, radio_state_path, watch_root, shutdown);
         })
     {
         tracing::error!(

@@ -277,13 +277,7 @@ impl LexicalEngine {
                     db_path.display()
                 )));
             }
-            if let Ok(mut stmt) = conn.prepare("SELECT word FROM user_dictionary") {
-                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                    for w in rows.flatten() {
-                        user_words.insert(w.trim().to_ascii_lowercase());
-                    }
-                }
-            }
+            load_user_words(&conn, &mut user_words);
             Some(conn)
         } else if zst_path.is_file() {
             let bg_zst = zst_path;
@@ -428,29 +422,8 @@ impl LexicalEngine {
                     context: "Failed to prepare lexicon lemma query".to_string(),
                     source,
                 })?;
-            let mut lrows = lstmt
-                .query(params![clean])
-                .map_err(|source| LexicalError::Sqlite {
-                    context: "Failed to query lexicon lemma".to_string(),
-                    source,
-                })?;
-            if let Some(row) = lrows.next().map_err(|source| LexicalError::Sqlite {
-                context: "Row read error".to_string(),
-                source,
-            })? {
-                let lemma: String = row.get(0).map_err(|source| LexicalError::Sqlite {
-                    context: "Row column error".to_string(),
-                    source,
-                })?;
-                let flags: i64 = row.get(1).map_err(|source| LexicalError::Sqlite {
-                    context: "Row column error".to_string(),
-                    source,
-                })?;
-                if !lemma.is_empty() && (flags & i64::from(FLAG_KNOWN_MISSPELLING)) == 0 {
-                    if let Some(entry) = Self::query_cold_entry(conn, &lemma, &lemma)? {
-                        return Ok(Some(entry));
-                    }
-                }
+            if let Some(entry) = Self::query_lemma_cold_entry(conn, &mut lstmt, &clean)? {
+                return Ok(Some(entry));
             }
 
             let mut ustmt = conn
@@ -497,6 +470,38 @@ impl LexicalEngine {
         })?;
 
         Ok(found.flatten())
+    }
+
+    fn query_lemma_cold_entry(
+        conn: &Connection,
+        lstmt: &mut rusqlite::CachedStatement<'_>,
+        clean: &str,
+    ) -> Result<Option<DictEntry>, LexicalError> {
+        let mut lrows = lstmt
+            .query(params![clean])
+            .map_err(|source| LexicalError::Sqlite {
+                context: "Failed to query lexicon lemma".to_string(),
+                source,
+            })?;
+        let Some(row) = lrows.next().map_err(|source| LexicalError::Sqlite {
+            context: "Row read error".to_string(),
+            source,
+        })?
+        else {
+            return Ok(None);
+        };
+        let lemma: String = row.get(0).map_err(|source| LexicalError::Sqlite {
+            context: "Row column error".to_string(),
+            source,
+        })?;
+        let flags: i64 = row.get(1).map_err(|source| LexicalError::Sqlite {
+            context: "Row column error".to_string(),
+            source,
+        })?;
+        if lemma.is_empty() || (flags & i64::from(FLAG_KNOWN_MISSPELLING)) != 0 {
+            return Ok(None);
+        }
+        Self::query_cold_entry(conn, &lemma, &lemma)
     }
 
     fn query_cold_entry(
@@ -703,51 +708,10 @@ impl LexicalEngine {
         }
 
         if let Some(packed) = self.lexicon_fst.get(lower.as_bytes()) {
-            let (_weight, _pos_mask, flags) = unpack_lexicon_meta(packed);
-
-            if (flags & FLAG_KNOWN_MISSPELLING) != 0 {
-                if let Some(target) = self.lookup_lexicon_lemma(&lower) {
-                    let suggestion = if is_capitalized {
-                        capitalize_first(&target)
-                    } else {
-                        target
-                    };
-                    let issue = LexicalIssue {
-                        start: 0,
-                        end: word.len(),
-                        original: word.to_string(),
-                        suggestion: suggestion.clone(),
-                        message: format!(
-                            "Known variant or misspelling: did you mean '{suggestion}'?"
-                        ),
-                        kind: "spelling".to_string(),
-                        alternatives: vec![suggestion.clone()],
-                    };
-                    return Ok(LexicalReport {
-                        skipped_as_noise: false,
-                        tier_used: 1,
-                        elapsed_micros: start.elapsed().as_micros(),
-                        original: word.to_string(),
-                        corrected: suggestion,
-                        issues: vec![issue],
-                        dict_entry: None,
-                    });
-                }
-            } else {
-                let is_obsolete_only = (flags & FLAG_OBSOLETE_ARCHAIC) != 0;
-                let is_lowercase_proper_only = (flags & FLAG_PROPER_NOUN) != 0 && !is_capitalized;
-                if !is_obsolete_only && !is_lowercase_proper_only {
-                    let dict_entry = self.lookup_word(&lower)?;
-                    return Ok(LexicalReport {
-                        skipped_as_noise: false,
-                        tier_used: 1,
-                        elapsed_micros: start.elapsed().as_micros(),
-                        original: word.to_string(),
-                        corrected: word.to_string(),
-                        issues: Vec::new(),
-                        dict_entry,
-                    });
-                }
+            if let Some(report) =
+                self.inspect_fst_exact_word(word, &lower, is_capitalized, packed, start)?
+            {
+                return Ok(report);
             }
         }
 
@@ -893,6 +857,68 @@ impl LexicalEngine {
         ))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Exact FST word inspection helper forwards borrowed word slices and timing instant"
+    )]
+    fn inspect_fst_exact_word(
+        &self,
+        word: &str,
+        lower: &str,
+        is_capitalized: bool,
+        packed: u64,
+        start: Instant,
+    ) -> Result<Option<LexicalReport>, LexicalError> {
+        let (_weight, _pos_mask, flags) = unpack_lexicon_meta(packed);
+        if (flags & FLAG_KNOWN_MISSPELLING) != 0 {
+            let Some(target) = self.lookup_lexicon_lemma(lower) else {
+                return Ok(None);
+            };
+            let suggestion = if is_capitalized {
+                capitalize_first(&target)
+            } else {
+                target
+            };
+            let issue = LexicalIssue {
+                start: 0,
+                end: word.len(),
+                original: word.to_string(),
+                suggestion: suggestion.clone(),
+                message: format!("Known variant or misspelling: did you mean '{suggestion}'?"),
+                kind: "spelling".to_string(),
+                alternatives: vec![suggestion.clone()],
+            };
+            return Ok(Some(LexicalReport {
+                skipped_as_noise: false,
+                tier_used: 1,
+                elapsed_micros: start.elapsed().as_micros(),
+                original: word.to_string(),
+                corrected: suggestion,
+                issues: vec![issue],
+                dict_entry: None,
+            }));
+        }
+        let is_obsolete_only = (flags & FLAG_OBSOLETE_ARCHAIC) != 0;
+        let is_lowercase_proper_only = (flags & FLAG_PROPER_NOUN) != 0 && !is_capitalized;
+        if is_obsolete_only || is_lowercase_proper_only {
+            return Ok(None);
+        }
+        let dict_entry = self.lookup_word(lower)?;
+        Ok(Some(LexicalReport {
+            skipped_as_noise: false,
+            tier_used: 1,
+            elapsed_micros: start.elapsed().as_micros(),
+            original: word.to_string(),
+            corrected: word.to_string(),
+            issues: Vec::new(),
+            dict_entry,
+        }))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal spelling refinement helper updates replacement and alternatives in place"
+    )]
     fn refine_spelling_replacement(
         &self,
         lint: &harper_core::linting::Lint,
@@ -928,21 +954,7 @@ impl LexicalEngine {
         chars: &[char],
         raw_issues: &mut Vec<(LexicalIssue, bool)>,
     ) {
-        let mut tokens: Vec<(usize, usize, String)> = Vec::new();
-        let mut i = 0;
-        while i < chars.len() {
-            if chars[i].is_ascii_alphabetic() {
-                let start = i;
-                while i < chars.len() && (chars[i].is_ascii_alphabetic() || chars[i] == '-') {
-                    i += 1;
-                }
-                let word: String = chars[start..i].iter().collect();
-                tokens.push((start, i, word));
-            } else {
-                i += 1;
-            }
-        }
-
+        let tokens = tokenize_alpha_words(chars);
         for pair in tokens.windows(2) {
             let (s1, _e1, w1) = &pair[0];
             let (_s2, e2, w2) = &pair[1];
@@ -954,32 +966,33 @@ impl LexicalEngine {
             if !is_double_comp && !is_double_sup {
                 continue;
             }
-
-            if let Some(packed) = self.lexicon_fst.get(l2.as_bytes()) {
-                let (_weight, pos_mask, flags) = unpack_lexicon_meta(packed);
-                if (pos_mask & POS_ADJ) != 0 && (flags & FLAG_KNOWN_MISSPELLING) == 0 {
-                    let orig_phrase: String = chars[*s1..*e2].iter().collect();
-                    let suggestion = if w1.chars().next().is_some_and(char::is_uppercase) {
-                        capitalize_first(&l2)
-                    } else {
-                        l2
-                    };
-                    raw_issues.push((
-                        LexicalIssue {
-                            start: *s1,
-                            end: *e2,
-                            original: orig_phrase,
-                            suggestion: suggestion.clone(),
-                            message: format!(
-                                "Double comparative/superlative: '{w2}' already carries the inflection."
-                            ),
-                            kind: "grammar".to_string(),
-                            alternatives: vec![suggestion],
-                        },
-                        false,
-                    ));
-                }
+            let Some(packed) = self.lexicon_fst.get(l2.as_bytes()) else {
+                continue;
+            };
+            let (_weight, pos_mask, flags) = unpack_lexicon_meta(packed);
+            if (pos_mask & POS_ADJ) == 0 || (flags & FLAG_KNOWN_MISSPELLING) != 0 {
+                continue;
             }
+            let orig_phrase: String = chars[*s1..*e2].iter().collect();
+            let suggestion = if w1.chars().next().is_some_and(char::is_uppercase) {
+                capitalize_first(&l2)
+            } else {
+                l2
+            };
+            raw_issues.push((
+                LexicalIssue {
+                    start: *s1,
+                    end: *e2,
+                    original: orig_phrase,
+                    suggestion: suggestion.clone(),
+                    message: format!(
+                        "Double comparative/superlative: '{w2}' already carries the inflection."
+                    ),
+                    kind: "grammar".to_string(),
+                    alternatives: vec![suggestion],
+                },
+                false,
+            ));
         }
     }
 
@@ -999,18 +1012,83 @@ impl LexicalEngine {
         .flatten()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal FST candidate search helper updates candidate pool in place"
+    )]
+    fn insert_fst_lev_candidates(
+        &self,
+        query: &str,
+        lower: &str,
+        max_dist: u32,
+        max_ed: Option<usize>,
+        pool: &mut HashMap<String, (usize, u32, u16, bool)>,
+    ) {
+        let Ok(lev) = Levenshtein::new(query, max_dist) else {
+            return;
+        };
+        let mut stream = self.lexicon_fst.search(lev).into_stream();
+        while let Some((key_bytes, packed)) = stream.next() {
+            let Ok(term) = std::str::from_utf8(key_bytes) else {
+                continue;
+            };
+            if term == lower || term.is_empty() || term.contains(' ') {
+                continue;
+            }
+            let (weight, pos_mask, flags) = unpack_lexicon_meta(packed);
+            if (flags & (FLAG_KNOWN_MISSPELLING | FLAG_OBSOLETE_ARCHAIC)) != 0 {
+                continue;
+            }
+            let ed = damerau_levenshtein(lower, term);
+            if max_ed.is_some_and(|cap| ed > cap) {
+                continue;
+            }
+            pool.entry(term.to_string())
+                .or_insert((ed, weight, pos_mask, false));
+        }
+    }
+
+    fn insert_transposition_candidates(
+        &self,
+        lower: &str,
+        pool: &mut HashMap<String, (usize, u32, u16, bool)>,
+    ) {
+        let lower_chars: Vec<char> = lower.chars().collect();
+        if lower_chars.len() < 2 {
+            return;
+        }
+        for idx in 0..(lower_chars.len() - 1) {
+            if lower_chars[idx] == lower_chars[idx + 1] {
+                continue;
+            }
+            let mut swapped = lower_chars.clone();
+            swapped.swap(idx, idx + 1);
+            let cand: String = swapped.into_iter().collect();
+            let Some(packed) = self.lexicon_fst.get(cand.as_bytes()) else {
+                continue;
+            };
+            let (weight, pos_mask, flags) = unpack_lexicon_meta(packed);
+            if (flags & (FLAG_KNOWN_MISSPELLING | FLAG_OBSOLETE_ARCHAIC)) == 0 {
+                pool.entry(cand).or_insert((1, weight, pos_mask, false));
+            }
+        }
+    }
+
     fn lookup_lexicon_ipa_batch(&self, words: &[String]) -> HashMap<String, String> {
         let mut out = HashMap::new();
         let _ = self.with_db_conn(|conn| {
-            if let Ok(mut stmt) = conn.prepare_cached("SELECT ipa FROM lexicon WHERE word = ?1") {
-                for w in words {
-                    if let Ok(ipa) = stmt.query_row(params![w], |r| r.get::<_, String>(0)) {
-                        if !ipa.is_empty() {
-                            out.insert(w.clone(), ipa);
-                        }
-                    }
-                }
-            }
+            let Ok(mut stmt) = conn.prepare_cached("SELECT ipa FROM lexicon WHERE word = ?1")
+            else {
+                return Ok(());
+            };
+            out.extend(words.iter().filter_map(|w| {
+                let ipa = stmt
+                    .query_row(params![w], |r| r.get::<_, String>(0))
+                    .ok()?
+                    .trim()
+                    .to_string();
+                (!ipa.is_empty()).then(|| (w.clone(), ipa))
+            }));
             Ok(())
         });
         out
@@ -1027,69 +1105,15 @@ impl LexicalEngine {
         let max_dist: u32 = if (4..=18).contains(&char_len) { 2 } else { 1 };
 
         // 1. Memory-mapped FST Levenshtein DFA search across the entire Kaikki lexicon
-        if let Ok(lev) = Levenshtein::new(&lower, max_dist) {
-            let mut stream = self.lexicon_fst.search(lev).into_stream();
-            while let Some((key_bytes, packed)) = stream.next() {
-                let Ok(term) = std::str::from_utf8(key_bytes) else {
-                    continue;
-                };
-                if term == lower || term.is_empty() || term.contains(' ') {
-                    continue;
-                }
-                let (weight, pos_mask, flags) = unpack_lexicon_meta(packed);
-                if (flags & (FLAG_KNOWN_MISSPELLING | FLAG_OBSOLETE_ARCHAIC)) != 0 {
-                    continue;
-                }
-                let ed = damerau_levenshtein(&lower, term);
-                pool.insert(term.to_string(), (ed, weight, pos_mask, false));
-            }
-        }
-
+        self.insert_fst_lev_candidates(&lower, &lower, max_dist, None, &mut pool);
         // 2. O(1) adjacent transposition probes (e.g. "teh" -> "the", "recieve" -> "receive")
-        let lower_chars: Vec<char> = lower.chars().collect();
-        if lower_chars.len() >= 2 {
-            for idx in 0..(lower_chars.len() - 1) {
-                if lower_chars[idx] == lower_chars[idx + 1] {
-                    continue;
-                }
-                let mut swapped = lower_chars.clone();
-                swapped.swap(idx, idx + 1);
-                let cand: String = swapped.into_iter().collect();
-                if let Some(packed) = self.lexicon_fst.get(cand.as_bytes()) {
-                    let (weight, pos_mask, flags) = unpack_lexicon_meta(packed);
-                    if (flags & (FLAG_KNOWN_MISSPELLING | FLAG_OBSOLETE_ARCHAIC)) == 0 {
-                        pool.entry(cand).or_insert((1, weight, pos_mask, false));
-                    }
-                }
-            }
-        }
-
+        self.insert_transposition_candidates(&lower, &mut pool);
         // 3. Phonetic-rewrite probes for multi-char sound substitutions (e.g. "fonetik" -> "phonetic")
         if char_len >= 5 {
             for variant in phonetic_rewrite_variants(&lower) {
-                if let Ok(lev) = Levenshtein::new(&variant, 1) {
-                    let mut stream = self.lexicon_fst.search(lev).into_stream();
-                    while let Some((key_bytes, packed)) = stream.next() {
-                        let Ok(term) = std::str::from_utf8(key_bytes) else {
-                            continue;
-                        };
-                        if term == lower || term.is_empty() || term.contains(' ') {
-                            continue;
-                        }
-                        let (weight, pos_mask, flags) = unpack_lexicon_meta(packed);
-                        if (flags & (FLAG_KNOWN_MISSPELLING | FLAG_OBSOLETE_ARCHAIC)) != 0 {
-                            continue;
-                        }
-                        let ed = damerau_levenshtein(&lower, term);
-                        if ed <= 4 {
-                            pool.entry(term.to_string())
-                                .or_insert((ed, weight, pos_mask, false));
-                        }
-                    }
-                }
+                self.insert_fst_lev_candidates(&variant, &lower, 1, Some(4), &mut pool);
             }
         }
-
         // 4. Incorporate Harper suggestions with FST prominence weights
         for (idx, extra) in harper_extras.iter().enumerate() {
             let term = extra.trim().to_ascii_lowercase();
@@ -1102,13 +1126,8 @@ impl LexicalEngine {
             });
             let ed = damerau_levenshtein(&lower, &term);
             let is_top = idx == 0;
-            pool.entry(term)
-                .and_modify(|e| {
-                    if is_top {
-                        e.3 = true;
-                    }
-                })
-                .or_insert((ed, weight, pos_mask, is_top));
+            let entry = pool.entry(term).or_insert((ed, weight, pos_mask, is_top));
+            entry.3 |= is_top;
         }
 
         // Trim to top 25 candidates by (edit_distance, Reverse(weight)) before SQLite IPA lookup
@@ -1128,33 +1147,7 @@ impl LexicalEngine {
 
         let mut scored: Vec<(f64, String)> = pre_ranked
             .into_iter()
-            .map(|(cand, ed, weight, pos_mask, is_harper_top)| {
-                let cand_skel = phonetic_skeleton(&cand);
-                let mut score = (ed as f64) * 1.8;
-                if lower.len() >= 4 && !orig_skel.is_empty() {
-                    if cand_skel == orig_skel {
-                        score -= 1.65;
-                    } else if damerau_levenshtein(&orig_skel, &cand_skel) == 1 {
-                        score -= 0.45;
-                    }
-                    if orig_skel.chars().next() == cand_skel.chars().next() {
-                        score -= 0.20;
-                    }
-                }
-                if (pos_mask & 0x00F0) != 0 {
-                    score -= 0.35;
-                }
-                if is_harper_top {
-                    score -= 0.25;
-                }
-                if let Some(ipa) = ipa_map.get(&cand) {
-                    if !ipa.is_empty() {
-                        score -= 0.10;
-                    }
-                }
-                score = 0.12f64.mul_add(-f64::from(weight.max(1)).ln(), score);
-                (score, cand)
-            })
+            .map(|item| score_spelling_candidate(item, lower.len(), &orig_skel, &ipa_map))
             .collect();
 
         scored.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -1223,6 +1216,45 @@ fn phonetic_rewrite_variants(word: &str) -> Vec<String> {
     out
 }
 
+fn map_phonetic_chars(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut mapped = String::with_capacity(bytes.len());
+    for i in 0..bytes.len() {
+        let ch = bytes[i] as char;
+        let prev = (i > 0).then(|| bytes[i - 1] as char);
+        let next = bytes.get(i + 1).map(|&b| b as char);
+        let mapped_ch = match ch {
+            'c' if matches!(next, Some('e' | 'i' | 'y')) => 's',
+            'c' | 'q' => 'k',
+            'g' if matches!(next, Some('e' | 'i' | 'y')) => 'j',
+            'z' => 's',
+            'v' => 'f',
+            'h' if matches!(prev, Some('a' | 'e' | 'i' | 'o' | 'u')) => continue,
+            other => other,
+        };
+        if !mapped.ends_with(mapped_ch) {
+            mapped.push(mapped_ch);
+        }
+    }
+    mapped
+}
+
+fn collapse_phonetic_vowels(mapped: &str) -> String {
+    let chars: Vec<char> = mapped.chars().collect();
+    let mut out = String::with_capacity(chars.len());
+    for (idx, &ch) in chars.iter().enumerate() {
+        let is_vowel = matches!(ch, 'a' | 'e' | 'i' | 'o' | 'u' | 'y');
+        if idx == 0 {
+            out.push(if is_vowel { 'a' } else { ch });
+        } else if idx == chars.len() - 1 && matches!(ch, 'y' | 'i') {
+            out.push('i');
+        } else if !is_vowel {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn phonetic_skeleton(word: &str) -> String {
     let clean: String = word
         .chars()
@@ -1241,16 +1273,13 @@ fn phonetic_skeleton(word: &str) -> String {
         ("wr", "r"),
         ("ps", "s"),
         ("wh", "w"),
+        ("x", "s"),
     ] {
         if let Some(rest) = s.strip_prefix(prefix) {
             s = format!("{repl}{rest}");
             break;
         }
     }
-    if let Some(rest) = s.strip_prefix('x') {
-        s = format!("s{rest}");
-    }
-
     s = s
         .replace("tion", "Xn")
         .replace("sion", "Xn")
@@ -1264,61 +1293,7 @@ fn phonetic_skeleton(word: &str) -> String {
         .replace("ough", "of")
         .replace("augh", "af")
         .replace("gh", "");
-
-    let bytes = s.as_bytes();
-    let mut mapped = String::with_capacity(bytes.len());
-    for i in 0..bytes.len() {
-        let ch = bytes[i] as char;
-        let prev = if i > 0 {
-            Some(bytes[i - 1] as char)
-        } else {
-            None
-        };
-        let next = bytes.get(i + 1).map(|&b| b as char);
-        let mapped_ch = match ch {
-            'c' => {
-                if matches!(next, Some('e' | 'i' | 'y')) {
-                    's'
-                } else {
-                    'k'
-                }
-            }
-            'g' => {
-                if matches!(next, Some('e' | 'i' | 'y')) {
-                    'j'
-                } else {
-                    'g'
-                }
-            }
-            'q' => 'k',
-            'z' => 's',
-            'v' => 'f',
-            'h' => {
-                if matches!(prev, Some('a' | 'e' | 'i' | 'o' | 'u')) {
-                    continue;
-                }
-                'h'
-            }
-            other => other,
-        };
-        if !mapped.ends_with(mapped_ch) {
-            mapped.push(mapped_ch);
-        }
-    }
-
-    let chars: Vec<char> = mapped.chars().collect();
-    let mut out = String::with_capacity(chars.len());
-    for (idx, &ch) in chars.iter().enumerate() {
-        let is_vowel = matches!(ch, 'a' | 'e' | 'i' | 'o' | 'u' | 'y');
-        if idx == 0 {
-            out.push(if is_vowel { 'a' } else { ch });
-        } else if idx == chars.len() - 1 && matches!(ch, 'y' | 'i') {
-            out.push('i');
-        } else if !is_vowel {
-            out.push(ch);
-        }
-    }
-    out
+    collapse_phonetic_vowels(&map_phonetic_chars(&s))
 }
 
 fn damerau_levenshtein(a: &str, b: &str) -> usize {
@@ -1349,34 +1324,7 @@ fn damerau_levenshtein(a: &str, b: &str) -> usize {
     }
 
     if fits_stack {
-        if n == 0 {
-            return m;
-        }
-        if m == 0 {
-            return n;
-        }
-        // Three rolling rows on the stack (~390 bytes) eliminate all heap allocations.
-        let mut prev2 = [0u16; STACK_MAX + 1];
-        let mut prev = [0u16; STACK_MAX + 1];
-        let mut curr = [0u16; STACK_MAX + 1];
-        for (j, cell) in prev.iter_mut().enumerate().take(m + 1) {
-            *cell = j as u16;
-        }
-        for i in 1..=n {
-            curr[0] = i as u16;
-            let a_i = a_buf[i - 1];
-            for j in 1..=m {
-                let cost = u16::from(a_i != b_buf[j - 1]);
-                let mut best = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
-                if i > 1 && j > 1 && a_i == b_buf[j - 2] && a_buf[i - 2] == b_buf[j - 1] {
-                    best = best.min(prev2[j - 2] + 1);
-                }
-                curr[j] = best;
-            }
-            std::mem::swap(&mut prev2, &mut prev);
-            std::mem::swap(&mut prev, &mut curr);
-        }
-        return usize::from(prev[m]);
+        return damerau_levenshtein_stack(&a_buf[..n], &b_buf[..m]);
     }
 
     let a_chars: Vec<char> = a.chars().collect();
@@ -1426,33 +1374,132 @@ fn suggestion_text(orig: &str, suggestion: &Suggestion) -> String {
     }
 }
 
+fn merge_overlap_into(prev: &mut LexicalIssue, issue: LexicalIssue, is_cap: bool) {
+    if is_cap && prev.kind == "spelling" {
+        prev.suggestion = capitalize_first(&prev.suggestion);
+        for alt in &mut prev.alternatives {
+            *alt = capitalize_first(alt);
+        }
+    } else if prev.kind == "capitalization" && issue.kind == "spelling" {
+        prev.suggestion = capitalize_first(&issue.suggestion);
+        prev.alternatives = issue
+            .alternatives
+            .into_iter()
+            .map(|a| capitalize_first(&a))
+            .collect();
+        prev.message = issue.message;
+        prev.kind = issue.kind;
+    }
+}
+
 fn merge_overlapping_issues(mut raw_issues: Vec<(LexicalIssue, bool)>) -> Vec<LexicalIssue> {
     raw_issues.sort_by_key(|(i, _)| (i.start, i.end));
     let mut issues: Vec<LexicalIssue> = Vec::new();
     for (issue, is_cap) in raw_issues {
         if let Some(prev) = issues.last_mut() {
             if issue.start < prev.end {
-                if is_cap && prev.kind == "spelling" {
-                    prev.suggestion = capitalize_first(&prev.suggestion);
-                    for alt in &mut prev.alternatives {
-                        *alt = capitalize_first(alt);
-                    }
-                } else if prev.kind == "capitalization" && issue.kind == "spelling" {
-                    prev.suggestion = capitalize_first(&issue.suggestion);
-                    prev.alternatives = issue
-                        .alternatives
-                        .into_iter()
-                        .map(|a| capitalize_first(&a))
-                        .collect();
-                    prev.message = issue.message;
-                    prev.kind = issue.kind;
-                }
+                merge_overlap_into(prev, issue, is_cap);
                 continue;
             }
         }
         issues.push(issue);
     }
     issues
+}
+
+fn load_user_words(conn: &Connection, user_words: &mut HashSet<String>) {
+    let Ok(mut stmt) = conn.prepare("SELECT word FROM user_dictionary") else {
+        return;
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+        return;
+    };
+    for w in rows.flatten() {
+        user_words.insert(w.trim().to_ascii_lowercase());
+    }
+}
+
+fn tokenize_alpha_words(chars: &[char]) -> Vec<(usize, usize, String)> {
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && (chars[i].is_ascii_alphabetic() || chars[i] == '-') {
+            i += 1;
+        }
+        tokens.push((start, i, chars[start..i].iter().collect()));
+    }
+    tokens
+}
+
+fn score_spelling_candidate(
+    (cand, ed, weight, pos_mask, is_harper_top): (String, usize, u32, u16, bool),
+    lower_len: usize,
+    orig_skel: &str,
+    ipa_map: &HashMap<String, String>,
+) -> (f64, String) {
+    let cand_skel = phonetic_skeleton(&cand);
+    let mut score = (ed as f64) * 1.8;
+    if lower_len >= 4 && !orig_skel.is_empty() {
+        if cand_skel == orig_skel {
+            score -= 1.65;
+        } else if damerau_levenshtein(orig_skel, &cand_skel) == 1 {
+            score -= 0.45;
+        }
+        if orig_skel.chars().next() == cand_skel.chars().next() {
+            score -= 0.20;
+        }
+    }
+    if (pos_mask & 0x00F0) != 0 {
+        score -= 0.35;
+    }
+    if is_harper_top {
+        score -= 0.25;
+    }
+    if ipa_map.get(&cand).is_some_and(|ipa| !ipa.is_empty()) {
+        score -= 0.10;
+    }
+    score = 0.12f64.mul_add(-f64::from(weight.max(1)).ln(), score);
+    (score, cand)
+}
+
+fn damerau_levenshtein_stack(a_buf: &[char], b_buf: &[char]) -> usize {
+    const STACK_MAX: usize = 64;
+    let n = a_buf.len();
+    let m = b_buf.len();
+    if n == 0 {
+        return m;
+    }
+    if m == 0 {
+        return n;
+    }
+    // Three rolling rows on the stack (~390 bytes) eliminate all heap allocations.
+    let mut prev2 = [0u16; STACK_MAX + 1];
+    let mut prev = [0u16; STACK_MAX + 1];
+    let mut curr = [0u16; STACK_MAX + 1];
+    for (j, cell) in prev.iter_mut().enumerate().take(m + 1) {
+        *cell = j as u16;
+    }
+    for i in 1..=n {
+        curr[0] = i as u16;
+        let a_i = a_buf[i - 1];
+        for j in 1..=m {
+            let cost = u16::from(a_i != b_buf[j - 1]);
+            let mut best = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
+            let transposed = i > 1 && j > 1 && a_i == b_buf[j - 2] && a_buf[i - 2] == b_buf[j - 1];
+            if transposed {
+                best = best.min(prev2[j - 2] + 1);
+            }
+            curr[j] = best;
+        }
+        std::mem::swap(&mut prev2, &mut prev);
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    usize::from(prev[m])
 }
 
 #[cfg(test)]

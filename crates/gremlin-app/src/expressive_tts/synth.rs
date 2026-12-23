@@ -113,104 +113,22 @@ pub fn synthesize_from_primed_state_with_nudge<Q: BackendQ<T = f32, B = xn::CpuD
         let (lat_tx, lat_rx) =
             std::sync::mpsc::sync_channel::<Tensor<f32, xn::CpuDevice>>(LATENT_QUEUE_CAP);
 
-        let decode_handle = scope.spawn(move || -> Result<Vec<f32>> {
-            let mut mimi_state = model.init_mimi_state(1)?;
-            let mut out_pcm = Vec::with_capacity(max_gen_frames * 1920);
-            let fade_len = SAMPLE_RATE / 200;
-            let mut fade_in = true;
+        let decode_handle =
+            scope.spawn(move || decode_latent_batches(model, &lat_rx, stop, max_gen_frames));
 
-            while let Ok(first) = lat_rx.recv() {
-                if stop.load(Ordering::Relaxed) {
-                    return Ok(Vec::new());
-                }
-                let mut batch = Vec::with_capacity(MIMI_DECODE_BATCH);
-                batch.push(first);
-                while batch.len() < MIMI_DECODE_BATCH {
-                    match lat_rx.try_recv() {
-                        Ok(next) => batch.push(next),
-                        Err(_) => break,
-                    }
-                }
-                let batched = if batch.len() == 1 {
-                    match batch.pop() {
-                        Some(single) => single,
-                        None => continue,
-                    }
-                } else {
-                    let refs: Vec<&Tensor<f32, xn::CpuDevice>> = batch.iter().collect();
-                    Tensor::cat(&refs, 1)?
-                };
-                let mut chunk = model.decode_latent(&batched, &mut mimi_state)?.to_vec()?;
-                if fade_in {
-                    let n = fade_len.min(chunk.len());
-                    let denom = fade_len.saturating_sub(1).max(1) as f32;
-                    for (i, sample) in chunk[..n].iter_mut().enumerate() {
-                        *sample *= i as f32 / denom;
-                    }
-                    fade_in = false;
-                }
-                out_pcm.extend_from_slice(&chunk);
-            }
-            Ok(out_pcm)
-        });
-
-        let flow_res = (|| -> Result<()> {
-            for step in 0..max_gen_frames {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                let step_temp = if eos_policy.saw_eos() {
-                    0.0
-                } else {
-                    temperature * temp_onset_envelope(step)
-                };
-                rng.set_temperature(step_temp);
-                let input = match prev_lat.as_ref() {
-                    None => ptts::flow_lm::StepInput::Bos { batch: 1 },
-                    Some(lat) => ptts::flow_lm::StepInput::Latent(lat),
-                };
-                let active_step_nudge = if eos_policy.saw_eos() { None } else { nudge };
-                let (lat, is_eos) = if let Some(active) = active_step_nudge {
-                    let step_alpha =
-                        (active.alpha * step_envelope(step)).clamp(ALPHA_MIN, ALPHA_MAX);
-                    model.generate_step_with_hook(&mut state, input, &mut rng, |layer_idx, h| {
-                        if layer_idx == active.layer_idx {
-                            let shape = h.dims().to_vec();
-                            let mut vals = h.to_vec()?;
-                            apply_hidden_hook(
-                                &mut vals,
-                                &HiddenHookParams {
-                                    mood_vec: active.mood_vec,
-                                    alpha: step_alpha,
-                                    gamma_l: active.gamma_l,
-                                    layer_idx,
-                                    profile: &active.profile,
-                                },
-                            )
-                            .map_err(|e| xn::Error::wrap(std::io::Error::other(e.to_string())))?;
-                            Tensor::from_vec(vals, shape, h.device())
-                        } else {
-                            Ok(h)
-                        }
-                    })?
-                } else {
-                    model.generate_step(&mut state, input, &mut rng)?
-                };
-                let gated_eos = is_eos && step >= 4;
-                gen_frames += 1;
-                if lat_tx.send(lat.clone()).is_err() {
-                    break;
-                }
-                prev_lat = Some(lat);
-                if eos_policy.should_stop(gated_eos) {
-                    break;
-                }
-                if eos_policy.saw_eos() {
-                    rng.set_temperature(0.0);
-                }
-            }
-            Ok(())
-        })();
+        let flow_res = run_flow_loop(
+            model,
+            &mut state,
+            &mut rng,
+            &mut eos_policy,
+            &mut prev_lat,
+            &mut gen_frames,
+            max_gen_frames,
+            temperature,
+            nudge,
+            &lat_tx,
+            stop,
+        );
 
         drop(lat_tx);
         let decoded = decode_handle
@@ -409,12 +327,6 @@ where
     Q: BackendQ<T = f32, B = xn::CpuDevice>,
     F: FnMut(Vec<f32>, usize) -> Result<()> + Send,
 {
-    struct RawClauseJob {
-        pcm: Vec<f32>,
-        pause_ms: usize,
-        turn: u64,
-    }
-
     let segments = parse_tagged_stream(tagged_text)?;
     let mut pace = PaceTracker::new();
     let uses_head_b = matches!(
@@ -426,34 +338,17 @@ where
         // Bounded to 2 clauses so Flow LM stays ahead of DSP/IPC without unbounded PCM buffering.
         let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<RawClauseJob>(2);
 
-        let post_handle = scope.spawn(move || -> Result<usize> {
-            let mut emitted = 0usize;
-            while let Ok(job) = job_rx.recv() {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                let polished = apply_post_synth_fx(
-                    &job.pcm,
-                    SAMPLE_RATE as u32,
-                    master_profile,
-                    skin_fx,
-                    job.turn,
-                )?;
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                on_segment(polished, job.pause_ms)?;
-                emitted += 1;
-            }
-            Ok(emitted)
+        let post_handle = scope.spawn(move || {
+            post_process_clauses(&job_rx, stop, master_profile, skin_fx, &mut on_segment)
         });
 
         let synth_res = (|| -> Result<()> {
             let mut chunk_idx = 0u64;
-            for (idx, seg) in segments.iter().enumerate() {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
+            for (idx, seg) in segments
+                .iter()
+                .enumerate()
+                .take_while(|_| !stop.load(Ordering::Relaxed))
+            {
                 let pause_weights: Vec<(&str, f32)> = seg
                     .mix
                     .iter()
@@ -461,60 +356,20 @@ where
                     .map(|e| (canonical_emotion(&e.emotion), f32::from(e.percent)))
                     .collect();
                 let bures_mix = voice.manifest.blend_bures_mix(&pause_weights);
-                let damped_mix: Vec<EmotionWeight>;
-                let (prompt_mix, prompt_mix_gain) = if hybrid_cfg.mode == HybridMode::NudgeOnly {
-                    (&[][..], mix_gain)
-                } else if hybrid_cfg.mode == HybridMode::DualHybrid && bures_mix < 1.0 {
-                    let has_non_neutral = seg
-                        .mix
-                        .iter()
-                        .any(|e| e.percent > 0 && canonical_emotion(&e.emotion) != "neutral");
-                    if !has_non_neutral || bures_mix <= 0.0 {
-                        (&[][..], mix_gain)
-                    } else {
-                        let mut m = Vec::with_capacity(seg.mix.len() + 1);
-                        let mut max_exp: u8 = 0;
-                        for e in &seg.mix {
-                            if e.percent == 0 || canonical_emotion(&e.emotion) == "neutral" {
-                                continue;
-                            }
-                            let w = ((f32::from(e.percent) * bures_mix).round() as u8).clamp(1, 73);
-                            max_exp = max_exp.max(w);
-                            m.push(EmotionWeight {
-                                emotion: e.emotion.clone(),
-                                percent: w,
-                            });
-                        }
-                        let neut_pct = ((1.0 - bures_mix) * 100.0).round() as u8;
-                        m.insert(
-                            0,
-                            EmotionWeight {
-                                emotion: "neutral".to_string(),
-                                percent: neut_pct.max(max_exp).clamp(40, 74),
-                            },
-                        );
-                        damped_mix = m;
-                        (&damped_mix[..], 1.0)
-                    }
-                } else {
-                    (&seg.mix[..], mix_gain)
-                };
-                let prompt_steer = if hybrid_cfg.mode == HybridMode::NudgeOnly {
-                    SteerMode::Bures
-                } else {
-                    steer_mode
-                };
+                let (damped_mix, prompt_mix_gain, prompt_steer) = resolve_prompt_mix_and_steer(
+                    &seg.mix,
+                    hybrid_cfg.mode,
+                    bures_mix,
+                    mix_gain,
+                    steer_mode,
+                );
+                let prompt_mix = damped_mix.as_deref().unwrap_or(&seg.mix[..]);
                 let (cached, is_hit) = cache.get_or_build(
                     voice,
                     model,
                     (prompt_mix, prompt_mix_gain, prompt_steer),
                 )?;
-                let mood_vec_owned = if uses_head_b {
-                    let sliders = mix_to_sliders(&voice.manifest, &seg.mix);
-                    Some(voice.predict_head_b_mood(&sliders)?)
-                } else {
-                    None
-                };
+                let mood_vec_owned = resolve_mood_vec(uses_head_b, voice, &seg.mix)?;
                 let axis_alpha_scale = voice.manifest.blend_hybrid_alpha_scale(&pause_weights);
                 let eff_alpha = (hybrid_cfg.alpha * axis_alpha_scale).clamp(ALPHA_MIN, ALPHA_MAX);
                 let active_nudge = mood_vec_owned.as_deref().map(|mv| ActiveHiddenNudge {
@@ -530,73 +385,26 @@ where
                 let clauses = split_inner_clauses(&seg.text);
                 let is_last_seg = idx + 1 >= segments.len();
 
-                for (c_idx, clause) in clauses.iter().enumerate() {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let clause_t0 = Instant::now();
-                    let clause_seed = rng_cfg
-                        .seed
-                        .wrapping_add((idx as u64) * 31)
-                        .wrapping_add(c_idx as u64);
-                    let (mut clause_pcm, gen_frames) = synthesize_from_primed_state_with_nudge(
-                        model,
-                        &cached.primed_state,
-                        cached.frames,
-                        &clause.text,
-                        clause_seed,
-                        eff_temp,
-                        rng_cfg,
-                        active_nudge.as_ref(),
-                        stop,
-                    )?;
-                    if stop.load(Ordering::Relaxed) || clause_pcm.is_empty() {
-                        break;
-                    }
-                    let trim_tail = !is_last_seg || (clause.after_break != ClauseBreak::End);
-                    let timing =
-                        analyze_and_trim_clause(&mut clause_pcm, clause.word_count, trim_tail);
-                    pace.update(&timing);
-
-                    let pause_ms = if clause.after_break != ClauseBreak::End {
-                        pace.inner_pause_ms(clause.after_break, timing.voiced_s)
-                    } else if !is_last_seg {
-                        pace.segment_pause_ms(voice, &pause_weights, timing.voiced_s)
-                    } else {
-                        0
-                    };
-
-                    tracing::info!(
-                        seg = idx + 1,
-                        total_segs = segments.len(),
-                        clause = c_idx + 1,
-                        total_clauses = clauses.len(),
-                        cache = if is_hit && c_idx == 0 {
-                            "HIT"
-                        } else if c_idx > 0 {
-                            "REUSE"
-                        } else {
-                            "MISS"
-                        },
-                        mix = %cached.mix_summary,
-                        eff_alpha = format_args!("{eff_alpha:.2}"),
-                        gen_frames,
-                        temp = format_args!("{eff_temp:.2}"),
-                        pause_ms,
-                        elapsed_ms = clause_t0.elapsed().as_millis(),
-                        "Synthesized expressive clause"
-                    );
-
-                    let job = RawClauseJob {
-                        pcm: clause_pcm,
-                        pause_ms,
-                        turn: utterance_turn.wrapping_add(chunk_idx),
-                    };
-                    chunk_idx = chunk_idx.wrapping_add(1);
-                    if job_tx.send(job).is_err() {
-                        break;
-                    }
-                }
+                synth_segment_clauses(
+                    model,
+                    voice,
+                    cached,
+                    is_hit,
+                    &clauses,
+                    &pause_weights,
+                    idx,
+                    segments.len(),
+                    is_last_seg,
+                    eff_temp,
+                    eff_alpha,
+                    rng_cfg,
+                    active_nudge.as_ref(),
+                    &mut pace,
+                    utterance_turn,
+                    &mut chunk_idx,
+                    &job_tx,
+                    stop,
+                )?;
             }
             Ok(())
         })();
@@ -608,6 +416,327 @@ where
         synth_res?;
         Ok(emitted)
     })
+}
+
+fn decode_latent_batches<Q: BackendQ<T = f32, B = xn::CpuDevice>>(
+    model: &TTSModel<Q>,
+    lat_rx: &std::sync::mpsc::Receiver<Tensor<f32, xn::CpuDevice>>,
+    stop: &AtomicBool,
+    max_gen_frames: usize,
+) -> Result<Vec<f32>> {
+    let mut mimi_state = model.init_mimi_state(1)?;
+    let mut out_pcm = Vec::with_capacity(max_gen_frames * 1920);
+    let fade_len = SAMPLE_RATE / 200;
+    let mut fade_in = true;
+
+    while let Ok(first) = lat_rx.recv() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(Vec::new());
+        }
+        let mut batch = Vec::with_capacity(MIMI_DECODE_BATCH);
+        batch.push(first);
+        while batch.len() < MIMI_DECODE_BATCH {
+            let Ok(next) = lat_rx.try_recv() else {
+                break;
+            };
+            batch.push(next);
+        }
+        let batched = if batch.len() == 1 {
+            let Some(single) = batch.pop() else {
+                continue;
+            };
+            single
+        } else {
+            let refs: Vec<&Tensor<f32, xn::CpuDevice>> = batch.iter().collect();
+            Tensor::cat(&refs, 1)?
+        };
+        let mut chunk = model.decode_latent(&batched, &mut mimi_state)?.to_vec()?;
+        if fade_in {
+            apply_first_chunk_fade(&mut chunk, fade_len);
+            fade_in = false;
+        }
+        out_pcm.extend_from_slice(&chunk);
+    }
+    Ok(out_pcm)
+}
+
+fn apply_first_chunk_fade(chunk: &mut [f32], fade_len: usize) {
+    let n = fade_len.min(chunk.len());
+    let denom = fade_len.saturating_sub(1).max(1) as f32;
+    for (i, sample) in chunk[..n].iter_mut().enumerate() {
+        *sample *= i as f32 / denom;
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Flow generation loop forwards model state, RNG, EOS policy, channel, and stop flag"
+)]
+fn run_flow_loop<Q: BackendQ<T = f32, B = xn::CpuDevice>>(
+    model: &TTSModel<Q>,
+    state: &mut TTSState<Q>,
+    rng: &mut CpuNoiseRng,
+    eos_policy: &mut ptts::plan::EosPolicy,
+    prev_lat: &mut Option<Tensor<f32, xn::CpuDevice>>,
+    gen_frames: &mut usize,
+    max_gen_frames: usize,
+    temperature: f32,
+    nudge: Option<&ActiveHiddenNudge<'_>>,
+    lat_tx: &std::sync::mpsc::SyncSender<Tensor<f32, xn::CpuDevice>>,
+    stop: &AtomicBool,
+) -> Result<()> {
+    for step in 0..max_gen_frames {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let step_temp = if eos_policy.saw_eos() {
+            0.0
+        } else {
+            temperature * temp_onset_envelope(step)
+        };
+        rng.set_temperature(step_temp);
+        let input = match prev_lat.as_ref() {
+            None => ptts::flow_lm::StepInput::Bos { batch: 1 },
+            Some(lat) => ptts::flow_lm::StepInput::Latent(lat),
+        };
+        let active_step_nudge = (!eos_policy.saw_eos()).then_some(nudge).flatten();
+        let (lat, is_eos) = run_flow_step(model, state, input, rng, step, active_step_nudge)?;
+        let gated_eos = is_eos && step >= 4;
+        *gen_frames += 1;
+        if lat_tx.send(lat.clone()).is_err() {
+            break;
+        }
+        *prev_lat = Some(lat);
+        if eos_policy.should_stop(gated_eos) {
+            break;
+        }
+        if eos_policy.saw_eos() {
+            rng.set_temperature(0.0);
+        }
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Flow step wrapper forwards model state, RNG, step index, and optional hidden nudge"
+)]
+fn run_flow_step<Q: BackendQ<T = f32, B = xn::CpuDevice>>(
+    model: &TTSModel<Q>,
+    state: &mut TTSState<Q>,
+    input: ptts::flow_lm::StepInput<'_, Q>,
+    rng: &mut CpuNoiseRng,
+    step: usize,
+    active_step_nudge: Option<&ActiveHiddenNudge<'_>>,
+) -> Result<(Tensor<f32, xn::CpuDevice>, bool)> {
+    let Some(active) = active_step_nudge else {
+        return Ok(model.generate_step(state, input, rng)?);
+    };
+    let step_alpha = (active.alpha * step_envelope(step)).clamp(ALPHA_MIN, ALPHA_MAX);
+    Ok(
+        model.generate_step_with_hook(state, input, rng, |layer_idx, h| {
+            if layer_idx != active.layer_idx {
+                return Ok(h);
+            }
+            let shape = h.dims().to_vec();
+            let mut vals = h.to_vec()?;
+            apply_hidden_hook(
+                &mut vals,
+                &HiddenHookParams {
+                    mood_vec: active.mood_vec,
+                    alpha: step_alpha,
+                    gamma_l: active.gamma_l,
+                    layer_idx,
+                    profile: &active.profile,
+                },
+            )
+            .map_err(|e| xn::Error::wrap(std::io::Error::other(e.to_string())))?;
+            Tensor::from_vec(vals, shape, h.device())
+        })?,
+    )
+}
+
+struct RawClauseJob {
+    pcm: Vec<f32>,
+    pause_ms: usize,
+    turn: u64,
+}
+
+fn post_process_clauses(
+    job_rx: &std::sync::mpsc::Receiver<RawClauseJob>,
+    stop: &AtomicBool,
+    master_profile: MasterProfile,
+    skin_fx: Option<SkinFxConfig>,
+    on_segment: &mut impl FnMut(Vec<f32>, usize) -> Result<()>,
+) -> Result<usize> {
+    let mut emitted = 0usize;
+    while let Ok(job) = job_rx.recv() {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let polished = apply_post_synth_fx(
+            &job.pcm,
+            SAMPLE_RATE as u32,
+            master_profile,
+            skin_fx,
+            job.turn,
+        )?;
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        on_segment(polished, job.pause_ms)?;
+        emitted += 1;
+    }
+    Ok(emitted)
+}
+
+fn resolve_prompt_mix_and_steer(
+    seg_mix: &[EmotionWeight],
+    mode: HybridMode,
+    bures_mix: f32,
+    mix_gain: f32,
+    steer_mode: SteerMode,
+) -> (Option<Vec<EmotionWeight>>, f32, SteerMode) {
+    if mode == HybridMode::NudgeOnly {
+        return (Some(Vec::new()), mix_gain, SteerMode::Bures);
+    }
+    if mode != HybridMode::DualHybrid || bures_mix >= 1.0 {
+        return (None, mix_gain, steer_mode);
+    }
+    let has_non_neutral = seg_mix
+        .iter()
+        .any(|e| e.percent > 0 && canonical_emotion(&e.emotion) != "neutral");
+    if !has_non_neutral || bures_mix <= 0.0 {
+        return (Some(Vec::new()), mix_gain, steer_mode);
+    }
+    let mut m = Vec::with_capacity(seg_mix.len() + 1);
+    let mut max_exp: u8 = 0;
+    for e in seg_mix {
+        if e.percent == 0 || canonical_emotion(&e.emotion) == "neutral" {
+            continue;
+        }
+        let w = ((f32::from(e.percent) * bures_mix).round() as u8).clamp(1, 73);
+        max_exp = max_exp.max(w);
+        m.push(EmotionWeight {
+            emotion: e.emotion.clone(),
+            percent: w,
+        });
+    }
+    let neut_pct = ((1.0 - bures_mix) * 100.0).round() as u8;
+    m.insert(
+        0,
+        EmotionWeight {
+            emotion: "neutral".to_string(),
+            percent: neut_pct.max(max_exp).clamp(40, 74),
+        },
+    );
+    (Some(m), 1.0, steer_mode)
+}
+
+fn resolve_mood_vec(
+    uses_head_b: bool,
+    voice: &LoadedExpressiveVoice,
+    mix: &[EmotionWeight],
+) -> Result<Option<Vec<f32>>> {
+    if !uses_head_b {
+        return Ok(None);
+    }
+    let sliders = mix_to_sliders(&voice.manifest, mix);
+    Ok(Some(voice.predict_head_b_mood(&sliders)?))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
+    reason = "Segment clause synthesis helper forwards shared streaming state, pace tracker, and channel"
+)]
+fn synth_segment_clauses<Q: BackendQ<T = f32, B = xn::CpuDevice>>(
+    model: &TTSModel<Q>,
+    voice: &LoadedExpressiveVoice,
+    cached: &super::skin::CachedPrompt<Q>,
+    is_hit: bool,
+    clauses: &[super::tags::ClauseChunk],
+    pause_weights: &[(&str, f32)],
+    idx: usize,
+    total_segs: usize,
+    is_last_seg: bool,
+    eff_temp: f32,
+    eff_alpha: f32,
+    rng_cfg: RngConfig,
+    active_nudge: Option<&ActiveHiddenNudge<'_>>,
+    pace: &mut PaceTracker,
+    utterance_turn: u64,
+    chunk_idx: &mut u64,
+    job_tx: &std::sync::mpsc::SyncSender<RawClauseJob>,
+    stop: &AtomicBool,
+) -> Result<()> {
+    for (c_idx, clause) in clauses.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let clause_t0 = Instant::now();
+        let clause_seed = rng_cfg
+            .seed
+            .wrapping_add((idx as u64) * 31)
+            .wrapping_add(c_idx as u64);
+        let (mut clause_pcm, gen_frames) = synthesize_from_primed_state_with_nudge(
+            model,
+            &cached.primed_state,
+            cached.frames,
+            &clause.text,
+            clause_seed,
+            eff_temp,
+            rng_cfg,
+            active_nudge,
+            stop,
+        )?;
+        if stop.load(Ordering::Relaxed) || clause_pcm.is_empty() {
+            break;
+        }
+        let trim_tail = !is_last_seg || (clause.after_break != ClauseBreak::End);
+        let timing = analyze_and_trim_clause(&mut clause_pcm, clause.word_count, trim_tail);
+        pace.update(&timing);
+
+        let pause_ms = if clause.after_break != ClauseBreak::End {
+            pace.inner_pause_ms(clause.after_break, timing.voiced_s)
+        } else if !is_last_seg {
+            pace.segment_pause_ms(voice, pause_weights, timing.voiced_s)
+        } else {
+            0
+        };
+
+        tracing::info!(
+            seg = idx + 1,
+            total_segs,
+            clause = c_idx + 1,
+            total_clauses = clauses.len(),
+            cache = if is_hit && c_idx == 0 {
+                "HIT"
+            } else if c_idx > 0 {
+                "REUSE"
+            } else {
+                "MISS"
+            },
+            mix = %cached.mix_summary,
+            eff_alpha = format_args!("{eff_alpha:.2}"),
+            gen_frames,
+            temp = format_args!("{eff_temp:.2}"),
+            pause_ms,
+            elapsed_ms = clause_t0.elapsed().as_millis(),
+            "Synthesized expressive clause"
+        );
+
+        let job = RawClauseJob {
+            pcm: clause_pcm,
+            pause_ms,
+            turn: utterance_turn.wrapping_add(*chunk_idx),
+        };
+        *chunk_idx = chunk_idx.wrapping_add(1);
+        if job_tx.send(job).is_err() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

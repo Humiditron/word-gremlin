@@ -36,9 +36,9 @@ fn apply_stutter_burst(
     pos: usize,
     sr: f64,
     ramp: &[f64],
-    fade: usize,
     rng: &mut Xoshiro256PlusPlus,
 ) -> usize {
+    let fade = ramp.len();
     let total = low_mid.len();
     let slice_len = ((sr * rng.uniform(0.025, 0.055)) as usize)
         .max(1)
@@ -438,7 +438,7 @@ pub fn fragment_memory(input: &[f64], sample_rate: u32, glitch_rate: f64, seed: 
 
         let mode_roll = rng.next_f64();
         if mode_roll < 0.45 {
-            pos = apply_stutter_burst(&mut low_mid, pos, sr, &ramp, fade, &mut rng);
+            pos = apply_stutter_burst(&mut low_mid, pos, sr, &ramp, &mut rng);
         } else if mode_roll < 0.80 {
             let burst_len = ((sr * rng.uniform(0.045, 0.12)) as usize)
                 .max(1)

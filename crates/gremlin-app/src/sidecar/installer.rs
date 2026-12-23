@@ -289,16 +289,136 @@ fn find_llama_server_exe(dest_dir: &Path) -> Option<PathBuf> {
     }
     if let Ok(entries) = fs::read_dir(dest_dir) {
         for entry in entries.flatten() {
-            let sub = entry.path();
-            if sub.is_dir() {
-                let candidate = sub.join(exe_name);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
+            let candidate = entry.path().join(exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
     None
+}
+
+fn collect_disk_gguf_models(models_dir: &Path) -> Vec<(String, u64)> {
+    let Ok(entries) = fs::read_dir(models_dir) else {
+        return Vec::new();
+    };
+    let mut disk_entries: Vec<(String, u64)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name_os) = path.file_name() else {
+            continue;
+        };
+        let filename = name_os.to_string_lossy().to_string();
+        let is_gguf = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+        if !is_gguf
+            || MODEL_PROFILES
+                .iter()
+                .any(|p| p.filename.eq_ignore_ascii_case(&filename))
+        {
+            continue;
+        }
+        if validate_gguf_file(&path).is_ok() {
+            let size_bytes = fs::metadata(&path).map_or(0, |m| m.len());
+            disk_entries.push((filename, size_bytes));
+        }
+    }
+    disk_entries.sort_by_key(|a| a.0.to_ascii_lowercase());
+    disk_entries
+}
+
+fn format_model_size_hint(size_bytes: u64) -> String {
+    if size_bytes >= 1_073_741_824 {
+        format!("{:.1} GB", size_bytes as f64 / 1_073_741_824.0)
+    } else {
+        format!("{} MB", (size_bytes / (1024 * 1024)).max(1))
+    }
+}
+
+fn find_release_asset(
+    assets: &[Value],
+    matcher: impl Fn(&str) -> bool,
+) -> Option<(String, String)> {
+    assets.iter().find_map(|a| {
+        let name = a.get("name").and_then(Value::as_str)?;
+        let url = a.get("browser_download_url").and_then(Value::as_str)?;
+        matcher(name).then(|| (name.to_string(), url.to_string()))
+    })
+}
+
+fn select_backend_release(
+    releases_json: &[Value],
+    preset: &BackendPreset,
+) -> Result<(String, Vec<(String, String)>), SidecarError> {
+    let mut checked_tags: Vec<String> = Vec::new();
+    for rel in releases_json {
+        if rel.get("draft").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        let tag = rel
+            .get("tag_name")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        checked_tags.push(tag.clone());
+        let Some(assets) = rel.get("assets").and_then(Value::as_array) else {
+            continue;
+        };
+        let Some(main_asset) = find_release_asset(assets, |n| preset.matches_asset(n)) else {
+            continue;
+        };
+        let mut downloads = vec![main_asset];
+        let cudart_needed = cfg!(windows).then_some(preset.cudart_asset).flatten();
+        if let Some(cudart_name) = cudart_needed {
+            let Some(cudart) = find_release_asset(assets, |n| n == cudart_name) else {
+                continue;
+            };
+            downloads.push(cudart);
+        }
+        return Ok((tag, downloads));
+    }
+    Err(SidecarError::NotFound(format!(
+        "No matching asset found for backend '{}' in recent llama.cpp releases ({})",
+        preset.name,
+        checked_tags.join(", ")
+    )))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Download progress helper updates debounce timer and emits Tauri progress payload"
+)]
+fn emit_backend_progress_if_due(
+    app: &AppHandle,
+    preset_name: &str,
+    asset_name: &str,
+    downloaded: u64,
+    total_bytes: Option<u64>,
+    last_emit: &mut Instant,
+) {
+    if last_emit.elapsed() < Duration::from_millis(250) {
+        return;
+    }
+    *last_emit = Instant::now();
+    let percent = total_bytes
+        .filter(|&t| t > 0)
+        .map(|t| ((downloaded.saturating_mul(100)) / t).min(99) as u8);
+    let _ = app.emit(
+        "gremlin://model-download-progress",
+        ModelDownloadProgress {
+            key: preset_name.to_string(),
+            filename: asset_name.to_string(),
+            downloaded_bytes: downloaded,
+            total_bytes,
+            percent,
+            done: false,
+        },
+    );
 }
 
 impl SidecarSupervisor {
@@ -333,43 +453,8 @@ impl SidecarSupervisor {
             .collect();
 
         if models_dir.is_dir() {
-            let mut disk_entries: Vec<(String, u64)> = Vec::new();
-            if let Ok(entries) = fs::read_dir(&models_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if !path.is_file() {
-                        continue;
-                    }
-                    let Some(name_os) = path.file_name() else {
-                        continue;
-                    };
-                    let filename = name_os.to_string_lossy().to_string();
-                    let is_gguf = path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
-                    if !is_gguf {
-                        continue;
-                    }
-                    if MODEL_PROFILES
-                        .iter()
-                        .any(|p| p.filename.eq_ignore_ascii_case(&filename))
-                    {
-                        continue;
-                    }
-                    if validate_gguf_file(&path).is_ok() {
-                        let size_bytes = fs::metadata(&path).map_or(0, |m| m.len());
-                        disk_entries.push((filename, size_bytes));
-                    }
-                }
-            }
-            disk_entries.sort_by_key(|a| a.0.to_ascii_lowercase());
-            for (filename, size_bytes) in disk_entries {
-                let size_hint = if size_bytes >= 1_073_741_824 {
-                    format!("{:.1} GB", size_bytes as f64 / 1_073_741_824.0)
-                } else {
-                    format!("{} MB", (size_bytes / (1024 * 1024)).max(1))
-                };
+            for (filename, size_bytes) in collect_disk_gguf_models(&models_dir) {
+                let size_hint = format_model_size_hint(size_bytes);
                 let active = cfg.llm.model_filename == filename;
                 list.push(ModelProfileStatus {
                     key: filename.clone(),
@@ -638,57 +723,7 @@ impl SidecarSupervisor {
             SidecarError::Json(format!("Failed to parse GitHub releases JSON: {e}"))
         })?;
 
-        let find_asset_in =
-            |assets: &[Value], matcher: &dyn Fn(&str) -> bool| -> Option<(String, String)> {
-                assets.iter().find_map(|a| {
-                    let name = a.get("name").and_then(Value::as_str)?;
-                    let url = a.get("browser_download_url").and_then(Value::as_str)?;
-                    if matcher(name) {
-                        Some((name.to_string(), url.to_string()))
-                    } else {
-                        None
-                    }
-                })
-            };
-
-        let mut selected: Option<(String, Vec<(String, String)>)> = None;
-        let mut checked_tags: Vec<String> = Vec::new();
-        for rel in &releases_json {
-            if rel.get("draft").and_then(Value::as_bool).unwrap_or(false) {
-                continue;
-            }
-            let tag = rel
-                .get("tag_name")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .to_string();
-            checked_tags.push(tag.clone());
-            let Some(assets) = rel.get("assets").and_then(Value::as_array) else {
-                continue;
-            };
-            let Some(main_asset) = find_asset_in(assets, &|n| preset.matches_asset(n)) else {
-                continue;
-            };
-            let mut downloads = vec![main_asset];
-            if cfg!(windows) {
-                if let Some(cudart_name) = preset.cudart_asset {
-                    let Some(cudart) = find_asset_in(assets, &|n| n == cudart_name) else {
-                        continue;
-                    };
-                    downloads.push(cudart);
-                }
-            }
-            selected = Some((tag, downloads));
-            break;
-        }
-
-        let (tag_name, downloads) = selected.ok_or_else(|| {
-            SidecarError::NotFound(format!(
-                "No matching asset found for backend '{}' in recent llama.cpp releases ({})",
-                preset.name,
-                checked_tags.join(", ")
-            ))
-        })?;
+        let (tag_name, downloads) = select_backend_release(&releases_json, preset)?;
 
         let dest_dir = resolve_data_dir().join("backends").join(preset.name);
         fs::create_dir_all(&dest_dir).map_err(|source| SidecarError::Io {
@@ -726,23 +761,14 @@ impl SidecarSupervisor {
                     source,
                 })?;
                 downloaded += chunk.len() as u64;
-                if last_emit.elapsed() >= Duration::from_millis(250) {
-                    last_emit = Instant::now();
-                    let percent = total_bytes
-                        .filter(|&t| t > 0)
-                        .map(|t| ((downloaded.saturating_mul(100)) / t).min(99) as u8);
-                    let _ = app.emit(
-                        "gremlin://model-download-progress",
-                        ModelDownloadProgress {
-                            key: preset.name.to_string(),
-                            filename: asset_name.clone(),
-                            downloaded_bytes: downloaded,
-                            total_bytes,
-                            percent,
-                            done: false,
-                        },
-                    );
-                }
+                emit_backend_progress_if_due(
+                    app,
+                    preset.name,
+                    &asset_name,
+                    downloaded,
+                    total_bytes,
+                    &mut last_emit,
+                );
             }
             out.flush().map_err(|source| SidecarError::Io {
                 context: format!("Failed to flush {}", part.display()),

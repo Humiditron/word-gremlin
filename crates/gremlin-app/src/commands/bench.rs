@@ -301,6 +301,57 @@ fn format_llm_cols(
     ]
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper bundles quant loop context for cold/warm benchmark passes"
+)]
+fn run_quant_cold_warm_pair(
+    supervisor: &TtsSupervisor,
+    q_ctx: &SpeakContext<'_>,
+    q_idx: usize,
+    quant: &str,
+    play_audio: bool,
+    on_event: &tauri::ipc::Channel<BenchEvent>,
+    row_count: &mut usize,
+) -> Result<bool, String> {
+    send_progress(
+        on_event,
+        &format!("Pass {}/4", q_idx * 2 + 1),
+        &format!("Emotional Cold ({quant}, {})", q_ctx.active_skin),
+    );
+    let cold = run_tts_pass(
+        supervisor,
+        EXPRESSIVE_BENCH_SCRIPT,
+        q_ctx,
+        play_audio && q_idx == 1,
+        on_event,
+    )?;
+    emit_row(
+        on_event,
+        row_count,
+        &format!("Emotional Cold ({quant})"),
+        tts_cols("Emotional Cold", quant, &cold),
+        Some(format!("dsp={}", q_ctx.cfg.dsp_profile)),
+    );
+    if cold.cancelled {
+        return Ok(true);
+    }
+    send_progress(
+        on_event,
+        &format!("Pass {}/4", q_idx * 2 + 2),
+        &format!("Emotional Warm ({quant}, PromptCache hit)"),
+    );
+    let warm = run_tts_pass(supervisor, EXPRESSIVE_BENCH_SCRIPT, q_ctx, false, on_event)?;
+    emit_row(
+        on_event,
+        row_count,
+        &format!("Emotional Warm ({quant})"),
+        tts_cols("Emotional Warm", quant, &warm),
+        Some("PromptCache hit".to_string()),
+    );
+    Ok(warm.cancelled)
+}
+
 fn run_tts_pass(
     supervisor: &TtsSupervisor,
     text: &str,
@@ -483,52 +534,17 @@ pub async fn bench_run_tts(
                     custom_voices: &custom_voices,
                     expressive_pack: expressive_pack.as_ref(),
                 };
-                send_progress(
-                    &on_event,
-                    &format!("Pass {}/4", q_idx * 2 + 1),
-                    &format!("Emotional Cold ({quant}, {active_skin})"),
-                );
-                let cold = run_tts_pass(
-                    &supervisor,
-                    EXPRESSIVE_BENCH_SCRIPT,
-                    &q_ctx,
-                    play_audio && q_idx == 1,
-                    &on_event,
-                )?;
-                emit_row(
-                    &on_event,
-                    &mut row_count,
-                    &format!("Emotional Cold ({quant})"),
-                    tts_cols("Emotional Cold", quant, &cold),
-                    Some(format!("dsp={}", tts_cfg.dsp_profile)),
-                );
-                if cold.cancelled {
-                    last_cancelled = true;
-                    break;
-                }
-                send_progress(
-                    &on_event,
-                    &format!("Pass {}/4", q_idx * 2 + 2),
-                    &format!("Emotional Warm ({quant}, PromptCache hit)"),
-                );
-                let warm = run_tts_pass(
-                    &supervisor,
-                    EXPRESSIVE_BENCH_SCRIPT,
-                    &q_ctx,
-                    false,
-                    &on_event,
-                )?;
-                emit_row(
-                    &on_event,
-                    &mut row_count,
-                    &format!("Emotional Warm ({quant})"),
-                    tts_cols("Emotional Warm", quant, &warm),
-                    Some("PromptCache hit".to_string()),
-                );
-                if warm.cancelled {
-                    last_cancelled = true;
-                    break;
-                }
+                // Skip remaining quantizations once cancelled.
+                last_cancelled = last_cancelled
+                    || run_quant_cold_warm_pair(
+                        &supervisor,
+                        &q_ctx,
+                        q_idx,
+                        quant,
+                        play_audio,
+                        &on_event,
+                        &mut row_count,
+                    )?;
             }
             return Ok(BenchSummary {
                 suite: "tts-q8-vs-q4".to_string(),
