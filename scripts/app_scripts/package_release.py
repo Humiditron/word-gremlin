@@ -101,40 +101,72 @@ def run_step(cmd: list[str], cwd: Path, *, env: dict[str, str] | None = None) ->
         ) from exc
 
 
+ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+MIN_DICT_ZST_BYTES = 10 * 1024 * 1024
+MIN_FST_BYTES = 1 * 1024 * 1024
+
+
 def verify_dict_assets(dict_dir: Path) -> None:
-    """Validate that dict.db and lexicon.fst exist and contain enough entries.
+    """Validate dictionary assets (``dict.db`` or pre-compressed ``dict.db.zst``) and ``lexicon.fst``.
 
     Args:
-        dict_dir: Directory containing ``dict.db`` and ``lexicon.fst``.
+        dict_dir: Directory containing ``lexicon.fst`` and ``dict.db`` or ``dict.db.zst``.
 
     Raises:
-        RuntimeError: If either file is missing or below the minimum row count.
+        RuntimeError: If required files are missing, malformed, or below minimum size/count.
     """
     db_path = dict_dir / "dict.db"
+    zst_path = dict_dir / "dict.db.zst"
     fst_path = dict_dir / "lexicon.fst"
-    if not db_path.is_file():
-        raise RuntimeError(
-            f"Missing {db_path}. Run: python scripts/app_scripts/build_dict_db.py "
-            "--out-dir assets"
-        )
     if not fst_path.is_file():
         raise RuntimeError(
             f"Missing {fst_path}. Run: python scripts/app_scripts/build_dict_db.py "
             "--out-dir assets"
         )
-
-    with contextlib.closing(sqlite3.connect(db_path)) as conn:
-        count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-        lex_count = conn.execute("SELECT COUNT(*) FROM lexicon").fetchone()[0]
-    if count < 50_000 or lex_count < 50_000:
+    fst_size = fst_path.stat().st_size
+    if fst_size < MIN_FST_BYTES:
         raise RuntimeError(
-            f"{db_path} has only {count} entries / {lex_count} lexicon keys "
-            "(expected >= 50,000)"
+            f"{fst_path} is too small ({fst_size} bytes; expected >= {MIN_FST_BYTES})"
         )
-    fst_mb = fst_path.stat().st_size // (1024 * 1024)
-    print(
-        f"Verified dictionary assets: {count:,} SQLite entries, "
-        f"{lex_count:,} lexicon keys, {fst_path.name} ({fst_mb} MB)"
+    fst_mb = fst_size / (1024 * 1024)
+
+    if db_path.is_file():
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+            lex_count = conn.execute("SELECT COUNT(*) FROM lexicon").fetchone()[0]
+        if count < 50_000 or lex_count < 50_000:
+            raise RuntimeError(
+                f"{db_path} has only {count} entries / {lex_count} lexicon keys "
+                "(expected >= 50,000)"
+            )
+        print(
+            f"Verified dictionary assets: {count:,} SQLite entries, "
+            f"{lex_count:,} lexicon keys, {fst_path.name} ({fst_mb:.1f} MB)"
+        )
+        return
+
+    if zst_path.is_file():
+        zst_size = zst_path.stat().st_size
+        if zst_size < MIN_DICT_ZST_BYTES:
+            raise RuntimeError(
+                f"{zst_path} is too small ({zst_size} bytes; expected >= {MIN_DICT_ZST_BYTES})"
+            )
+        with zst_path.open("rb") as fh:
+            magic = fh.read(4)
+        if magic != ZSTD_MAGIC:
+            raise RuntimeError(
+                f"{zst_path} failed Zstd magic check (got {magic!r}, expected {ZSTD_MAGIC!r})"
+            )
+        zst_mb = zst_size / (1024 * 1024)
+        print(
+            f"Verified pre-compressed dictionary assets: {zst_path.name} "
+            f"({zst_mb:.1f} MB), {fst_path.name} ({fst_mb:.1f} MB)"
+        )
+        return
+
+    raise RuntimeError(
+        f"Missing {db_path} and {zst_path}. Run: python scripts/app_scripts/build_dict_db.py "
+        "--out-dir assets"
     )
 
 
@@ -460,7 +492,13 @@ def _stage_files(
 
     out_data = out_dir / ".word-gremlin"
     (out_data / "models").mkdir(parents=True, exist_ok=True)
-    compress_dict_db_zst(dict_assets_dir / "dict.db", out_data / "dict.db.zst")
+    src_db = dict_assets_dir / "dict.db"
+    src_zst = dict_assets_dir / "dict.db.zst"
+    if src_db.is_file():
+        compress_dict_db_zst(src_db, out_data / "dict.db.zst")
+    else:
+        print(f"Staging pre-compressed {src_zst} -> {out_data / 'dict.db.zst'}")
+        shutil.copy2(src_zst, out_data / "dict.db.zst")
     shutil.copy2(dict_assets_dir / "lexicon.fst", out_data / "lexicon.fst")
 
 
@@ -572,7 +610,14 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parents[2]
     data_dir = repo_root / ".word-gremlin"
     assets_dir = repo_root / "assets"
-    dict_assets_dir = assets_dir if (assets_dir / "dict.db").is_file() else data_dir
+    dict_assets_dir = (
+        assets_dir
+        if (
+            (assets_dir / "dict.db").is_file()
+            or (assets_dir / "dict.db.zst").is_file()
+        )
+        else data_dir
+    )
 
     try:
         if args.rebuild_dict:

@@ -1,0 +1,138 @@
+name: Release (Windows Portable)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      assets_tag:
+        description: "GitHub Release tag hosting static CI assets (dict.db.zst, lexicon.fst, pocket_tts.zip, SHA256SUMS.txt)"
+        required: false
+        default: "assets-v1"
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  ASSETS_TAG: ${{ inputs.assets_tag || 'assets-v1' }}
+
+jobs:
+  build-windows:
+    name: Windows Portable Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Download and verify static assets from ${{ env.ASSETS_TAG }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path $env:RUNNER_TEMP "wg-assets"
+          New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+
+          gh release download $env:ASSETS_TAG `
+            --dir $tmp `
+            --pattern "dict.db.zst" `
+            --pattern "lexicon.fst" `
+            --pattern "pocket_tts.zip" `
+            --pattern "SHA256SUMS.txt"
+
+          $sumsPath = Join-Path $tmp "SHA256SUMS.txt"
+          if (-not (Test-Path $sumsPath)) {
+            throw "Missing SHA256SUMS.txt in release $env:ASSETS_TAG"
+          }
+
+          $expected = @{}
+          foreach ($line in Get-Content $sumsPath) {
+            if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+              $expected[$Matches[2].Trim()] = $Matches[1].ToLowerInvariant()
+            }
+          }
+
+          foreach ($name in @("dict.db.zst", "lexicon.fst", "pocket_tts.zip")) {
+            $filePath = Join-Path $tmp $name
+            if (-not (Test-Path $filePath)) {
+              throw "Missing required asset '$name' from release $env:ASSETS_TAG"
+            }
+            if (-not $expected.ContainsKey($name)) {
+              throw "Asset '$name' is missing from SHA256SUMS.txt"
+            }
+            $actual = (Get-FileHash -Path $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected[$name]) {
+              throw "SHA-256 mismatch for ${name}: expected $($expected[$name]), got $actual"
+            }
+            Write-Host "Verified SHA-256 for $name ($($actual.Substring(0, 16))...)"
+          }
+
+          New-Item -ItemType Directory -Path "assets" -Force | Out-Null
+          Move-Item -Path (Join-Path $tmp "dict.db.zst") -Destination "assets/dict.db.zst" -Force
+          Move-Item -Path (Join-Path $tmp "lexicon.fst") -Destination "assets/lexicon.fst" -Force
+
+          $ttsOut = "assets/pocket_tts"
+          if (Test-Path $ttsOut) { Remove-Item -Recurse -Force $ttsOut }
+          python -c "import pathlib, zipfile; z = zipfile.ZipFile(r'$tmp\pocket_tts.zip'); z.extractall(pathlib.Path('assets/pocket_tts')); z.close()"
+          Write-Host "Extracted pocket_tts.zip -> assets/pocket_tts"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Preflight TypeScript tests and IPC parity
+        run: |
+          npm test
+          npm run check:ipc
+
+      - name: Build and package Windows portable release
+        run: python scripts/app_scripts/package_release.py --zip
+
+      - name: Upload portable release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WordGremlin-Windows-Portable
+          path: |
+            release/WordGremlin-*-Portable.zip
+            release/WordGremlin-*-Portable.zip.sha256
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = Get-ChildItem -Path "release" -Filter "WordGremlin-*-Portable.zip" | Select-Object -First 1
+          $sha = Get-ChildItem -Path "release" -Filter "WordGremlin-*-Portable.zip.sha256" | Select-Object -First 1
+          if (-not $zip -or -not $sha) {
+            throw "Expected portable release zip and .sha256 in release/."
+          }
+
+          $tag = $env:GITHUB_REF_NAME
+          $notesArgs = @()
+          if (Test-Path "RELEASE_NOTES.md") {
+            $notesArgs = @("--notes-file", "RELEASE_NOTES.md")
+          } else {
+            $notesArgs = @("--generate-notes")
+          }
+
+          gh release create $tag $zip.FullName $sha.FullName `
+            --title "Word Gremlin $tag" `
+            @notesArgs
