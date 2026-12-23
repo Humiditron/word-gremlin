@@ -21,9 +21,7 @@ scripts/skin_tools/
 │   ├── normalize_sprites.py            # Post-GIMP Step 1: CIELAB color/brightness normalization
 │   ├── bayer_dither.py                 # Post-GIMP Step 2: Ordered Bayer dithering (channel or palette)
 │   ├── pack_wgs.py                     # Post-GIMP Step 3: Validate & pack .wgs binary skin archive
-│   ├── test_skin_pipeline.py           # A/B/C/D test harness (norm proof, alignment GIFs, Bayer matrix)
-│   ├── scene_pipeline.py               # Optional: normalize exported frames & stitch <action>.png
-│   └── create_voice.py                 # Export Kyutai Pocket TTS v4.0 .safetensors voice tensor
+│   └── test_skin_pipeline.py           # A/B/C/D test harness (norm proof, alignment GIFs, Bayer matrix)
 ├── presets/                            # Versioned Bayer JSON test presets (00..10)
 └── gimp_plugins/
     ├── install_gimp_plugins.py         # Installer for all 3 GIMP 3.2 Python plug-ins
@@ -48,8 +46,6 @@ scripts/skin_tools/
 | [bayer_dither.py](scripts/bayer_dither.py) | Post-GIMP Step 2 | Ordered Bayer dithering (`--mode channel` or `--mode palette`) |
 | [pack_wgs.py](scripts/pack_wgs.py) | Post-GIMP Step 3 | Validates, optimizes, and packs `.wgs` binary skin archive (`--verify`) |
 | [test_skin_pipeline.py](scripts/test_skin_pipeline.py) | QA / A/B/C/D | Runs alpha clamp, normalization, alignment proof GIFs, and JSON Bayer presets (`--presets`) into `work/ab_tests/<skin>/` |
-| [scene_pipeline.py](scripts/scene_pipeline.py) | Optional Utility | Normalizes exported frame names and stitches horizontal `<action>.png` sheets |
-| [create_voice.py](scripts/create_voice.py) | Voice (TTS) | Exports `.safetensors` voice embeddings for Pocket TTS v4.0 (`--skin` or `--output`) |
 | [install_gimp_plugins.py](gimp_plugins/install_gimp_plugins.py) | Stage 4 (GIMP 3) | Installs all 3 Word Gremlin plug-ins into `%APPDATA%\GIMP\3.2\plug-ins` |
 
 ---
@@ -58,7 +54,6 @@ scripts/skin_tools/
 
 * **Python 3** with `pillow` and `numpy` (plus `google-genai` / `requests` for generative skin scripts).
 * **`ffmpeg` & `ffprobe`** on `PATH` (for frame extraction in `gemini_video_state.py`).
-* **`uvx`** on `PATH` (used by `create_voice.py` to run `pocket-tts export-voice` / `generate`).
 * **`work/.env`** containing `GEMINI_API_KEY` and `AGNES_API_KEY` for Stages 1–2B (never commit `.env`).
 
 ---
@@ -146,23 +141,6 @@ Validates all 8 required states and uniform PNG frame dimensions (`color_type` 3
   ```powershell
   python scripts/skin_tools/scripts/pack_wgs.py work/staged/sourCherry assets/skins/sourCherry.wgs
   python scripts/skin_tools/scripts/pack_wgs.py --verify assets/skins/sourCherry.wgs
-  ```
-
----
-
-## Voice Authoring (`scripts/skin_tools/scripts/create_voice.py`)
-
-Exports a Kyutai Pocket TTS v4.0 `.safetensors` voice KV-cache directly from a raw reference audio clip (`.wav`, `.mp3`, `.flac`), with optional stock-settings demo WAV synthesis (`--demo`).
-
-* **Options:** `--input <audio>` (required), `--skin <id>` or `--output <path>` (one required), `--language` (default `english_18m_refl_2026-10`), `--demo <wav>`, `--demo-text`, `--dry-run`
-* **Note:** `pocket-tts export-voice` encodes only the reference audio's KV-cache. Runtime generation settings (**Speed**, **Temperature**, **Decode Steps**, **Noise Clamp**, **EOS Threshold**) are configured in **Settings → Voice & TTS** or `skin.json`.
-* **Examples:**
-  ```powershell
-  # Export directly into assets/skins/cybernetic/voice/cybernetic.safetensors
-  python scripts/skin_tools/scripts/create_voice.py --input my_voice.wav --skin cybernetic
-
-  # Export and synthesize a stock-settings preview WAV
-  python scripts/skin_tools/scripts/create_voice.py --input my_voice.wav --skin kitty --demo work/kitty_demo.wav
   ```
 
 ---

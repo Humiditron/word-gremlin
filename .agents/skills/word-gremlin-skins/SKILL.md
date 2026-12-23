@@ -55,9 +55,7 @@ scripts/skin_tools/
 │   ├── extract.py                        # Two-pass B/W -> straight RGBA PNG
 │   ├── normalize_sprites.py            # Post-handoff Step 1: CIELAB frame normalization
 │   ├── bayer_dither.py                 # Post-handoff Step 2: ordered Bayer dithering
-│   ├── pack_wgs.py                     # Post-handoff Step 3: .wgs v1 binary packager
-│   ├── scene_pipeline.py               # Optional: normalize & stitch <action>.png
-│   └── create_voice.py                 # Pocket TTS .safetensors voice exporter
+│   └── pack_wgs.py                     # Post-handoff Step 3: .wgs v1 binary packager
 └── gimp_plugins/
     ├── install_gimp_plugins.py         # Installs all 3 GIMP 3.2 plug-ins
     ├── wg-alpha-level-clamp/           # Alpha Level Clamp...
