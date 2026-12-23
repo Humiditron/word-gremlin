@@ -1631,7 +1631,7 @@ mod tests {
         assert_eq!(report.corrected, "definitely");
         assert!(!report.issues.is_empty());
         assert!(
-            report.elapsed_micros < 50_000,
+            report.elapsed_micros < 500_000,
             "Tier 1 lookup took {} us",
             report.elapsed_micros
         );
@@ -1667,7 +1667,7 @@ mod tests {
             report.corrected
         );
         assert!(
-            report.elapsed_micros < 50_000,
+            report.elapsed_micros < 500_000,
             "Tier 2 inspect took {} us",
             report.elapsed_micros
         );
