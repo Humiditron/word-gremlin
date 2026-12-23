@@ -2,7 +2,7 @@
 
 This directory contains the **git-tracked** asset-authoring scripts (`scripts/skin_tools/scripts/`) and GIMP 3 plug-ins (`scripts/skin_tools/gimp_plugins/`) used to produce Word Gremlin pixel-art skins.
 
-Generated workspaces, intermediate frames, videos, and API keys stay isolated inside the **gitignored** `work/` directory (`work/.env`, `work/src_skin/<skin_id>/`, `work/src_splash/`, `work/staged/<skin_id>/`; see [`docs/specs/SPEC-WORK-001.md`](../../docs/specs/SPEC-WORK-001.md)).
+Generated workspaces, intermediate frames, videos, and API keys stay isolated inside the **gitignored** `work/` directory (`work/.env`, `work/src_skin/<skin_id>/`, `work/src_splash/`, `work/staged/<skin_id>/`; see [`docs/specs/SPEC-WORK-001.md`](../../docs/specs/SPEC-WORK-001.md) and the full end-to-end cookbook in [`docs/how_to_filet_mignon.md`](../../docs/how_to_filet_mignon.md)).
 
 ---
 
@@ -16,6 +16,7 @@ scripts/skin_tools/
 │   ├── gemini_master.py            # Stage 1: Generate Cel-Shaded Master + local green-screen rig
 │   ├── gemini_video_state.py       # Stage 2A: Generate 720p green-screen clips + extract frames
 │   ├── agnes_bw_matte.py           # Stage 2B/3: Agnes 1K B&W passes + extract.py + GIF/strip preview
+│   ├── agnes_frame_edit.py         # Stage 4: Selective/full-state tonal & edge edit + B&W matte + alpha clamp
 │   ├── extract.py                  # Standalone two-pass White/Black difference matte -> RGBA PNG
 │   ├── alpha_clamp.py                  # Post-GIMP Step 0: Clamp alpha haze & solidify interior body
 │   ├── normalize_sprites.py            # Post-GIMP Step 1: CIELAB color/brightness normalization
@@ -40,6 +41,7 @@ scripts/skin_tools/
 | [gemini_master.py](scripts/gemini_master.py) | Stage 1 (Skin) | Generates `master_white.png` (`gemini-nano-banana-2.1`) & local `master_green.png` |
 | [gemini_video_state.py](scripts/gemini_video_state.py) | Stage 2A (Skin) | Generates `720p` green-screen state videos (`gemini-omni-1.2-flash`) & extracts frames |
 | [agnes_bw_matte.py](scripts/agnes_bw_matte.py) | Stage 2B/3 (Skin) | Runs Agnes `1K` `#FFFFFF`/`#000000` passes, mattes via `extract.py`, builds GIFs |
+| [agnes_frame_edit.py](scripts/agnes_frame_edit.py) | Stage 4 (Frame Edit) | Non-destructive RGBA tonal/edge edit + Agnes B&W matte + exact resize + alpha clamp |
 | [extract.py](scripts/extract.py) | Matting Utility | Computes straight RGBA PNG from White-bg + Black-bg image pair |
 | [alpha_clamp.py](scripts/alpha_clamp.py) | Post-GIMP Step 0 | Clamps alpha haze (`<=38 -> 0`) and solidifies interior body (`>=204 -> 255`) |
 | [normalize_sprites.py](scripts/normalize_sprites.py) | Post-GIMP Step 1 | CIELAB color, brightness, and hue normalization across action frames |

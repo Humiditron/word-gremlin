@@ -84,7 +84,7 @@ def _load_gguf_hash_cache(cache_path: Path) -> dict[str, dict[str, object]]:
     try:
         data = json.loads(cache_path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
+    except OSError, json.JSONDecodeError:
         return {}
 
 
@@ -96,6 +96,62 @@ def _save_gguf_hash_cache(
         json.dumps(cache, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     tmp_path.replace(cache_path)
+
+
+def _invoke_quantize(cmd: list[str], *, repo_root: Path, label: str) -> None:
+    proc = subprocess.run(cmd, cwd=repo_root, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"xn-ptts quantize failed for {label} (exit {proc.returncode})"
+        )
+
+
+def _quantize_single_gguf(
+    *,
+    ptts_manifest: Path,
+    src_st: Path,
+    dst_gguf: Path,
+    quant_arg: str,
+    repo_root: Path,
+) -> str:
+    tmp_gguf = dst_gguf.with_name(f".{dst_gguf.name}.tmp")
+    tmp_gguf.unlink(missing_ok=True)
+    label = f"{src_st.parent.name}/{dst_gguf.name}"
+    cmd = [
+        "cargo",
+        "run",
+        "--release",
+        "--manifest-path",
+        str(ptts_manifest),
+        "--example",
+        "quantize",
+        "--",
+        str(src_st),
+        str(tmp_gguf),
+        "--quant",
+        quant_arg,
+        *GGUF_CONVERTER_FLAGS,
+    ]
+    try:
+        _invoke_quantize(cmd, repo_root=repo_root, label=label)
+        tmp_gguf.replace(dst_gguf)
+    except BaseException:
+        tmp_gguf.unlink(missing_ok=True)
+        raise
+    return sha256_file(dst_gguf)
+
+
+def _is_cached_gguf_valid(
+    dst_gguf: Path,
+    cached_outputs: dict[str, object],
+    *,
+    src_matches: bool,
+) -> bool:
+    return (
+        src_matches
+        and dst_gguf.is_file()
+        and cached_outputs.get(dst_gguf.name) == sha256_file(dst_gguf)
+    )
 
 
 def ensure_pocket_tts_ggufs(
@@ -115,26 +171,27 @@ def ensure_pocket_tts_ggufs(
     cache = _load_gguf_hash_cache(cache_path)
     ptts_manifest: Path | None = None
     cache_dirty = False
+    flags_list = list(GGUF_CONVERTER_FLAGS)
 
     for checkpoint_rel in GGUF_CHECKPOINTS:
         ckpt_dir = tts_dir / checkpoint_rel
         src_st = ckpt_dir / "model.safetensors"
         cache_key = checkpoint_rel.as_posix()
-        entry = cache.get(cache_key) if isinstance(cache.get(cache_key), dict) else {}
+        raw_entry = cache.get(cache_key)
+        entry = raw_entry if isinstance(raw_entry, dict) else {}
 
-        all_outputs_exist = all(
-            (ckpt_dir / filename).is_file() for _, filename in GGUF_QUANT_TARGETS
-        )
         if not src_st.is_file():
-            if all_outputs_exist and not force:
+            if not force and all(
+                (ckpt_dir / fname).is_file() for _, fname in GGUF_QUANT_TARGETS
+            ):
                 continue
             raise FileNotFoundError(
                 f"Missing source safetensors checkpoint {src_st} needed to build GGUF weights."
             )
 
         src_sha = sha256_file(src_st)
-        flags_list = list(GGUF_CONVERTER_FLAGS)
-        cached_outputs = entry.get("outputs") if isinstance(entry.get("outputs"), dict) else {}
+        raw_outputs = entry.get("outputs")
+        cached_outputs = raw_outputs if isinstance(raw_outputs, dict) else {}
         src_matches = (
             not force
             and entry.get("source_sha256") == src_sha
@@ -144,51 +201,22 @@ def ensure_pocket_tts_ggufs(
         outputs_hashes: dict[str, str] = {}
         for quant_arg, filename in GGUF_QUANT_TARGETS:
             dst_gguf = ckpt_dir / filename
-            if (
-                src_matches
-                and dst_gguf.is_file()
-                and cached_outputs.get(filename) == sha256_file(dst_gguf)
-            ):
+            if _is_cached_gguf_valid(dst_gguf, cached_outputs, src_matches=src_matches):
                 outputs_hashes[filename] = str(cached_outputs[filename])
-                print(f"Skipping {checkpoint_rel.as_posix()}/{filename} (hash match)")
+                print(f"Skipping {cache_key}/{filename} (hash match)")
                 continue
 
-            if ptts_manifest is None:
-                ptts_manifest = _resolve_ptts_manifest(repo_root)
-
-            tmp_gguf = dst_gguf.with_name(f".{dst_gguf.name}.tmp")
-            tmp_gguf.unlink(missing_ok=True)
+            ptts_manifest = ptts_manifest or _resolve_ptts_manifest(repo_root)
             print(
-                f"Quantizing {checkpoint_rel.as_posix()}/model.safetensors -> {filename} ({quant_arg})..."
+                f"Quantizing {cache_key}/model.safetensors -> {filename} ({quant_arg})..."
             )
-            cmd = [
-                "cargo",
-                "run",
-                "--release",
-                "--manifest-path",
-                str(ptts_manifest),
-                "--example",
-                "quantize",
-                "--",
-                str(src_st),
-                str(tmp_gguf),
-                "--quant",
-                quant_arg,
-                *GGUF_CONVERTER_FLAGS,
-            ]
-            try:
-                proc = subprocess.run(cmd, cwd=repo_root, check=False)
-                if proc.returncode != 0:
-                    raise RuntimeError(
-                        f"xn-ptts quantize failed for {checkpoint_rel}/{filename} "
-                        f"(exit {proc.returncode})"
-                    )
-                tmp_gguf.replace(dst_gguf)
-            except BaseException:
-                tmp_gguf.unlink(missing_ok=True)
-                raise
-
-            outputs_hashes[filename] = sha256_file(dst_gguf)
+            outputs_hashes[filename] = _quantize_single_gguf(
+                ptts_manifest=ptts_manifest,
+                src_st=src_st,
+                dst_gguf=dst_gguf,
+                quant_arg=quant_arg,
+                repo_root=repo_root,
+            )
             cache_dirty = True
 
         new_entry: dict[str, object] = {
@@ -409,12 +437,13 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"  - {'SHA256SUMS.txt':<44} ({len(rows)} entries) | Total: {total_bytes / (1024 * 1024):.2f} MiB"
     )
-    upload_args = " ".join(
-        f'"{out_rel / name}"' for name, _, _ in rows
-    ) + f' "{out_rel / "SHA256SUMS.txt"}"'
+    upload_args = (
+        " ".join(f'"{out_rel / name}"' for name, _, _ in rows)
+        + f' "{out_rel / "SHA256SUMS.txt"}"'
+    )
     print("\nCreate the GitHub Release (first time):")
     print(
-        f'  gh release create {args.tag} {upload_args} '
+        f"  gh release create {args.tag} {upload_args} "
         f'--title "Static Assets ({args.tag})" --notes "Pre-built dictionary, FST lexicon, Pocket TTS metadata/embeddings, standalone on-demand GGUF weights, and .wgs skins."'
     )
     print("\nOr update existing release assets in place:")

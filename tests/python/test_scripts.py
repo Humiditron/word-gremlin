@@ -122,11 +122,30 @@ def test_stage_ci_assets_creates_archives_and_checksums(tmp_path: Path) -> None:
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_path.write_bytes(b"tensor-data")
 
-    rows = pack_ci_assets.stage_ci_assets(assets_dir, out_dir)
+    expected_ggufs: list[str] = []
+    for ckpt in pack_ci_assets.GGUF_CHECKPOINTS:
+        ckpt_dir = tts_dir / ckpt
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        (ckpt_dir / "model.safetensors").write_bytes(b"raw-st")
+        for quant_arg, filename in pack_ci_assets.GGUF_QUANT_TARGETS:
+            (ckpt_dir / filename).write_bytes(b"GGUF\x03\x00\x00\x00")
+            quant_label = quant_arg.split("_", 1)[0]
+            expected_ggufs.append(f"pocket_tts-{ckpt.name}-{quant_label}.gguf")
+
+    rows = pack_ci_assets.stage_ci_assets(assets_dir, out_dir, quantize=False)
     names = [name for name, _digest, _size in rows]
-    assert names == ["dict.db.zst", "lexicon.fst", "pocket_tts.zip", "skins.zip"]
+    assert names == [
+        "dict.db.zst",
+        "lexicon.fst",
+        "pocket_tts.zip",
+        "skins.zip",
+        *expected_ggufs,
+    ]
 
     sums_lines = (out_dir / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()
-    assert len(sums_lines) == 4
+    assert len(sums_lines) == 4 + len(expected_ggufs)
+    with zipfile.ZipFile(out_dir / "pocket_tts.zip") as zf:
+        tts_names = zf.namelist()
+        assert not any(n.endswith((".gguf", "model.safetensors")) for n in tts_names)
     with zipfile.ZipFile(out_dir / "skins.zip") as zf:
         assert zf.namelist() == ["gremlin.wgs"]
