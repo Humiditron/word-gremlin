@@ -17,10 +17,17 @@ use crate::config::{resolve_data_dir, resolve_repo_root};
 use anyhow::{Context, Result};
 use hf_hub::progress::{DownloadEvent, FileStatus, ProgressEvent, ProgressHandler};
 use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+const DEFAULT_GGUF_RELEASE_HOST: &str = "github.com";
+const DEFAULT_GGUF_RELEASE_REPO: &str = "Humiditron/word-gremlin";
+const DEFAULT_GGUF_RELEASE_TAG: &str = "assets-v1";
+const GGUF_ASSETS_URL_ENV: &str = "WORD_GREMLIN_TTS_ASSETS_URL";
+const GGUF_MAGIC: &[u8; 4] = b"GGUF";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TtsDownloadProgress {
@@ -168,27 +175,295 @@ impl ProgressHandler for HfProgressBridge {
     }
 }
 
-pub fn download_if_necessary(file_path: &str) -> Result<PathBuf> {
+/// Target quantization format used when resolving bundled Pocket TTS GGUF weights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeightQuant {
+    Q80,
+    Q40,
+}
+
+impl WeightQuant {
+    /// Infers the matching [`WeightQuant`] from an `xn` backend type `Q`.
+    #[must_use]
+    pub fn for_backend<Q: 'static>() -> Self {
+        let name = std::any::type_name::<Q>();
+        if name.contains("Q40") {
+            Self::Q40
+        } else {
+            Self::Q80
+        }
+    }
+
+    /// Returns the GGUF model filename for this quantization level.
+    #[must_use]
+    pub const fn gguf_filename(self) -> &'static str {
+        match self {
+            Self::Q80 => "model.q8.gguf",
+            Self::Q40 => "model.q4.gguf",
+        }
+    }
+
+    /// Returns the short quantization label used in standalone release GGUF asset names.
+    #[must_use]
+    pub const fn release_quant_label(self) -> &'static str {
+        match self {
+            Self::Q80 => "q8",
+            Self::Q40 => "q4",
+        }
+    }
+}
+
+fn is_model_checkpoint_rel(rel_path: &str) -> bool {
+    if let Some(prefix) = rel_path.strip_suffix("model.safetensors") {
+        return prefix.is_empty() || prefix.ends_with('/');
+    }
+    Path::new(rel_path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+}
+
+/// Returns local relative candidate paths for a bundled Pocket TTS asset.
+///
+/// Model checkpoints (`.../model.safetensors`) are rewritten strictly to the
+/// GGUF matching `quant` (`model.q8.gguf` or `model.q4.gguf`); raw
+/// `model.safetensors` checkpoints are never loaded at runtime.
+pub fn bundled_asset_candidates_for_quant(rel_path: &str, quant: WeightQuant) -> Vec<String> {
+    if let Some(prefix) = rel_path.strip_suffix("model.safetensors")
+        && (prefix.is_empty() || prefix.ends_with('/'))
+    {
+        return vec![format!("{prefix}{}", quant.gguf_filename())];
+    }
+    vec![rel_path.to_string()]
+}
+
+/// Resolves `rel_path` inside `root` for `quant` (GGUF-only for model checkpoints).
+pub fn resolve_bundled_in_root_for_quant(
+    root: &Path,
+    rel_path: &str,
+    quant: WeightQuant,
+) -> Option<PathBuf> {
+    for candidate in bundled_asset_candidates_for_quant(rel_path, quant) {
+        let path = root.join(&candidate);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Resolves a bundled Pocket TTS asset from `.word-gremlin/pocket_tts` or
+/// `assets/pocket_tts` (GGUF-only for model checkpoints).
+pub fn resolve_bundled_pocket_tts_asset_for_quant(
+    rel_path: &str,
+    quant: WeightQuant,
+) -> Option<PathBuf> {
+    if let Some(path) =
+        resolve_bundled_in_root_for_quant(&resolve_data_dir().join("pocket_tts"), rel_path, quant)
+    {
+        return Some(path);
+    }
+    resolve_bundled_in_root_for_quant(
+        &resolve_repo_root().join("assets").join("pocket_tts"),
+        rel_path,
+        quant,
+    )
+}
+
+/// Resolves a bundled Pocket TTS asset using the default `q8_0` preference.
+pub fn resolve_bundled_pocket_tts_asset(rel_path: &str) -> Option<PathBuf> {
+    resolve_bundled_pocket_tts_asset_for_quant(rel_path, WeightQuant::Q80)
+}
+
+/// Maps a relative Pocket TTS checkpoint path (e.g.
+/// `languages/english_18m_refl_2026-10/model.safetensors`) to its standalone
+/// GitHub Release asset filename (e.g.
+/// `pocket_tts-english_18m_refl_2026-10-q8.gguf`).
+///
+/// # Errors
+///
+/// Returns an error if `rel_path` does not match `languages/<checkpoint>/<model>`.
+pub fn release_gguf_asset_name(rel_path: &str, quant: WeightQuant) -> Result<String> {
+    let normalized = rel_path.trim_start_matches('/');
+    let mut parts = normalized.split('/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some("languages"), Some(ckpt), Some(file), None)
+            if !ckpt.is_empty()
+                && (file == "model.safetensors"
+                    || Path::new(file)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))) =>
+        {
+            Ok(format!(
+                "pocket_tts-{ckpt}-{}.gguf",
+                quant.release_quant_label()
+            ))
+        }
+        _ => anyhow::bail!(
+            "Cannot derive release GGUF asset name from Pocket TTS checkpoint path '{rel_path}'"
+        ),
+    }
+}
+
+fn gguf_release_url(asset_name: &str) -> String {
+    if let Ok(base) = std::env::var(GGUF_ASSETS_URL_ENV) {
+        let trimmed = base.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return format!("{trimmed}/{asset_name}");
+        }
+    }
+    format!(
+        "https://{DEFAULT_GGUF_RELEASE_HOST}/{DEFAULT_GGUF_RELEASE_REPO}/releases/download/{DEFAULT_GGUF_RELEASE_TAG}/{asset_name}"
+    )
+}
+
+fn stream_gguf_to_file(
+    mut response: reqwest::blocking::Response,
+    part_path: &Path,
+    display_name: &str,
+) -> Result<()> {
+    let total_bytes = response.content_length();
+    let mut file = std::fs::File::create(part_path)
+        .with_context(|| format!("cannot create {}", part_path.display()))?;
+    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
+    let mut header = [0u8; 4];
+    let mut header_len = 0usize;
+    let mut downloaded: u64 = 0;
+    let mut last_emit: Option<Instant> = None;
+    let sink = GlobalProgressSink;
+
+    loop {
+        let n = response
+            .read(&mut buf)
+            .with_context(|| format!("failed reading response body for {display_name}"))?;
+        if n == 0 {
+            break;
+        }
+        if header_len < GGUF_MAGIC.len() {
+            let take = (GGUF_MAGIC.len() - header_len).min(n);
+            header[header_len..header_len + take].copy_from_slice(&buf[..take]);
+            header_len += take;
+            if header_len == GGUF_MAGIC.len() && &header != GGUF_MAGIC {
+                anyhow::bail!(
+                    "Downloaded file '{display_name}' is not a valid GGUF binary (bad magic header)"
+                );
+            }
+        }
+        file.write_all(&buf[..n])
+            .with_context(|| format!("failed writing {}", part_path.display()))?;
+        downloaded += n as u64;
+
+        if last_emit.is_none_or(|prev| prev.elapsed() >= Duration::from_millis(80)) {
+            last_emit = Some(Instant::now());
+            let percent = total_bytes
+                .filter(|&t| t > 0)
+                .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
+            sink.emit(TtsDownloadProgress {
+                filename: display_name.to_string(),
+                downloaded_bytes: downloaded,
+                total_bytes,
+                percent,
+                done: false,
+            });
+        }
+    }
+
+    if header_len < GGUF_MAGIC.len() {
+        anyhow::bail!("Downloaded file '{display_name}' is truncated ({downloaded} bytes)");
+    }
+    file.flush()
+        .with_context(|| format!("failed flushing {}", part_path.display()))?;
+    sink.emit(TtsDownloadProgress {
+        filename: display_name.to_string(),
+        downloaded_bytes: downloaded,
+        total_bytes: total_bytes.or(Some(downloaded)),
+        percent: Some(100),
+        done: true,
+    });
+    Ok(())
+}
+
+fn download_gguf_streaming(url: &str, dest: &Path, display_name: &str) -> Result<()> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .build()
+        .context("cannot initialize HTTP client for Pocket TTS GGUF download")?;
+    let response = client
+        .get(url)
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .with_context(|| format!("cannot download Pocket TTS GGUF from {url}"))?;
+
+    let part_path = dest.with_extension("gguf.part");
+    let _ = std::fs::remove_file(&part_path);
+    if let Err(err) = stream_gguf_to_file(response, &part_path, display_name) {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(err);
+    }
+    std::fs::rename(&part_path, dest).with_context(|| {
+        format!(
+            "failed moving {} to {}",
+            part_path.display(),
+            dest.display()
+        )
+    })?;
+    Ok(())
+}
+
+/// Resolves the local Pocket TTS GGUF checkpoint matching `quant`, or downloads
+/// only that selected GGUF on demand into `.word-gremlin/pocket_tts/`.
+///
+/// # Errors
+///
+/// Returns an error if the checkpoint path is unsupported or the GGUF download
+/// fails validation or network transfer.
+pub fn ensure_gguf_model_downloaded(rel_path: &str, quant: WeightQuant) -> Result<PathBuf> {
+    if let Some(existing) = resolve_bundled_pocket_tts_asset_for_quant(rel_path, quant) {
+        return Ok(existing);
+    }
+    let gguf_rel = bundled_asset_candidates_for_quant(rel_path, quant)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| rel_path.to_string());
+    let asset_name = release_gguf_asset_name(rel_path, quant)?;
+    let dest = resolve_data_dir().join("pocket_tts").join(&gguf_rel);
+    let url = gguf_release_url(&asset_name);
+    tracing::info!(
+        %asset_name,
+        dest = %dest.display(),
+        "Downloading Pocket TTS GGUF checkpoint on demand"
+    );
+    download_gguf_streaming(&url, &dest, &asset_name).with_context(|| {
+        format!(
+            "Failed to fetch Pocket TTS GGUF checkpoint '{asset_name}' on demand (set {GGUF_ASSETS_URL_ENV} to override the release base URL, or place '{gguf_rel}' under .word-gremlin/pocket_tts/)"
+        )
+    })?;
+    Ok(dest)
+}
+
+pub fn download_if_necessary_for_quant(file_path: &str, quant: WeightQuant) -> Result<PathBuf> {
     if file_path.starts_with("http://") || file_path.starts_with("https://") {
         download_url(file_path)
     } else if let Some(rest) = file_path.strip_prefix("hf://") {
         let (repo_id, filename, revision) = split_hf_path(rest)?;
-        let bundled = resolve_data_dir().join("pocket_tts").join(&filename);
-        if bundled.is_file() {
-            return Ok(bundled);
+        if is_model_checkpoint_rel(&filename) {
+            return ensure_gguf_model_downloaded(&filename, quant);
         }
-        let assets_bundled = resolve_repo_root()
-            .join("assets")
-            .join("pocket_tts")
-            .join(&filename);
-        if assets_bundled.is_file() {
-            return Ok(assets_bundled);
+        if let Some(bundled) = resolve_bundled_pocket_tts_asset_for_quant(&filename, quant) {
+            return Ok(bundled);
         }
         download_hf(repo_id, &filename, revision)
             .with_context(|| format!("cannot download {file_path}"))
     } else {
         Ok(PathBuf::from(file_path))
     }
+}
+
+pub fn download_if_necessary(file_path: &str) -> Result<PathBuf> {
+    download_if_necessary_for_quant(file_path, WeightQuant::Q80)
 }
 
 /// `owner/name/path/in/repo[@revision]` into its parts.
@@ -353,5 +628,85 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert!(events[1].done);
         assert_eq!(events[1].percent, Some(100));
+    }
+
+    #[test]
+    fn bundled_asset_resolution_enforces_gguf_only_for_models() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let lang_dir = dir
+            .path()
+            .join("languages")
+            .join("english_18m_refl_2026-10");
+        std::fs::create_dir_all(&lang_dir).expect("mkdir");
+        let st_path = lang_dir.join("model.safetensors");
+        let q8_path = lang_dir.join("model.q8.gguf");
+        let q4_path = lang_dir.join("model.q4.gguf");
+        let rel = "languages/english_18m_refl_2026-10/model.safetensors";
+
+        // Only model.safetensors present -> ignored (runtime is GGUF-only)
+        std::fs::write(&st_path, b"st").expect("write st");
+        assert_eq!(
+            resolve_bundled_in_root_for_quant(dir.path(), rel, WeightQuant::Q80),
+            None
+        );
+        assert_eq!(
+            resolve_bundled_in_root_for_quant(dir.path(), rel, WeightQuant::Q40),
+            None
+        );
+
+        // Both q8 and q4 GGUFs present -> each quant mode selects its matching file
+        std::fs::write(&q8_path, b"q8").expect("write q8");
+        std::fs::write(&q4_path, b"q4").expect("write q4");
+        assert_eq!(
+            resolve_bundled_in_root_for_quant(dir.path(), rel, WeightQuant::Q80),
+            Some(q8_path)
+        );
+        assert_eq!(
+            resolve_bundled_in_root_for_quant(dir.path(), rel, WeightQuant::Q40),
+            Some(q4_path)
+        );
+
+        // Voice embeddings (.safetensors) are not rewritten
+        assert_eq!(
+            bundled_asset_candidates_for_quant(
+                "languages/english_18m_refl_2026-10/embeddings/alba.safetensors",
+                WeightQuant::Q40,
+            ),
+            vec!["languages/english_18m_refl_2026-10/embeddings/alba.safetensors".to_string()]
+        );
+    }
+
+    #[test]
+    fn release_gguf_asset_name_maps_supported_checkpoints() {
+        assert_eq!(
+            release_gguf_asset_name(
+                "languages/english_18m_refl_2026-10/model.safetensors",
+                WeightQuant::Q80,
+            )
+            .expect("q8 18m"),
+            "pocket_tts-english_18m_refl_2026-10-q8.gguf"
+        );
+        assert_eq!(
+            release_gguf_asset_name(
+                "languages/english_18m_refl_2026-10/model.safetensors",
+                WeightQuant::Q40,
+            )
+            .expect("q4 18m"),
+            "pocket_tts-english_18m_refl_2026-10-q4.gguf"
+        );
+        assert_eq!(
+            release_gguf_asset_name(
+                "languages/english_2026-10/model.safetensors",
+                WeightQuant::Q80,
+            )
+            .expect("q8 100m"),
+            "pocket_tts-english_2026-10-q8.gguf"
+        );
+        assert_eq!(
+            release_gguf_asset_name("languages/english_2026-10/model.q4.gguf", WeightQuant::Q40,)
+                .expect("q4 100m"),
+            "pocket_tts-english_2026-10-q4.gguf"
+        );
+        assert!(release_gguf_asset_name("embeddings/alba.safetensors", WeightQuant::Q80).is_err());
     }
 }

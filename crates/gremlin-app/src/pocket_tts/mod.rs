@@ -28,5 +28,9 @@ pub use self::config::{CONFIGS as POCKET_CONFIGS, Config as PocketConfig, FlowTy
 pub use self::defaults::{
     MAX_TOKEN_PER_CHUNK, get_default_voice_for_language, predefined_voice_names,
 };
-pub use self::download::set_progress_listener;
+pub use self::download::{
+    WeightQuant, ensure_gguf_model_downloaded, resolve_bundled_pocket_tts_asset,
+    set_progress_listener,
+};
 pub use self::model::{GenerationParams, LoadOptions, TtsModel, VoiceState};
+pub use self::weights::load_single_vb;

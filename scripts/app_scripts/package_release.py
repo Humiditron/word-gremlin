@@ -287,9 +287,7 @@ def _required_release_paths(out_dir: Path, ext: str) -> tuple[Path, ...]:
         data_dir / "dict.db.zst",
         data_dir / "lexicon.fst",
         data_dir / "pocket_tts" / "LICENSE-POCKET-TTS.md",
-        tts_lang / "english_18m_refl_2026-10" / "model.safetensors",
         tts_lang / "english_18m_refl_2026-10" / "tokenizer.model",
-        tts_lang / "english_2026-10" / "model.safetensors",
         tts_lang / "english_2026-09" / "tokenizer.model",
     )
 
@@ -525,16 +523,24 @@ def _stage_pocket_tts(repo_root: Path, data_dir: Path, out_data: Path) -> None:
     src_pocket_tts = (
         assets_pocket_tts if assets_pocket_tts.is_dir() else (data_dir / "pocket_tts")
     )
-    req_model = (
-        src_pocket_tts / "languages" / "english_18m_refl_2026-10" / "model.safetensors"
+    req_files = (
+        src_pocket_tts / "LICENSE-POCKET-TTS.md",
+        src_pocket_tts / "languages" / "english_18m_refl_2026-10" / "tokenizer.model",
+        src_pocket_tts / "languages" / "english_2026-09" / "tokenizer.model",
     )
-    req_license = src_pocket_tts / "LICENSE-POCKET-TTS.md"
-    if not req_model.is_file() or not req_license.is_file():
+    missing = [str(p) for p in req_files if not p.is_file()]
+    if missing:
         raise RuntimeError(
-            f"Missing bundled Pocket TTS assets in {src_pocket_tts} "
-            "(expected model.safetensors and LICENSE-POCKET-TTS.md)"
+            f"Missing bundled Pocket TTS metadata/tokenizer assets in {src_pocket_tts}: {missing}"
         )
-    shutil.copytree(src_pocket_tts, out_data / "pocket_tts")
+    # Exclude model checkpoints (*.gguf and model.safetensors): GGUFs are fetched on demand at runtime.
+    shutil.copytree(
+        src_pocket_tts,
+        out_data / "pocket_tts",
+        ignore=shutil.ignore_patterns(
+            "*.gguf", "model.safetensors", ".gguf_hashes.json", "*.tmp"
+        ),
+    )
 
 
 def _stage_model_file(out_models: Path, src_model: Path | None) -> None:

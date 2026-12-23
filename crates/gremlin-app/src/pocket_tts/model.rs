@@ -16,7 +16,9 @@
 use crate::pocket_tts::audio;
 use crate::pocket_tts::config::{Config, FlowType, Origin};
 use crate::pocket_tts::defaults;
-use crate::pocket_tts::download::download_if_necessary;
+use crate::pocket_tts::download::{
+    WeightQuant, download_if_necessary, download_if_necessary_for_quant,
+};
 use crate::pocket_tts::rng::NoiseRng;
 use crate::pocket_tts::text::{TextOptions, prepare_text_prompt, split_into_best_sentences};
 use crate::pocket_tts::tokenizer::{SharedTokenizer, Tokenizer};
@@ -169,9 +171,11 @@ impl<Q: CpuBackend> TtsModel<Q> {
         }
         if let Some(weights_path) = config.weights_path.as_deref() {
             log::info!("Loading TTSModel weights from {weights_path}");
+            let quant = WeightQuant::for_backend::<Q>();
             let (path, cloning) = resolve_bundle_weights_path(
                 weights_path,
                 config.weights_path_without_voice_cloning.as_deref(),
+                quant,
             )?;
             has_voice_cloning = cloning;
             weight_files.bundle = Some(path);
@@ -652,15 +656,16 @@ impl<Q: CpuBackend> TtsModel<Q> {
 fn resolve_bundle_weights_path(
     weights_path: &str,
     fallback: Option<&str>,
+    quant: WeightQuant,
 ) -> Result<(PathBuf, bool)> {
-    match download_if_necessary(weights_path) {
+    match download_if_necessary_for_quant(weights_path, quant) {
         Ok(path) => Ok((path, true)),
         Err(e) => {
             let Some(fb) = fallback else {
                 return Err(e);
             };
             log::debug!("falling back to the weights without voice cloning: {e:#}");
-            Ok((download_if_necessary(fb)?, false))
+            Ok((download_if_necessary_for_quant(fb, quant)?, false))
         }
     }
 }

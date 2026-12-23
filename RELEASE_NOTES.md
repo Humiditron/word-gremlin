@@ -1,27 +1,26 @@
-# Word Gremlin v0.1.5 Release Notes
+# Word Gremlin v0.1.6 Release Notes
 
-**Word Gremlin v0.1.5** delivers a ground-up refactored codebase (`ui/` + `crates/`) under a strict zero-warning Rust, TypeScript, and Python linting baseline, adds a **Think (local reasoning)** UI toggle with budget control in **Settings → LLM & Models**, and introduces automated Windows portable release builds with SHA-256-verified CI assets.
+**Word Gremlin v0.1.6** switches Pocket TTS model checkpoints to a **GGUF-only (`Q8_0` / `Q4_0`)** format, removes bundled TTS model weights from portable releases to drastically shrink download size, and adds on-demand startup/selection GGUF fetching with live progress reporting.
 
 ## New
 
-- **Local LLM Thinking Control in Settings (`Settings → LLM & Models`):** Added a **Think (local reasoning)** checkbox (`llm.thinking_enabled`, default `false`) paired with the **Budget** (`0–2048` tokens) slider. When unchecked, the budget slider locks/grays out, `llama-server` starts with `--reasoning off --reasoning-budget 0`, and local chat requests pass `enable_thinking: false` for faster, lower-latency responses; toggling it on restarts the sidecar with `--reasoning auto` and your configured budget.
-- **Automated Windows Portable Release CI (`.github/workflows/release.yml`):** Tag pushes (`v*`) and manual workflow dispatches now download and SHA-256-verify static assets (`dict.db.zst`, `lexicon.fst`, `pocket_tts.zip`, `skins.zip`) from the `assets-v1` release and automatically build and publish `WordGremlin-v0.1.5-Portable.zip` + `.sha256`.
-- **Strict Multi-Language Linting & Contributor Gates:** Added repo-root `clippy.toml` (enforcing cognitive complexity, nesting, argument count, function length, and boolean parameter bounds), `pyproject.toml` (Ruff), `biome.json`, `eslint.config.mjs`, Oxlint/Oxfmt, `CONTRIBUTING.md`, `docs/decisions/0001-strict-workspace-clippy-baseline.md`, and formal repo/workspace specs (`SPEC-REPO-001`, `SPEC-WORK-001`).
+- **On-Demand Pocket TTS GGUF Downloads (`pocket_tts/download.rs`, `expressive_tts/manifest.rs`):** On boot/startup or when switching between `18m-refl` (`LT`), `100m-v2` (`HQ`), `q8_0`, and `q4_0`, Word Gremlin checks local `.word-gremlin/pocket_tts/` first and downloads only the selected GGUF checkpoint from `assets-v1` (overridable via `WORD_GREMLIN_TTS_ASSETS_URL`), with live `TtsDownloadProgress` UI events, `GGUF` magic-header validation, and atomic `.gguf.part` writes.
+- **Automated `q8_0` + `q4_0` GGUF Staging (`scripts/app_scripts/pack_ci_assets.py`):** Automatically builds `model.q8.gguf` and `model.q4.gguf` from local `model.safetensors` via pinned `xn-ptts` (`--force-bf16 --no-mimi-encoder`) with SHA-256 hash-skip (`.gguf_hashes.json`), and stages the 4 standalone `pocket_tts-*.gguf` release assets into `release/ci-assets/` + `SHA256SUMS.txt`.
 
 ## Improved
 
-- **Brand-New Refactored Codebase (`ui/` & `crates/`):** Consolidated the Tauri desktop app into `crates/gremlin-app/` alongside `gremlin-protocol`, `gremlin-mcp-tools`, and `gremlin-radio-mcp`, moved frontend sources into `ui/`, refactored Rust, TypeScript, and Python modules into focused, low-complexity helpers, and extracted non-Windows clipboard and hit-test polling loops cleanly.
-- **Rust Edition 2024, Vite 8 / TypeScript & Python 3.14 18-Pillar Audits:** Upgraded all four crates and `rustfmt.toml` to **Rust Edition 2024** with strict `[workspace.lints.clippy]` `deny` gates (`0` warnings/errors, `163/163` tests), hardened `ui/` (`AbortController` resize cleanup, zero `as` casts, chained Biome + Oxlint + ESLint), and modernized `scripts/` to Python 3.14 (`compression.zstd`, Ruff + `ty` + `pytest` in CI).
-- **Lighter Git History & Faster Release Builds:** Hosted `.wgs` skin archives as CI release assets (`skins.zip` under `assets-v1`), retired obsolete `gremlin.py`, `create_voice.py`, and `scene_pipeline.py` utilities, upgraded GitHub Actions (`checkout@v6`, `setup-node@v7`, `setup-python@v7`), and raised `[profile.release]` `codegen-units` to `16` for faster release compilation.
+- **Much Smaller Portable Releases:** Portable bundles (`package_release.py`) and `pocket_tts.zip` (`~62.5 MiB`) now contain only metadata, tokenizers, license, and `.safetensors` voice embeddings—no bundled `model.safetensors` or `*.gguf` weights.
+- **GGUF-Only Runtime Consistency:** Both Normal and Expressive TTS modes load strictly `q8_0` (`model.q8.gguf`) or `q4_0` (`model.q4.gguf`) GGUF checkpoints without silent fallbacks to raw `model.safetensors` or mismatched quantizations.
 
-## Fixed
+## Upgrade Notes
 
-- **Weather Test Fixture Path & Stale Lint Attributes:** Fixed the relative `config.default.json` path in `crates/gremlin-app/src/commands/weather.rs` after the `crates/` layout move and removed unfulfilled `#[expect(...)]` attributes in `config.rs` and `expressive_tts/math/linalg.rs`.
+- **Hosting `assets-v1`:** Re-run `python scripts/app_scripts/pack_ci_assets.py` and upload the updated `pocket_tts.zip`, the 4 standalone `pocket_tts-*.gguf` files, and `SHA256SUMS.txt` to the `assets-v1` GitHub Release.
+- **`tts.quant` Setting:** Valid values are now `"q8_0"` (default) and `"q4_0"` (`"f32"` has been removed).
 
 ## Supported Artifacts & Verification
 
-- **Portable Windows Release:** Built via `python scripts/app_scripts/package_release.py --zip` or `.github/workflows/release.yml` (`release/WordGremlin-v0.1.5-Portable.zip` + `.sha256` sidecar), bundling `word-gremlin.exe`, `gremlin-mcp-tools.exe`, `gremlin-radio-mcp.exe`, `.wgs` skins, and `dict.db.zst`.
-- **Verification Gate:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::cognitive_complexity`, `cargo test --workspace` (163/163), `npm test` (24/24), `npm run check:ipc` (66/66), `npm run lint` (Biome + Oxlint + ESLint), `npm run build`, `ruff check`, `ruff format --check`, `ty check`, and `pytest tests/python` (4/4).
+- **Portable Windows Release:** Built via `python scripts/app_scripts/package_release.py --zip` or `.github/workflows/release.yml` (`release/WordGremlin-v0.1.6-Portable.zip` + `.sha256` sidecar), bundling `word-gremlin.exe`, `gremlin-mcp-tools.exe`, `gremlin-radio-mcp.exe`, `.wgs` skins, `dict.db.zst`, `lexicon.fst`, and Pocket TTS tokenizers/voice embeddings.
+- **Verification Gate:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (139/139 in `word-gremlin`), and `python -m py_compile` on `pack_ci_assets.py` and `package_release.py`.
 
 ---
 

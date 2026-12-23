@@ -13,7 +13,7 @@
 //! the voice states the Python package writes.
 
 use anyhow::{Context, Result, bail};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -261,68 +261,51 @@ pub struct Weights {
     pub vb: xn::nn::Path<xn::CpuDevice>,
 }
 
-/// Memory-maps the checkpoint files.
+/// Returns `true` if `path` has a `.gguf` file extension (case-insensitive).
+#[must_use]
+pub fn is_gguf_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+}
+
+/// Loads a single Pocket TTS GGUF checkpoint onto CPU with key remapping.
+///
+/// # Errors
+///
+/// Returns an error if `path` is not a `.gguf` file or cannot be opened/parsed.
+pub fn load_single_vb(path: &Path) -> Result<xn::nn::Path<xn::CpuDevice>> {
+    if !is_gguf_path(path) {
+        bail!(
+            "Only GGUF model checkpoints (.gguf) are supported at runtime; got {}",
+            path.display()
+        );
+    }
+    let file =
+        std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let reader = std::io::BufReader::new(file);
+    let vb = xn::nn::VB::load_gguf_with_key_map(reader, xn::CPU, remap_key)
+        .with_context(|| format!("cannot load GGUF weights in {}", path.display()))?;
+    Ok(vb.root())
+}
+
+/// Loads a single bundled Pocket TTS GGUF checkpoint.
+///
+/// # Errors
+///
+/// Returns an error if no bundle path is supplied, if separate `mimi`/`flow_lm`
+/// overrides are supplied, or if the checkpoint is not a valid `.gguf` file.
 pub fn load(files: &WeightFiles) -> Result<Weights> {
-    // The Mimi file's tensors replace the bundle's: xn-ptts loads the files in order, a later
-    // tensor of the same name replacing an earlier one, and those only the bundle has are left
-    // out.
-    let mimi_keys: Option<HashSet<String>> = match &files.mimi {
-        None => None,
-        Some(path) => {
-            let file = SafetensorsFile::open(path)?;
-            let keys: HashSet<String> = file
-                .tensors
-                .into_keys()
-                .filter(|key| key.starts_with("mimi."))
-                .collect();
-            // TODO: the Mimi checkpoints of training runs (weight-normed, `model.` keys), which
-            // `get_mimi_state_dict` converts, are not supported.
-            if keys.is_empty() {
-                bail!(
-                    "{} has no mimi.* tensors: only Mimi weights as a TTSModel holds them are supported by this binary",
-                    path.display()
-                )
-            }
-            Some(keys)
-        }
+    if files.mimi.is_some() || files.flow_lm.is_some() {
+        bail!(
+            "Separate mimi/flow_lm weight overrides are not supported; provide a single bundled .gguf checkpoint"
+        );
+    }
+    let Some(bundle) = files.bundle.as_deref() else {
+        bail!("No weights_path specified for the TTSModel, the model would be uninitialized");
     };
-    let (first, separate_flow_lm) = match (&files.bundle, &files.flow_lm) {
-        (Some(bundle), _) => (bundle, false),
-        (None, Some(flow_lm)) => {
-            let file = SafetensorsFile::open(flow_lm)?;
-            if let Some(key) = file
-                .tensors
-                .keys()
-                .find(|key| key.starts_with("flow_lm.") || key.starts_with("mimi."))
-            {
-                bail!(
-                    "{} is not a flow LM checkpoint: it has a tensor {key}, use it as the config's weights_path",
-                    flow_lm.display()
-                )
-            }
-            (flow_lm, true)
-        }
-        (None, None) => {
-            bail!("No weights_path specified for the TTSModel, the model would be uninitialized")
-        }
-    };
-    let mut paths = vec![first.clone()];
-    paths.extend(files.mimi.clone());
-    let key_map = move |name: &str| -> Option<String> {
-        if name.starts_with("mimi.") {
-            if mimi_keys.as_ref().is_some_and(|keys| !keys.contains(name)) {
-                return None;
-            }
-            remap_key(name)
-        } else if separate_flow_lm {
-            remap_key(&flow_lm_file_key(name)?)
-        } else {
-            remap_key(name)
-        }
-    };
-    let vb = xn::nn::VB::load_with_key_map(&paths, xn::CPU, key_map)
-        .with_context(|| format!("cannot load the weights in {paths:?}"))?;
-    Ok(Weights { vb: vb.root() })
+    let vb = load_single_vb(bundle)?;
+    Ok(Weights { vb })
 }
 
 #[cfg(test)]
@@ -380,5 +363,66 @@ mod tests {
             std::fs::write(&path, raw).expect("write fuzz bytes");
             let _ = SafetensorsFile::open(&path);
         }
+    }
+
+    #[test]
+    fn is_gguf_path_matches_case_insensitively() {
+        assert!(is_gguf_path(Path::new("model.q8.gguf")));
+        assert!(is_gguf_path(Path::new("C:/models/MODEL.GGUF")));
+        assert!(!is_gguf_path(Path::new("model.safetensors")));
+        assert!(!is_gguf_path(Path::new("tokenizer.model")));
+    }
+
+    #[test]
+    fn load_single_vb_rejects_corrupt_gguf() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("corrupt.gguf");
+        std::fs::write(&path, b"not-a-valid-gguf-file").expect("write corrupt gguf");
+        let err = load_single_vb(&path)
+            .err()
+            .expect("corrupt gguf must return Err");
+        assert!(
+            err.to_string().contains("cannot load GGUF weights"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn load_single_vb_rejects_model_safetensors() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("model.safetensors");
+        std::fs::write(&path, build_safetensors_bytes("flow_lm.weight", &[1.0]))
+            .expect("write stub safetensors");
+        let err = load_single_vb(&path)
+            .err()
+            .expect("model.safetensors must be rejected");
+        assert!(
+            err.to_string().contains("Only GGUF model checkpoints"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn load_rejects_separate_mimi_override() {
+        let dir = TempDir::new().expect("tempdir");
+        let gguf_path = dir.path().join("model.q8.gguf");
+        std::fs::write(&gguf_path, b"GGUF").expect("write stub gguf");
+        let mimi_path = dir.path().join("mimi.safetensors");
+        let mimi_bytes = build_safetensors_bytes("mimi.decoder.weight", &[1.0, 2.0]);
+        std::fs::write(&mimi_path, mimi_bytes).expect("write stub mimi");
+
+        let files = WeightFiles {
+            bundle: Some(gguf_path),
+            flow_lm: None,
+            mimi: Some(mimi_path),
+        };
+        let err = load(&files)
+            .err()
+            .expect("separate mimi override must fail");
+        assert!(
+            err.to_string()
+                .contains("Separate mimi/flow_lm weight overrides are not supported"),
+            "unexpected error: {err:#}"
+        );
     }
 }

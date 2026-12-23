@@ -72,7 +72,7 @@ Default settings live in the immutable [`config.default.json`](../config.default
 | `tts.expressive_enabled` | `bool` | `true` | Enables **Emotional Prosody** mode when the active `.wgs` skin bundles an expressive voice pack (`voice/voice_manifest.json`). |
 | `tts.dsp_profile` | `string` | `"post-gen-tts"` | Universal 10-slot `SPEC-DSP-ORCH-001` Audio FX preset across all TTS voices: `"post-gen-tts"`, `"raw-clone"`, `"pre-extract"`, `"spoken-word"`, `"broadcast-vo"`, `"music-lead"`, or `"off"` (raw bypass). |
 | `tts.model` | `string` | `"english_18m_refl_2026-10"` | Default Pocket TTS checkpoint for Normal mode / non-expressive skins. |
-| `tts.quant` | `string` | `"q8_0"` | Quantization (`"q8_0"`, `"q4_0"`, or `"f32"`). |
+| `tts.quant` | `string` | `"q8_0"` | Quantization (`"q8_0"` or `"q4_0"`). Matching GGUF checkpoints are downloaded on demand on startup/selection into `.word-gremlin/pocket_tts/` (overridable via `WORD_GREMLIN_TTS_ASSETS_URL`). |
 | `tts.quantize_mimi` | `bool` | `false` | Opt-in Q8 Mimi audio decoder quantization for expressive `100m-v2` models. |
 | `tts.randomize_seed` | `bool` | `false` | Random seed per reply when `true`; fixed manifest seed (`42`) when `false` (Benchmarks always stay deterministic). |
 | `tts.skin_voices` | `Record<string, string>` | `{}` | Per-skin user voice overrides (including `:hq` / `:lt` dual-tier selectors). |

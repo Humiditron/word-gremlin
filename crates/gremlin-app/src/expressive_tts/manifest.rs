@@ -21,7 +21,6 @@ use ptts::tts_model::{TTSConfig, TTSModel};
 use serde::{Deserialize, Serialize};
 use xn::BackendQ;
 
-use crate::config::{resolve_data_dir, resolve_repo_root};
 use crate::expressive_tts::rng::{RngBackend, RngConfig};
 
 pub const IN_DIM: usize = 11;
@@ -524,84 +523,46 @@ impl ptts::Tokenizer for SpTokenizer {
     }
 }
 
-fn resolve_bundled_pocket_tts_asset(rel_path: &str) -> Option<PathBuf> {
-    let data_candidate = resolve_data_dir().join("pocket_tts").join(rel_path);
-    if data_candidate.is_file() {
-        return Some(data_candidate);
-    }
-    let repo_candidate = resolve_repo_root()
-        .join("assets")
-        .join("pocket_tts")
-        .join(rel_path);
-    if repo_candidate.is_file() {
-        return Some(repo_candidate);
-    }
-    None
-}
+use crate::pocket_tts::WeightQuant;
 
-/// Resolves bundled Pocket TTS weights/tokenizer from `.word-gremlin/pocket_tts` or
-/// `assets/pocket_tts`, falling back to Hugging Face cache/download if absent.
+/// Resolves Pocket TTS GGUF weights and tokenizer from `.word-gremlin/pocket_tts`
+/// or `assets/pocket_tts`, downloading the selected GGUF checkpoint on demand
+/// from release assets (and the tokenizer from Hugging Face if absent).
 ///
 /// # Errors
 ///
-/// Returns an error if Hugging Face authentication or file retrieval fails.
-pub fn fetch_cached_assets(spec: &ModelSpec) -> Result<(PathBuf, PathBuf)> {
-    let bundled_model = resolve_bundled_pocket_tts_asset(spec.model_file);
-    let bundled_tok = resolve_bundled_pocket_tts_asset(spec.tok_file);
-    if let (Some(model_path), Some(tok_path)) = (bundled_model.as_ref(), bundled_tok.as_ref()) {
-        return Ok((model_path.clone(), tok_path.clone()));
-    }
+/// Returns an error if GGUF model download or tokenizer retrieval fails.
+pub fn fetch_cached_assets_for_quant(
+    spec: &ModelSpec,
+    quant: WeightQuant,
+) -> Result<(PathBuf, PathBuf)> {
+    let model_path = crate::pocket_tts::ensure_gguf_model_downloaded(spec.model_file, quant)?;
 
-    let client = hf_hub::HFClientSync::new()?;
-    let model_path = if let Some(path) = bundled_model {
-        path
-    } else {
-        let (owner, name) = hf_hub::split_id(spec.model_repo);
-        client
-            .model(owner, name)
-            .download_file()
-            .filename(spec.model_file)
-            .revision(spec.model_rev.to_string())
-            .send()
-            .with_context(|| {
-                format!(
-                    "Could not download {} for {} (ensure HF_TOKEN is configured for gated {} if required)",
-                    spec.model_file, spec.label, spec.model_repo
-                )
-            })?
-    };
-
-    let tok_path = if let Some(path) = bundled_tok {
-        path
-    } else {
-        let (t_owner, t_name) = hf_hub::split_id(spec.tok_repo);
-        client
-            .model(t_owner, t_name)
-            .download_file()
-            .filename(spec.tok_file)
-            .revision(spec.tok_rev.to_string())
-            .send()
-            .with_context(|| format!("Could not download {}", spec.tok_file))?
-    };
+    let tok_path =
+        if let Some(path) = crate::pocket_tts::resolve_bundled_pocket_tts_asset(spec.tok_file) {
+            path
+        } else {
+            let client = hf_hub::HFClientSync::new()?;
+            let (t_owner, t_name) = hf_hub::split_id(spec.tok_repo);
+            client
+                .model(t_owner, t_name)
+                .download_file()
+                .filename(spec.tok_file)
+                .revision(spec.tok_rev.to_string())
+                .send()
+                .with_context(|| format!("Could not download {}", spec.tok_file))?
+        };
 
     Ok((model_path, tok_path))
 }
 
-/// Loads safetensor weights onto the CPU device with Pocket TTS key remapping.
+/// Loads GGUF or safetensors weights onto the CPU device with Pocket TTS key remapping.
 ///
 /// # Errors
 ///
 /// Returns an error if the weights file cannot be opened or mapped.
 pub fn load_vb(weights_path: &Path) -> Result<xn::nn::Path<xn::CpuDevice>> {
-    let vb = xn::nn::VB::load_with_key_map(&[weights_path.to_path_buf()], xn::CPU, |name| {
-        let mapped = ptts::loader::remap_key(name)?;
-        if mapped == "flow_lm.bos_before_voice" {
-            Some("flow_lm.condition_provider.conditioners.speaker_wavs.sink".to_string())
-        } else {
-            Some(mapped)
-        }
-    })?;
-    Ok(vb.root())
+    crate::pocket_tts::load_single_vb(weights_path)
 }
 
 /// Loads `TTSModel<Q>` for `spec`, skipping `MimiEnc` and opening the tokenizer once.
@@ -609,10 +570,27 @@ pub fn load_vb(weights_path: &Path) -> Result<xn::nn::Path<xn::CpuDevice>> {
 /// # Errors
 ///
 /// Returns an error if asset retrieval, weight loading, or tokenizer loading fails.
-pub fn load_tts_only<Q: BackendQ<T = f32, B = xn::CpuDevice>>(
+pub fn load_tts_only<Q: BackendQ<T = f32, B = xn::CpuDevice> + 'static>(
     spec: &ModelSpec,
 ) -> Result<TTSModel<Q>> {
-    let (weights_path, tok_path) = fetch_cached_assets(spec)?;
+    let quant = WeightQuant::for_backend::<Q>();
+    let (weights_path, tok_path) = fetch_cached_assets_for_quant(spec, quant)?;
+    let file_name = weights_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if quant == WeightQuant::Q40 && file_name.eq_ignore_ascii_case("model.q8.gguf") {
+        bail!(
+            "Requested expressive quant 'q4_0', but resolved weights '{}' are pre-quantized q8_0 GGUF (xn does not re-quantize GGUF tensors at runtime). Provide model.q4.gguf or set tts.quant to 'q8_0'.",
+            weights_path.display()
+        );
+    }
+    if quant == WeightQuant::Q80 && file_name.eq_ignore_ascii_case("model.q4.gguf") {
+        bail!(
+            "Requested expressive quant 'q8_0', but resolved weights '{}' are pre-quantized q4_0 GGUF. Provide model.q8.gguf or set tts.quant to 'q4_0'.",
+            weights_path.display()
+        );
+    }
     let vb = load_vb(&weights_path)?;
     let cfg = spec.build_config()?;
     let sp_model = SpTokenizer::open(&tok_path)?;

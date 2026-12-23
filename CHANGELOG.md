@@ -4,6 +4,19 @@ All notable changes to **Word Gremlin** are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-23
+
+### Added
+- **On-Demand Pocket TTS GGUF Startup Fetch (`crates/gremlin-app/src/pocket_tts/{download.rs,mod.rs}`, `crates/gremlin-app/src/expressive_tts/manifest.rs`):** Added `ensure_gguf_model_downloaded` and `release_gguf_asset_name` so both Normal (`18m-refl`) and Expressive (`100m-v2`) TTS modes resolve local `.word-gremlin/pocket_tts/` or `assets/pocket_tts/` checkpoints first and, when absent, download only the selected `q8_0` or `q4_0` GGUF from the `assets-v1` release (overridable via `WORD_GREMLIN_TTS_ASSETS_URL`) with 80 ms-throttled `TtsDownloadProgress` UI events, 4-byte `GGUF` magic validation, and atomic `.gguf.part` rename.
+- **Automated `q8_0` + `q4_0` GGUF Conversion & Standalone Asset Staging (`scripts/app_scripts/pack_ci_assets.py`):** Added `ensure_pocket_tts_ggufs` (compiling and running pinned `xn-ptts`'s `quantize` example with `--force-bf16 --no-mimi-encoder` and SHA-256 hash-skip via `.gguf_hashes.json`) and `stage_standalone_tts_ggufs` to stage all four standalone `pocket_tts-<checkpoint>-<quant>.gguf` files alongside `SHA256SUMS.txt` in `release/ci-assets/`.
+
+### Changed
+- **GGUF-Only Pocket TTS Runtime (`crates/gremlin-app/src/pocket_tts/{weights.rs,model.rs,download.rs}`, `crates/gremlin-app/src/tts.rs`, `crates/gremlin-app/src/commands/tts.rs`, `crates/gremlin-app/src/expressive_tts/manifest.rs`):** Standardized runtime Pocket TTS model checkpoints strictly on pre-quantized GGUF (`model.q8.gguf` for `q8_0`, `model.q4.gguf` for `q4_0`), while keeping `.safetensors` voice embeddings (`embeddings/*.safetensors` and `.wgs` voice packs) unchanged.
+- **Lightweight Release Asset Bundles (`scripts/app_scripts/{pack_ci_assets.py,package_release.py}`):** Stripped both `*.gguf` and `model.safetensors` model checkpoints from `pocket_tts.zip` (~62.5 MiB for metadata, tokenizers, license, and voice embeddings only) and portable Windows release packages.
+
+### Removed
+- **Bundled Model Checkpoints & `f32` Pocket TTS Quant Mode (`scripts/app_scripts/{pack_ci_assets.py,package_release.py}`, `crates/gremlin-app/src/{tts.rs,commands/tts.rs,pocket_tts/weights.rs}`):** Removed `model.safetensors` and `*.gguf` bundling from release builds and removed the `f32` runtime `tts.quant` option (valid values are now strictly `q8_0` and `q4_0`).
+
 ## [0.1.5] - 2026-12-23
 
 ### Added

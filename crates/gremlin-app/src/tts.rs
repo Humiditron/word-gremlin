@@ -160,9 +160,9 @@ enum PocketBackend {
         TtsModel<xn::quantized::Q80F32>,
         HashMap<String, VoiceState<xn::quantized::Q80F32>>,
     ),
-    F32(
-        TtsModel<xn::Unquantized<f32, xn::CpuDevice>>,
-        HashMap<String, VoiceState<xn::Unquantized<f32, xn::CpuDevice>>>,
+    Q4(
+        TtsModel<xn::quantized::Q40F32>,
+        HashMap<String, VoiceState<xn::quantized::Q40F32>>,
     ),
 }
 
@@ -182,7 +182,7 @@ impl PocketBackend {
     const fn sample_rate(&self) -> SampleRateHz {
         match self {
             Self::Q8(m, _) => SampleRateHz::new_clamped(m.sample_rate() as u32),
-            Self::F32(m, _) => SampleRateHz::new_clamped(m.sample_rate() as u32),
+            Self::Q4(m, _) => SampleRateHz::new_clamped(m.sample_rate() as u32),
         }
     }
 
@@ -233,7 +233,7 @@ impl PocketBackend {
                 stop,
                 on_chunk,
             ),
-            Self::F32(model, cache) => run_pocket_stream(
+            Self::Q4(model, cache) => run_pocket_stream(
                 model,
                 cache,
                 voice_key,
@@ -1210,12 +1210,12 @@ fn cache_key_for(cfg: &TtsConfig, voice_params: Option<&SkinVoiceParams>) -> Tts
     }
 }
 
-fn use_q8_quant(raw: &str) -> Result<bool, TtsError> {
+fn parse_normal_quant(raw: &str) -> Result<crate::pocket_tts::WeightQuant, TtsError> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "q8" | "q8_0" | "int8" | "q4" | "q4_0" | "int4" => Ok(true),
-        "f32" | "float32" => Ok(false),
+        "" | "q8" | "q8_0" | "int8" => Ok(crate::pocket_tts::WeightQuant::Q80),
+        "q4" | "q4_0" | "int4" => Ok(crate::pocket_tts::WeightQuant::Q40),
         other => Err(TtsError::Config(format!(
-            "Unsupported tts.quant '{other}' for Pocket TTS v4.0 (expected 'q8_0', 'q4_0', or 'f32')"
+            "Unsupported tts.quant '{other}' for Pocket TTS v4.0 (expected 'q8_0' or 'q4_0' GGUF)"
         ))),
     }
 }
@@ -1248,7 +1248,7 @@ fn ensure_loaded(
             "Legacy Phonon model '{model}' is no longer supported; set tts.model to 'english_18m_refl_2026-10' in config.default.json"
         )));
     }
-    let quantize = use_q8_quant(&key.quant)?;
+    let quant = parse_normal_quant(&key.quant)?;
 
     let (config, origin) = PocketConfig::load(Some(model), None).map_err(|e| {
         TtsError::Backend(format!("Failed to load Pocket TTS config '{model}': {e:#}"))
@@ -1258,21 +1258,25 @@ fn ensure_loaded(
         opts.sampler_decode_steps = steps;
     }
 
-    let backend = if quantize {
-        let m = TtsModel::<xn::quantized::Q80F32>::load(config, origin, &opts).map_err(|e| {
-            TtsError::Backend(format!(
-                "Failed to load Pocket TTS model '{model}' (q8_0): {e:#}"
-            ))
-        })?;
-        PocketBackend::Q8(m, HashMap::new())
-    } else {
-        let m = TtsModel::<xn::Unquantized<f32, xn::CpuDevice>>::load(config, origin, &opts)
-            .map_err(|e| {
-                TtsError::Backend(format!(
-                    "Failed to load Pocket TTS model '{model}' (f32): {e:#}"
-                ))
-            })?;
-        PocketBackend::F32(m, HashMap::new())
+    let backend = match quant {
+        crate::pocket_tts::WeightQuant::Q80 => {
+            let m =
+                TtsModel::<xn::quantized::Q80F32>::load(config, origin, &opts).map_err(|e| {
+                    TtsError::Backend(format!(
+                        "Failed to load Pocket TTS model '{model}' (q8_0): {e:#}"
+                    ))
+                })?;
+            PocketBackend::Q8(m, HashMap::new())
+        }
+        crate::pocket_tts::WeightQuant::Q40 => {
+            let m =
+                TtsModel::<xn::quantized::Q40F32>::load(config, origin, &opts).map_err(|e| {
+                    TtsError::Backend(format!(
+                        "Failed to load Pocket TTS model '{model}' (q4_0): {e:#}"
+                    ))
+                })?;
+            PocketBackend::Q4(m, HashMap::new())
+        }
     };
 
     *slot = Some(LoadedBackend::Normal {

@@ -344,10 +344,9 @@ fn apply_tts_settings_request(
         let norm = match raw_quant.trim().to_ascii_lowercase().as_str() {
             "" | "q8" | "q8_0" | "int8" => "q8_0",
             "q4" | "q4_0" | "int4" => "q4_0",
-            "f32" | "fp32" | "float32" | "none" => "f32",
             other => {
                 return Err(format!(
-                    "Unsupported tts.quant '{other}' (expected 'q8_0', 'q4_0', or 'f32')"
+                    "Unsupported tts.quant '{other}' (expected 'q8_0' or 'q4_0')"
                 ));
             }
         };

@@ -2,31 +2,46 @@
 """Stage static binary assets (dict.db.zst, lexicon.fst, pocket_tts.zip, skins.zip, SHA256SUMS.txt) for GitHub Release hosting."""
 
 __all__ = [
+    "GGUF_CHECKPOINTS",
+    "GGUF_QUANT_TARGETS",
     "REQUIRED_TTS_FILES",
     "ZSTD_MAGIC",
+    "ensure_pocket_tts_ggufs",
     "main",
     "pack_pocket_tts_zip",
     "pack_skins_zip",
     "sha256_file",
     "stage_ci_assets",
+    "stage_standalone_tts_ggufs",
 ]
 
 import argparse
 import hashlib
+import json
 import shutil
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+GGUF_HASH_MANIFEST = ".gguf_hashes.json"
+GGUF_CONVERTER_FLAGS = ("--force-bf16", "--no-mimi-encoder")
+GGUF_CHECKPOINTS = (
+    Path("languages/english_18m_refl_2026-10"),
+    Path("languages/english_2026-10"),
+)
+GGUF_QUANT_TARGETS: tuple[tuple[str, str], ...] = (
+    ("q8_0", "model.q8.gguf"),
+    ("q4_0", "model.q4.gguf"),
+)
 REQUIRED_TTS_FILES = (
     Path("LICENSE-POCKET-TTS.md"),
-    Path("languages/english_18m_refl_2026-10/model.safetensors"),
     Path("languages/english_18m_refl_2026-10/tokenizer.model"),
-    Path("languages/english_2026-10/model.safetensors"),
     Path("languages/english_2026-09/tokenizer.model"),
 )
+EXCLUDED_TTS_NAMES = frozenset({"model.safetensors", GGUF_HASH_MANIFEST})
 
 
 def sha256_file(path: Path) -> str:
@@ -38,21 +53,190 @@ def sha256_file(path: Path) -> str:
     return hasher.hexdigest()
 
 
-def pack_pocket_tts_zip(tts_dir: Path, dst_zip: Path) -> Path:
-    """Pack ``assets/pocket_tts`` into a store-only (uncompressed) ZIP archive.
+def _resolve_ptts_manifest(repo_root: Path) -> Path:
+    """Locate the pinned ``ptts`` crate manifest via ``cargo metadata``."""
+    proc = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"cargo metadata failed (exit {proc.returncode}): {proc.stderr.strip()}"
+        )
+    meta = json.loads(proc.stdout)
+    for pkg in meta.get("packages", ()):
+        if pkg.get("name") == "ptts":
+            manifest = Path(pkg["manifest_path"])
+            if manifest.is_file():
+                return manifest
+    raise FileNotFoundError(
+        "Could not locate pinned 'ptts' package in cargo metadata. "
+        "Run 'cargo fetch' in the repository root first."
+    )
 
-    Safetensors model weights are floating-point tensors that barely compress,
-    so ``ZIP_STORED`` avoids wasted CPU while keeping extraction near-instant.
+
+def _load_gguf_hash_cache(cache_path: Path) -> dict[str, dict[str, object]]:
+    if not cache_path.is_file():
+        return {}
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_gguf_hash_cache(
+    cache_path: Path, cache: dict[str, dict[str, object]]
+) -> None:
+    tmp_path = cache_path.with_name(f".{cache_path.name}.tmp")
+    tmp_path.write_text(
+        json.dumps(cache, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    tmp_path.replace(cache_path)
+
+
+def ensure_pocket_tts_ggufs(
+    tts_dir: Path,
+    *,
+    repo_root: Path = REPO_ROOT,
+    force: bool = False,
+) -> None:
+    """Build ``model.q8.gguf`` and ``model.q4.gguf`` from ``model.safetensors`` on demand.
+
+    Skips conversion for any checkpoint whose source ``model.safetensors`` SHA-256
+    and converter flags match ``.gguf_hashes.json`` and whose target GGUFs exist
+    with matching digests. Fails loudly if a required GGUF is missing and its
+    source ``model.safetensors`` is not present.
+    """
+    cache_path = tts_dir / GGUF_HASH_MANIFEST
+    cache = _load_gguf_hash_cache(cache_path)
+    ptts_manifest: Path | None = None
+    cache_dirty = False
+
+    for checkpoint_rel in GGUF_CHECKPOINTS:
+        ckpt_dir = tts_dir / checkpoint_rel
+        src_st = ckpt_dir / "model.safetensors"
+        cache_key = checkpoint_rel.as_posix()
+        entry = cache.get(cache_key) if isinstance(cache.get(cache_key), dict) else {}
+
+        all_outputs_exist = all(
+            (ckpt_dir / filename).is_file() for _, filename in GGUF_QUANT_TARGETS
+        )
+        if not src_st.is_file():
+            if all_outputs_exist and not force:
+                continue
+            raise FileNotFoundError(
+                f"Missing source safetensors checkpoint {src_st} needed to build GGUF weights."
+            )
+
+        src_sha = sha256_file(src_st)
+        flags_list = list(GGUF_CONVERTER_FLAGS)
+        cached_outputs = entry.get("outputs") if isinstance(entry.get("outputs"), dict) else {}
+        src_matches = (
+            not force
+            and entry.get("source_sha256") == src_sha
+            and entry.get("flags") == flags_list
+        )
+
+        outputs_hashes: dict[str, str] = {}
+        for quant_arg, filename in GGUF_QUANT_TARGETS:
+            dst_gguf = ckpt_dir / filename
+            if (
+                src_matches
+                and dst_gguf.is_file()
+                and cached_outputs.get(filename) == sha256_file(dst_gguf)
+            ):
+                outputs_hashes[filename] = str(cached_outputs[filename])
+                print(f"Skipping {checkpoint_rel.as_posix()}/{filename} (hash match)")
+                continue
+
+            if ptts_manifest is None:
+                ptts_manifest = _resolve_ptts_manifest(repo_root)
+
+            tmp_gguf = dst_gguf.with_name(f".{dst_gguf.name}.tmp")
+            tmp_gguf.unlink(missing_ok=True)
+            print(
+                f"Quantizing {checkpoint_rel.as_posix()}/model.safetensors -> {filename} ({quant_arg})..."
+            )
+            cmd = [
+                "cargo",
+                "run",
+                "--release",
+                "--manifest-path",
+                str(ptts_manifest),
+                "--example",
+                "quantize",
+                "--",
+                str(src_st),
+                str(tmp_gguf),
+                "--quant",
+                quant_arg,
+                *GGUF_CONVERTER_FLAGS,
+            ]
+            try:
+                proc = subprocess.run(cmd, cwd=repo_root, check=False)
+                if proc.returncode != 0:
+                    raise RuntimeError(
+                        f"xn-ptts quantize failed for {checkpoint_rel}/{filename} "
+                        f"(exit {proc.returncode})"
+                    )
+                tmp_gguf.replace(dst_gguf)
+            except BaseException:
+                tmp_gguf.unlink(missing_ok=True)
+                raise
+
+            outputs_hashes[filename] = sha256_file(dst_gguf)
+            cache_dirty = True
+
+        new_entry: dict[str, object] = {
+            "source_sha256": src_sha,
+            "flags": flags_list,
+            "outputs": outputs_hashes,
+        }
+        if entry != new_entry:
+            cache[cache_key] = new_entry
+            cache_dirty = True
+
+    if cache_dirty:
+        _save_gguf_hash_cache(cache_path, cache)
+
+
+def pack_pocket_tts_zip(
+    tts_dir: Path,
+    dst_zip: Path,
+    *,
+    quantize: bool = True,
+    force_quantize: bool = False,
+) -> Path:
+    """Pack ``assets/pocket_tts`` metadata, tokenizers, and voice embeddings into a ZIP.
+
+    Builds ``model.q8.gguf`` and ``model.q4.gguf`` from ``model.safetensors``
+    when needed (skipping on SHA-256 hash match), but excludes both ``*.gguf``
+    and ``model.safetensors`` checkpoints from ``pocket_tts.zip`` so the
+    release bundle stays lightweight and the app fetches only the selected GGUF
+    on startup/boot.
     """
     if not tts_dir.is_dir():
         raise FileNotFoundError(f"Missing Pocket TTS directory: {tts_dir}")
+    if quantize:
+        ensure_pocket_tts_ggufs(tts_dir, force=force_quantize)
     for rel in REQUIRED_TTS_FILES:
         if not (tts_dir / rel).is_file():
             raise FileNotFoundError(
                 f"Missing required Pocket TTS file: {tts_dir / rel}"
             )
 
-    files = sorted(p for p in tts_dir.rglob("*") if p.is_file())
+    files = sorted(
+        p
+        for p in tts_dir.rglob("*")
+        if p.is_file()
+        and p.name not in EXCLUDED_TTS_NAMES
+        and p.suffix.lower() != ".gguf"
+        and not p.name.endswith(".tmp")
+    )
     tmp_zip = dst_zip.with_name(f".{dst_zip.name}.tmp")
     tmp_zip.unlink(missing_ok=True)
     try:
@@ -65,6 +249,23 @@ def pack_pocket_tts_zip(tts_dir: Path, dst_zip: Path) -> Path:
         tmp_zip.unlink(missing_ok=True)
         raise
     return dst_zip
+
+
+def stage_standalone_tts_ggufs(tts_dir: Path, out_dir: Path) -> list[Path]:
+    """Copy the standalone Pocket TTS GGUF checkpoints into ``out_dir`` for on-demand fetch."""
+    staged: list[Path] = []
+    for checkpoint_rel in GGUF_CHECKPOINTS:
+        for quant_arg, filename in GGUF_QUANT_TARGETS:
+            src = tts_dir / checkpoint_rel / filename
+            if not src.is_file():
+                raise FileNotFoundError(
+                    f"Missing Pocket TTS GGUF checkpoint to stage: {src}"
+                )
+            quant_label = quant_arg.split("_", 1)[0]
+            dst = out_dir / f"pocket_tts-{checkpoint_rel.name}-{quant_label}.gguf"
+            shutil.copy2(src, dst)
+            staged.append(dst)
+    return staged
 
 
 def pack_skins_zip(skins_dir: Path, dst_zip: Path) -> Path:
@@ -92,7 +293,13 @@ def pack_skins_zip(skins_dir: Path, dst_zip: Path) -> Path:
     return dst_zip
 
 
-def stage_ci_assets(assets_dir: Path, out_dir: Path) -> list[tuple[str, str, int]]:
+def stage_ci_assets(
+    assets_dir: Path,
+    out_dir: Path,
+    *,
+    quantize: bool = True,
+    force_quantize: bool = False,
+) -> list[tuple[str, str, int]]:
     """Stage ``dict.db.zst``, ``lexicon.fst``, ``pocket_tts.zip``, ``skins.zip``, and ``SHA256SUMS.txt``."""
     src_zst = assets_dir / "dict.db.zst"
     src_fst = assets_dir / "lexicon.fst"
@@ -117,10 +324,16 @@ def stage_ci_assets(assets_dir: Path, out_dir: Path) -> list[tuple[str, str, int
 
     shutil.copy2(src_zst, dst_zst)
     shutil.copy2(src_fst, dst_fst)
-    pack_pocket_tts_zip(src_tts, dst_tts)
+    pack_pocket_tts_zip(
+        src_tts,
+        dst_tts,
+        quantize=quantize,
+        force_quantize=force_quantize,
+    )
+    staged_ggufs = stage_standalone_tts_ggufs(src_tts, out_dir)
     pack_skins_zip(src_skins, dst_skins)
 
-    staged = (dst_zst, dst_fst, dst_tts, dst_skins)
+    staged = (dst_zst, dst_fst, dst_tts, dst_skins, *staged_ggufs)
     manifest_rows: list[tuple[str, str, int]] = []
     lines: list[str] = []
     for artifact in staged:
@@ -158,6 +371,16 @@ def _build_parser() -> argparse.ArgumentParser:
         default="assets-v1",
         help="Target GitHub release tag printed in upload instructions (default: assets-v1).",
     )
+    parser.add_argument(
+        "--force-quantize",
+        action="store_true",
+        help="Rebuild model.q8.gguf and model.q4.gguf even when SHA-256 hashes match.",
+    )
+    parser.add_argument(
+        "--skip-quantize",
+        action="store_true",
+        help="Skip GGUF conversion and require pre-built model.q8.gguf / model.q4.gguf files.",
+    )
     return parser
 
 
@@ -165,7 +388,12 @@ def main(argv: list[str] | None = None) -> int:
     """Entry point for staging CI release assets."""
     args = _build_parser().parse_args(argv)
     try:
-        rows = stage_ci_assets(args.assets_dir.resolve(), args.out_dir.resolve())
+        rows = stage_ci_assets(
+            args.assets_dir.resolve(),
+            args.out_dir.resolve(),
+            quantize=not args.skip_quantize,
+            force_quantize=args.force_quantize,
+        )
     except Exception as exc:
         print(f"ALERT: Failed to stage CI assets: {exc}", file=sys.stderr)
         return 1
@@ -176,22 +404,21 @@ def main(argv: list[str] | None = None) -> int:
     for name, digest, size in rows:
         total_bytes += size
         print(
-            f"  - {name:<16} {size / (1024 * 1024):6.2f} MiB  sha256:{digest[:16]}..."
+            f"  - {name:<44} {size / (1024 * 1024):6.2f} MiB  sha256:{digest[:16]}..."
         )
     print(
-        f"  - {'SHA256SUMS.txt':<16} ({len(rows)} entries) | Total: {total_bytes / (1024 * 1024):.2f} MiB"
+        f"  - {'SHA256SUMS.txt':<44} ({len(rows)} entries) | Total: {total_bytes / (1024 * 1024):.2f} MiB"
     )
+    upload_args = " ".join(
+        f'"{out_rel / name}"' for name, _, _ in rows
+    ) + f' "{out_rel / "SHA256SUMS.txt"}"'
     print("\nCreate the GitHub Release (first time):")
     print(
-        f'  gh release create {args.tag} "{out_rel / "dict.db.zst"}" "{out_rel / "lexicon.fst"}" '
-        f'"{out_rel / "pocket_tts.zip"}" "{out_rel / "skins.zip"}" "{out_rel / "SHA256SUMS.txt"}" '
-        f'--title "Static Assets ({args.tag})" --notes "Pre-built dictionary, FST lexicon, Pocket TTS weights, and .wgs skins for CI release builds."'
+        f'  gh release create {args.tag} {upload_args} '
+        f'--title "Static Assets ({args.tag})" --notes "Pre-built dictionary, FST lexicon, Pocket TTS metadata/embeddings, standalone on-demand GGUF weights, and .wgs skins."'
     )
     print("\nOr update existing release assets in place:")
-    print(
-        f'  gh release upload {args.tag} "{out_rel / "dict.db.zst"}" "{out_rel / "lexicon.fst"}" '
-        f'"{out_rel / "pocket_tts.zip"}" "{out_rel / "skins.zip"}" "{out_rel / "SHA256SUMS.txt"}" --clobber'
-    )
+    print(f"  gh release upload {args.tag} {upload_args} --clobber")
     return 0
 
 
