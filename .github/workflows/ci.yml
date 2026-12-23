@@ -101,7 +101,7 @@ jobs:
           python-version: "3.14"
 
       - name: Install Python lint and test tools
-        run: python -m pip install --quiet ruff ty pytest numpy pillow
+        run: python -m pip install --quiet ruff ty pytest numpy pillow opencv-python-headless scikit-image
 
       - name: Install dependencies
         run: npm ci

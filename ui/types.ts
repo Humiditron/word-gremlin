@@ -398,6 +398,7 @@ export interface HitRect {
 
 export type PanelsAction =
   | { type: "animator-state"; state: GremlinState; nextState?: GremlinState }
+  | { type: "animator-demo"; state: GremlinState; loops: number }
   | { type: "apply-skin"; skin: LoadedSkin; preservePos: boolean; scale?: number }
   | { type: "skin-scale"; scale: number }
   | { type: "state-fps"; map: Record<string, number> }

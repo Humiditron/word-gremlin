@@ -34,8 +34,15 @@ export class SpeedsSection {
     for (const st of ACTION_STATES) {
       const row = document.createElement("div");
       row.className = "speed-row";
-      const label = document.createElement("span");
-      label.textContent = st;
+      const labelBtn = document.createElement("button");
+      labelBtn.type = "button";
+      labelBtn.className = "speed-label-btn";
+      labelBtn.textContent = st;
+      labelBtn.title = `Click to demo ${st} 3×`;
+      labelBtn.setAttribute("aria-label", `Demo ${st} animation 3 times`);
+      labelBtn.onclick = () => {
+        this.handlers.onDemoState?.(st, 3);
+      };
       const slider = document.createElement("input");
       slider.type = "range";
       slider.min = "1";
@@ -66,7 +73,7 @@ export class SpeedsSection {
         }
       };
 
-      row.appendChild(label);
+      row.appendChild(labelBtn);
       row.appendChild(slider);
       row.appendChild(valEl);
       this.speedsEl.appendChild(row);

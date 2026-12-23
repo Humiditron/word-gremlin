@@ -1,5 +1,6 @@
 import type {
   GeocodeCandidate,
+  GremlinState,
   LlmSettings,
   McpOverview,
   ModelDownloadProgress,
@@ -43,6 +44,7 @@ export interface ConfigHandlers {
   onAddMcpServer: (name: string, command: string, args: string[]) => Promise<McpOverview>;
   onRemoveMcpServer: (name: string) => Promise<McpOverview>;
   onSetStateFps: (stateName: string, fps: number) => Promise<void>;
+  onDemoState?: (stateName: GremlinState, loops?: number) => void;
   onSaveThemeColor: (settings: ThemeColorSettings, persist: boolean) => Promise<void>;
   onSaveLlmSettings: (
     provider: string,

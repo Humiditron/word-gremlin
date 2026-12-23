@@ -10,6 +10,7 @@ export class SpriteAnimator {
   private frames: Map<string, (ImageBitmap | HTMLImageElement)[]> = new Map();
   private state: GremlinState = "idle";
   private oneShotNext: GremlinState | null = null;
+  private repeatRemaining = 0;
   private stateFps: Record<string, number> = {};
   private frameIdx = 0;
   private timerId: number | null = null;
@@ -195,6 +196,19 @@ export class SpriteAnimator {
     }
     this.state = nextState;
     this.oneShotNext = oneShotNext ?? null;
+    this.repeatRemaining = 0;
+    this.frameIdx = 0;
+    this.idleLoops = 0;
+    if (!this.paused && this.skin) {
+      this.scheduleNext(0);
+    }
+  }
+
+  /** Play an animation state a fixed number of full cycles before returning to nextState. */
+  public playDemo(state: GremlinState, loops = 3, nextState: GremlinState = "idle"): void {
+    this.state = state;
+    this.repeatRemaining = Math.max(1, Math.round(loops)) - 1;
+    this.oneShotNext = nextState;
     this.frameIdx = 0;
     this.idleLoops = 0;
     if (!this.paused && this.skin) {
@@ -289,6 +303,11 @@ export class SpriteAnimator {
   }
 
   private advanceAfterEndOfState(stateCfg: { loop: boolean; next?: string }): void {
+    if (this.repeatRemaining > 0) {
+      this.repeatRemaining -= 1;
+      this.frameIdx = 0;
+      return;
+    }
     if (this.oneShotNext) {
       const next = this.oneShotNext;
       this.oneShotNext = null;

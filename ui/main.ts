@@ -650,6 +650,9 @@ async function bootstrap(): Promise<void> {
       case "animator-state":
         animator.setState(act.state, act.nextState);
         break;
+      case "animator-demo":
+        animator.playDemo(act.state, act.loops);
+        break;
       case "apply-skin":
         await applyLoadedSkin(act.skin, act.preservePos, act.scale);
         break;

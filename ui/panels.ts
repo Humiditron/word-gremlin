@@ -793,6 +793,9 @@ async function bootstrapPanels(): Promise<void> {
         });
       }
     },
+    onDemoState: (stateName, loops = 3) => {
+      emitToMain({ type: "animator-demo", state: stateName, loops });
+    },
     onSaveRadioSettings: async (
       enabled,
       username,

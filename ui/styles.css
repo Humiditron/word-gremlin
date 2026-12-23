@@ -327,6 +327,30 @@ select.gremlin-select option {
   font-size: 11px;
 }
 
+.speed-label-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 2px 5px;
+  margin-left: -5px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.speed-label-btn:hover {
+  background: color-mix(in srgb, var(--gremlin-accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--gremlin-accent) 45%, transparent);
+  color: var(--gremlin-accent);
+}
+
+.speed-label-btn:active {
+  background: color-mix(in srgb, var(--gremlin-accent) 28%, transparent);
+}
+
 .speed-row span:last-child {
   text-align: right;
   font-variant-numeric: tabular-nums;
