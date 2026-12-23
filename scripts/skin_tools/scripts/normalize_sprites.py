@@ -24,6 +24,7 @@ __all__ = [
 ]
 
 import argparse
+import itertools
 import re
 import sys
 from dataclasses import dataclass
@@ -97,8 +98,7 @@ def slice_frames(
     rows = height // frame_h
     return [
         (slice(r * frame_h, (r + 1) * frame_h), slice(c * frame_w, (c + 1) * frame_w))
-        for r in range(rows)
-        for c in range(cols)
+        for r, c in itertools.product(range(rows), range(cols))
     ]
 
 
@@ -110,8 +110,7 @@ def build_grid(
     cell_w = max(1, frame_w // grid_cols)
     return [
         (slice(gr * cell_h, (gr + 1) * cell_h), slice(gc * cell_w, (gc + 1) * cell_w))
-        for gr in range(grid_rows)
-        for gc in range(grid_cols)
+        for gr, gc in itertools.product(range(grid_rows), range(grid_cols))
     ]
 
 

@@ -1,18 +1,33 @@
+/** @fileoverview Vite 8 multi-entry frontend build configuration for Word Gremlin. */
+
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 
-const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf-8")) as {
-  version?: string;
-};
+function readPackageVersion(): string | undefined {
+  const raw: unknown = JSON.parse(
+    readFileSync(new URL("./package.json", import.meta.url), "utf-8"),
+  );
+  if (typeof raw === "object" && raw !== null && "version" in raw) {
+    const { version } = raw as { version?: unknown };
+    return typeof version === "string" && version.trim().length > 0 ? version.trim() : undefined;
+  }
+  return undefined;
+}
+
+const packageVersion = readPackageVersion();
 
 // Deterministic by default so `dist/` chunk hashes do not churn across calendar
 // days when frontend sources are unchanged (WG-PAT-025). Release builds may
 // still inject an explicit date via `WG_BUILD_DATE`.
-const buildDate = process.env.WG_BUILD_DATE?.trim() || (pkg.version ? `v${pkg.version}` : "dev");
+const buildDate =
+  process.env.WG_BUILD_DATE?.trim() || (packageVersion ? `v${packageVersion}` : "dev");
 
 export default defineConfig({
   root: "ui",
   clearScreen: false,
+  resolve: {
+    tsconfigPaths: true,
+  },
   define: {
     __BUILD_DATE__: JSON.stringify(buildDate),
   },
@@ -23,7 +38,7 @@ export default defineConfig({
   build: {
     outDir: "../dist",
     emptyOutDir: true,
-    target: "es2022",
+    target: "es2023",
     rollupOptions: {
       input: {
         main: "ui/index.html",

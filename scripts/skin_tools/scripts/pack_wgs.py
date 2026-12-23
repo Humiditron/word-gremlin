@@ -25,6 +25,7 @@ __all__ = [
 
 import argparse
 import hashlib
+import importlib
 import json
 import re
 import shutil
@@ -140,16 +141,22 @@ def validate_theme_css(css_text: str) -> None:
 
 
 def compress_zstd(raw: bytes) -> bytes:
-    """Compress bytes using Zstd level 19 via ``zstandard`` or ``zstd`` CLI."""
+    """Compress bytes using Zstd level 19 via ``compression.zstd``, ``zstandard``, or CLI."""
     try:
-        import zstandard as zstd  # type: ignore[import-not-found]
+        from compression import zstd as std_zstd
 
-        return zstd.ZstdCompressor(level=19).compress(raw)
+        return std_zstd.compress(raw, level=19)
+    except ImportError:
+        pass
+
+    try:
+        zstd_mod = importlib.import_module("zstandard")
     except ImportError as exc:
         zstd_bin = shutil.which("zstd")
         if not zstd_bin:
             raise RuntimeError(
-                "Zstd compression requires either Python 'zstandard' or 'zstd' CLI."
+                "Zstd compression requires Python 3.14+ (compression.zstd), "
+                "'zstandard', or the 'zstd' CLI."
             ) from exc
         proc = subprocess.run(
             [zstd_bin, "-19", "-q", "-c", "-"],
@@ -163,19 +170,26 @@ def compress_zstd(raw: bytes) -> bytes:
                 f"zstd CLI failed (rc={proc.returncode}): {err}"
             ) from exc
         return proc.stdout
+    return bytes(zstd_mod.ZstdCompressor(level=19).compress(raw))
 
 
 def decompress_zstd(compressed: bytes) -> bytes:
-    """Decompress Zstd bytes via ``zstandard`` or ``zstd`` CLI."""
+    """Decompress Zstd bytes via ``compression.zstd``, ``zstandard``, or CLI."""
     try:
-        import zstandard as zstd  # type: ignore[import-not-found]
+        from compression import zstd as std_zstd
 
-        return zstd.ZstdDecompressor().decompress(compressed)
+        return std_zstd.decompress(compressed)
+    except ImportError:
+        pass
+
+    try:
+        zstd_mod = importlib.import_module("zstandard")
     except ImportError as exc:
         zstd_bin = shutil.which("zstd")
         if not zstd_bin:
             raise RuntimeError(
-                "Zstd decompression requires either Python 'zstandard' or 'zstd' CLI."
+                "Zstd decompression requires Python 3.14+ (compression.zstd), "
+                "'zstandard', or the 'zstd' CLI."
             ) from exc
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_in = Path(tmpdir) / "blob.zst"
@@ -191,6 +205,7 @@ def decompress_zstd(compressed: bytes) -> bytes:
                 f"zstd CLI decompress failed (rc={proc.returncode}): {err}"
             ) from exc
         return proc.stdout
+    return bytes(zstd_mod.ZstdDecompressor().decompress(compressed))
 
 
 def validate_virtual_path(path: str) -> None:

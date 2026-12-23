@@ -1,6 +1,6 @@
 # Word Gremlin — Authoring Tools & GIMP Plug-ins
 
-This directory contains the **git-tracked** asset-authoring scripts (`scripts/skin_tools/scripts/`) and GIMP 3 plug-ins (`scripts/skin_tools/gimp_plugins/`) used to produce Word Gremlin pixel-art skins and custom Pocket TTS voice tensors.
+This directory contains the **git-tracked** asset-authoring scripts (`scripts/skin_tools/scripts/`) and GIMP 3 plug-ins (`scripts/skin_tools/gimp_plugins/`) used to produce Word Gremlin pixel-art skins.
 
 Generated workspaces, intermediate frames, videos, and API keys stay isolated inside the **gitignored** `work/` directory (`work/.env`, `work/src_skin/<skin_id>/`, `work/src_splash/`, `work/staged/<skin_id>/`; see [`docs/specs/SPEC-WORK-001.md`](../../docs/specs/SPEC-WORK-001.md)).
 

@@ -1,17 +1,25 @@
 import { Icons } from "../icons";
 import type { ExternalBadge, WeatherBadgeDetails, WeatherForecastDay } from "../types";
 
-function hasValidWeatherCoreFields(rec: Record<string, unknown>): boolean {
-  return (
-    typeof rec.place === "string" &&
-    rec.place.length > 0 &&
-    typeof rec.schema_version === "number" &&
-    Number.isFinite(rec.schema_version) &&
-    typeof rec.stale === "boolean" &&
-    typeof rec.fetched_at_unix_s === "number" &&
-    Number.isFinite(rec.fetched_at_unix_s) &&
-    typeof rec.unit === "string"
-  );
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function parseWeatherCoreFields(rec: Record<string, unknown>): WeatherBadgeDetails | null {
+  const { place, schema_version, stale, fetched_at_unix_s, unit } = rec;
+  if (
+    typeof place !== "string" ||
+    place.length === 0 ||
+    typeof schema_version !== "number" ||
+    !Number.isFinite(schema_version) ||
+    typeof stale !== "boolean" ||
+    typeof fetched_at_unix_s !== "number" ||
+    !Number.isFinite(fetched_at_unix_s) ||
+    typeof unit !== "string"
+  ) {
+    return null;
+  }
+  return { schema_version, place, stale, fetched_at_unix_s, unit };
 }
 
 function hasValidOptionalWeatherFields(rec: Record<string, unknown>): boolean {
@@ -28,20 +36,14 @@ function hasValidOptionalWeatherFields(rec: Record<string, unknown>): boolean {
 }
 
 export function parseWeatherBadgeDetails(raw: unknown): WeatherBadgeDetails | null {
-  if (typeof raw !== "object" || raw === null) {
+  if (!isRecord(raw) || !hasValidOptionalWeatherFields(raw)) {
     return null;
   }
-  const rec = raw as Record<string, unknown>;
-  if (!hasValidWeatherCoreFields(rec) || !hasValidOptionalWeatherFields(rec)) {
+  const details = parseWeatherCoreFields(raw);
+  if (!details) {
     return null;
   }
-  const details: WeatherBadgeDetails = {
-    schema_version: rec.schema_version as number,
-    place: rec.place as string,
-    stale: rec.stale as boolean,
-    fetched_at_unix_s: rec.fetched_at_unix_s as number,
-    unit: rec.unit as string,
-  };
+  const rec = raw;
   if (typeof rec.symbol_code === "string") {
     details.symbol_code = rec.symbol_code;
   }

@@ -102,7 +102,6 @@ word-gremlin/
 │   │   ├── bump_version.py
 │   │   ├── check_ipc_commands.mjs
 │   │   ├── ensure_dist.mjs
-│   │   ├── gremlin.py
 │   │   ├── pack_ci_assets.py
 │   │   └── package_release.py
 │   └── skin_tools/

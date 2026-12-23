@@ -598,37 +598,54 @@ export class LlmSection {
     };
   }
 
+  private formatLocalThinkingLabel(): string {
+    if (!this.thinkingInput?.checked) {
+      return "Off";
+    }
+    const rawBudget = this.reasoningSlider?.value ?? this.llmSettings?.reasoning_budget ?? 384;
+    const budget = Math.round(Number(rawBudget));
+    return budget === 0 ? "Off" : `${budget} tok`;
+  }
+
+  private formatOpenRouterParams(flags: {
+    supportsTemp: boolean;
+    supportsTopP: boolean;
+    supportsTopK: boolean;
+  }): string {
+    const active: string[] = [];
+    if (flags.supportsTemp) {
+      active.push("Temp");
+    }
+    if (flags.supportsTopK) {
+      active.push("Top-K");
+    }
+    if (flags.supportsTopP) {
+      active.push("Top-P");
+    }
+    active.push("Max Tokens");
+    return active.join(", ");
+  }
+
   private formatTuningNote(
     prov: string,
     activeModel: string,
     flags: { supportsTemp: boolean; supportsTopP: boolean; supportsTopK: boolean },
   ): string {
     if (prov === "local") {
-      const enabled = Boolean(this.thinkingInput?.checked);
-      const budget = Math.round(
-        Number(this.reasoningSlider?.value ?? this.llmSettings?.reasoning_budget ?? 384),
-      );
-      const budgetLabel = !enabled || budget === 0 ? "Off" : `${budget} tok`;
-      return `Local llama.cpp: Temp, Top-K, Top-P, Max Tokens & Think (${budgetLabel}) active.`;
+      return `Local llama.cpp: Temp, Top-K, Top-P, Max Tokens & Think (${this.formatLocalThinkingLabel()}) active.`;
     }
     if (prov === "agnes") {
       return "Agnes AI: Temp, Top-K, Top-P & Max Tokens active.";
     }
     if (prov === "openrouter") {
-      const activeList = [
-        flags.supportsTemp ? "Temp" : null,
-        flags.supportsTopK ? "Top-K" : null,
-        flags.supportsTopP ? "Top-P" : null,
-        "Max Tokens",
-      ]
-        .filter(Boolean)
-        .join(", ");
-      return `OpenRouter (${activeModel || "auto"}): ${activeList} active.`;
+      const modelLabel = activeModel || "auto";
+      return `OpenRouter (${modelLabel}): ${this.formatOpenRouterParams(flags)} active.`;
     }
     if (!flags.supportsTemp) {
       return `Google Gemini (${activeModel}): Temp, Top-P & Top-K omitted (deprecated on 3.6+/4.x); Max Tokens active.`;
     }
-    return `Google Gemini (${activeModel || "3.5-flash-lite"}): Temp, Top-P & Max Tokens active (Top-K unsupported; keep Temp 1.0 on 3.x).`;
+    const geminiModel = activeModel || "3.5-flash-lite";
+    return `Google Gemini (${geminiModel}): Temp, Top-P & Max Tokens active (Top-K unsupported; keep Temp 1.0 on 3.x).`;
   }
 
   private syncProviderPanels(): void {

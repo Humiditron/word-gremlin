@@ -98,7 +98,10 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
+
+      - name: Install Python lint and test tools
+        run: python -m pip install --quiet ruff ty pytest
 
       - name: Install dependencies
         run: npm ci
@@ -111,6 +114,13 @@ jobs:
 
       - name: Check TS/Rust IPC command parity
         run: npm run check:ipc
+
+      - name: Lint, type-check, and test Python scripts
+        run: |
+          ruff check scripts tests/python
+          ruff format --check scripts tests/python
+          ty check scripts tests/python
+          pytest tests/python
 
       - name: Compile-check Python scripts and verify frontend input-hash parity
         run: |

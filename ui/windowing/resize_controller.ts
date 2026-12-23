@@ -77,6 +77,8 @@ export function attachResizeHandles(
 ): { dispose: () => void } {
   const handles = options.handles ?? ALL_RESIZE_HANDLES;
   const nodes: HTMLElement[] = [];
+  const controller = new AbortController();
+  const listenerOpts = { signal: controller.signal };
 
   for (const handle of handles) {
     const grip = document.createElement("div");
@@ -138,16 +140,17 @@ export function attachResizeHandles(
       options.onResizeEnd?.(finalRect, handle);
     };
 
-    grip.addEventListener("pointerdown", onPointerDown);
-    grip.addEventListener("pointermove", onPointerMove);
-    grip.addEventListener("pointerup", endDrag);
-    grip.addEventListener("pointercancel", endDrag);
+    grip.addEventListener("pointerdown", onPointerDown, listenerOpts);
+    grip.addEventListener("pointermove", onPointerMove, listenerOpts);
+    grip.addEventListener("pointerup", endDrag, listenerOpts);
+    grip.addEventListener("pointercancel", endDrag, listenerOpts);
     el.appendChild(grip);
     nodes.push(grip);
   }
 
   return {
     dispose: () => {
+      controller.abort();
       for (const n of nodes) {
         n.remove();
       }

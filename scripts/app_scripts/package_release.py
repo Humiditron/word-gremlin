@@ -18,6 +18,7 @@ __all__ = [
 import argparse
 import contextlib
 import hashlib
+import importlib
 import json
 import os
 import shutil
@@ -214,6 +215,38 @@ def _normalize_backend_paths(backends: object) -> None:
             entry["server_exe"] = f".word-gremlin/backends/{name}/llama-server.exe"
 
 
+def _compress_zst_stream(src_db: Path, tmp_zst: Path) -> None:
+    """Compress ``src_db`` to ``tmp_zst`` using stdlib ``compression.zstd``, ``zstandard``, or CLI."""
+    try:
+        from compression import zstd as std_zstd
+    except ImportError:
+        pass
+    else:
+        with (
+            src_db.open("rb") as fin,
+            std_zstd.open(tmp_zst, "wb", level=19) as fout,
+        ):
+            shutil.copyfileobj(fin, fout, length=1024 * 1024)
+        return
+
+    try:
+        zstd_mod = importlib.import_module("zstandard")
+    except ImportError as exc:
+        zstd_bin = shutil.which("zstd")
+        if not zstd_bin:
+            raise RuntimeError(
+                "zstd compression requires Python 3.14+ (compression.zstd), "
+                "'zstandard' (pip install zstandard), or the 'zstd' CLI on PATH."
+            ) from exc
+        cmd = [zstd_bin, "-19", "-f", "-q", str(src_db), "-o", str(tmp_zst)]
+        run_step(cmd, src_db.parent)
+        return
+
+    cctx = zstd_mod.ZstdCompressor(level=19, threads=-1)
+    with src_db.open("rb") as fin, tmp_zst.open("wb") as fout:
+        cctx.copy_stream(fin, fout)
+
+
 def compress_dict_db_zst(src_db: Path, dst_zst: Path) -> None:
     """Compress ``dict.db`` using Zstd level 19 via Python or CLI.
 
@@ -222,27 +255,13 @@ def compress_dict_db_zst(src_db: Path, dst_zst: Path) -> None:
         dst_zst: Destination ``.zst`` file path.
 
     Raises:
-        RuntimeError: If neither Python ``zstandard`` nor ``zstd`` CLI is available.
+        RuntimeError: If neither stdlib ``compression.zstd``, ``zstandard``, nor ``zstd`` CLI is available.
     """
     print(f"Compressing {src_db} -> {dst_zst} (zstd level 19)...")
     tmp_zst = dst_zst.with_name(f".{dst_zst.name}.tmp")
     tmp_zst.unlink(missing_ok=True)
     try:
-        try:
-            import zstandard as zstd  # type: ignore[import-not-found]
-
-            cctx = zstd.ZstdCompressor(level=19, threads=-1)
-            with src_db.open("rb") as fin, tmp_zst.open("wb") as fout:
-                cctx.copy_stream(fin, fout)
-        except ImportError as exc:
-            zstd_bin = shutil.which("zstd")
-            if not zstd_bin:
-                raise RuntimeError(
-                    "zstd compression requires either Python 'zstandard' "
-                    "(pip install zstandard) or the 'zstd' CLI on PATH."
-                ) from exc
-            cmd = [zstd_bin, "-19", "-f", "-q", str(src_db), "-o", str(tmp_zst)]
-            run_step(cmd, src_db.parent)
+        _compress_zst_stream(src_db, tmp_zst)
         os.replace(tmp_zst, dst_zst)
     except BaseException:
         tmp_zst.unlink(missing_ok=True)
@@ -485,10 +504,9 @@ def _stage_files(
 
     out_scripts = out_dir / "scripts" / "app_scripts"
     out_scripts.mkdir(parents=True, exist_ok=True)
-    for script_name in ("gremlin.py", "build_dict_db.py"):
-        script_path = repo_root / "scripts" / "app_scripts" / script_name
-        if script_path.is_file():
-            shutil.copy2(script_path, out_scripts / script_name)
+    dict_script = repo_root / "scripts" / "app_scripts" / "build_dict_db.py"
+    if dict_script.is_file():
+        shutil.copy2(dict_script, out_scripts / dict_script.name)
 
     out_data = out_dir / ".word-gremlin"
     (out_data / "models").mkdir(parents=True, exist_ok=True)
@@ -613,8 +631,7 @@ def main() -> int:
     dict_assets_dir = (
         assets_dir
         if (
-            (assets_dir / "dict.db").is_file()
-            or (assets_dir / "dict.db.zst").is_file()
+            (assets_dir / "dict.db").is_file() or (assets_dir / "dict.db.zst").is_file()
         )
         else data_dir
     )

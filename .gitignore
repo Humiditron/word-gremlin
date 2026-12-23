@@ -12,7 +12,6 @@
 *.pyc
 *.venv
 *.egg-info
-mcp_servers.runtime.json
 
 # Asset Directories and Files
 /assets/*

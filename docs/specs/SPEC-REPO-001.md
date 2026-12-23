@@ -91,7 +91,7 @@ word-gremlin/
 │   ├── pocket_tts/                  # [IGNORED] Kyutai Pocket TTS weights (hosted in assets-v1/pocket_tts.zip)
 │   └── .kaikki/                     # [IGNORED] Raw Wiktionary JSONL download cache
 ├── scripts/                         # [TRACKED] Automation, build, release, and asset tooling
-│   ├── app_scripts/                 # build_dict_db.py, bump_version.py, check_ipc_commands.mjs, ensure_dist.mjs, gremlin.py, package_release.py
+│   ├── app_scripts/                 # build_dict_db.py, bump_version.py, check_ipc_commands.mjs, ensure_dist.mjs, pack_ci_assets.py, package_release.py
 │   └── skin_tools/                  # Generative/matting/packing pipeline, presets, GIMP 3 plug-ins
 ├── tests/                           # [TRACKED] Node-runner TypeScript unit tests (*.test.ts)
 ├── docs/                            # [TRACKED] Architecture, configuration, remedial handbook, formal specs

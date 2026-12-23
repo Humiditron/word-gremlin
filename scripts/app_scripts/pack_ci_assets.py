@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Stage static binary assets (dict.db.zst, lexicon.fst, pocket_tts.zip, skins.zip, SHA256SUMS.txt) for GitHub Release hosting."""
 
-from __future__ import annotations
-
 __all__ = [
     "REQUIRED_TTS_FILES",
     "ZSTD_MAGIC",
@@ -50,7 +48,9 @@ def pack_pocket_tts_zip(tts_dir: Path, dst_zip: Path) -> Path:
         raise FileNotFoundError(f"Missing Pocket TTS directory: {tts_dir}")
     for rel in REQUIRED_TTS_FILES:
         if not (tts_dir / rel).is_file():
-            raise FileNotFoundError(f"Missing required Pocket TTS file: {tts_dir / rel}")
+            raise FileNotFoundError(
+                f"Missing required Pocket TTS file: {tts_dir / rel}"
+            )
 
     files = sorted(p for p in tts_dir.rglob("*") if p.is_file())
     tmp_zip = dst_zip.with_name(f".{dst_zip.name}.tmp")
@@ -136,7 +136,10 @@ def stage_ci_assets(assets_dir: Path, out_dir: Path) -> list[tuple[str, str, int
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Stage static CI release assets (dict.db.zst, lexicon.fst, pocket_tts.zip, SHA256SUMS.txt)."
+        description=(
+            "Stage static CI release assets (dict.db.zst, lexicon.fst, "
+            "pocket_tts.zip, skins.zip, SHA256SUMS.txt)."
+        )
     )
     parser.add_argument(
         "--assets-dir",
@@ -172,8 +175,12 @@ def main(argv: list[str] | None = None) -> int:
     total_bytes = 0
     for name, digest, size in rows:
         total_bytes += size
-        print(f"  - {name:<16} {size / (1024 * 1024):6.2f} MiB  sha256:{digest[:16]}...")
-    print(f"  - {'SHA256SUMS.txt':<16} ({len(rows)} entries) | Total: {total_bytes / (1024 * 1024):.2f} MiB")
+        print(
+            f"  - {name:<16} {size / (1024 * 1024):6.2f} MiB  sha256:{digest[:16]}..."
+        )
+    print(
+        f"  - {'SHA256SUMS.txt':<16} ({len(rows)} entries) | Total: {total_bytes / (1024 * 1024):.2f} MiB"
+    )
     print("\nCreate the GitHub Release (first time):")
     print(
         f'  gh release create {args.tag} "{out_rel / "dict.db.zst"}" "{out_rel / "lexicon.fst"}" '

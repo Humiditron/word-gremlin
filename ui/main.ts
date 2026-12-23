@@ -251,7 +251,7 @@ async function bootstrap(): Promise<void> {
     const onEvent = new Channel<TtsStreamEvent>();
     let decodeChain = Promise.resolve();
     let streamFinished = false;
-    let doneEvent: TtsStreamEvent | null = null;
+    const doneState: { event: Extract<TtsStreamEvent, { event: "done" }> | null } = { event: null };
     const doneWaiter = createStreamDoneWaiter();
     cancelPendingStreamWait = doneWaiter.finish;
     const streamStartMs = performance.now();
@@ -272,7 +272,7 @@ async function bootstrap(): Promise<void> {
         return;
       }
       if (msg.event === "done") {
-        doneEvent = msg;
+        doneState.event = msg;
         doneWaiter.finish();
         return;
       }
@@ -286,8 +286,7 @@ async function bootstrap(): Promise<void> {
       await waitForStreamDone(doneWaiter.promise, doneWaiter.finish);
     }
     await decodeChain;
-    const doneSnapshot = doneEvent as Extract<TtsStreamEvent, { event: "done" }> | null;
-    finalizeStreamPlayback(ctx, gen, doneSnapshot, deferredBuffers, scheduleBuffer);
+    finalizeStreamPlayback(ctx, gen, doneState.event, deferredBuffers, scheduleBuffer);
     streamFinished = true;
     if (gen === speakGeneration) {
       if (activeSources.size === 0) {

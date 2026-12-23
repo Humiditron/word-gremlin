@@ -8,7 +8,7 @@
     "build": "tsc && vite build",
     "test": "node --test tests/*.test.ts",
     "check:ipc": "node scripts/app_scripts/check_ipc_commands.mjs",
-    "lint": "eslint .",
+    "lint": "biome check ui tests vite.config.ts && oxlint ui tests vite.config.ts && eslint .",
     "tauri": "tauri"
   },
   "devDependencies": {

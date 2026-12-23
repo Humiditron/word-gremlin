@@ -32,6 +32,7 @@ __all__ = [
 
 import argparse
 import html
+import itertools
 import json
 import os
 import re
@@ -827,9 +828,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Run A/B/C/D preprocessing & alignment tests on a staged skin."
     )
     parser.add_argument("skin_id", help="Skin identifier under --stage-dir.")
-    parser.add_argument(
-        "--stage-dir", type=Path, default=REPO_ROOT / "work" / "staged"
-    )
+    parser.add_argument("--stage-dir", type=Path, default=REPO_ROOT / "work" / "staged")
     parser.add_argument("--presets-dir", type=Path, default=SKIN_TOOLS_DIR / "presets")
     parser.add_argument("--out-dir", type=Path, default=None)
     parser.add_argument("--fps", type=int, default=4)
@@ -876,7 +875,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         raw_frames = collect_state_frames(sprites_dir)
         raw_png_bytes = sum(
-            p.stat().st_size for flist in raw_frames.values() for p in flist
+            p.stat().st_size for p in itertools.chain.from_iterable(raw_frames.values())
         )
         if args.skip_alpha_clamp:
             norm_input_dir = sprites_dir
