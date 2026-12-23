@@ -1,0 +1,12 @@
+{
+  "label": "02b — Channel 16/32/16 (13-bit 8x8)",
+  "notes": "13-bit RGB454 (8,192 colors, extra green bit for luminance smoothness) with 8x8 Bayer at 0.75 strength.",
+  "mode": "channel",
+  "r_levels": 16,
+  "g_levels": 32,
+  "b_levels": 16,
+  "matrix": 8,
+  "strength": 0.75,
+  "linear_light": false,
+  "alpha_mode": "preserve"
+}

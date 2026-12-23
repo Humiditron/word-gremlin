@@ -1,0 +1,12 @@
+{
+  "label": "03b — Channel 16/16/16 (12-bit 8x8)",
+  "notes": "12-bit RGB444 (4,096 colors) with 8x8 Bayer at 0.75 strength; 60% finer grain than 9-bit for ~0.5 MB.",
+  "mode": "channel",
+  "r_levels": 16,
+  "g_levels": 16,
+  "b_levels": 16,
+  "matrix": 8,
+  "strength": 0.75,
+  "linear_light": false,
+  "alpha_mode": "preserve"
+}

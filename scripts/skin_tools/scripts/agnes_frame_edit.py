@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Edit and clean exported skin frames via Agnes B&W matting and alpha clamping.
+"""Edit and clean exported skin frames via Banana/Agnes B&W matting and alpha clamping.
 
-Supports selective or full-state tonal/edge cleanup on RGBA sprite frames
-(for example ``work/src_skin/<skin>/assets/exports/<state>/1..N.png``):
-  1. Flattens RGBA source frames onto solid ``#FFFFFF`` before sending to Agnes.
-  2. Runs Pass A (optional edit/cleanup prompt + ``#FFFFFF`` background) and
-     Pass B (``#000000`` background from Pass A output) via Agnes 2.5 Flash.
+Supports three backends (``--backend``):
+  - ``hybrid`` (default): Gemini Nano Banana 2.1 for Pass A (surgical edit +
+    ``#FFFFFF`` backdrop) and Agnes 2.5 Flash for Pass B (``#000000`` backdrop).
+  - ``banana``: Gemini Nano Banana 2.1 for both Pass A and Pass B.
+  - ``agnes``: Agnes 2.5 Flash for both Pass A and Pass B.
+
+Per selected frame:
+  1. Composites RGBA source frames onto solid ``#FFFFFF`` before sending.
+  2. Runs Pass A (optional edit prompt + optional ``--ref`` anchors -> ``#FFFFFF``)
+     and Pass B (Pass A output bytes -> ``#000000``).
   3. Extracts straight RGBA via ``extract.extract_alpha_two_pass``.
   4. Resizes with premultiplied-alpha LANCZOS back to exact source dimensions.
   5. Clamps alpha via ``alpha_clamp`` (default ``low=38, high=204, gamma=1.0``).
@@ -13,12 +18,18 @@ Supports selective or full-state tonal/edge cleanup on RGBA sprite frames
 """
 
 __all__ = [
+    "AGNES_COST_USD",
+    "BACKENDS",
     "DEFAULT_CLEANUP_PROMPT",
+    "ApiCredentials",
     "EditConfig",
     "FrameJob",
+    "attach_paired_refs",
     "build_white_edit_prompt",
     "call_agnes_multi_edit",
+    "call_banana_multi_edit",
     "collect_frame_jobs",
+    "estimate_run_cost",
     "flatten_rgba_to_png_bytes",
     "main",
     "natural_frame_key",
@@ -54,22 +65,44 @@ from agnes_bw_matte import (
 )
 from alpha_clamp import build_alpha_lut, clamp_image
 from extract import extract_alpha_two_pass
+from gemini_master import (
+    EST_COST_USD as BANANA_COST_USD,
+)
+from gemini_master import (
+    MODEL_ID as BANANA_MODEL,
+)
+from gemini_master import (
+    detect_image_mime,
+    load_gemini_api_key,
+)
 from PIL import Image
 
 _NUM_RE = re.compile(r"(\d+)")
+BACKENDS = ("hybrid", "banana", "agnes")
+AGNES_COST_USD = {"1K": 0.010, "2K": 0.018}
 
 DEFAULT_CLEANUP_PROMPT = (
-    "Clean up tonal consistency, sharpen dark cel-shaded ink outlines and edges, "
-    "and remove resize aliasing or edge fringe. Make the background solid pure "
-    "white hex 0xFFFFFF. Keep every detail of the character's pose, expression, "
-    "silhouette, framing, alignment, and color palette completely identical."
+    "Place the character from Image 1 on a flat solid pure white hex 0xFFFFFF "
+    "background and cleanly remove only resize edge fringe around the outer "
+    "silhouette. Keep every pixel of the character's pose, limbs, hands, face, "
+    "eyes, expression, cel-shaded ink outlines, palette, shading, lighting, "
+    "framing, and alignment completely identical."
 )
 
 
 @dataclass(frozen=True, slots=True)
-class EditConfig:
-    """Configuration bundle for Agnes frame editing and alpha clamping."""
+class ApiCredentials:
+    """Resolved API keys needed for the selected backend."""
 
+    gemini_key: str | None = None
+    agnes_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EditConfig:
+    """Configuration bundle for frame editing, matting, and alpha clamping."""
+
+    backend: str = "hybrid"
     size: str = "1K"
     ratio: str = "9:16"
     low: int = 38
@@ -81,7 +114,10 @@ class EditConfig:
     cell_h: int = 320
     white_prompt: str = DEFAULT_CLEANUP_PROMPT
     ref_paths: tuple[Path, ...] = ()
+    ref_dir: Path | None = None
+    white_only: bool = False
     in_place: bool = False
+    skip_existing: bool = False
     skip_previews: bool = False
 
 
@@ -95,6 +131,7 @@ class FrameJob:
     edit_dir: Path
     target_size: tuple[int, int]
     selected: bool
+    paired_ref_path: Path | None = None
 
 
 def natural_frame_key(path: Path) -> tuple[int, str]:
@@ -132,26 +169,40 @@ def _atomic_write_bytes(dst: Path, data: bytes) -> None:
         raise
 
 
-def build_white_edit_prompt(user_prompt: str | None) -> str:
-    """Build the Pass A Agnes prompt while guaranteeing a ``#FFFFFF`` backdrop.
+def build_white_edit_prompt(
+    user_prompt: str | None,
+    *,
+    ref_count: int = 0,
+) -> str:
+    """Build the Pass A edit prompt with explicit image roles and ``#FFFFFF`` lock.
 
     Args:
         user_prompt: Optional user edit instruction. When ``None`` or blank,
-            returns ``DEFAULT_CLEANUP_PROMPT``.
+            uses ``DEFAULT_CLEANUP_PROMPT``.
+        ref_count: Number of extra ``--ref`` images appended after Image 1.
 
     Returns:
         Pass A prompt string enforcing a pure white ``0xFFFFFF`` background.
     """
     cleaned = (user_prompt or "").strip()
-    if not cleaned:
-        return DEFAULT_CLEANUP_PROMPT
+    base = cleaned or DEFAULT_CLEANUP_PROMPT
+    lower = base.lower()
 
-    lower = cleaned.lower()
+    if ref_count > 0 and "image 1" not in lower:
+        ref_labels = ", ".join(f"Image {idx}" for idx in range(2, ref_count + 2))
+        role_prefix = (
+            f"Use Image 1 as the exact base frame to edit and preserve its framing, "
+            f"alignment, face, torso, and outfit identically. Use {ref_labels} "
+            f"strictly as visual references for the requested fix only. "
+        )
+        base = role_prefix + base
+        lower = base.lower()
+
     if "0xffffff" in lower or "#ffffff" in lower:
-        return cleaned
+        return base
 
     return (
-        f"{cleaned} Make the background solid pure white hex 0xFFFFFF. "
+        f"{base} Make the background solid pure white hex 0xFFFFFF. "
         "Keep the character's framing, alignment, and untouched details identical."
     )
 
@@ -188,7 +239,7 @@ def flatten_rgba_to_png_bytes(
         bg_rgb: Background RGB color tuple (default pure white).
 
     Returns:
-        Encoded RGB PNG bytes safe to send to Agnes.
+        Encoded RGB PNG bytes safe to send to generative image APIs.
     """
     with Image.open(src_path) as im:
         rgba = im.convert("RGBA")
@@ -197,6 +248,28 @@ def flatten_rgba_to_png_bytes(
         buf = io.BytesIO()
         composited.save(buf, format="PNG", optimize=True)
         return buf.getvalue()
+
+
+def _align_matte_pair(
+    white_path: Path,
+    black_path: Path,
+    aligned_dir: Path,
+) -> tuple[Path, Path]:
+    """Match white/black dimensions when hybrid models return different 1K grids."""
+    with Image.open(white_path) as w_im, Image.open(black_path) as b_im:
+        if w_im.size == b_im.size:
+            return white_path, black_path
+        target = (min(w_im.width, b_im.width), min(w_im.height, b_im.height))
+        aligned_dir.mkdir(parents=True, exist_ok=True)
+        w_out = aligned_dir / f"w_{white_path.name}"
+        b_out = aligned_dir / f"b_{black_path.name}"
+        w_im.convert("RGB").resize(target, resample=Image.Resampling.LANCZOS).save(
+            w_out, format="PNG"
+        )
+        b_im.convert("RGB").resize(target, resample=Image.Resampling.LANCZOS).save(
+            b_out, format="PNG"
+        )
+        return w_out, b_out
 
 
 def resize_rgba_exact(
@@ -332,6 +405,151 @@ def call_agnes_multi_edit(
     return out_bytes, elapsed_ms
 
 
+def call_banana_multi_edit(
+    api_key: str,
+    image_bytes_list: list[bytes],
+    prompt: str,
+    *,
+    options: tuple[str, str, str],
+) -> tuple[bytes, int]:
+    """Send an image edit request to Gemini Nano Banana 2.1.
+
+    Args:
+        api_key: Gemini API key.
+        image_bytes_list: Target image bytes followed by optional reference bytes.
+        prompt: Editing prompt string.
+        options: Tuple of ``(size, ratio, label)`` request settings.
+
+    Returns:
+        Tuple of ``(output_png_bytes, elapsed_ms)``.
+
+    Raises:
+        ValueError: If ``image_bytes_list`` is empty.
+        RuntimeError: If Gemini returns no image payload.
+    """
+    if not image_bytes_list:
+        raise ValueError("FAIL: image_bytes_list must contain at least one image.")
+
+    size, ratio, label = options
+    from google import genai  # deferred so --dry-run stays lightweight
+    from google.genai import types
+
+    inputs: list[dict[str, str]] = [
+        {"type": "text", "text": prompt},
+        *(
+            {
+                "type": "image",
+                "data": base64.b64encode(raw).decode("utf-8"),
+                "mime_type": detect_image_mime(raw),
+            }
+            for raw in image_bytes_list
+        ),
+    ]
+
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            retry_options=types.HttpRetryOptions(attempts=1),
+            timeout=180_000,
+        ),
+    )
+    t0 = time.perf_counter()
+    interaction = client.interactions.create(
+        model=BANANA_MODEL,
+        input=inputs,
+        response_format={
+            "type": "image",
+            "aspect_ratio": ratio,
+            "image_size": size,
+        },
+    )
+    elapsed_ms = round((time.perf_counter() - t0) * 1000)
+
+    out_obj = getattr(interaction, "output_image", None)
+    out_data = getattr(out_obj, "data", None) if out_obj is not None else None
+    if not out_data:
+        raise RuntimeError(
+            f"FAIL: {label} ({BANANA_MODEL}) returned no output_image.data "
+            f"(id={getattr(interaction, 'id', None)})"
+        )
+    return base64.b64decode(out_data), elapsed_ms
+
+
+def _pass_models(backend: str) -> tuple[str, str]:
+    if backend == "hybrid":
+        return BANANA_MODEL, AGNES_MODEL
+    if backend == "banana":
+        return BANANA_MODEL, BANANA_MODEL
+    return AGNES_MODEL, AGNES_MODEL
+
+
+def estimate_run_cost(
+    backend: str,
+    frame_count: int,
+    size: str,
+    *,
+    white_only: bool = False,
+) -> tuple[int, int, float]:
+    """Compute API call counts and list-price USD estimate for ``backend``.
+
+    Args:
+        backend: One of ``"hybrid"``, ``"banana"``, or ``"agnes"``.
+        frame_count: Number of frames scheduled for editing.
+        size: Resolution tier (``"1K"`` or ``"2K"``).
+        white_only: When ``True``, count Pass A calls only.
+
+    Returns:
+        Tuple of ``(banana_calls, agnes_calls, estimated_usd)``.
+    """
+    if white_only:
+        b_calls = frame_count if backend in ("hybrid", "banana") else 0
+        a_calls = frame_count if backend == "agnes" else 0
+    elif backend == "hybrid":
+        b_calls, a_calls = frame_count, frame_count
+    elif backend == "banana":
+        b_calls, a_calls = frame_count * 2, 0
+    else:
+        b_calls, a_calls = 0, frame_count * 2
+
+    est_usd = b_calls * BANANA_COST_USD[size] + a_calls * AGNES_COST_USD.get(
+        size, 0.010
+    )
+    return b_calls, a_calls, round(est_usd, 4)
+
+
+def _load_credentials(
+    backend: str,
+    work_root: Path,
+    *,
+    white_only: bool = False,
+) -> ApiCredentials:
+    need_gemini = backend in ("hybrid", "banana")
+    need_agnes = (
+        (backend == "agnes") if white_only else (backend in ("hybrid", "agnes"))
+    )
+    gemini_key = load_gemini_api_key(work_root) if need_gemini else None
+    agnes_key = load_agnes_api_key(work_root) if need_agnes else None
+    return ApiCredentials(gemini_key=gemini_key, agnes_key=agnes_key)
+
+
+def _dispatch_edit_call(
+    model_name: str,
+    creds: ApiCredentials,
+    images: list[bytes],
+    *,
+    prompt: str,
+    options: tuple[str, str, str],
+) -> tuple[bytes, int]:
+    if model_name == BANANA_MODEL:
+        if not creds.gemini_key:
+            raise ValueError("FAIL: Missing GEMINI_API_KEY for Banana call.")
+        return call_banana_multi_edit(creds.gemini_key, images, prompt, options=options)
+
+    if not creds.agnes_key:
+        raise ValueError("FAIL: Missing AGNES_API_KEY for Agnes call.")
+    return call_agnes_multi_edit(creds.agnes_key, images, prompt, options=options)
+
+
 def _resolve_states(
     source_dir: Path,
     states_arg: list[str] | None,
@@ -373,7 +591,7 @@ def collect_frame_jobs(
     Args:
         source_dir: Root directory containing per-state PNG folders.
         output_dir: Destination root directory for merged output frames.
-        edits_root: Root directory for intermediate Agnes white/black/alpha files.
+        edits_root: Root directory for intermediate white/black/alpha files.
         states: Ordered list of state directory names to process.
         frame_filter: Optional set of frame stems to edit (all when ``None``).
 
@@ -418,48 +636,76 @@ def collect_frame_jobs(
     return jobs
 
 
-def _process_single_job(
-    api_key: str,
+def attach_paired_refs(jobs: list[FrameJob], ref_dir: Path) -> list[FrameJob]:
+    """Pair each job with its index-matched reference PNG under ``ref_dir``.
+
+    Frames within each state are matched in ``natural_frame_key`` order so
+    ``f1.png..fN.png`` pairs cleanly with ``1.png..N.png``.
+
+    Args:
+        jobs: Ordered list of discovered ``FrameJob`` records.
+        ref_dir: Root directory containing per-state reference PNG folders.
+
+    Returns:
+        Updated list of ``FrameJob`` records with ``paired_ref_path`` set.
+
+    Raises:
+        FileNotFoundError: If a state folder or reference PNGs are missing.
+        ValueError: If reference frame count does not match source frame count.
+    """
+    if not ref_dir.is_dir():
+        raise FileNotFoundError(f"FAIL: Reference directory not found: {ref_dir}")
+
+    refs_by_state: dict[str, list[Path]] = {}
+    for state in dict.fromkeys(j.state for j in jobs):
+        state_ref_dir = ref_dir / state
+        if not state_ref_dir.is_dir():
+            raise FileNotFoundError(
+                f"FAIL: Missing reference state directory: {state_ref_dir}"
+            )
+        ref_pngs = sorted(state_ref_dir.glob("*.png"), key=natural_frame_key)
+        state_jobs = [j for j in jobs if j.state == state]
+        if len(ref_pngs) != len(state_jobs):
+            raise ValueError(
+                f"FAIL: Reference frame count mismatch in {state}: "
+                f"{len(ref_pngs)} ref PNG(s) vs {len(state_jobs)} source PNG(s)"
+            )
+        refs_by_state[state] = ref_pngs
+
+    state_idx: dict[str, int] = {}
+    paired: list[FrameJob] = []
+    for job in jobs:
+        idx = state_idx.get(job.state, 0)
+        state_idx[job.state] = idx + 1
+        paired.append(
+            FrameJob(
+                state=job.state,
+                src_path=job.src_path,
+                dst_path=job.dst_path,
+                edit_dir=job.edit_dir,
+                target_size=job.target_size,
+                selected=job.selected,
+                paired_ref_path=refs_by_state[job.state][idx],
+            )
+        )
+    return paired
+
+
+def _matte_and_clamp(
+    white_out: Path,
+    black_out: Path,
     job: FrameJob,
     *,
-    ref_bytes: list[bytes],
     lut: np.ndarray,
-    config: EditConfig,
 ) -> None:
-    if not job.selected:
-        if job.src_path.resolve() != job.dst_path.resolve():
-            job.dst_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(job.src_path, job.dst_path)
-        print(f"  [copy] {job.state}/{job.src_path.name} -> {job.dst_path}")
-        return
-
     name = job.src_path.name
-    white_out = job.edit_dir / "white" / name
-    black_out = job.edit_dir / "black" / name
     raw_alpha_out = job.edit_dir / "raw_alpha" / name
     resized_out = job.edit_dir / "resized" / name
-
-    flat_bytes = flatten_rgba_to_png_bytes(job.src_path)
-    white_bytes, w_ms = call_agnes_multi_edit(
-        api_key,
-        [flat_bytes, *ref_bytes],
-        config.white_prompt,
-        options=(config.size, config.ratio, f"{job.state}/{name} WHITE"),
-    )
-    _atomic_write_bytes(white_out, white_bytes)
-    print(f"  [white] {job.state}/{name} ({len(white_bytes):,}B, {w_ms}ms)")
-
-    black_bytes, b_ms = call_agnes_multi_edit(
-        api_key,
-        [white_bytes],
-        BLACK_PROMPT,
-        options=(config.size, config.ratio, f"{job.state}/{name} BLACK"),
-    )
-    _atomic_write_bytes(black_out, black_bytes)
-    print(f"  [black] {job.state}/{name} ({len(black_bytes):,}B, {b_ms}ms)")
-
     raw_alpha_out.parent.mkdir(parents=True, exist_ok=True)
-    extract_alpha_two_pass(white_out, black_out, raw_alpha_out)
+    aligned_w, aligned_b = _align_matte_pair(
+        white_out, black_out, job.edit_dir / "aligned"
+    )
+    extract_alpha_two_pass(aligned_w, aligned_b, raw_alpha_out)
     resize_rgba_exact(raw_alpha_out, resized_out, job.target_size)
     snapped_zero, snapped_solid, mid_glow = clamp_image(
         resized_out,
@@ -473,6 +719,67 @@ def _process_single_job(
     )
 
 
+def _process_single_job(
+    creds: ApiCredentials,
+    job: FrameJob,
+    *,
+    ref_bytes: list[bytes],
+    lut: np.ndarray,
+    config: EditConfig,
+) -> bool:
+    if config.skip_existing and job.dst_path.is_file():
+        print(f"  [skip] {job.state}/{job.src_path.name} (already exists)")
+        return False
+
+    if not job.selected:
+        if job.src_path.resolve() != job.dst_path.resolve():
+            job.dst_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(job.src_path, job.dst_path)
+        print(f"  [copy] {job.state}/{job.src_path.name} -> {job.dst_path}")
+        return False
+
+    name = job.src_path.name
+    pass_a_model, pass_b_model = _pass_models(config.backend)
+    white_out = job.edit_dir / "white" / name
+    black_out = job.edit_dir / "black" / name
+
+    pass_a_images = [flatten_rgba_to_png_bytes(job.src_path)]
+    if job.paired_ref_path is not None:
+        pass_a_images.append(flatten_rgba_to_png_bytes(job.paired_ref_path))
+    pass_a_images.extend(ref_bytes)
+
+    white_bytes, w_ms = _dispatch_edit_call(
+        pass_a_model,
+        creds,
+        pass_a_images,
+        prompt=config.white_prompt,
+        options=(config.size, config.ratio, f"{job.state}/{name} WHITE"),
+    )
+    _atomic_write_bytes(white_out, white_bytes)
+    print(
+        f"  [white:{pass_a_model}] {job.state}/{name} ({len(white_bytes):,}B, {w_ms}ms)"
+    )
+
+    if config.white_only:
+        _atomic_write_bytes(job.dst_path, white_bytes)
+        print(f"  [proof-white] {job.state}/{name} -> {job.dst_path}")
+        return True
+
+    black_bytes, b_ms = _dispatch_edit_call(
+        pass_b_model,
+        creds,
+        [white_bytes],
+        prompt=BLACK_PROMPT,
+        options=(config.size, config.ratio, f"{job.state}/{name} BLACK"),
+    )
+    _atomic_write_bytes(black_out, black_bytes)
+    print(
+        f"  [black:{pass_b_model}] {job.state}/{name} ({len(black_bytes):,}B, {b_ms}ms)"
+    )
+    _matte_and_clamp(white_out, black_out, job, lut=lut)
+    return True
+
+
 def _print_dry_run(
     jobs: list[FrameJob],
     config: EditConfig,
@@ -480,28 +787,62 @@ def _print_dry_run(
     source_dir: Path,
     output_dir: Path,
 ) -> None:
-    selected = [j for j in jobs if j.selected]
+    skipped = [
+        j for j in jobs if j.selected and config.skip_existing and j.dst_path.is_file()
+    ]
+    selected = [j for j in jobs if j.selected and j not in skipped]
     copied = [j for j in jobs if not j.selected]
     states = list(dict.fromkeys(j.state for j in jobs))
-    print("[DRY RUN] Agnes Frame Edit + B&W Matte + Alpha Clamp")
-    print(f"  model         : {AGNES_MODEL}")
-    print(f"  endpoint      : {AGNES_ENDPOINT}")
-    print(f"  size / ratio  : {config.size} / {config.ratio}")
-    print(
-        f"  alpha clamp   : low={config.low}, high={config.high}, gamma={config.gamma}"
+    pass_a_model, pass_b_model = _pass_models(config.backend)
+    b_calls, a_calls, est_usd = estimate_run_cost(
+        config.backend, len(selected), config.size, white_only=config.white_only
     )
+    mode_label = (
+        "White-Only Proof (Pass A Only)"
+        if config.white_only
+        else "Frame Edit + B&W Matte + Alpha Clamp"
+    )
+    print(f"[DRY RUN] {mode_label}")
+    print(f"  backend       : {config.backend}")
+    print(f"  pass A model  : {pass_a_model}")
+    print(
+        "  pass B model  : (skipped: --white-only)"
+        if config.white_only
+        else f"  pass B model  : {pass_b_model}"
+    )
+    print(f"  size / ratio  : {config.size} / {config.ratio}")
+    if not config.white_only:
+        print(
+            f"  alpha clamp   : low={config.low}, high={config.high}, gamma={config.gamma}"
+        )
     print(f"  source dir    : {source_dir}")
+    if config.ref_dir is not None:
+        print(f"  ref dir       : {config.ref_dir}")
     print(f"  output dir    : {output_dir}")
     print(f"  states ({len(states)})    : {', '.join(states)}")
-    print(f"  frames to edit: {len(selected)} (copy untouched: {len(copied)})")
-    print(f"  api calls     : {len(selected) * 2} (2 passes per edited frame)")
+    print(
+        f"  frames to edit: {len(selected)} "
+        f"(skip existing: {len(skipped)}, copy untouched: {len(copied)})"
+    )
+    print(
+        f"  api calls     : {b_calls + a_calls} "
+        f"(banana={b_calls}, agnes={a_calls}, est_list_usd=${est_usd:.4f})"
+    )
     if config.ref_paths:
         print(f"  references    : {', '.join(str(p) for p in config.ref_paths)}")
     print(f"  pass A prompt : {config.white_prompt}")
-    print(f"  pass B prompt : {BLACK_PROMPT}")
+    if not config.white_only:
+        print(f"  pass B prompt : {BLACK_PROMPT}")
     for job in selected:
         w, h = job.target_size
-        print(f"    EDIT {job.state}/{job.src_path.name} ({w}x{h}) -> {job.dst_path}")
+        ref_note = (
+            f" [ref={job.paired_ref_path.parent.name}/{job.paired_ref_path.name}]"
+            if job.paired_ref_path is not None
+            else ""
+        )
+        print(
+            f"    EDIT {job.state}/{job.src_path.name} ({w}x{h}){ref_note} -> {job.dst_path}"
+        )
 
 
 def _rebuild_state_previews(
@@ -510,17 +851,18 @@ def _rebuild_state_previews(
     config: EditConfig,
 ) -> None:
     spec = PreviewSpec(cell_w=config.cell_w, cell_h=config.cell_h, fps=config.fps)
+    suffix = "white_proof" if config.white_only else "cleaned"
     states = list(dict.fromkeys(j.state for j in jobs))
     for state in states:
         state_paths = [j.dst_path for j in jobs if j.state == state]
-        gif_path = previews_root / "gif" / f"{state}_cleaned.gif"
-        strip_path = previews_root / "png" / f"{state}_cleaned_strip.png"
+        gif_path = previews_root / "gif" / f"{state}_{suffix}.gif"
+        strip_path = previews_root / "png" / f"{state}_{suffix}_strip.png"
         build_strip_and_gif(state_paths, strip_path, gif_path, spec=spec)
         print(f"  [preview] {gif_path} & {strip_path}")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parse CLI arguments for Agnes frame editing.
+    """Parse CLI arguments for frame editing.
 
     Args:
         argv: Optional argument list overriding ``sys.argv``.
@@ -531,11 +873,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     default_work = Path(__file__).resolve().parents[3] / "work"
     parser = argparse.ArgumentParser(
         description=(
-            "Run Agnes 2.5 Flash tonal/edge edit + B&W difference matting + "
+            "Run Banana/Agnes frame edit + B&W difference matting + "
             "alpha clamping on exported skin frames."
         )
     )
     parser.add_argument("--skin", required=True, help="Skin ID (e.g. cybernetic).")
+    parser.add_argument(
+        "--backend",
+        choices=BACKENDS,
+        default="hybrid",
+        help=(
+            "Model backend: 'hybrid' (default: Banana Pass A + Agnes Pass B), "
+            "'banana' (Nano Banana 2.1 both passes), or 'agnes' (Agnes both passes)."
+        ),
+    )
     parser.add_argument(
         "--state",
         action="append",
@@ -559,7 +910,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="append",
         type=Path,
         default=[],
-        help="Optional reference image path(s) passed to Agnes Pass A.",
+        help="Optional global reference image path(s) passed to Pass A.",
+    )
+    parser.add_argument(
+        "--ref-dir",
+        type=Path,
+        help=(
+            "Optional per-state reference directory paired 1:1 by frame index as "
+            "Image 2 (e.g. exports_cleaned paired with key_color/alphas)."
+        ),
+    )
+    parser.add_argument(
+        "--white-only",
+        action="store_true",
+        help=(
+            "Run Pass A (#FFFFFF) only and write white-background proof PNGs "
+            "(skips Pass B, B&W matting, resize, and alpha clamping)."
+        ),
     )
     parser.add_argument(
         "--source-dir",
@@ -569,7 +936,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        help="Output frames root (default: work/src_skin/<skin>/assets/exports_cleaned).",
+        help="Output frames root (default: work/ab_tests/<skin>/edits_out).",
     )
     parser.add_argument(
         "--in-place",
@@ -589,13 +956,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--gamma", type=float, default=1.0)
     parser.add_argument("--delay", type=float, default=0.5)
     parser.add_argument("--fps", type=int, default=6)
+    parser.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="Skip selected frames whose output PNG already exists (resume after halt).",
+    )
     parser.add_argument("--skip-previews", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run selective or full-state Agnes frame editing and alpha clamping.
+    """Run selective or full-state frame editing, B&W matting, and alpha clamping.
 
     Args:
         argv: Optional argument list overriding ``sys.argv``.
@@ -605,13 +977,12 @@ def main(argv: list[str] | None = None) -> int:
     """
     args = parse_args(argv)
     skin_root = args.work_root / "src_skin" / args.skin
+    ab_root = args.work_root / "ab_tests" / args.skin
     source_dir = args.source_dir or (skin_root / "assets" / "exports")
     output_dir = (
-        source_dir
-        if args.in_place
-        else (args.output_dir or (skin_root / "assets" / "exports_cleaned"))
+        source_dir if args.in_place else (args.output_dir or (ab_root / "edits_out"))
     )
-    edits_root = skin_root / "assets" / "edits"
+    edits_root = ab_root / "edits_work"
 
     if not source_dir.is_dir():
         raise FileNotFoundError(f"FAIL: Source directory not found: {source_dir}")
@@ -623,7 +994,9 @@ def main(argv: list[str] | None = None) -> int:
 
     states = _resolve_states(source_dir, args.state, all_states=args.all_states)
     frame_filter = parse_frame_filter(args.frames)
+    total_refs = len(ref_paths) + (1 if args.ref_dir is not None else 0)
     config = EditConfig(
+        backend=args.backend,
         size=args.size,
         ratio=args.ratio,
         low=args.low,
@@ -631,9 +1004,12 @@ def main(argv: list[str] | None = None) -> int:
         gamma=args.gamma,
         delay=args.delay,
         fps=args.fps,
-        white_prompt=build_white_edit_prompt(args.prompt),
+        white_prompt=build_white_edit_prompt(args.prompt, ref_count=total_refs),
         ref_paths=ref_paths,
+        ref_dir=args.ref_dir,
+        white_only=args.white_only,
         in_place=args.in_place,
+        skip_existing=args.skip_existing,
         skip_previews=args.skip_previews,
     )
     jobs = collect_frame_jobs(
@@ -643,27 +1019,43 @@ def main(argv: list[str] | None = None) -> int:
         states=states,
         frame_filter=frame_filter,
     )
+    if config.ref_dir is not None:
+        jobs = attach_paired_refs(jobs, config.ref_dir)
 
     if args.dry_run:
         _print_dry_run(jobs, config, source_dir=source_dir, output_dir=output_dir)
         return 0
 
-    api_key = load_agnes_api_key(args.work_root)
+    creds = _load_credentials(
+        config.backend, args.work_root, white_only=config.white_only
+    )
     lut = build_alpha_lut(config.low, config.high, config.gamma)
     ref_bytes = [flatten_rgba_to_png_bytes(ref) for ref in config.ref_paths]
 
-    selected_count = sum(1 for j in jobs if j.selected)
+    pending_count = sum(
+        1
+        for j in jobs
+        if j.selected and not (config.skip_existing and j.dst_path.is_file())
+    )
+    pass_a_model, pass_b_model = _pass_models(config.backend)
+    pass_note = (
+        f"A={pass_a_model}, white-only"
+        if config.white_only
+        else f"A={pass_a_model}, B={pass_b_model}"
+    )
     print(
-        f"Editing {selected_count}/{len(jobs)} frame(s) across {len(states)} state(s) "
-        f"using {AGNES_MODEL}..."
+        f"Editing {pending_count}/{len(jobs)} frame(s) across {len(states)} state(s) "
+        f"[backend={config.backend}: {pass_note}]..."
     )
     for idx, job in enumerate(jobs):
-        _process_single_job(api_key, job, ref_bytes=ref_bytes, lut=lut, config=config)
-        if job.selected and idx + 1 < len(jobs) and config.delay > 0:
+        did_edit = _process_single_job(
+            creds, job, ref_bytes=ref_bytes, lut=lut, config=config
+        )
+        if did_edit and idx + 1 < len(jobs) and config.delay > 0:
             time.sleep(config.delay)
 
     if not config.skip_previews:
-        _rebuild_state_previews(jobs, skin_root / "assets" / "previews", config)
+        _rebuild_state_previews(jobs, ab_root / "previews", config)
 
     print(f"OK: Frame edit complete -> {output_dir}")
     return 0

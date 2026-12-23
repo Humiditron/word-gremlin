@@ -1,52 +1,55 @@
-# Word Gremlin Asset Production Workspace Specification (`work/`)
+# Word Gremlin Asset Production Workspace & Skin Pipeline Specification (`work/`)
 
 | Field | Value |
 | :--- | :--- |
 | **Document ID** | `SPEC-WORK-001` |
-| **Version** | `1.0.0` |
+| **Version** | `2.1.0` |
 | **Status** | `ACTIVE` |
-| **Date** | `2026-12-22` |
+| **Date** | `2026-12-23` |
 | **Audience** | Designers, Asset Pipeline Maintainers, Automation Agents |
-| **Normative Reference** | `docs/WGS_SKIN_BIN_FORMAL_SPEC.md`, `scripts/skin_tools/README.md` |
+| **Normative References** | `docs/WGS_SKIN_BIN_FORMAL_SPEC.md`, `docs/specs/SPEC-REPO-001.md`, `scripts/skin_tools/README.md` |
 
 ## Preface
 
-This specification defines the canonical directory layout, file naming conventions, stage boundaries, and CLI path contracts for the gitignored `work/` asset production workspace in **Word Gremlin**. It serves as the single architectural reference for both human artists and automated scripts under `scripts/skin_tools/scripts/`.
+This specification defines the canonical directory topology, strict directory ownership rules, ephemeral scratch boundaries, and end-to-end skin build and release workflow for the gitignored `work/` workspace in **Word Gremlin**. Every script under `scripts/skin_tools/scripts/` and `scripts/app_scripts/` `MUST` conform to these exact directory contracts without creating ad-hoc sibling folders inside `work/`, `work/src_skin/<id>/assets/`, or `work/staged/<id>/`.
 
 ## Revision History
 
 | Version | Date | Author | Summary |
 | :--- | :--- | :--- | :--- |
 | `1.0.0` | `2026-12-22` | Word Gremlin Maintainers | Initial formal specification locking `work/src_skin/`, `work/src_splash/`, and `work/staged/` layouts. |
+| `2.0.0` | `2026-12-23` | Word Gremlin Maintainers | Locked zero-clutter workflow: banned ad-hoc folders (`work/out/`, `sprites_norm/`, `exports_cleaned/`, `edits/`), routed all ephemeral QA/edits/alignment into `work/ab_tests/<id>/`, added single-command `pack_wgs.py --preset` ephemeral normalize+dither build, and formalized release handoff (`assets-v1` + `package_release.py`). |
+| `2.1.0` | `2026-12-23` | Word Gremlin Maintainers | Upgraded default Bayer preset to 12-bit RGB444 (`03b_chan_16_b8.json`, `16/16/16`, `8x8` Bayer, `0.75` strength; cuts max dither error in half for `+0.29 MB`) and upgraded `normalize_sprites.py` to paired-cell Huber-IRLS affine CIELAB matching (`knee=95.0`). |
 
 ---
 
 ## 1. Plain-Language Summary & Scope
 
-The `work/` directory is a gitignored local production workspace that separates raw visual source art, chroma-keyed video/image matting intermediates, manual GIMP projects, splash screen masters, and pack-ready `.wgs` staging trees. Every generative and post-processing tool under `scripts/skin_tools/scripts/` resolves its inputs and outputs against this tree. Separating `src_skin/`, `src_splash/`, and `staged/` ensures that multi-hundred-megabyte authoring intermediates never pollute Git history or runtime `assets/skins/*.wgs` archives.
+`work/` is a gitignored local production workspace split into exactly **four** top-level directories: `src_splash/` (splash art), `src_skin/<id>/` (raw authoring masters), `staged/<id>/` (clean, undithered pack-ready masters), and `ab_tests/<id>/` (disposable QA, edits, proofs, and alignment scratch). Packed runtime `.wgs` archives write directly to `assets/skins/<id>.wgs`, never into `work/`. Keeping `work/staged/<id>/sprites/` strictly undithered lets a single `pack_wgs.py --preset` command normalize, Bayer-dither in an OS temp folder, and pack `.wgs` with zero leftover directories, while keeping `test_skin_pipeline.py` free of double-dithering.
 
 **Scope:**
-- **In Scope:** Directory topology, identifier rules, file naming conventions, and tool I/O boundaries inside `<repo_root>/work/`.
-- **Out of Scope:** Binary `.wgs` container encoding (`docs/WGS_SKIN_BIN_FORMAL_SPEC.md`), runtime application asset loading (`crates/gremlin-app/src/skins.rs`), and upstream Pocket TTS voice training (`pocket-steer`).
+- **In Scope:** Canonical `work/` directory tree, per-directory ownership ("what, when, where"), stage-by-stage tool I/O boundaries, single-command `.wgs` build, and release distribution (`pack_ci_assets.py` + `package_release.py`).
+- **Out of Scope:** Binary `.wgs` container layout (`docs/WGS_SKIN_BIN_FORMAL_SPEC.md`), repository root structure (`docs/specs/SPEC-REPO-001.md`), and upstream voice model training (`pocket-steer`).
 
 ---
 
 ## 2. Principles, Assumptions & Non-Goals
 
 ### 2.1 Core Principles
-1. **Git Isolation (`MUST`):** `<repo_root>/.gitignore` `MUST` ignore `/work/` so API credentials (`work/.env`), raw videos, and uncompressed `.xcf` masters are never committed.
-2. **Source-to-Stage Unidirectionality (`MUST`):** Data `MUST` flow strictly from `work/src_skin/<skin_id>/` through manual GIMP handoff into `work/staged/<skin_id>/`, and finally into `assets/skins/<skin_id>.wgs`. Automated scripts `MUST NOT` overwrite `work/staged/<skin_id>/sprites/` or `assets/skins/<skin_id>.wgs` during Stages 0–3.
-3. **Uniform Skin Topology (`MUST`):** Every skin under `work/src_skin/<skin_id>/` `MUST` use identical directory names (`reference/`, `masters/`, `gimp/`, `assets/{videos,key_color,previews,exports}`).
-4. **Chroma-Key Master Preservation (`MUST`):** Raw green-screen videos (`assets/videos/`), chroma-key color passes (`assets/key_color/{green,white,black,alphas}`), `reference/`, and `masters/` `MUST` be retained as first-class authoring assets so any state can be re-extracted or re-matted without regenerating upstream video clips.
+1. **Strict Four-Bucket Root (`MUST`):** Top-level directories inside `work/` `MUST` be limited exclusively to `src_splash/`, `src_skin/`, `staged/`, and `ab_tests/`. Scripts `MUST NOT` create `work/out/`, `work/tmp/`, `work/skins/`, or `work/v3_stage/`.
+2. **Pure Authoring Masters (`MUST`):** `work/src_skin/<id>/` `MUST` contain only `reference/`, `masters/`, `gimp/`, and `assets/{videos,key_color,previews,exports}`. Editing, alignment, and proofing scripts `MUST NOT` create extra directories (such as `edits/`, `exports_cleaned/`, `alphas_aligned/`, `final_sprites/`, or `proofs_*/`) inside `work/src_skin/<id>/assets/`.
+3. **Pure Undithered Staging (`MUST`):** `work/staged/<id>/` `MUST` contain only `skin.json`, `theme.css`, `voice/`, and `sprites/<state>/1..N.png`. `sprites/` `MUST` hold clean, aligned, **undithered** RGBA frames. Scripts `MUST NOT` write `sprites_norm/`, `sprites_clamped/`, or Bayer-dithered frames into `work/staged/<id>/`.
+4. **Single Ephemeral Zone (`MUST`):** All disposable outputs — `test_skin_pipeline.py` A/B sheets, `agnes_frame_edit.py` edits/proofs, and `align_frames.py` aligned frames/onion-skins — `MUST` default to `work/ab_tests/<id>/`. Deleting `work/ab_tests/` at any time `MUST NOT` lose any authoring master or staged asset.
+5. **Zero-Residue Packing (`MUST`):** `pack_wgs.py --preset <json>` `MUST` run `normalize_sprites.py` and `bayer_dither.py` inside a Python `tempfile.TemporaryDirectory()` that auto-deletes on exit and write the final archive directly to `assets/skins/<id>.wgs`.
+6. **Key Isolation & Spend Gate (`MUST`):** Generative scripts (`gemini_master.py`, `gemini_video_state.py`, `agnes_bw_matte.py`, `agnes_frame_edit.py`) `MUST` load `GEMINI_API_KEY` and `AGNES_API_KEY` strictly from `work/.env` (ignoring shell environment variables), support `--dry-run`, and halt on the first error with zero retry loops.
 
 ### 2.2 Assumptions
-- Voice embeddings (`*.safetensors` and `voice_manifest.json`) are authored externally in `pocket-steer` and placed directly into `work/staged/<skin_id>/voice/`.
-- Local API credentials (`GEMINI_API_KEY`, `AGNES_API_KEY`) are provided via environment variables or `work/.env`.
+- Voice embeddings (`voice_manifest.json` + `*.safetensors`) are authored externally in `pocket-steer` and placed directly in `work/staged/<id>/voice/`.
+- Standard Bayer dither preset is `scripts/skin_tools/presets/03b_chan_16_b8.json` (12-bit RGB444 `16/16/16`, `4,096` colors, `8x8` Bayer matrix, `0.75` strength).
 
 ### 2.3 Explicit Non-Goals (`OUT-OF-SCOPE`)
-- Storing raw voice recording takes inside `work/src_skin/<skin_id>/` (owned by `pocket-steer`).
-- Version-controlling intermediate frames or `.xcf` files in Git (causes repository bloat exceeding `1 GiB`).
-- Supporting legacy `work/skins/` or `work/v3_stage/` aliases (rejected to enforce a single canonical path contract).
+- Retaining normalized or Bayer-dithered frame copies on disk after packing (fully deterministic and reproducible in `< 5 s` from `work/staged/<id>/sprites/`).
+- Committing any file under `work/` or `assets/skins/*.wgs` to Git (`assets/skins/*.wgs` ships via GitHub Release `assets-v1/skins.zip`).
 
 ---
 
@@ -54,124 +57,142 @@ The `work/` directory is a gitignored local production workspace that separates 
 
 ```mermaid
 flowchart LR
-    Ref["work/src_skin/&lt;id&gt;/reference/"] --> S1["Stage 1: gemini_master.py"]
-    S1 --> Masters["work/src_skin/&lt;id&gt;/masters/<br/>master_white.png + master_green.png"]
-    Masters --> S2A["Stage 2A: gemini_video_state.py"]
-    S2A --> Vid["assets/videos/&lt;state&gt;_green.mp4"]
-    S2A --> Green["assets/key_color/green/&lt;state&gt;/f1..fN.png"]
-    Green --> S2B["Stage 2B/3: agnes_bw_matte.py"]
-    S2B --> WB["assets/key_color/{white,black}/&lt;state&gt;/"]
-    WB --> Alphas["assets/key_color/alphas/&lt;state&gt;/f1..fN.png"]
-    Alphas --> Prev["assets/previews/{gif,png}/"]
-    Alphas --> GIMP["Stage 4 (Manual GIMP 3)<br/>gimp/*.xcf -&gt; assets/exports/&lt;state&gt;/1..N.png"]
-    GIMP --> Staged["work/staged/&lt;id&gt;/<br/>skin.json, theme.css, voice/, sprites/&lt;state&gt;/"]
-    Staged --> Pack["normalize_sprites.py -&gt; bayer_dither.py -&gt; pack_wgs.py"]
-    Pack --> Out["assets/skins/&lt;id&gt;.wgs"]
+    Ref["work/src_skin/&lt;id&gt;/reference/"] -->|Stage 1| Masters["masters/<br/>master_white + master_green"]
+    Masters -->|Stage 2A| Vid["assets/videos/<br/>+ key_color/green/"]
+    Vid -->|Stage 2B| Alphas["assets/key_color/{white,black,alphas}/<br/>+ previews/{gif,png}/"]
+    Alphas -->|Stage 3: GIMP / align_frames / surgical edit| Exports["assets/exports/&lt;state&gt;/1..N.png<br/>(clean undithered RGBA)"]
+    Exports -.->|ephemeral QA / edits / align| AB["work/ab_tests/&lt;id&gt;/<br/>(disposable scratch)"]
+    Exports -->|Stage 4: copy| Staged["work/staged/&lt;id&gt;/<br/>skin.json, theme.css, voice/, sprites/"]
+    Staged -->|QA: test_skin_pipeline.py| AB
+    Staged -->|Stage 5: pack_wgs.py --preset| Wgs["assets/skins/&lt;id&gt;.wgs"]
+    Wgs -->|Stage 6A: pack_ci_assets.py| CI["release/ci-assets/skins.zip<br/>-&gt; gh release assets-v1"]
+    Wgs -->|Stage 6B: package_release.py --zip| Rel["release/word-gremlin-*.zip"]
 ```
 
 ### Canonical Directory Tree
 
 ```text
-work/
-├── .env                                       # Local GEMINI_API_KEY & AGNES_API_KEY (never commit)
+work/                                          # [GITIGNORED] Local production workspace
+├── .env                                       # GEMINI_API_KEY & AGNES_API_KEY (strictly file-loaded)
 ├── .gitignore                                 # Defense-in-depth ignore (*.env)
-├── README.md                                  # Quick operator workflow guide
-├── ab_tests/                                  # Optional QA output from test_skin_pipeline.py
-├── src_splash/                                # Splash screen source art & renders
+├── README.md                                  # Quick operator index
+├── src_splash/                                # Splash screen authoring
 │   ├── source/                                # Editable GIMP masters (*.xcf)
-│   ├── masters/                               # Raw/generated high-res master images (*.png, *.jpeg)
-│   └── exports/                               # Final exported splash renders (splash.png, splash_min.png)
-├── src_skin/                                  # Per-skin authoring workspaces
-│   └── <skin_id>/
-│       ├── reference/                         # Input concept / character reference images
-│       ├── masters/                           # master_white.png, master_green.png, master_meta.json
-│       ├── gimp/                              # Manual GIMP project files (*.xcf)
-│       └── assets/
-│           ├── videos/                        # <state>_green.mp4 (720p) + video_states_meta.json
-│           ├── key_color/
-│           │   ├── green/<state>/             # Extracted green-screen frames (f1..fN.png)
-│           │   ├── white/<state>/             # Agnes Pass A (#FFFFFF) frames (f1..fN.png)
-│           │   ├── black/<state>/             # Agnes Pass B (#000000) frames (f1..fN.png)
-│           │   └── alphas/<state>/            # extract.py straight-RGBA frames (f1..fN.png)
-│           ├── previews/
-│           │   ├── gif/                       # Animated state previews (<state>.gif)
-│           │   └── png/                       # Single-row glance strips (<state>_strip.png or <state>.png)
-│           └── exports/<state>/               # Post-GIMP numbered exports (1..N.png)
-└── staged/                                    # Pack-ready skin staging masters
-    └── <skin_id>/
-        ├── skin.json                          # Skin metadata, persona, and state definitions
-        ├── theme.css                          # --gremlin-* theme stylesheet
-        ├── voice/                             # Staged from pocket-steer (*.safetensors, voice_manifest.json)
-        └── sprites/<state>/                   # Final normalized/export frames (1..N.png)
+│   ├── masters/                               # Raw/generated high-res splash masters
+│   └── exports/                               # Final splash candidates (promoted to assets/splash.png)
+├── src_skin/<skin_id>/                        # Permanent authoring masters (Stages 0–3)
+│   ├── reference/                             # Input concept / character sheet
+│   ├── masters/                               # master_white.png, master_green.png, master_meta.json
+│   ├── gimp/                                  # Manual GIMP 3 projects (*.xcf)
+│   └── assets/
+│       ├── videos/                            # <state>_green.mp4 (720p) + video_states_meta.json
+│       ├── key_color/
+│       │   ├── green/<state>/                 # Extracted green-screen frames (f1..fN.png)
+│       │   ├── white/<state>/                 # Pass A (#FFFFFF) mattes (f1..fN.png)
+│       │   ├── black/<state>/                 # Pass B (#000000) mattes (f1..fN.png)
+│       │   └── alphas/<state>/                # Raw straight-RGBA mattes (f1..fN.png)
+│       ├── previews/
+│       │   ├── gif/                           # Stage 2B animated previews (<state>.gif)
+│       │   └── png/                           # Stage 2B glance strips (<state>_strip.png)
+│       └── exports/<state>/                   # Final clean, aligned, undithered RGBA (1..N.png)
+├── staged/<skin_id>/                          # Pack-ready master (Stage 4 — zero scratch allowed)
+│   ├── skin.json                              # Metadata, persona, state map
+│   ├── theme.css                              # --gremlin-* CSS tokens
+│   ├── voice/                                 # Staged from pocket-steer (*.safetensors, voice_manifest.json)
+│   └── sprites/<state>/                       # Clean, aligned, undithered 1..N.png (mirror of assets/exports/)
+└── ab_tests/<skin_id>/                        # [EPHEMERAL] Safe to delete anytime
+    ├── aligned/                               # Default align_frames.py output
+    ├── align/                                 # Default align_frames.py onion-skin QA (frames/, gif/, png/)
+    ├── edits_out/                             # Default agnes_frame_edit.py output
+    ├── edits_work/                            # Default agnes_frame_edit.py intermediate passes
+    ├── previews/                              # Default agnes_frame_edit.py preview GIFs/strips
+    └── *                                      # test_skin_pipeline.py A/B comparison sheets & proofs
+
+assets/skins/<skin_id>.wgs                     # [GITIGNORED] Final packed runtime archive (Stage 5)
+release/                                       # [GITIGNORED] CI asset bundles & portable zips (Stage 6)
 ```
 
 ---
 
 ## 4. Stage-by-Stage Component Specifications
 
-### 4.1 Stage 0 — Workspace Scaffolding (`init_skin.py`)
-- **Input:** `<skin_id>` matching `^[a-z0-9][a-z0-9_-]*$` (existing legacy camelCase IDs such as `sourCherry` are permitted when pre-existing on disk, while newly scaffolded skins `MUST` match the lowercase pattern).
-- **Output:** Creates `work/src_skin/<skin_id>/` and all 11 canonical subdirectories listed in Section 6.
+### 4.1 Stage 0 — Scaffold (`init_skin.py`)
+- **When:** Starting a new skin.
+- **Where:** Creates `work/src_skin/<skin_id>/` with the exact 11 canonical subdirectories (`SKIN_ID_RE = ^[a-z0-9][a-z0-9_-]*$`).
 
 ### 4.2 Stage 1 — Master Rig (`gemini_master.py`)
-- **Inputs:** Explicit `--ref <path>` or the first sorted image (`*.png`, `*.jpg`, `*.jpeg`, `*.webp`) inside `work/src_skin/<skin_id>/reference/`.
-- **Outputs:** `work/src_skin/<skin_id>/masters/master_white.png`, `master_green.png`, and `master_meta.json`.
-- **Invariant:** Stage 2A `MUST NOT` run until `masters/master_white.png` and `masters/master_green.png` pass visual sign-off.
+- **When:** After placing concept art in `reference/`.
+- **Where:** Reads `work/src_skin/<id>/reference/` -> writes `masters/master_white.png`, `master_green.png`, `master_meta.json`.
 
-### 4.3 Stage 2A — State Video & Frame Extraction (`gemini_video_state.py`)
-- **Input:** `work/src_skin/<skin_id>/masters/master_green.png`.
-- **Outputs:**
-  - `work/src_skin/<skin_id>/assets/videos/<state>_green.mp4` (`720 x 1280 px`, `24 fps`)
-  - `work/src_skin/<skin_id>/assets/videos/video_states_meta.json`
-  - `work/src_skin/<skin_id>/assets/key_color/green/<state>/f1.png .. fN.png`
+### 4.3 Stage 2A — Green-Screen Clips (`gemini_video_state.py`)
+- **When:** After visual sign-off on `masters/master_green.png`.
+- **Where:** Reads `masters/master_green.png` -> writes `assets/videos/<state>_green.mp4` (`720 x 1280 px`, `24 fps`) and `assets/key_color/green/<state>/f1..fN.png`.
 
-### 4.4 Stage 2B & 3 — Dual-Background Matting & Previews (`agnes_bw_matte.py`)
-- **Input:** `work/src_skin/<skin_id>/assets/key_color/green/<state>/f*.png`.
-- **Outputs:**
-  - `work/src_skin/<skin_id>/assets/key_color/white/<state>/f1..fN.png`
-  - `work/src_skin/<skin_id>/assets/key_color/black/<state>/f1..fN.png`
-  - `work/src_skin/<skin_id>/assets/key_color/alphas/<state>/f1..fN.png`
-  - `work/src_skin/<skin_id>/assets/previews/gif/<state>.gif`
-  - `work/src_skin/<skin_id>/assets/previews/png/<state>_strip.png` (omitted when `--no-strip` is passed)
-- **Boundary:** Automated generation `MUST` halt here for manual Stage 4 GIMP processing.
+### 4.4 Stage 2B — B&W Difference Matting (`agnes_bw_matte.py` + `extract.py`)
+- **When:** Immediately after Stage 2A frame extraction.
+- **Where:** Reads `assets/key_color/green/<state>/` -> writes `assets/key_color/{white,black,alphas}/<state>/f1..fN.png` and `assets/previews/{gif,png}/`.
 
-### 4.5 Stage 4 — Manual GIMP 3 & Staging (`src_skin` → `staged`)
-- **Working Files:** GIMP `.xcf` projects live in `work/src_skin/<skin_id>/gimp/`.
-- **Exports:** GIMP `wg-export-layers-by-group` writes numbered `1.png .. N.png` frames to `work/src_skin/<skin_id>/assets/exports/<state>/` or directly into `work/staged/<skin_id>/sprites/<state>/`.
-- **Staging Master:** `work/staged/<skin_id>/` is the authoritative input directory for `normalize_sprites.py`, `bayer_dither.py`, `pack_wgs.py`, and `test_skin_pipeline.py` (default `--stage-dir work/staged`).
+### 4.5 Stage 3 — Alignment, Clamping & Surgical Fixes
+- **When:** Turning raw `assets/key_color/alphas/` into uniform, clean, aligned `1..N.png` exports.
+- **Where:**
+  - **Manual GIMP 3:** `.xcf` in `gimp/` -> export to `assets/exports/<state>/1..N.png`.
+  - **Local Clamp + Math Align (`$0.00`):** `alpha_clamp.py` (`low=38, high=204, gamma=1.0`) + `align_frames.py` -> writes to `work/ab_tests/<id>/aligned/` + onion-skin QA in `work/ab_tests/<id>/align/`.
+  - **Surgical Frame Edit (broken frames only):** `agnes_frame_edit.py` (`--frames <N>`, `--white-only` for `$0.034` proofing) -> writes to `work/ab_tests/<id>/edits_out/` and `edits_work/`.
+  - **Promotion:** Copy verified frames into `work/src_skin/<id>/assets/exports/<state>/1..N.png`, then delete `work/ab_tests/<id>/`.
 
-### 4.6 Splash Assets (`work/src_splash/`)
-- `source/`: Editable `.xcf` source compositions.
-- `masters/`: High-resolution uncropped/generated master images (`.jpeg`, `.png`).
-- `exports/`: Exported production splash candidates (`splash.png`, `splash_min.png`) promoted manually to `assets/splash.png`.
+### 4.6 Stage 4 — Staging Handoff (`src_skin` -> `staged`)
+- **When:** Whenever `assets/exports/` is approved.
+- **Where:** Copy `work/src_skin/<id>/assets/exports/` -> `work/staged/<id>/sprites/` alongside `skin.json`, `theme.css`, and `voice/`.
+- **Optional Visual QA:** Run `test_skin_pipeline.py <id> --skip-alpha-clamp --presets 00_norm_only,03b_chan_16_b8 --skip-wgs` to inspect normalized vs. Bayer proofs in `work/ab_tests/<id>/`.
+
+### 4.7 Stage 5 — Single-Command `.wgs` Pack & Verify (`pack_wgs.py`)
+- **When:** Building a runtime skin archive from `work/staged/<id>/`.
+- **Where:** Reads `work/staged/<id>/`, runs paired-cell affine `normalize_sprites.py` + `bayer_dither.py` inside an OS `tempfile.TemporaryDirectory()`, writes directly to `assets/skins/<id>.wgs`, and removes the temp dir automatically.
+- **Command:**
+  ```powershell
+  .\.venv\Scripts\python.exe scripts\skin_tools\scripts\pack_wgs.py `
+    work\staged\<id> assets\skins\<id>.wgs `
+    --preset scripts\skin_tools\presets\03b_chan_16_b8.json
+
+  .\.venv\Scripts\python.exe scripts\skin_tools\scripts\pack_wgs.py --verify assets\skins\<id>.wgs
+  ```
+
+### 4.8 Stage 6 — Release Distribution
+- **GitHub CI / Tagged Releases (`assets-v1`):**
+  ```powershell
+  .\.venv\Scripts\python.exe scripts\app_scripts\pack_ci_assets.py --skip-quantize
+  gh release upload assets-v1 release\ci-assets\skins.zip release\ci-assets\SHA256SUMS.txt --clobber
+  ```
+- **Local Portable Release Zip:**
+  ```powershell
+  .\.venv\Scripts\python.exe scripts\app_scripts\package_release.py --zip
+  ```
 
 ---
 
-## 5. Consolidated Path, Parameter & Ratings Table
+## 5. Consolidated Directory Ownership, Bounds & Ratings Table
 
-| Symbol / Slot | Canonical Relative Path (from `work/`) | Producer | Consumer | Bounds / Format |
-| :--- | :--- | :--- | :--- | :--- |
-| `ENV_FILE` | `.env` | User | `gemini_master.py`, `gemini_video_state.py`, `agnes_bw_matte.py` | Key-value pairs; never committed |
-| `SKIN_REF` | `src_skin/<id>/reference/` | User | `gemini_master.py` | `>= 1` image (`.png`, `.jpg`, `.jpeg`, `.webp`) |
-| `SKIN_MASTERS` | `src_skin/<id>/masters/` | `gemini_master.py` | `gemini_video_state.py` | `master_white.png`, `master_green.png`, `master_meta.json` |
-| `SKIN_GIMP` | `src_skin/<id>/gimp/` | User (GIMP 3) | User (GIMP 3) | `*.xcf` project files |
-| `SKIN_VIDEOS` | `src_skin/<id>/assets/videos/` | `gemini_video_state.py` | `gemini_video_state.py --reextract-only` | `8` states max; `720 x 1280 px` @ `24 fps` MP4 |
-| `KEY_GREEN` | `src_skin/<id>/assets/key_color/green/<state>/` | `gemini_video_state.py` | `agnes_bw_matte.py` | `f1.png .. fN.png` (`2 <= N <= 6` nominal) |
-| `KEY_WHITE` | `src_skin/<id>/assets/key_color/white/<state>/` | `agnes_bw_matte.py` | `extract.py` | `#FFFFFF` background `f1..fN.png` |
-| `KEY_BLACK` | `src_skin/<id>/assets/key_color/black/<state>/` | `agnes_bw_matte.py` | `extract.py` | `#000000` background `f1..fN.png` |
-| `KEY_ALPHAS` | `src_skin/<id>/assets/key_color/alphas/<state>/` | `agnes_bw_matte.py` / `extract.py` | GIMP 3 Stage 4 | Straight-alpha 8-bit RGBA `f1..fN.png` |
-| `PREV_GIF` | `src_skin/<id>/assets/previews/gif/` | `agnes_bw_matte.py` | Visual review | `<state>.gif` (`180 x 320 px` @ `6 fps` default) |
-| `PREV_PNG` | `src_skin/<id>/assets/previews/png/` | `agnes_bw_matte.py` | Visual review | `<state>_strip.png` (`N * 180 x 320 px` default) |
-| `SKIN_EXPORTS` | `src_skin/<id>/assets/exports/<state>/` | GIMP 3 export | Staging copy | Numbered `1.png .. N.png` |
-| `STAGED_ROOT` | `staged/<id>/` | Stage 4 + `pocket-steer` | `normalize_sprites.py`, `bayer_dither.py`, `pack_wgs.py`, `test_skin_pipeline.py` | `skin.json`, `theme.css`, `voice/`, `sprites/<state>/` |
-| `SPLASH_ROOT` | `src_splash/{source,masters,exports}/` | User (GIMP 3) | Manual promotion to `assets/splash.png` | `.xcf` in `source/`, raw in `masters/`, PNG in `exports/` |
-| `AB_TESTS` | `ab_tests/<id>/` | `test_skin_pipeline.py` | Visual QA | Ephemeral HTML report & proof images |
+| Slot | Canonical Path | Owner / Producer | Lifespan | Allowed Contents | Prohibited Contents |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `ENV_FILE` | `work/.env` | Designer | Permanent | `GEMINI_API_KEY`, `AGNES_API_KEY` | Committed secrets |
+| `SPLASH_ROOT` | `work/src_splash/{source,masters,exports}/` | Designer (GIMP 3) | Permanent | `.xcf`, raw PNG/JPEG, `splash*.png` | Skin assets |
+| `SKIN_REF` | `work/src_skin/<id>/reference/` | Designer | Permanent | `>= 1` reference image | Generated outputs |
+| `SKIN_MASTERS` | `work/src_skin/<id>/masters/` | `gemini_master.py` | Permanent | `master_white.png`, `master_green.png`, `master_meta.json` | Frame sequences |
+| `SKIN_GIMP` | `work/src_skin/<id>/gimp/` | Designer (GIMP 3) | Permanent | `*.xcf` projects | Exported PNGs |
+| `SKIN_VIDEOS` | `work/src_skin/<id>/assets/videos/` | `gemini_video_state.py` | Permanent | `<= 8` MP4 clips (`720 x 1280 px`, `24 fps`) + meta | Edits or proofs |
+| `SKIN_KEY_COLOR` | `work/src_skin/<id>/assets/key_color/{green,white,black,alphas}/<state>/` | Stage 2A / 2B | Permanent | `f1..fN.png` (`2 <= N <= 6` nominal) | Numbered `1..N.png` |
+| `SKIN_PREVIEWS` | `work/src_skin/<id>/assets/previews/{gif,png}/` | `agnes_bw_matte.py` | Permanent | `<state>.gif`, `<state>_strip.png` | `align/`, edit proofs |
+| `SKIN_EXPORTS` | `work/src_skin/<id>/assets/exports/<state>/` | Stage 3 promotion | Permanent | Uniform `1..N.png` undithered RGBA (`32..=2048 px`) | Bayer-dithered frames |
+| `STAGED_ROOT` | `work/staged/<id>/` | Stage 4 handoff | Permanent | `skin.json`, `theme.css`, `voice/`, undithered `sprites/<state>/1..N.png` | `sprites_norm/`, `sprites_clamped/`, dithered PNGs |
+| `AB_TESTS` | `work/ab_tests/<id>/` | QA / Edit / Align tools | Ephemeral | `aligned/`, `align/`, `edits_out/`, `edits_work/`, `previews/`, A/B reports | Sole copy of any master |
+| `RUNTIME_WGS` | `assets/skins/<id>.wgs` | `pack_wgs.py` | Runtime artifact | Verified `.wgs` v1 binary (`<= 64 MiB` per entry) | `work/out/*.wgs` |
+| `RELEASE_OUT` | `release/` | `pack_ci_assets.py`, `package_release.py` | Build artifact | `ci-assets/skins.zip`, `SHA256SUMS.txt`, portable `.zip` | Raw source PNGs |
 
 ---
 
 ## 6. Annotated Reference Implementation
 
-The canonical workspace scaffolder (`scripts/skin_tools/scripts/init_skin.py`) enforces the exact `src_skin/<skin_id>/` directory contract:
+Canonical `work/src_skin/<skin_id>/` scaffolding (`scripts/skin_tools/scripts/init_skin.py`):
 
 ```python
 import re
@@ -211,16 +232,15 @@ def init_skin(skin_id: str, work_root: Path) -> Path:
 
 | Condition | Expected Deterministic Behavior |
 | :--- | :--- |
-| Invalid `skin_id` passed to `init_skin.py` | Raises `ValueError` and exits with code `1` before creating any directory. |
-| Missing `reference/` image in `gemini_master.py` | Raises `FileNotFoundError` naming `work/src_skin/<id>/reference` and halts with exit code `1`. |
-| Missing `masters/master_green.png` in `gemini_video_state.py` | Raises `FileNotFoundError` and halts (no silent fallback to `master_white.png`). |
-| Missing `assets/key_color/green/<state>/f*.png` in `agnes_bw_matte.py` | Raises `FileNotFoundError` and halts before calling external APIs. |
-| Missing `work/staged/<id>/sprites/` in `test_skin_pipeline.py` | Prints `FAIL: Missing sprites directory` to `stderr` and exits non-zero. |
-| Missing `GEMINI_API_KEY` or `AGNES_API_KEY` | Halts immediately without printing secret values or retrying. |
+| `pack_wgs.py --preset` combined with `--frames-dir` | Prints `FAIL: --preset cannot be combined with --frames-dir.` and exits with code `1`. |
+| Missing `work/staged/<id>/sprites/` during `pack_wgs.py --preset` | Raises `FileNotFoundError` before creating any `.wgs` file; temp dir is cleaned automatically. |
+| Missing `GEMINI_API_KEY` or `AGNES_API_KEY` in `work/.env` | Halts immediately without reading shell env vars, printing secrets, or retrying. |
+| Deleting `work/ab_tests/` between runs | Zero data loss; every permanent master remains intact in `src_skin/` and `staged/`. |
+| Frame dimension mismatch across states | `pack_wgs.py` rejects the build loudly before writing `assets/skins/<id>.wgs`. |
 
 **Known Trade-Offs & `TBD` Items:**
-- Frame numbering uses `f1..fN.png` during automated matting (`assets/key_color/*`) and `1..N.png` after GIMP group export (`assets/exports/*`, `staged/*/sprites/*`). Both conventions are intentionally preserved to distinguish raw automated outputs from manually curated GIMP exports.
-- Maximum workspace disk budget per skin is uncharacterized (`TBD`); a full 8-state skin with `720p` clips and `1K` B&W passes typically occupies `250 MiB – 450 MiB`.
+- Frame naming intentionally uses `f1..fN.png` in automated `assets/key_color/` outputs and `1..N.png` in curated `assets/exports/` and `staged/*/sprites/` folders.
+- Peak disk footprint per skin under `work/src_skin/<id>/` is uncharacterized (`TBD`); an 8-state skin with `720p` clips and `1K` B&W passes typically uses `250 MiB – 450 MiB`.
 
 ---
 
@@ -239,13 +259,17 @@ def init_skin(skin_id: str, work_root: Path) -> Path:
 | `fixed` | `4` | `false` | `idle` |
 | `drag` | `2` | `true` | — |
 
-### Appendix B — Authoritative Tool Scripts
+### Appendix B — Authoritative Tool Script I/O Map
 
 | Script | Reads From | Writes To |
 | :--- | :--- | :--- |
 | `scripts/skin_tools/scripts/init_skin.py` | CLI `skin_id` | `work/src_skin/<id>/**` |
 | `scripts/skin_tools/scripts/gemini_master.py` | `work/src_skin/<id>/reference/` | `work/src_skin/<id>/masters/` |
-| `scripts/skin_tools/scripts/gemini_video_state.py` | `work/src_skin/<id>/masters/master_green.png` | `work/src_skin/<id>/assets/videos/`, `assets/key_color/green/<state>/` |
-| `scripts/skin_tools/scripts/agnes_bw_matte.py` | `work/src_skin/<id>/assets/key_color/green/<state>/` | `assets/key_color/{white,black,alphas}/<state>/`, `assets/previews/{gif,png}/` |
+| `scripts/skin_tools/scripts/gemini_video_state.py` | `work/src_skin/<id>/masters/master_green.png` | `assets/videos/`, `assets/key_color/green/<state>/` |
+| `scripts/skin_tools/scripts/agnes_bw_matte.py` | `assets/key_color/green/<state>/` | `assets/key_color/{white,black,alphas}/`, `assets/previews/{gif,png}/` |
+| `scripts/skin_tools/scripts/align_frames.py` | `--src-dir` + `assets/exports/` | `work/ab_tests/<id>/{aligned,align}/` |
+| `scripts/skin_tools/scripts/agnes_frame_edit.py` | `assets/exports/` (or `--source-dir`) | `work/ab_tests/<id>/{edits_out,edits_work,previews}/` |
 | `scripts/skin_tools/scripts/test_skin_pipeline.py` | `work/staged/<id>/` | `work/ab_tests/<id>/` |
-| `scripts/skin_tools/scripts/pack_wgs.py` | `work/staged/<id>/` | `assets/skins/<id>.wgs` |
+| `scripts/skin_tools/scripts/pack_wgs.py --preset` | `work/staged/<id>/` (via OS temp dir) | `assets/skins/<id>.wgs` |
+| `scripts/app_scripts/pack_ci_assets.py` | `assets/` | `release/ci-assets/` (`skins.zip`, `SHA256SUMS.txt`) |
+| `scripts/app_scripts/package_release.py` | `assets/`, `dist/`, `target/` | `release/` (portable `.zip`) |

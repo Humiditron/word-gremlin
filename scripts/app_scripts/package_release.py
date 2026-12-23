@@ -216,15 +216,20 @@ def _normalize_backend_paths(backends: object) -> None:
 
 
 def _compress_zst_stream(src_db: Path, tmp_zst: Path) -> None:
-    """Compress ``src_db`` to ``tmp_zst`` using stdlib ``compression.zstd``, ``zstandard``, or CLI."""
+    """Compress ``src_db`` to ``tmp_zst`` using multi-threaded Zstd level 19."""
+    workers = os.cpu_count() or 1
     try:
         from compression import zstd as std_zstd
     except ImportError:
         pass
     else:
+        options: dict[int, int] = {
+            int(std_zstd.CompressionParameter.compression_level): 19,
+            int(std_zstd.CompressionParameter.nb_workers): workers,
+        }
         with (
             src_db.open("rb") as fin,
-            std_zstd.open(tmp_zst, "wb", level=19) as fout,
+            std_zstd.open(tmp_zst, "wb", options=options) as fout,
         ):
             shutil.copyfileobj(fin, fout, length=1024 * 1024)
         return
@@ -238,7 +243,7 @@ def _compress_zst_stream(src_db: Path, tmp_zst: Path) -> None:
                 "zstd compression requires Python 3.14+ (compression.zstd), "
                 "'zstandard' (pip install zstandard), or the 'zstd' CLI on PATH."
             ) from exc
-        cmd = [zstd_bin, "-19", "-f", "-q", str(src_db), "-o", str(tmp_zst)]
+        cmd = [zstd_bin, "-19", "-T0", "-f", "-q", str(src_db), "-o", str(tmp_zst)]
         run_step(cmd, src_db.parent)
         return
 
@@ -248,7 +253,7 @@ def _compress_zst_stream(src_db: Path, tmp_zst: Path) -> None:
 
 
 def compress_dict_db_zst(src_db: Path, dst_zst: Path) -> None:
-    """Compress ``dict.db`` using Zstd level 19 via Python or CLI.
+    """Compress ``dict.db`` using multi-threaded Zstd level 19 via Python or CLI.
 
     Args:
         src_db: Source SQLite database path.
@@ -257,7 +262,8 @@ def compress_dict_db_zst(src_db: Path, dst_zst: Path) -> None:
     Raises:
         RuntimeError: If neither stdlib ``compression.zstd``, ``zstandard``, nor ``zstd`` CLI is available.
     """
-    print(f"Compressing {src_db} -> {dst_zst} (zstd level 19)...")
+    workers = os.cpu_count() or 1
+    print(f"Compressing {src_db} -> {dst_zst} (zstd level 19, {workers} threads)...")
     tmp_zst = dst_zst.with_name(f".{dst_zst.name}.tmp")
     tmp_zst.unlink(missing_ok=True)
     try:
@@ -499,12 +505,6 @@ def _stage_files(
     src_skins = assets_skins if assets_skins.is_dir() else (repo_root / "skins")
     for wgs_file in sorted(src_skins.glob("*.wgs")):
         shutil.copy2(wgs_file, out_skins / wgs_file.name)
-
-    out_scripts = out_dir / "scripts" / "app_scripts"
-    out_scripts.mkdir(parents=True, exist_ok=True)
-    dict_script = repo_root / "scripts" / "app_scripts" / "build_dict_db.py"
-    if dict_script.is_file():
-        shutil.copy2(dict_script, out_scripts / dict_script.name)
 
     out_data = out_dir / ".word-gremlin"
     (out_data / "models").mkdir(parents=True, exist_ok=True)

@@ -17,6 +17,7 @@ __all__ = [
     "normalize_frame_against_ref",
     "normalize_frame_tree",
     "normalize_sheet",
+    "robust_affine_1d",
     "save_lab_png",
     "slice_frames",
     "smooth_for_measurement",
@@ -46,6 +47,15 @@ class _ReferenceContext:
 
 
 @dataclass(frozen=True, slots=True)
+class _ToneTransform:
+    l_gain: float
+    l_offset: float
+    a_shift: float
+    b_shift: float
+    sat_scale: float
+
+
+@dataclass(frozen=True, slots=True)
 class NormalizeConfig:
     """Configuration for CIELAB frame normalization."""
 
@@ -54,9 +64,10 @@ class NormalizeConfig:
     max_delta_e: float = 14.0
     min_cell_opacity: float = 0.7
     min_matching_cells: int = 4
-    strength_l: float = 0.85
-    strength_ab: float = 0.80
-    strength_sat: float = 0.45
+    strength_l: float = 0.95
+    strength_ab: float = 0.95
+    strength_sat: float = 0.50
+    max_gain_dev: float = 0.15
     blur_sigma: float = 2.0
     alpha_threshold: int = 128
     meter_mode: str = "grid"
@@ -158,31 +169,145 @@ def load_image_lab(path: Path) -> tuple[np.ndarray, np.ndarray, bool]:
 
 
 def soft_rolloff_highlights(
-    lightness: np.ndarray, knee: float = 85.0, ceiling: float = 99.0
+    lightness: np.ndarray, knee: float = 95.0, ceiling: float = 100.0
 ) -> np.ndarray:
-    """Compress values above ``knee`` smoothly toward ``ceiling``."""
+    """Compress lightness values above ``knee`` smoothly toward ``ceiling``."""
     out = lightness.copy()
     mask = out > knee
     if np.any(mask):
-        headroom = ceiling - knee
+        headroom = max(1e-4, ceiling - knee)
         excess = out[mask] - knee
         out[mask] = knee + headroom * (1.0 - np.exp(-excess / headroom))
     return out
 
 
-def _select_meter_masks(
+def robust_affine_1d(
+    src_vals: np.ndarray,
+    ref_vals: np.ndarray,
+    *,
+    max_gain_dev: float = 0.15,
+) -> tuple[float, float]:
+    """Fit ``ref_vals ~= gain * src_vals + offset`` via Huber IRLS.
+
+    Args:
+        src_vals: 1-D source lightness samples paired with ``ref_vals``.
+        ref_vals: 1-D reference lightness samples.
+        max_gain_dev: Maximum allowed deviation of ``gain`` from ``1.0``.
+
+    Returns:
+        Tuple of ``(gain, offset)``.
+    """
+    if src_vals.size < 4 or float(np.std(src_vals)) < 2.0:
+        return 1.0, float(np.median(ref_vals - src_vals))
+
+    gain = 1.0
+    offset = float(np.median(ref_vals - src_vals))
+    lo_gain = 1.0 - max_gain_dev
+    hi_gain = 1.0 + max_gain_dev
+
+    for _ in range(8):
+        resid = ref_vals - (gain * src_vals + offset)
+        mad = float(np.median(np.abs(resid))) + 1e-3
+        delta = 1.5 * 1.4826 * mad
+        abs_r = np.abs(resid)
+        weights = np.where(abs_r <= delta, 1.0, delta / np.maximum(abs_r, 1e-6))
+        sum_w = float(np.sum(weights))
+        if sum_w < 1e-6:
+            break
+        mean_x = float(np.sum(weights * src_vals) / sum_w)
+        mean_y = float(np.sum(weights * ref_vals) / sum_w)
+        var_x = float(np.sum(weights * (src_vals - mean_x) ** 2))
+        if var_x < 1e-3:
+            gain = 1.0
+            offset = mean_y - mean_x
+        else:
+            cov_xy = float(np.sum(weights * (src_vals - mean_x) * (ref_vals - mean_y)))
+            gain = float(np.clip(cov_xy / var_x, lo_gain, hi_gain))
+            offset = mean_y - gain * mean_x
+    return gain, offset
+
+
+def _fit_paired_tone_transform(
+    cur_vecs: np.ndarray,
+    ref_vecs: np.ndarray,
+    cfg: NormalizeConfig,
+) -> _ToneTransform:
+    l_gain = 1.0
+    l_offset = 0.0
+    if cfg.strength_l > 0.0:
+        raw_g, raw_b = robust_affine_1d(
+            cur_vecs[:, 0], ref_vecs[:, 0], max_gain_dev=cfg.max_gain_dev
+        )
+        l_gain = 1.0 + (raw_g - 1.0) * cfg.strength_l
+        l_offset = raw_b * cfg.strength_l
+
+    a_shift = 0.0
+    b_shift = 0.0
+    if cfg.strength_ab > 0.0:
+        a_shift = float(np.median(ref_vecs[:, 1] - cur_vecs[:, 1])) * cfg.strength_ab
+        b_shift = float(np.median(ref_vecs[:, 2] - cur_vecs[:, 2])) * cfg.strength_ab
+
+    sat_scale = 1.0
+    if cfg.strength_sat > 0.0:
+        ref_c = np.hypot(ref_vecs[:, 1], ref_vecs[:, 2])
+        cur_c = np.hypot(cur_vecs[:, 1] + a_shift, cur_vecs[:, 2] + b_shift)
+        chroma_mask = (ref_c >= 6.0) & (cur_c >= 6.0)
+        if int(np.sum(chroma_mask)) >= 3:
+            ratio = float(
+                np.clip(np.median(ref_c[chroma_mask] / cur_c[chroma_mask]), 0.85, 1.25)
+            )
+            sat_scale = 1.0 + (ratio - 1.0) * cfg.strength_sat
+
+    return _ToneTransform(
+        l_gain=l_gain,
+        l_offset=l_offset,
+        a_shift=a_shift,
+        b_shift=b_shift,
+        sat_scale=sat_scale,
+    )
+
+
+def _fit_global_tone_transform(
+    frame_lab_meas: np.ndarray,
+    frame_alpha: np.ndarray,
+    ref_ctx: _ReferenceContext,
+    *,
+    cfg: NormalizeConfig,
+) -> _ToneTransform:
+    ref_mask = ref_ctx.ref_alpha >= cfg.alpha_threshold
+    cur_mask = frame_alpha >= cfg.alpha_threshold
+    if not np.any(cur_mask) or not np.any(ref_mask):
+        raise ValueError(
+            "Frame or reference has no opaque pixels above "
+            f"alpha_threshold={cfg.alpha_threshold}."
+        )
+    quantiles = np.linspace(15.0, 85.0, 15)
+    ref_q = np.column_stack(
+        [
+            np.percentile(ref_ctx.ref_lab_meas[:, :, ch][ref_mask], quantiles)
+            for ch in range(3)
+        ]
+    )
+    cur_q = np.column_stack(
+        [
+            np.percentile(frame_lab_meas[:, :, ch][cur_mask], quantiles)
+            for ch in range(3)
+        ]
+    )
+    return _fit_paired_tone_transform(cur_q, ref_q, cfg)
+
+
+def _measure_tone_transform(
     frame_lab_meas: np.ndarray,
     frame_alpha: np.ndarray,
     ref_ctx: _ReferenceContext,
     *,
     cfg: NormalizeConfig,
     label: str,
-) -> tuple[np.ndarray, np.ndarray, list[int], str]:
-    ref_alpha = ref_ctx.ref_alpha
+) -> tuple[_ToneTransform, list[int], str]:
     if cfg.meter_mode == "global":
         return (
-            ref_alpha >= cfg.alpha_threshold,
-            frame_alpha >= cfg.alpha_threshold,
+            _fit_global_tone_transform(frame_lab_meas, frame_alpha, ref_ctx, cfg=cfg),
             [],
             "global",
         )
@@ -210,48 +335,22 @@ def _select_meter_masks(
                 "--min-matching-cells or pass --on-low-match global."
             )
         return (
-            ref_alpha >= cfg.alpha_threshold,
-            frame_alpha >= cfg.alpha_threshold,
+            _fit_global_tone_transform(frame_lab_meas, frame_alpha, ref_ctx, cfg=cfg),
             matched_cells,
             f"global-override (matched {len(matched_cells)} cells)",
         )
 
-    ref_mask = np.zeros_like(ref_alpha, dtype=bool)
-    curr_mask = np.zeros_like(frame_alpha, dtype=bool)
-    for c_idx in matched_cells:
-        cy, cx = ref_ctx.grid_cells[c_idx]
-        ref_mask[cy, cx] = ref_alpha[cy, cx] >= cfg.alpha_threshold
-        curr_mask[cy, cx] = frame_alpha[cy, cx] >= cfg.alpha_threshold
-    return ref_mask, curr_mask, matched_cells, f"{len(matched_cells)} cells"
-
-
-def _shift_ab_and_sat(
-    out_lab: np.ndarray,
-    frame_lab_meas: np.ndarray,
-    ref_lab_meas: np.ndarray,
-    *,
-    masks: tuple[np.ndarray, np.ndarray, np.ndarray],
-    cfg: NormalizeConfig,
-) -> None:
-    ref_mask, curr_mask, apply_mask = masks
-    if cfg.strength_ab > 0.0:
-        for ch in (1, 2):
-            ref_med = float(np.median(ref_lab_meas[:, :, ch][ref_mask]))
-            curr_med = float(np.median(frame_lab_meas[:, :, ch][curr_mask]))
-            out_lab[:, :, ch][apply_mask] += (ref_med - curr_med) * cfg.strength_ab
-
-    if cfg.strength_sat > 0.0:
-        ref_chroma = np.hypot(ref_lab_meas[:, :, 1], ref_lab_meas[:, :, 2])
-        curr_chroma = np.hypot(frame_lab_meas[:, :, 1], frame_lab_meas[:, :, 2])
-        ref_c = ref_chroma[ref_mask & (ref_chroma >= 6.0)]
-        curr_c = curr_chroma[curr_mask & (curr_chroma >= 6.0)]
-        if ref_c.size > 0 and curr_c.size > 0:
-            curr_c_med = float(np.median(curr_c))
-            if curr_c_med > 1e-4:
-                raw_ratio = np.clip(float(np.median(ref_c)) / curr_c_med, 0.85, 1.25)
-                sat_scale = 1.0 + (raw_ratio - 1.0) * cfg.strength_sat
-                out_lab[:, :, 1][apply_mask] *= sat_scale
-                out_lab[:, :, 2][apply_mask] *= sat_scale
+    ref_vecs = np.array(
+        [ref_ctx.ref_cell_medians[c_idx] for c_idx in matched_cells], dtype=np.float64
+    )
+    cur_vecs = np.array(
+        [curr_cell_medians[c_idx] for c_idx in matched_cells], dtype=np.float64
+    )
+    return (
+        _fit_paired_tone_transform(cur_vecs, ref_vecs, cfg),
+        matched_cells,
+        f"{len(matched_cells)} cells",
+    )
 
 
 def normalize_frame_against_ref(
@@ -277,11 +376,13 @@ def normalize_frame_against_ref(
     Raises:
         ValueError: If no opaque pixels exist or grid cell matching fails.
     """
-    ref_lab_meas = ref_ctx.ref_lab_meas
-    grid_cells = ref_ctx.grid_cells
     out_lab = frame_lab.copy()
+    apply_mask = frame_alpha > 0
+    if not np.any(apply_mask):
+        raise ValueError(f"[{label}] Frame has no visible pixels (alpha > 0).")
+
     frame_lab_meas = smooth_for_measurement(out_lab, cfg.blur_sigma)
-    ref_mask, curr_mask, matched_cells, mode_note = _select_meter_masks(
+    xform, matched_cells, mode_note = _measure_tone_transform(
         frame_lab_meas,
         frame_alpha,
         ref_ctx,
@@ -289,42 +390,29 @@ def normalize_frame_against_ref(
         label=label,
     )
 
-    apply_mask = frame_alpha > 0
-    if not np.any(curr_mask) or not np.any(ref_mask):
-        raise ValueError(
-            f"[{label}] Frame or reference has no opaque pixels above "
-            f"alpha_threshold={cfg.alpha_threshold}."
+    if cfg.strength_l > 0.0:
+        mapped_l = xform.l_gain * out_lab[:, :, 0][apply_mask] + xform.l_offset
+        out_lab[:, :, 0][apply_mask] = soft_rolloff_highlights(
+            mapped_l, knee=95.0, ceiling=100.0
         )
 
-    if cfg.strength_l > 0.0:
-        ref_l = ref_lab_meas[:, :, 0][ref_mask & (ref_lab_meas[:, :, 0] <= 85.0)]
-        curr_l = frame_lab_meas[:, :, 0][curr_mask & (frame_lab_meas[:, :, 0] <= 85.0)]
-        if ref_l.size > 0 and curr_l.size > 0:
-            l_shift = (
-                float(np.median(ref_l)) - float(np.median(curr_l))
-            ) * cfg.strength_l
-            shifted = out_lab[:, :, 0][apply_mask] + l_shift
-            out_lab[:, :, 0][apply_mask] = soft_rolloff_highlights(
-                shifted, knee=85.0, ceiling=99.0
-            )
+    if cfg.strength_ab > 0.0:
+        out_lab[:, :, 1][apply_mask] += xform.a_shift
+        out_lab[:, :, 2][apply_mask] += xform.b_shift
 
-    _shift_ab_and_sat(
-        out_lab,
-        frame_lab_meas,
-        ref_lab_meas,
-        masks=(ref_mask, curr_mask, apply_mask),
-        cfg=cfg,
-    )
+    if cfg.strength_sat > 0.0 and xform.sat_scale != 1.0:
+        out_lab[:, :, 1][apply_mask] *= xform.sat_scale
+        out_lab[:, :, 2][apply_mask] *= xform.sat_scale
 
-    out_lab[:, :, 0] = np.clip(out_lab[:, :, 0], 0, 100)
-    out_lab[:, :, 1] = np.clip(out_lab[:, :, 1], -128, 127)
-    out_lab[:, :, 2] = np.clip(out_lab[:, :, 2], -128, 127)
+    out_lab[:, :, 0] = np.clip(out_lab[:, :, 0], 0.0, 100.0)
+    out_lab[:, :, 1] = np.clip(out_lab[:, :, 1], -128.0, 127.0)
+    out_lab[:, :, 2] = np.clip(out_lab[:, :, 2], -128.0, 127.0)
 
     dbg_overlay = None
     if cfg.save_debug_grid:
         dbg_overlay = util.img_as_ubyte(np.clip(color.lab2rgb(out_lab), 0, 1))
         for c_idx in matched_cells:
-            cy, cx = grid_cells[c_idx]
+            cy, cx = ref_ctx.grid_cells[c_idx]
             dbg_overlay[cy, cx, 1] = np.minimum(
                 255, dbg_overlay[cy, cx, 1].astype(int) + 90
             )
@@ -594,9 +682,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--grid", type=int, default=24)
     parser.add_argument("--max-delta-e", type=float, default=14.0)
     parser.add_argument("--min-matching-cells", type=int, default=4)
-    parser.add_argument("--strength-l", type=float, default=0.85)
-    parser.add_argument("--strength-ab", type=float, default=0.80)
-    parser.add_argument("--strength-sat", type=float, default=0.45)
+    parser.add_argument("--strength-l", type=float, default=0.95)
+    parser.add_argument("--strength-ab", type=float, default=0.95)
+    parser.add_argument("--strength-sat", type=float, default=0.50)
+    parser.add_argument("--max-gain-dev", type=float, default=0.15)
     parser.add_argument("--blur-sigma", type=float, default=2.0)
     parser.add_argument("--meter-mode", choices=("grid", "global"), default="grid")
     parser.add_argument("--on-low-match", choices=("error", "global"), default="error")
@@ -673,6 +762,7 @@ def main() -> int:
         strength_l=args.strength_l,
         strength_ab=args.strength_ab,
         strength_sat=args.strength_sat,
+        max_gain_dev=args.max_gain_dev,
         blur_sigma=args.blur_sigma,
         meter_mode=args.meter_mode,
         on_low_match=args.on_low_match,

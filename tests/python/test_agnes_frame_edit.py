@@ -1,4 +1,4 @@
-"""Unit tests for the Agnes frame-editing, B&W matting, and alpha-clamp CLI."""
+"""Unit tests for the Banana/Agnes frame-editing, B&W matting, and alpha-clamp CLI."""
 
 __all__: list[str] = []
 
@@ -40,8 +40,17 @@ def _make_rgba_png(
     img.save(path, format="PNG")
 
 
-def test_build_white_edit_prompt_enforces_white_backdrop() -> None:
-    """Verify Pass A prompt always enforces solid 0xFFFFFF background."""
+def _make_fake_matte(bg: int, size: tuple[int, int] = (20, 32)) -> bytes:
+    w, h = size
+    arr = np.full((h, w, 3), bg, dtype=np.uint8)
+    arr[h // 5 : (h * 4) // 5, w // 5 : (w * 4) // 5] = [220, 40, 60]
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_build_white_edit_prompt_enforces_white_backdrop_and_roles() -> None:
+    """Verify Pass A prompt enforces solid 0xFFFFFF background and ref roles."""
     assert afe.build_white_edit_prompt(None) == afe.DEFAULT_CLEANUP_PROMPT
     assert afe.build_white_edit_prompt("   ") == afe.DEFAULT_CLEANUP_PROMPT
 
@@ -49,8 +58,13 @@ def test_build_white_edit_prompt_enforces_white_backdrop() -> None:
     assert "Fix flickering collar glow." in custom
     assert "0xFFFFFF" in custom
 
-    explicit = "Fix eyes on solid #FFFFFF backdrop."
-    assert afe.build_white_edit_prompt(explicit) == explicit
+    with_refs = afe.build_white_edit_prompt("Fix hand pose.", ref_count=2)
+    assert "Use Image 1 as the exact base frame" in with_refs
+    assert "Image 2, Image 3" in with_refs
+    assert "0xFFFFFF" in with_refs
+
+    explicit = "Edit Image 1 eyes on solid #FFFFFF backdrop."
+    assert afe.build_white_edit_prompt(explicit, ref_count=1) == explicit
 
 
 def test_parse_frame_filter_variants() -> None:
@@ -59,6 +73,16 @@ def test_parse_frame_filter_variants() -> None:
     assert afe.parse_frame_filter("1, 3, f5") == {"1", "3", "f5"}
     with pytest.raises(ValueError, match="contained no frame names"):
         afe.parse_frame_filter(" , , ")
+
+
+def test_estimate_run_cost_backends() -> None:
+    """Verify API call counts and list-price estimates per backend."""
+    assert afe.estimate_run_cost("hybrid", 2, "1K") == (2, 2, 0.088)
+    assert afe.estimate_run_cost("banana", 2, "1K") == (4, 0, 0.136)
+    assert afe.estimate_run_cost("agnes", 2, "1K") == (0, 4, 0.04)
+    assert afe.estimate_run_cost("hybrid", 35, "1K", white_only=True) == (35, 0, 1.19)
+    assert afe.estimate_run_cost("banana", 35, "2K", white_only=True) == (35, 0, 1.75)
+    assert afe.estimate_run_cost("agnes", 35, "1K", white_only=True) == (0, 35, 0.35)
 
 
 def test_flatten_rgba_to_png_bytes_composites_over_white(tmp_path: Path) -> None:
@@ -127,12 +151,12 @@ def test_collect_frame_jobs_selective_and_missing_match(tmp_path: Path) -> None:
         )
 
 
-def test_main_dry_run_and_mocked_execution(
+def test_main_hybrid_default_dry_run_and_mocked_execution(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Verify dry-run reporting and full mocked B&W matte + clamp pipeline."""
+    """Verify default hybrid backend routes Pass A to Banana and Pass B to Agnes."""
     work_root = tmp_path / "work"
     exports = work_root / "src_skin" / "demo" / "assets" / "exports"
     _make_rgba_png(exports / "idle" / "1.png", (10, 16), (0, 0, 0, 0))
@@ -152,33 +176,44 @@ def test_main_dry_run_and_mocked_execution(
     )
     assert rc == 0
     captured = capsys.readouterr().out
-    assert "[DRY RUN]" in captured
-    assert "frames to edit: 1 (copy untouched: 1)" in captured
-    assert "api calls     : 2" in captured
+    assert "backend       : hybrid" in captured
+    assert "pass A model  : gemini-nano-banana-2.1" in captured
+    assert "pass B model  : agnes-image-2.5-flash" in captured
+    assert "banana=1, agnes=1" in captured
 
-    def _make_fake_matte(bg: int) -> bytes:
-        arr = np.full((32, 20, 3), bg, dtype=np.uint8)
-        arr[6:26, 4:16] = [220, 40, 60]
-        buf = io.BytesIO()
-        Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
-        return buf.getvalue()
+    white_png = _make_fake_matte(255, (24, 42))
+    black_png = _make_fake_matte(0, (20, 32))
+    calls: list[str] = []
+    seen_keys: list[tuple[str, str]] = []
 
-    white_png = _make_fake_matte(255)
-    black_png = _make_fake_matte(0)
-
-    def _fake_agnes(
-        _api_key: str,
+    def _fake_banana(
+        api_key: str,
         _images: list[bytes],
-        prompt: str,
+        _prompt: str,
         *,
         options: tuple[str, str, str],
     ) -> tuple[bytes, int]:
-        _size, _ratio, label = options
-        if "WHITE" in label or "0xFFFFFF" in prompt:
-            return white_png, 12
+        seen_keys.append(("banana", api_key))
+        calls.append(f"banana:{options[2]}")
+        return white_png, 25
+
+    def _fake_agnes(
+        api_key: str,
+        _images: list[bytes],
+        _prompt: str,
+        *,
+        options: tuple[str, str, str],
+    ) -> tuple[bytes, int]:
+        seen_keys.append(("agnes", api_key))
+        calls.append(f"agnes:{options[2]}")
         return black_png, 11
 
-    monkeypatch.setenv("AGNES_API_KEY", "test-key")
+    (work_root / ".env").write_text(
+        "GEMINI_API_KEY=file-gemini\nAGNES_API_KEY=file-agnes\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("GEMINI_API_KEY", "poison-env-gemini")
+    monkeypatch.setenv("AGNES_API_KEY", "poison-env-agnes")
+    monkeypatch.setattr(afe, "call_banana_multi_edit", _fake_banana)
     monkeypatch.setattr(afe, "call_agnes_multi_edit", _fake_agnes)
 
     rc_run = afe.main(
@@ -196,29 +231,152 @@ def test_main_dry_run_and_mocked_execution(
         ]
     )
     assert rc_run == 0
-    cleaned_1 = (
-        work_root
-        / "src_skin"
-        / "demo"
-        / "assets"
-        / "exports_cleaned"
-        / "idle"
-        / "1.png"
-    )
-    cleaned_2 = (
-        work_root
-        / "src_skin"
-        / "demo"
-        / "assets"
-        / "exports_cleaned"
-        / "idle"
-        / "2.png"
-    )
-    assert cleaned_1.is_file()
+    assert calls == ["banana:idle/2.png WHITE", "agnes:idle/2.png BLACK"]
+    assert seen_keys == [("banana", "file-gemini"), ("agnes", "file-agnes")]
+
+    cleaned_dir = work_root / "ab_tests" / "demo" / "edits_out" / "idle"
+    assert (cleaned_dir / "1.png").is_file()
+    cleaned_2 = cleaned_dir / "2.png"
     assert cleaned_2.is_file()
     with Image.open(cleaned_2) as im:
-        assert im.size == (10, 16)
-        assert im.mode == "RGBA"
+        assert (im.size, im.mode) == ((10, 16), "RGBA")
         out_arr = np.asarray(im, dtype=np.uint8)
-        assert int(out_arr[0, 0, 3]) == 0
-        assert int(out_arr[8, 5, 3]) == 255
+        assert (int(out_arr[0, 0, 3]), int(out_arr[8, 5, 3])) == (0, 255)
+
+
+def test_main_full_banana_backend_skips_agnes_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify --backend banana runs both passes on Banana without AGNES_API_KEY."""
+    work_root = tmp_path / "work"
+    exports = work_root / "src_skin" / "demo" / "assets" / "exports"
+    _make_rgba_png(exports / "idle" / "1.png", (10, 16), (255, 0, 0, 255))
+
+    white_png = _make_fake_matte(255)
+    black_png = _make_fake_matte(0)
+    calls: list[str] = []
+
+    def _fake_banana(
+        _api_key: str,
+        _images: list[bytes],
+        prompt: str,
+        *,
+        options: tuple[str, str, str],
+    ) -> tuple[bytes, int]:
+        calls.append(options[2])
+        return (white_png, 20) if "0xFFFFFF" in prompt else (black_png, 19)
+
+    (work_root / ".env").write_text("GEMINI_API_KEY=file-gemini\n", encoding="utf-8")
+    monkeypatch.setenv("GEMINI_API_KEY", "poison-env-gemini")
+    monkeypatch.delenv("AGNES_API_KEY", raising=False)
+    monkeypatch.setattr(afe, "call_banana_multi_edit", _fake_banana)
+
+    rc = afe.main(
+        [
+            "--skin",
+            "demo",
+            "--backend",
+            "banana",
+            "--work-root",
+            str(work_root),
+            "--all-states",
+            "--delay",
+            "0",
+            "--skip-previews",
+        ]
+    )
+    assert rc == 0
+    assert calls == ["idle/1.png WHITE", "idle/1.png BLACK"]
+
+
+def test_attach_paired_refs_and_white_only_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify --ref-dir pairs fN.png<->N.png and --white-only runs Pass A only."""
+    work_root = tmp_path / "work"
+    src_root = work_root / "src_skin" / "demo" / "assets" / "key_color" / "alphas"
+    ref_root = work_root / "src_skin" / "demo" / "assets" / "exports_cleaned"
+    out_root = work_root / "src_skin" / "demo" / "assets" / "proofs_white"
+    _make_rgba_png(src_root / "idle" / "f1.png", (12, 20), (20, 40, 60, 255))
+    _make_rgba_png(src_root / "idle" / "f2.png", (12, 20), (30, 50, 70, 255))
+    _make_rgba_png(ref_root / "idle" / "1.png", (10, 16), (200, 10, 10, 255))
+    _make_rgba_png(ref_root / "idle" / "2.png", (10, 16), (10, 200, 10, 255))
+
+    rc_dry = afe.main(
+        [
+            "--skin",
+            "demo",
+            "--work-root",
+            str(work_root),
+            "--source-dir",
+            str(src_root),
+            "--ref-dir",
+            str(ref_root),
+            "--output-dir",
+            str(out_root),
+            "--all-states",
+            "--white-only",
+            "--dry-run",
+        ]
+    )
+    assert rc_dry == 0
+    out_text = capsys.readouterr().out
+    assert "White-Only Proof (Pass A Only)" in out_text
+    assert "pass B model  : (skipped: --white-only)" in out_text
+    assert "banana=2, agnes=0" in out_text
+    assert "[ref=idle/1.png]" in out_text
+    assert "[ref=idle/2.png]" in out_text
+
+    white_png = _make_fake_matte(255, (16, 28))
+    seen_image_counts: list[int] = []
+
+    def _fake_banana(
+        _api_key: str,
+        images: list[bytes],
+        _prompt: str,
+        *,
+        options: tuple[str, str, str],
+    ) -> tuple[bytes, int]:
+        assert "WHITE" in options[2]
+        seen_image_counts.append(len(images))
+        return white_png, 15
+
+    (work_root / ".env").write_text("GEMINI_API_KEY=file-gemini\n", encoding="utf-8")
+    monkeypatch.setattr(afe, "call_banana_multi_edit", _fake_banana)
+
+    rc_run = afe.main(
+        [
+            "--skin",
+            "demo",
+            "--work-root",
+            str(work_root),
+            "--source-dir",
+            str(src_root),
+            "--ref-dir",
+            str(ref_root),
+            "--output-dir",
+            str(out_root),
+            "--all-states",
+            "--white-only",
+            "--delay",
+            "0",
+            "--skip-previews",
+        ]
+    )
+    assert rc_run == 0
+    assert seen_image_counts == [2, 2]
+    assert (out_root / "idle" / "f1.png").is_file()
+    assert (out_root / "idle" / "f2.png").is_file()
+    with Image.open(out_root / "idle" / "f1.png") as im:
+        assert (im.size, im.mode) == ((16, 28), "RGB")
+
+    # Verify count mismatch fails loudly.
+    (ref_root / "idle" / "2.png").unlink()
+    jobs = afe.collect_frame_jobs(
+        src_root, out_root, tmp_path / "edits", states=["idle"]
+    )
+    with pytest.raises(ValueError, match="Reference frame count mismatch"):
+        afe.attach_paired_refs(jobs, ref_root)

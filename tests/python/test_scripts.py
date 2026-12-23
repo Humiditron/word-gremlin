@@ -149,3 +149,56 @@ def test_stage_ci_assets_creates_archives_and_checksums(tmp_path: Path) -> None:
         assert not any(n.endswith((".gguf", "model.safetensors")) for n in tts_names)
     with zipfile.ZipFile(out_dir / "skins.zip") as zf:
         assert zf.namelist() == ["gremlin.wgs"]
+
+
+def test_normalize_sprites_paired_affine_bimodal_invariance() -> None:
+    """Verify paired affine normalizer removes contrast/tint drift without strobe."""
+    import numpy as np
+
+    norm_mod = _load_script(
+        "scripts/skin_tools/scripts/normalize_sprites.py", "wg_normalize_sprites"
+    )
+    h, w = 96, 96
+    ref_lab = np.zeros((h, w, 3), dtype=np.float64)
+    # Bimodal sprite: left half dark suit (L=12), right half white armor (L=88)
+    ref_lab[:, :48, 0] = 12.0
+    ref_lab[:, 48:, 0] = 88.0
+    ref_lab[:, :, 1] = 2.0
+    ref_lab[:, :, 2] = -6.0
+    ref_alpha = np.full((h, w), 255, dtype=np.uint8)
+
+    # Frame with lower contrast (gain=0.92, offset=+4) and cooler tint (da=-2, db=+1.5)
+    # plus a bright glow patch in the top-left corner that should be ignored by delta-E
+    cur_lab = ref_lab.copy()
+    cur_lab[:, :, 0] = 0.92 * cur_lab[:, :, 0] + 4.0
+    cur_lab[:, :, 1] -= 2.0
+    cur_lab[:, :, 2] += 1.5
+    cur_lab[:24, :24, :] = [95.0, -25.0, -30.0]
+
+    cfg = norm_mod.NormalizeConfig(
+        grid_rows=8,
+        grid_cols=8,
+        blur_sigma=0.0,
+        strength_l=1.0,
+        strength_ab=1.0,
+        strength_sat=0.0,
+    )
+    cells = norm_mod.build_grid(h, w, grid_rows=8, grid_cols=8)
+    ref_cells = norm_mod.get_cell_medians(
+        ref_lab, ref_alpha, cells, alpha_threshold=128, min_cell_opacity=0.7
+    )
+    ref_ctx = norm_mod._ReferenceContext(
+        ref_lab_meas=ref_lab,
+        ref_alpha=ref_alpha,
+        ref_cell_medians=ref_cells,
+        grid_cells=cells,
+    )
+    out_lab, _, _ = norm_mod.normalize_frame_against_ref(
+        cur_lab, ref_alpha, ref_ctx, cfg=cfg, label="bimodal_test"
+    )
+
+    # Stationary white armor (L=88) and dark suit (L=12) must both lock back to ref
+    assert abs(float(np.median(out_lab[24:, 48:, 0])) - 88.0) < 0.25
+    assert abs(float(np.median(out_lab[24:, :48, 0])) - 12.0) < 0.25
+    assert abs(float(np.median(out_lab[24:, :, 1])) - 2.0) < 0.25
+    assert abs(float(np.median(out_lab[24:, :, 2])) - (-6.0)) < 0.25

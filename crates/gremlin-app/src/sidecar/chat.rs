@@ -31,19 +31,24 @@ impl SidecarSupervisor {
     /// Returns an error if `text` is empty, reading sidecar config fails, the LLM request fails,
     /// or the model returns an empty correction.
     pub async fn smart_fix(&self, text: &str) -> Result<String, SidecarError> {
-        let trimmed = text.trim();
+        let trimmed_start = text.trim_start();
+        let leading_ws = text
+            .get(..text.len() - trimmed_start.len())
+            .unwrap_or_default();
+        let trimmed = trimmed_start.trim_end();
         if trimmed.is_empty() {
             return Err(SidecarError::InvalidInput("Nothing to fix".to_string()));
         }
+        let trailing_ws = trimmed_start.get(trimmed.len()..).unwrap_or_default();
         let sys = "Correct spelling, phonetic typos, and grammar in the user's text. Preserve original intent, tone, and formatting. Reply with ONLY the corrected text, with no explanation or surrounding quotes.";
         let reply = self.complete_messages(trimmed, sys, false, false).await?;
-        let cleaned = reply.content.trim().trim_matches('"').trim().to_string();
+        let cleaned = reply.content.trim().trim_matches('"').trim();
         if cleaned.is_empty() {
             return Err(SidecarError::Http(
                 "LLM returned an empty correction".to_string(),
             ));
         }
-        Ok(cleaned)
+        Ok(format!("{leading_ws}{cleaned}{trailing_ws}"))
     }
 
     /// Runs a multi-turn chat completion for `prompt` and `system_prompt` with active MCP tools enabled.
@@ -1075,6 +1080,10 @@ mod tests {
             }))),
             Ok(ok_json_response(json!({
                 "model": "test-model",
+                "choices": [{"message": {"content": "\"Fixed sentence.\""}}]
+            }))),
+            Ok(ok_json_response(json!({
+                "model": "test-model",
                 "choices": [{"message": {"content": "   "}}]
             }))),
         ]));
@@ -1090,6 +1099,11 @@ mod tests {
         ));
         let fixed = sup.smart_fix("fxed sentnce").await.expect("smart_fix ok");
         assert_eq!(fixed, "Fixed sentence.");
+        let fixed_ws = sup
+            .smart_fix("  fxed sentnce \n")
+            .await
+            .expect("smart_fix preserves surrounding whitespace");
+        assert_eq!(fixed_ws, "  Fixed sentence. \n");
         assert!(matches!(
             sup.smart_fix("another").await,
             Err(SidecarError::Http(_))

@@ -27,6 +27,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import os
 import re
 import shutil
 import struct
@@ -35,6 +36,7 @@ import sys
 import tempfile
 import zipfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -140,11 +142,26 @@ def validate_theme_css(css_text: str) -> None:
             )
 
 
-def compress_zstd(raw: bytes) -> bytes:
-    """Compress bytes using Zstd level 19 via ``compression.zstd``, ``zstandard``, or CLI."""
+def compress_zstd(raw: bytes, *, threads: int = 0) -> bytes:
+    """Compress bytes using Zstd level 19 via ``compression.zstd``, ``zstandard``, or CLI.
+
+    Args:
+        raw: Uncompressed input payload bytes.
+        threads: Worker thread count (``0`` auto-selects all CPU cores; ``1`` single-threaded).
+
+    Returns:
+        Zstd-compressed bytes.
+    """
+    workers = (os.cpu_count() or 1) if threads <= 0 else threads
     try:
         from compression import zstd as std_zstd
 
+        if workers > 1 and len(raw) >= 1024 * 1024:
+            opts: dict[int, int] = {
+                int(std_zstd.CompressionParameter.compression_level): 19,
+                int(std_zstd.CompressionParameter.nb_workers): workers,
+            }
+            return std_zstd.compress(raw, options=opts)
         return std_zstd.compress(raw, level=19)
     except ImportError:
         pass
@@ -158,8 +175,9 @@ def compress_zstd(raw: bytes) -> bytes:
                 "Zstd compression requires Python 3.14+ (compression.zstd), "
                 "'zstandard', or the 'zstd' CLI."
             ) from exc
+        t_flag = "-T0" if threads <= 0 else f"-T{workers}"
         proc = subprocess.run(
-            [zstd_bin, "-19", "-q", "-c", "-"],
+            [zstd_bin, "-19", t_flag, "-q", "-c", "-"],
             input=raw,
             capture_output=True,
             check=False,
@@ -170,7 +188,7 @@ def compress_zstd(raw: bytes) -> bytes:
                 f"zstd CLI failed (rc={proc.returncode}): {err}"
             ) from exc
         return proc.stdout
-    return bytes(zstd_mod.ZstdCompressor(level=19).compress(raw))
+    return bytes(zstd_mod.ZstdCompressor(level=19, threads=workers).compress(raw))
 
 
 def decompress_zstd(compressed: bytes) -> bytes:
@@ -388,6 +406,23 @@ def verify_expressive_voice_entries(
     return True, has_fallback_18m
 
 
+def _prepare_wgs_entry(
+    item: AssetTuple,
+    *,
+    use_zstd: bool,
+) -> tuple[str, int, bytes, int, int, int]:
+    vpath, kind, raw_data, allow_compress = item
+    validate_virtual_path(vpath)
+    raw_crc = zlib.crc32(raw_data) & 0xFFFF_FFFF
+    raw_len = len(raw_data)
+    stored, codec = (raw_data, CODEC_RAW)
+    if use_zstd and allow_compress:
+        compressed = compress_zstd(raw_data, threads=1)
+        if len(compressed) < raw_len:
+            stored, codec = compressed, CODEC_ZSTD
+    return vpath, kind, stored, codec, raw_crc, raw_len
+
+
 def write_wgs_archive(
     output_wgs: Path,
     flags: int,
@@ -401,24 +436,21 @@ def write_wgs_archive(
     toc_entries: list[TocEntry] = []
     raw_total = 0
 
+    max_workers = min(os.cpu_count() or 1, max(len(assets), 1))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        prepared = list(
+            pool.map(lambda it: _prepare_wgs_entry(it, use_zstd=use_zstd), assets)
+        )
+
     with output_wgs.open("wb") as fout:
         fout.write(b"\x00" * ALIGNMENT)
         cursor = ALIGNMENT
-        for vpath, kind, raw_data, allow_compress in assets:
-            validate_virtual_path(vpath)
+        for vpath, kind, stored, codec, raw_crc, raw_len in prepared:
             if cursor % ALIGNMENT != 0:
                 pad = ALIGNMENT - (cursor % ALIGNMENT)
                 fout.write(b"\x00" * pad)
                 cursor += pad
-            raw_crc = zlib.crc32(raw_data) & 0xFFFF_FFFF
-            raw_len = len(raw_data)
             raw_total += raw_len
-            stored, codec = (raw_data, CODEC_RAW)
-            if use_zstd and allow_compress:
-                compressed = compress_zstd(raw_data)
-                if len(compressed) < raw_len:
-                    stored, codec = compressed, CODEC_ZSTD
-
             data_offset = cursor
             fout.write(stored)
             cursor += len(stored)
@@ -947,6 +979,64 @@ def verify_wgs(wgs_path: Path) -> dict[str, Any]:
     }
 
 
+def _run_preprocess_step(cmd: list[str], label: str) -> None:
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        raise RuntimeError(f"{label} failed (exit {proc.returncode}): {detail}")
+
+
+def _pack_with_preset(
+    staged_dir: Path,
+    output_wgs: Path,
+    preset_path: Path,
+    *,
+    codec_name: str,
+    voice_pack: Path | None,
+) -> dict[str, Any]:
+    if not preset_path.is_file():
+        raise FileNotFoundError(f"Bayer preset not found: {preset_path}")
+    sprites_dir = staged_dir / "sprites"
+    if not sprites_dir.is_dir():
+        raise FileNotFoundError(f"Missing staged sprites directory: {sprites_dir}")
+    scripts_dir = Path(__file__).resolve().parent
+    with tempfile.TemporaryDirectory(prefix="wg_pack_") as tmp:
+        tmp_root = Path(tmp)
+        norm_dir = tmp_root / "norm"
+        dith_dir = tmp_root / "dithered"
+        _run_preprocess_step(
+            [
+                sys.executable,
+                str(scripts_dir / "normalize_sprites.py"),
+                str(sprites_dir),
+                str(norm_dir),
+                "--ref-action",
+                "idle",
+                "--ref-frame",
+                "0",
+            ],
+            "normalize_sprites.py",
+        )
+        _run_preprocess_step(
+            [
+                sys.executable,
+                str(scripts_dir / "bayer_dither.py"),
+                str(norm_dir),
+                str(dith_dir),
+                "--preset",
+                str(preset_path),
+            ],
+            "bayer_dither.py",
+        )
+        return pack_wgs(
+            staged_dir,
+            output_wgs,
+            codec_name=codec_name,
+            frames_dir=dith_dir,
+            voice_pack=voice_pack,
+        )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Pack or verify Word Gremlin .wgs v1 skin archives."
@@ -959,9 +1049,50 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("output", type=Path, nargs="?", default=None)
     parser.add_argument("--codec", choices=("raw", "zstd"), default="zstd")
     parser.add_argument("--frames-dir", type=Path, default=None)
+    parser.add_argument(
+        "--preset",
+        type=Path,
+        default=None,
+        help=(
+            "Optional Bayer preset JSON; runs normalize_sprites.py + bayer_dither.py "
+            "in an ephemeral temp dir before packing (leaves work/ untouched)."
+        ),
+    )
     parser.add_argument("--voice-pack", type=Path, default=None)
     parser.add_argument("--verify", action="store_true")
     return parser
+
+
+def _dispatch_pack(args: argparse.Namespace) -> dict[str, Any]:
+    if args.output is None:
+        raise ValueError("Output .wgs path is required when packing.")
+    if args.preset is not None and args.frames_dir is not None:
+        raise ValueError("--preset cannot be combined with --frames-dir.")
+    if args.input.is_file() and args.input.suffix.lower() == ".wgs":
+        if args.preset is not None:
+            raise ValueError("--preset applies only when packing a staged skin dir.")
+        if args.voice_pack is None:
+            raise ValueError(
+                "Repacking an existing .wgs file requires --voice-pack <zip_or_dir>."
+            )
+        return inject_voice_pack_into_wgs(
+            args.input, args.output, args.voice_pack, codec_name=args.codec
+        )
+    if args.preset is not None:
+        return _pack_with_preset(
+            args.input,
+            args.output,
+            args.preset,
+            codec_name=args.codec,
+            voice_pack=args.voice_pack,
+        )
+    return pack_wgs(
+        args.input,
+        args.output,
+        codec_name=args.codec,
+        frames_dir=args.frames_dir,
+        voice_pack=args.voice_pack,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -987,28 +1118,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
-        if args.output is None:
-            print("FAIL: Output .wgs path is required when packing.", file=sys.stderr)
-            return 1
-        if args.input.is_file() and args.input.suffix.lower() == ".wgs":
-            if args.voice_pack is None:
-                print(
-                    "FAIL: Repacking an existing .wgs file requires "
-                    "--voice-pack <zip_or_dir>.",
-                    file=sys.stderr,
-                )
-                return 1
-            info = inject_voice_pack_into_wgs(
-                args.input, args.output, args.voice_pack, codec_name=args.codec
-            )
-        else:
-            info = pack_wgs(
-                args.input,
-                args.output,
-                codec_name=args.codec,
-                frames_dir=args.frames_dir,
-                voice_pack=args.voice_pack,
-            )
+        info = _dispatch_pack(args)
         raw_mb = info["raw_bytes"] / (1024 * 1024)
         wgs_mb = info["wgs_bytes"] / (1024 * 1024)
         print(

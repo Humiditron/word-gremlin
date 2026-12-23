@@ -131,24 +131,23 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
 
 
 def load_gemini_api_key(work_root: Path) -> str:
-    """Load ``GEMINI_API_KEY`` from the environment or ``work_root/.env``.
+    """Load ``GEMINI_API_KEY`` strictly from ``work_root/.env`` (never ``os.environ``).
 
     Args:
-        work_root: Base ``work/`` directory containing an optional ``.env`` file.
+        work_root: Base ``work/`` directory containing the ``.env`` file.
 
     Returns:
         Non-empty API key string.
 
     Raises:
-        FileNotFoundError: If env var is unset and ``.env`` is missing.
+        FileNotFoundError: If ``work_root/.env`` is missing.
         ValueError: If ``GEMINI_API_KEY`` is missing or empty in ``.env``.
     """
-    env_val = os.environ.get("GEMINI_API_KEY", "").strip()
-    if env_val:
-        return env_val
     env_path = work_root / ".env"
     if not env_path.is_file():
-        raise FileNotFoundError(f"FAIL: GEMINI_API_KEY not set and {env_path} missing.")
+        raise FileNotFoundError(
+            f"FAIL: {env_path} not found (keys are loaded strictly from work/.env)."
+        )
     for raw_line in env_path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
