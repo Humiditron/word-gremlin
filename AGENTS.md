@@ -39,11 +39,17 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::cognitive_complexity
 cargo test --workspace
 
-# TypeScript / Vite 8 / ESLint / IPC parity (Node.js 24 LTS)
+# TypeScript / Vite 8 / Biome + Oxlint + ESLint / IPC parity (Node.js 24 LTS)
 npm test
 npm run check:ipc
 npm run lint
 npm run build
+
+# Python 3.14+ linting, formatting, type-checking & unit tests
+ruff check scripts tests/python
+ruff format --check scripts tests/python
+ty check scripts tests/python
+pytest tests/python
 ```
 
 For architectural layout and invariants, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

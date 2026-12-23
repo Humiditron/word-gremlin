@@ -54,7 +54,7 @@ Word Gremlin collects **zero data**—there is no telemetry, no analytics, and n
 
 ## Prerequisites & First-Time Setup
 
-Ensure **Rust 1.92+** (`cargo`, `rustc`), **Node.js 24 LTS** (`npm`), and **Python 3** are installed and on `PATH`.
+Ensure **Rust 1.92+** (Edition 2024: `cargo`, `rustc`), **Node.js 24 LTS** (`npm`), and **Python 3.14+** are installed and on `PATH`.
 
 1. **Install frontend dependencies:**
    ```powershell
@@ -148,6 +148,10 @@ npm test
 npm run check:ipc
 npm run lint
 npm run build
+ruff check scripts tests/python
+ruff format --check scripts tests/python
+ty check scripts tests/python
+pytest tests/python
 ```
 
 ## Acknowledgments & Attribution

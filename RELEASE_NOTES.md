@@ -11,8 +11,8 @@
 ## Improved
 
 - **Brand-New Refactored Codebase (`ui/` & `crates/`):** Consolidated the Tauri desktop app into `crates/gremlin-app/` alongside `gremlin-protocol`, `gremlin-mcp-tools`, and `gremlin-radio-mcp`, moved frontend sources into `ui/`, refactored Rust, TypeScript, and Python modules into focused, low-complexity helpers, and extracted non-Windows clipboard and hit-test polling loops cleanly.
-- **Rust Edition 2024 & Zero-Warning Strict Clippy Workspace:** Upgraded all four crates and `rustfmt.toml` to **Rust Edition 2024** (`unsafe extern "system"`, `if let` chains), pinned `unwrap_used`, `expect_used`, `await_holding_lock`, `large_futures`, `wildcard_imports`, `todo`, and `unimplemented` to `deny` in `[workspace.lints.clippy]`, remediated all 206 strict Clippy findings across `crates/gremlin-app` while keeping all Tauri IPC contracts intact, documented `// SAFETY:` invariants on `unsafe` blocks, and brought all four Rust crates to `0` warnings/errors with `163/163` passing workspace tests.
-- **Lighter Git History & Faster Release Builds:** Hosted `.wgs` skin archives as CI release assets (`skins.zip` under `assets-v1`), removed obsolete `create_voice.py` and `scene_pipeline.py` utilities, upgraded GitHub Actions (`checkout@v6`, `setup-node@v7`, `setup-python@v7`), and raised `[profile.release]` `codegen-units` to `16` for faster release compilation.
+- **Rust Edition 2024, Vite 8 / TypeScript & Python 3.14 18-Pillar Audits:** Upgraded all four crates and `rustfmt.toml` to **Rust Edition 2024** with strict `[workspace.lints.clippy]` `deny` gates (`0` warnings/errors, `163/163` tests), hardened `ui/` (`AbortController` resize cleanup, zero `as` casts, chained Biome + Oxlint + ESLint), and modernized `scripts/` to Python 3.14 (`compression.zstd`, Ruff + `ty` + `pytest` in CI).
+- **Lighter Git History & Faster Release Builds:** Hosted `.wgs` skin archives as CI release assets (`skins.zip` under `assets-v1`), retired obsolete `gremlin.py`, `create_voice.py`, and `scene_pipeline.py` utilities, upgraded GitHub Actions (`checkout@v6`, `setup-node@v7`, `setup-python@v7`), and raised `[profile.release]` `codegen-units` to `16` for faster release compilation.
 
 ## Fixed
 
@@ -21,7 +21,7 @@
 ## Supported Artifacts & Verification
 
 - **Portable Windows Release:** Built via `python scripts/app_scripts/package_release.py --zip` or `.github/workflows/release.yml` (`release/WordGremlin-v0.1.5-Portable.zip` + `.sha256` sidecar), bundling `word-gremlin.exe`, `gremlin-mcp-tools.exe`, `gremlin-radio-mcp.exe`, `.wgs` skins, and `dict.db.zst`.
-- **Verification Gate:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::cognitive_complexity`, `cargo test --workspace` (163/163 passing), `npm test` (24/24 passing), `npm run check:ipc` (66/66 matched), and `npm run build`.
+- **Verification Gate:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::cognitive_complexity`, `cargo test --workspace` (163/163), `npm test` (24/24), `npm run check:ipc` (66/66), `npm run lint` (Biome + Oxlint + ESLint), `npm run build`, `ruff check`, `ruff format --check`, `ty check`, and `pytest tests/python` (4/4).
 
 ---
 

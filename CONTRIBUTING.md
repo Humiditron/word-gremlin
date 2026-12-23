@@ -4,9 +4,9 @@ Thanks for contributing to **Word Gremlin**. This guide covers local setup, requ
 
 ## Prerequisites
 
-- **Rust `1.92+`** (`rustc`, `cargo`, `rustfmt`, `clippy`)
+- **Rust `1.92+`** (Edition 2024: `rustc`, `cargo`, `rustfmt`, `clippy`)
 - **Node.js `24 LTS`** (`node`, `npm`)
-- **Python `3`** (for dictionary generation, asset packing, and release packaging scripts)
+- **Python `3.14+`** (with `ruff`, `ty`, and `pytest` for dictionary generation, asset packing, release scripts, and tests)
 
 See [README.md](README.md#prerequisites--first-time-setup) for first-time asset setup and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module layout and invariants.
 
@@ -29,11 +29,17 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::cognitive_complexity
 cargo test --workspace
 
-# TypeScript unit tests, IPC parity, linting, and production bundle
+# TypeScript unit tests, IPC parity, linting (Biome + Oxlint + ESLint), and production bundle
 npm test
 npm run check:ipc
 npm run lint
 npm run build
+
+# Python linting, formatting, type-checking, and unit tests
+ruff check scripts tests/python
+ruff format --check scripts tests/python
+ty check scripts tests/python
+pytest tests/python
 ```
 
 All four workspace crates (`word-gremlin`, `gremlin-protocol`, `gremlin-mcp-tools`, `gremlin-radio-mcp`) enforce the thresholds in [`clippy.toml`](clippy.toml):

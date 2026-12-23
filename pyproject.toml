@@ -45,9 +45,7 @@ python-version = "3.14"
 
 [[tool.ty.overrides]]
 include = [
-  "scripts/skin_tools/gimp_plugins/wg-*/wg-*.py",
-  "scripts/skin_tools/scripts/gemini_master.py",
-  "scripts/skin_tools/scripts/gemini_video_state.py",
+  "scripts/skin_tools/**/*.py",
 ]
 
 [tool.ty.overrides.rules]
