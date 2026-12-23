@@ -293,7 +293,10 @@ impl SidecarSupervisor {
                 body["top_k"] = json!(top_k);
                 body["repeat_penalty"] = json!(repeat_penalty);
                 body["max_tokens"] = json!(max_tokens);
-                if bench_mode || should_disable_local_thinking(&model_lc, allow_tools) {
+                if !cfg.llm.thinking_enabled
+                    || bench_mode
+                    || should_disable_local_thinking(&model_lc, allow_tools)
+                {
                     body["chat_template_kwargs"] = json!({ "enable_thinking": false });
                 }
             }

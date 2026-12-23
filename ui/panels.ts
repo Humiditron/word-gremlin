@@ -654,6 +654,7 @@ async function bootstrapPanels(): Promise<void> {
       topP,
       maxTokens,
       reasoningBudget,
+      thinkingEnabled,
     ) => {
       const updated = await invoke<LlmSettings>("save_llm_settings", {
         request: {
@@ -666,6 +667,7 @@ async function bootstrapPanels(): Promise<void> {
           topK: topK ?? null,
           topP: topP ?? null,
           maxTokens: maxTokens ?? null,
+          thinkingEnabled: thinkingEnabled ?? null,
           reasoningBudget: reasoningBudget ?? null,
         },
       });

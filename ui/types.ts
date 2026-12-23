@@ -133,6 +133,7 @@ export interface LlmSettings {
   top_k: number;
   top_p: number;
   max_tokens: number;
+  thinking_enabled: boolean;
   reasoning_budget: number;
   remotes: Record<string, RemoteProviderSettings>;
 }

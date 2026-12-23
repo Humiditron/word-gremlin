@@ -323,9 +323,19 @@ impl SidecarSupervisor {
             .arg("on")
             .arg("--jinja")
             .arg("--reasoning")
-            .arg("auto")
+            .arg(
+                if cfg.llm.thinking_enabled && cfg.llm.reasoning_budget > 0 {
+                    "auto"
+                } else {
+                    "off"
+                },
+            )
             .arg("--reasoning-budget")
-            .arg(cfg.llm.reasoning_budget.to_string())
+            .arg(if cfg.llm.thinking_enabled {
+                cfg.llm.reasoning_budget.to_string()
+            } else {
+                "0".to_string()
+            })
             .arg("--n-gpu-layers")
             .arg(preflight.n_gpu_layers.to_string())
             .stdin(Stdio::null())

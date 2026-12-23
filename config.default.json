@@ -38,6 +38,7 @@
     "port": 8088,
     "ctx_size": 8192,
     "idle_unload_seconds": 300,
+    "thinking_enabled": false,
     "model_filename": "Qwen3.5-2B-Q4_K_M.gguf",
     "models_dir": ".word-gremlin/models",
     "active_backend": "vulkan",

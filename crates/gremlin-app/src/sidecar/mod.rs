@@ -480,6 +480,7 @@ impl SidecarSupervisor {
                 || guard.llm.model_filename != next.llm.model_filename
                 || guard.llm.active_backend != next.llm.active_backend
                 || guard.llm.ctx_size != next.llm.ctx_size
+                || guard.llm.thinking_enabled != next.llm.thinking_enabled
                 || guard.llm.reasoning_budget != next.llm.reasoning_budget
                 || guard.llm.host != next.llm.host
                 || guard.llm.port != next.llm.port

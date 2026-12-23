@@ -53,6 +53,7 @@ pub struct LlmSettingsDto {
     pub top_k: u32,
     pub top_p: f32,
     pub max_tokens: u32,
+    pub thinking_enabled: bool,
     pub reasoning_budget: u32,
     pub remotes: HashMap<String, RemoteProviderDto>,
 }
@@ -131,6 +132,7 @@ pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
         top_k: cfg.llm.top_k,
         top_p: cfg.llm.top_p,
         max_tokens: cfg.llm.max_tokens,
+        thinking_enabled: cfg.llm.thinking_enabled,
         reasoning_budget: cfg.llm.reasoning_budget,
         remotes,
     }
@@ -220,6 +222,7 @@ pub struct SaveLlmSettingsRequest {
     pub top_k: Option<u32>,
     pub top_p: Option<f32>,
     pub max_tokens: Option<u32>,
+    pub thinking_enabled: Option<bool>,
     pub reasoning_budget: Option<u32>,
 }
 
@@ -243,6 +246,7 @@ pub async fn save_llm_settings(
         top_k,
         top_p,
         max_tokens,
+        thinking_enabled,
         reasoning_budget,
     } = request;
     let clean_provider = provider.trim().to_ascii_lowercase();
@@ -259,6 +263,7 @@ pub async fn save_llm_settings(
         top_k,
         top_p,
         max_tokens,
+        thinking_enabled,
         reasoning_budget,
     };
     let updated = {
@@ -294,6 +299,7 @@ struct SamplingOverrides {
     top_k: Option<u32>,
     top_p: Option<f32>,
     max_tokens: Option<u32>,
+    thinking_enabled: Option<bool>,
     reasoning_budget: Option<u32>,
 }
 
@@ -354,6 +360,9 @@ fn apply_local_llm_settings(llm: &mut crate::config::LlmConfig, sampling: Sampli
     }
     if let Some(mt) = sampling.max_tokens {
         llm.max_tokens = mt.clamp(64, 8192);
+    }
+    if let Some(enabled) = sampling.thinking_enabled {
+        llm.thinking_enabled = enabled;
     }
     if let Some(budget) = sampling.reasoning_budget {
         llm.reasoning_budget = budget.min(2048);

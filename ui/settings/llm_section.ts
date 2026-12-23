@@ -47,6 +47,8 @@ export class LlmSection {
   private topPValEl!: HTMLSpanElement;
   private maxTokSlider!: HTMLInputElement;
   private maxTokValEl!: HTMLSpanElement;
+  private thinkingRowEl!: HTMLLabelElement;
+  private thinkingInput!: HTMLInputElement;
   private reasoningRowEl!: HTMLDivElement;
   private reasoningSlider!: HTMLInputElement;
   private reasoningValEl!: HTMLSpanElement;
@@ -352,9 +354,24 @@ export class LlmSection {
     this.maxTokSlider = maxTokRow.slider;
     this.maxTokValEl = maxTokRow.valEl;
 
+    this.thinkingRowEl = document.createElement("label");
+    this.thinkingRowEl.className = "web-toggle-label";
+    this.thinkingInput = document.createElement("input");
+    this.thinkingInput.type = "checkbox";
+    this.thinkingInput.checked = false;
+    this.thinkingInput.onchange = () => {
+      this.syncThinkingState();
+      void this.saveLlmConfig();
+    };
+    const thinkingSpan = document.createElement("span");
+    thinkingSpan.textContent = "Think (local reasoning)";
+    this.thinkingRowEl.appendChild(this.thinkingInput);
+    this.thinkingRowEl.appendChild(thinkingSpan);
+    llmSec.appendChild(this.thinkingRowEl);
+
     const reasoningRow = makeTuningSliderRow(
       llmSec,
-      "Think",
+      "Budget",
       0,
       2048,
       64,
@@ -499,6 +516,7 @@ export class LlmSection {
     const topP = remote?.top_p ?? this.llmSettings.top_p ?? 0.9;
     const maxTok = remote?.max_tokens ?? this.llmSettings.max_tokens ?? 2048;
     const reasoningBudget = this.llmSettings.reasoning_budget ?? 384;
+    const thinkingEnabled = Boolean(this.llmSettings.thinking_enabled);
 
     this.tempSlider.value = String(temp);
     this.tempValEl.textContent = temp.toFixed(2);
@@ -508,9 +526,22 @@ export class LlmSection {
     this.topPValEl.textContent = topP.toFixed(2);
     this.maxTokSlider.value = String(maxTok);
     this.maxTokValEl.textContent = String(Math.round(maxTok));
+    this.thinkingInput.checked = thinkingEnabled;
     this.reasoningSlider.value = String(reasoningBudget);
     this.reasoningValEl.textContent =
       Math.round(reasoningBudget) === 0 ? "Off" : String(Math.round(reasoningBudget));
+    this.syncThinkingState();
+  }
+
+  private syncThinkingState(): void {
+    const enabled = Boolean(this.thinkingInput?.checked);
+    if (this.reasoningSlider) {
+      this.reasoningSlider.disabled = !enabled;
+    }
+    if (this.reasoningRowEl) {
+      this.reasoningRowEl.classList.toggle("config-section-busy", !enabled);
+      this.reasoningRowEl.setAttribute("aria-disabled", enabled ? "false" : "true");
+    }
   }
 
   private applyModelDefaultsIfPresent(modelId: string): void {
@@ -573,10 +604,11 @@ export class LlmSection {
     flags: { supportsTemp: boolean; supportsTopP: boolean; supportsTopK: boolean },
   ): string {
     if (prov === "local") {
+      const enabled = Boolean(this.thinkingInput?.checked);
       const budget = Math.round(
         Number(this.reasoningSlider?.value ?? this.llmSettings?.reasoning_budget ?? 384),
       );
-      const budgetLabel = budget === 0 ? "Off" : `${budget} tok`;
+      const budgetLabel = !enabled || budget === 0 ? "Off" : `${budget} tok`;
       return `Local llama.cpp: Temp, Top-K, Top-P, Max Tokens & Think (${budgetLabel}) active.`;
     }
     if (prov === "agnes") {
@@ -624,7 +656,9 @@ export class LlmSection {
     this.tempRowEl?.classList.toggle("hidden", !supportsTemp);
     this.topKRowEl?.classList.toggle("hidden", !supportsTopK);
     this.topPRowEl?.classList.toggle("hidden", !supportsTopP);
+    this.thinkingRowEl?.classList.toggle("hidden", isRemote);
     this.reasoningRowEl?.classList.toggle("hidden", isRemote);
+    this.syncThinkingState();
 
     if (this.tuningNoteEl) {
       this.tuningNoteEl.textContent = this.formatTuningNote(prov, activeModel, {
@@ -720,6 +754,7 @@ export class LlmSection {
         Number(this.topPSlider.value),
         Math.round(Number(this.maxTokSlider.value)),
         Math.round(Number(this.reasoningSlider.value)),
+        this.thinkingInput.checked,
       );
       if (seq !== this.saveReqSeq) {
         return;

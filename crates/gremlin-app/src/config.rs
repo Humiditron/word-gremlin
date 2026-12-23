@@ -380,6 +380,10 @@ const fn default_llm_reasoning_budget() -> u32 {
     384
 }
 
+const fn default_llm_thinking_enabled() -> bool {
+    false
+}
+
 fn default_openai_base_url() -> String {
     "https://generativelanguage.googleapis.com/v1beta/openai".to_string()
 }
@@ -517,6 +521,8 @@ pub struct LlmConfig {
     pub top_p: f32,
     #[serde(default = "default_llm_local_max_tokens")]
     pub max_tokens: u32,
+    #[serde(default = "default_llm_thinking_enabled")]
+    pub thinking_enabled: bool,
     #[serde(default = "default_llm_reasoning_budget")]
     pub reasoning_budget: u32,
     pub model_filename: String,

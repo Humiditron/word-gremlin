@@ -55,6 +55,7 @@ export interface ConfigHandlers {
     topP?: number,
     maxTokens?: number,
     reasoningBudget?: number,
+    thinkingEnabled?: boolean,
   ) => Promise<LlmSettings>;
   onListRemoteModels: (
     provider: string,
