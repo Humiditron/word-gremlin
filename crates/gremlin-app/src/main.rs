@@ -147,6 +147,44 @@ fn configure_overlay_window(
     }
 }
 
+#[cfg(not(windows))]
+struct HitTestTarget<'a> {
+    win: &'a tauri::WebviewWindow,
+    rects: &'a Arc<Mutex<Vec<HitRect>>>,
+    dragging: &'a Arc<Mutex<bool>>,
+    last_ignore: Option<bool>,
+}
+
+#[cfg(not(windows))]
+impl HitTestTarget<'_> {
+    fn sync_ignore(&mut self) {
+        let should_ignore = compute_should_ignore(self.win, self.rects, self.dragging);
+        if self.last_ignore != Some(should_ignore) {
+            self.last_ignore = Some(should_ignore);
+            let _ = self.win.set_ignore_cursor_events(should_ignore);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn run_polling_hittest_loop(
+    main_target: &mut HitTestTarget<'_>,
+    panels_target: Option<&mut HitTestTarget<'_>>,
+    shutdown: &AtomicBool,
+) {
+    let mut panels = panels_target;
+    while !shutdown.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(40));
+        if shutdown.load(Ordering::Relaxed) {
+            break;
+        }
+        main_target.sync_ignore();
+        if let Some(ref mut target) = panels {
+            target.sync_ignore();
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Hit-test worker bundles main and panels window handles and shared hit-test state"
@@ -175,26 +213,23 @@ fn spawn_hittest_worker(
             );
             #[cfg(not(windows))]
             {
-                let mut last_ignore: Option<bool> = None;
-                let mut last_panels_ignore: Option<bool> = None;
-                while !hittest_shutdown.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(40));
-                    if hittest_shutdown.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let should_ignore = compute_should_ignore(&main_win, &rects_ref, &drag_ref);
-                    if last_ignore != Some(should_ignore) {
-                        last_ignore = Some(should_ignore);
-                        let _ = main_win.set_ignore_cursor_events(should_ignore);
-                    }
-                    if let Some(ref pwin) = p_win_loop {
-                        let p_ignore = compute_should_ignore(pwin, &p_rects_ref, &p_drag_ref);
-                        if last_panels_ignore != Some(p_ignore) {
-                            last_panels_ignore = Some(p_ignore);
-                            let _ = pwin.set_ignore_cursor_events(p_ignore);
-                        }
-                    }
-                }
+                let mut main_target = HitTestTarget {
+                    win: &main_win,
+                    rects: &rects_ref,
+                    dragging: &drag_ref,
+                    last_ignore: None,
+                };
+                let mut panels_target = p_win_loop.as_ref().map(|win| HitTestTarget {
+                    win,
+                    rects: &p_rects_ref,
+                    dragging: &p_drag_ref,
+                    last_ignore: None,
+                });
+                run_polling_hittest_loop(
+                    &mut main_target,
+                    panels_target.as_mut(),
+                    &hittest_shutdown,
+                );
             }
         });
     if let Err(err) = result {

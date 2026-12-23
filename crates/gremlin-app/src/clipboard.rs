@@ -694,6 +694,41 @@ mod win_listener {
     }
 }
 
+#[cfg(not(windows))]
+fn run_polling_clipboard_loop(
+    app: &AppHandle,
+    sentinel: &ClipboardSentinel,
+    engine: &Mutex<LexicalEngine>,
+    shutdown: &AtomicBool,
+) {
+    while !shutdown.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(250));
+        if shutdown.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(eng) = engine.lock() else {
+            continue;
+        };
+        let report_opt = match sentinel.poll_once(&eng) {
+            Ok(opt) => opt,
+            Err(err) => {
+                tracing::debug!(error = %err, "Clipboard poll skipped");
+                None
+            }
+        };
+        drop(eng);
+        let Some(report) = report_opt else {
+            continue;
+        };
+        if let Err(err) = app.emit(
+            "gremlin://lexical-finding",
+            ClipboardFindingEvent { report },
+        ) {
+            tracing::warn!(error = %err, "Failed emitting lexical-finding event");
+        }
+    }
+}
+
 /// Spawns the background clipboard watcher thread that emits `lexical-finding` events until `shutdown` is set.
 pub fn spawn_clipboard_watcher(
     app: AppHandle,
@@ -705,38 +740,9 @@ pub fn spawn_clipboard_watcher(
         .name("gremlin-clipboard".to_string())
         .spawn(move || {
             #[cfg(windows)]
-            {
-                win_listener::run(app, sentinel, engine, shutdown);
-            }
+            win_listener::run(app, sentinel, engine, shutdown);
             #[cfg(not(windows))]
-            {
-                while !shutdown.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(250));
-                    if shutdown.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let report_opt = {
-                        let Ok(eng) = engine.lock() else {
-                            continue;
-                        };
-                        match sentinel.poll_once(&eng) {
-                            Ok(opt) => opt,
-                            Err(err) => {
-                                tracing::debug!(error = %err, "Clipboard poll skipped");
-                                None
-                            }
-                        }
-                    };
-                    if let Some(report) = report_opt {
-                        if let Err(err) = app.emit(
-                            "gremlin://lexical-finding",
-                            ClipboardFindingEvent { report },
-                        ) {
-                            tracing::warn!(error = %err, "Failed emitting lexical-finding event");
-                        }
-                    }
-                }
-            }
+            run_polling_clipboard_loop(&app, &sentinel, &engine, &shutdown);
         })
     {
         tracing::warn!(error = %err, "Failed to spawn clipboard watcher thread");
