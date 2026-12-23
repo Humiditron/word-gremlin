@@ -17,6 +17,7 @@ select = [
 ]
 ignore = [
   "E501",    # Delegated to ruff format
+  "EXE001",  # Windows-primary repo; NTFS/Git GUIs do not preserve POSIX +x bits
   "TRY003",  # Inline exception messages are idiomatic in CLI/utility scripts
   "PLR2004", # Numeric thresholds/bounds are pervasive in color/image pipelines
 ]
