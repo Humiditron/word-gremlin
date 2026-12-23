@@ -16,7 +16,7 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 * [llama.cpp Prebuilt Releases (`llama-server` — CPU / Vulkan / CUDA / ROCm / SYCL / OpenVINO)](https://github.com/ggml-org/llama.cpp/releases)
 * [Kyutai Pocket TTS Models (Hugging Face)](https://huggingface.co/kyutai/pocket-tts)
 * [OpenRouter (Free / Remote LLM Provider)](https://openrouter.ai/)
-* Docs: [FOR_DUMMIES.md](docs/FOR_DUMMIES.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md) · [AGENTS.md](AGENTS.md)
+* Docs: [REMEDIAL.md](docs/REMEDIAL.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md) · [ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md) · [AGENTS.md](AGENTS.md)
 * Skin Authoring & GIMP Plug-ins: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
 
 ## Architecture & Capabilities
@@ -78,12 +78,48 @@ Ensure **Rust 1.92+** (`cargo`, `rustc`), **Node.js 24 LTS** (`npm`), and **Pyth
 npm run tauri dev
 ```
 
-### Portable Release Package
+### Portable Release Package (Local)
 Build optimized release binaries (`word-gremlin.exe`, `gremlin-mcp-tools.exe`, and `gremlin-radio-mcp.exe`) and assemble a clean portable bundle (including `.wgs` skin archives and `dict.db.zst`) in `release/WordGremlin-Portable/`:
 ```powershell
 python scripts/app_scripts/package_release.py
 ```
 Pass `--zip` to also generate `release/WordGremlin-v<version>-Portable.zip` and its matching `.sha256` checksum sidecar (`release/WordGremlin-v<version>-Portable.zip.sha256`), or `--include-model` to bundle the configured `.gguf` model. Release packaging automatically resets window coordinates, strips API keys, and enables `clipboard_watch` and `mcp.enabled` (with `hue_cycle`, `allow_web`, `tts.enabled`, and `auto_speak` defaulting to `false`).
+
+### Hosting Static Assets (`assets-v1`) & Automated Windows Releases
+Large binary assets (`dict.db.zst`, `lexicon.fst`, `assets/pocket_tts/`, and `assets/skins/*.wgs`) are gitignored and hosted outside Git history on the dedicated **`assets-v1`** GitHub Release. The [Windows Portable Release workflow](.github/workflows/release.yml) downloads those files, verifies their SHA-256 digests against `SHA256SUMS.txt`, builds the app, and publishes the finished portable `.zip`.
+
+1. **Stage the `assets-v1` upload bundle locally** (packs `pocket_tts.zip` and `skins.zip` with `ZIP_STORED` / zero compression and generates `SHA256SUMS.txt` in `release/ci-assets/`):
+   ```powershell
+   python scripts/app_scripts/pack_ci_assets.py
+   ```
+2. **Create the `assets-v1` release (first time only):**
+   ```powershell
+   gh release create assets-v1 `
+     "release/ci-assets/dict.db.zst" `
+     "release/ci-assets/lexicon.fst" `
+     "release/ci-assets/pocket_tts.zip" `
+     "release/ci-assets/skins.zip" `
+     "release/ci-assets/SHA256SUMS.txt" `
+     --title "Static Assets (assets-v1)" `
+     --notes "Pre-built dictionary, FST lexicon, Pocket TTS weights, and .wgs skins for CI release builds."
+   ```
+3. **Update one or more static assets later** (always re-run `pack_ci_assets.py` first so `SHA256SUMS.txt` stays in sync):
+   ```powershell
+   gh release upload assets-v1 `
+     "release/ci-assets/dict.db.zst" `
+     "release/ci-assets/lexicon.fst" `
+     "release/ci-assets/pocket_tts.zip" `
+     "release/ci-assets/skins.zip" `
+     "release/ci-assets/SHA256SUMS.txt" `
+     --clobber
+   ```
+4. **Publish a Windows Portable Release via CI:**
+   - Bump version manifests (`python scripts/app_scripts/bump_version.py <version>`), commit, and push a version tag:
+     ```powershell
+     git tag v0.1.5
+     git push origin v0.1.5
+     ```
+   - Or trigger **Actions → Release (Windows Portable) → Run workflow** for a manual dry-run that uploads the portable `.zip` as a workflow artifact without creating a GitHub Release.
 
 ## Using Word Gremlin
 
@@ -99,7 +135,7 @@ Pass `--zip` to also generate `release/WordGremlin-v<version>-Portable.zip` and 
 
 * [`config.default.json`](config.default.json) — Unified app, LLM, MCP, TTS, theme, and hotkey configuration.
 * [`mcp_servers.default.json`](mcp_servers.default.json) — Built-in and user-installed stdio MCP server registry.
-* [For Dummies Guide](docs/FOR_DUMMIES.md) · [Configuration, Models & Tuning](docs/CONFIGURATION.md) · [Architecture Spec](docs/ARCHITECTURE.md) · [`.wgs` Skin & Pipeline Spec](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [Issue Patterns](docs/ISSUE_PATTERNS.md) · [Release Notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md)
+* [Remedial Handbook](docs/REMEDIAL.md) · [Configuration, Models & Tuning](docs/CONFIGURATION.md) · [Architecture Spec](docs/ARCHITECTURE.md) · [Repo Structure Spec](docs/specs/SPEC-REPO-001.md) · [Work Directory Spec](docs/specs/SPEC-WORK-001.md) · [`.wgs` Skin & Pipeline Spec](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [Issue Patterns](docs/ISSUE_PATTERNS.md) · [Release Notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md)
 
 ## Verification
 
