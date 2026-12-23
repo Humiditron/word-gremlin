@@ -73,6 +73,29 @@ gh release upload assets-v1 release\ci-assets\skins.zip release\ci-assets\SHA256
 .\.venv\Scripts\python.exe scripts\app_scripts\package_release.py --zip
 ```
 
+#### Batch Rebuild & Upload All Staged Skins (`work\staged\*`)
+
+Recompiles every skin under `work\staged\`, verifies each `.wgs`, rebuilds `release\ci-assets\skins.zip` + `SHA256SUMS.txt`, and uploads to `assets-v1` in one shot:
+
+```powershell
+$ErrorActionPreference = "Stop"
+$py     = ".\.venv\Scripts\python.exe"
+$preset = "scripts\skin_tools\presets\03b_chan_16_b8.json"
+
+foreach ($s in (Get-ChildItem -Directory "work\staged" | Sort-Object Name)) {
+    $outWgs = "assets\skins\$($s.Name).wgs"
+    & $py scripts\skin_tools\scripts\pack_wgs.py $s.FullName $outWgs --preset $preset
+    if ($LASTEXITCODE -ne 0) { throw "pack_wgs failed for $($s.Name)" }
+    & $py scripts\skin_tools\scripts\pack_wgs.py --verify $outWgs
+    if ($LASTEXITCODE -ne 0) { throw "verify failed for $($s.Name)" }
+}
+
+& $py scripts\app_scripts\pack_ci_assets.py --skip-quantize
+if ($LASTEXITCODE -ne 0) { throw "pack_ci_assets failed" }
+
+gh release upload assets-v1 "release\ci-assets\skins.zip" "release\ci-assets\SHA256SUMS.txt" --clobber
+```
+
 ### Recipe D — Visual A/B Proof Harness (`test_skin_pipeline.py`)
 
 Generates side-by-side normalized frames, alignment-proof GIFs, and preset comparison matrices under `work\ab_tests\<skin>\` from the clean undithered frames in `work\staged\<skin>\sprites\`:
