@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
@@ -105,12 +105,12 @@ fn emit_if_changed(
     state: &mut WatcherSnapshots,
 ) {
     let badges = read_active_badges(badges_dir);
-    if let Ok(serialized) = serde_json::to_string(&badges) {
-        if state.last_badges.as_deref() != Some(serialized.as_str()) {
-            state.last_badges = Some(serialized);
-            if let Err(err) = app.emit("gremlin://badges-updated", &badges) {
-                tracing::warn!(error = %err, "Failed emitting badges-updated event");
-            }
+    if let Ok(serialized) = serde_json::to_string(&badges)
+        && state.last_badges.as_deref() != Some(serialized.as_str())
+    {
+        state.last_badges = Some(serialized);
+        if let Err(err) = app.emit("gremlin://badges-updated", &badges) {
+            tracing::warn!(error = %err, "Failed emitting badges-updated event");
         }
     }
     if let Some(rs_path) = radio_state_path {
@@ -276,10 +276,10 @@ fn run_badge_watcher_loop(
 }
 
 fn is_relevant_path(path: &Path, badges_dir: &Path, radio_state_path: Option<&Path>) -> bool {
-    if let Some(rs_path) = radio_state_path {
-        if path == rs_path || path.file_name() == rs_path.file_name() {
-            return true;
-        }
+    if let Some(rs_path) = radio_state_path
+        && (path == rs_path || path.file_name() == rs_path.file_name())
+    {
+        return true;
     }
     path.starts_with(badges_dir)
 }

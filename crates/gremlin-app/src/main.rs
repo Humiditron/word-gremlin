@@ -13,20 +13,20 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use clipboard::{spawn_clipboard_watcher, ClipboardSentinel};
-use config::{resolve_dict_db_path, resolve_lexicon_fst_path, resolve_skins_dirs, AppConfig};
+use clipboard::{ClipboardSentinel, spawn_clipboard_watcher};
+use config::{AppConfig, resolve_dict_db_path, resolve_lexicon_fst_path, resolve_skins_dirs};
 use lexical::LexicalEngine;
 use serde::{Deserialize, Serialize};
-use sidecar::{spawn_idle_reaper, SidecarSupervisor};
+use sidecar::{SidecarSupervisor, spawn_idle_reaper};
 use skins::SkinManager;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(not(windows))]
 use std::time::Duration;
 use tauri::{
+    Emitter, Manager, State,
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager, State,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -330,10 +330,10 @@ fn join_worker_handles(handles: &Mutex<Vec<std::thread::JoinHandle<()>>>) {
 mod win_hittest {
     use crate::win32_ffi::{
         CallNextHookEx, CloseHandle, CreateEventW, GetCurrentThreadId, GetMessageW,
-        GetModuleHandleW, PostThreadMessageW, SetEvent, SetWindowsHookExW, UnhookWindowsHookEx,
-        WaitForSingleObject, INFINITE, MSG, WH_MOUSE_LL, WM_QUIT,
+        GetModuleHandleW, INFINITE, MSG, PostThreadMessageW, SetEvent, SetWindowsHookExW,
+        UnhookWindowsHookEx, WH_MOUSE_LL, WM_QUIT, WaitForSingleObject,
     };
-    use crate::{compute_should_ignore, HitRect};
+    use crate::{HitRect, compute_should_ignore};
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -795,12 +795,12 @@ fn main() {
                 tracing::warn!("{msg}");
                 let _ = handle.emit("gremlin://startup-alert", msg);
             }
-            if !accept_hotkey.trim().is_empty() {
-                if let Err(e) = handle.global_shortcut().register(accept_hotkey.as_str()) {
-                    let msg = format!("Could not register accept shortcut '{accept_hotkey}': {e}");
-                    tracing::warn!("{msg}");
-                    let _ = handle.emit("gremlin://startup-alert", msg);
-                }
+            if !accept_hotkey.trim().is_empty()
+                && let Err(e) = handle.global_shortcut().register(accept_hotkey.as_str())
+            {
+                let msg = format!("Could not register accept shortcut '{accept_hotkey}': {e}");
+                tracing::warn!("{msg}");
+                let _ = handle.emit("gremlin://startup-alert", msg);
             }
 
             let toggle_chat_item =

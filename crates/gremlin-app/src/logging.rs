@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{fmt, EnvFilter};
+use tracing_subscriber::{EnvFilter, fmt};
 
 /// Maximum size in bytes (`5 MiB`) before rotating `word-gremlin.log` to `word-gremlin.log.1`.
 pub const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;

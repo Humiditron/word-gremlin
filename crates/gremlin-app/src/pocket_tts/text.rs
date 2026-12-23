@@ -17,7 +17,7 @@
 
 use crate::pocket_tts::config::Config;
 use crate::pocket_tts::tokenizer::Tokenizer;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::collections::{BTreeMap, HashSet};
 
 pub trait TextTokenizer {
@@ -125,10 +125,10 @@ pub fn prepare_text_prompt(text: &str, options: &TextOptions) -> Result<(String,
         let start = text.len() - text.trim_start_matches(|c| OPENERS.contains(c)).len();
         let (openers, rest) = text.split_at(start);
         let mut chars = rest.chars();
-        if let Some(first) = chars.next() {
-            if !first.is_uppercase() {
-                text = format!("{openers}{}{}", first.to_uppercase(), chars.as_str());
-            }
+        if let Some(first) = chars.next()
+            && !first.is_uppercase()
+        {
+            text = format!("{openers}{}{}", first.to_uppercase(), chars.as_str());
         }
     }
 

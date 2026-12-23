@@ -11,13 +11,14 @@
 
 //! End-to-end stdio JSON-RPC integration tests for `gremlin-mcp-tools`.
 
-use rusqlite::{params, Connection};
-use serde_json::{json, Value};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+#[expect(clippy::expect_used, reason = "Integration test setup helper")]
 fn temp_data_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "word_gremlin_mcp_it_{}_{}",
@@ -129,15 +130,19 @@ fn stdio_json_rpc_integration_all_four_tools() {
     assert!(lookup_text.contains("sprite"));
     assert!(lookup_text.contains("**Related:** goblin"));
     assert_eq!(responses[3]["result"]["isError"], false);
-    assert!(responses[4]["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or("")
-        .contains("audit text"));
+    assert!(
+        responses[4]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("audit text")
+    );
     assert_eq!(responses[5]["result"]["isError"], false);
-    assert!(responses[6]["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or("")
-        .contains("vocab.md:1:"));
+    assert!(
+        responses[6]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("vocab.md:1:")
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

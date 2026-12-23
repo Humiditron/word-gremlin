@@ -1,6 +1,6 @@
 # Word Gremlin Architecture Specification
 
-**Status:** Production Baseline (`0.1.4`)  
+**Status:** Production Baseline (`0.1.5`)  
 **Target Hardware:** CPU-Only or Entry GPU (`x86_64` Windows primary; Linux/macOS release matchers), 4 GB – 8 GB System RAM  
 
 ## 1. Architectural Vision & Hard Constraints

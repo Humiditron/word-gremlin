@@ -11,10 +11,10 @@
 
 //! Persistent stdio MCP session pool, tool discovery, and invocation.
 
-use crate::config::{resolve_data_dir, resolve_repo_root, AppConfig};
-use crate::sidecar::{silent_command, SidecarError, SidecarSupervisor};
+use crate::config::{AppConfig, McpConfig, resolve_data_dir, resolve_repo_root};
+use crate::sidecar::{SidecarError, SidecarSupervisor, silent_command};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -225,11 +225,11 @@ impl McpSessionPool {
             .lock()
             .map_err(|_| SidecarError::LockPoisoned("mcp_server_session"))?;
 
-        if let Some(sess) = guard.as_mut() {
-            if !sess.is_alive() {
-                tracing::debug!(command = %cmd, "MCP child exited before request; respawning");
-                *guard = None;
-            }
+        if let Some(sess) = guard.as_mut()
+            && !sess.is_alive()
+        {
+            tracing::debug!(command = %cmd, "MCP child exited before request; respawning");
+            *guard = None;
         }
 
         if guard.is_none() {
@@ -357,12 +357,12 @@ pub fn resolve_binary_by_name(bin_stem: &str) -> Option<PathBuf> {
     } else {
         bin_stem.to_string()
     };
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let sibling = parent.join(&bin_name);
-            if sibling.is_file() {
-                return Some(sibling);
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        let sibling = parent.join(&bin_name);
+        if sibling.is_file() {
+            return Some(sibling);
         }
     }
     let repo_root = resolve_repo_root();
@@ -501,16 +501,15 @@ fn patch_mcp_server_entry(
     }
     if srv_name == "gremlin_tools" {
         srv_obj.insert("command".to_string(), json!(mcp_bin_str));
-    } else if srv_name == "radio" {
-        if let Some(radio_bin) =
+    } else if srv_name == "radio"
+        && let Some(radio_bin) =
             resolve_radio_mcp_binary().and_then(|p| p.to_str().map(String::from))
-        {
-            srv_obj.insert("command".to_string(), json!(radio_bin));
-        }
+    {
+        srv_obj.insert("command".to_string(), json!(radio_bin));
     }
 }
 
-fn map_mcp_tool_info(t: Value, mcp_cfg: &crate::config::McpConfig) -> Option<McpToolInfo> {
+fn map_mcp_tool_info(t: Value, mcp_cfg: &McpConfig) -> Option<McpToolInfo> {
     let tname = t["name"].as_str()?.to_string();
     let desc = t["description"].as_str().unwrap_or("").to_string();
     let requires_web = matches!(
@@ -530,19 +529,19 @@ fn map_mcp_tool_info(t: Value, mcp_cfg: &crate::config::McpConfig) -> Option<Mcp
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Internal MCP inspection helper bundles resolved binary paths and config"
-)]
+struct McpInspectCtx<'a> {
+    pool: &'a McpSessionPool,
+    data_dir_str: &'a str,
+    mcp_bin: Option<&'a str>,
+    radio_bin: Option<&'a str>,
+    mcp_cfg: &'a McpConfig,
+    radio_enabled: bool,
+}
+
 fn inspect_single_mcp_server(
-    pool: &McpSessionPool,
+    ctx: &McpInspectCtx<'_>,
     name: String,
     srv: &Value,
-    data_dir_str: &str,
-    mcp_bin: Option<&str>,
-    radio_bin: Option<&str>,
-    mcp_cfg: &crate::config::McpConfig,
-    radio_enabled: bool,
 ) -> (bool, McpServerInfo) {
     let is_builtin = name == "gremlin_tools" || name == "radio";
     let raw_cmd = srv["command"].as_str().unwrap_or("").to_string();
@@ -556,7 +555,7 @@ fn inspect_single_mcp_server(
         .unwrap_or_default();
     for item in &mut args {
         if item == "${USER_DATA_DIR}" {
-            item.clone_from(&data_dir_str.to_string());
+            item.clone_from(&ctx.data_dir_str.to_string());
         }
     }
     let resolved_cmd = if name == "gremlin_tools" {
@@ -564,22 +563,22 @@ fn inspect_single_mcp_server(
         if !args.iter().any(|a| a == "--allow-web") {
             args.push("--allow-web".to_string());
         }
-        mcp_bin.unwrap_or(&raw_cmd).to_string()
+        ctx.mcp_bin.unwrap_or(&raw_cmd).to_string()
     } else if name == "radio" {
-        radio_bin.unwrap_or(&raw_cmd).to_string()
+        ctx.radio_bin.unwrap_or(&raw_cmd).to_string()
     } else {
         raw_cmd.clone()
     };
     let server_enabled = if name == "radio" {
-        radio_enabled && mcp_cfg.is_server_enabled(&name)
+        ctx.radio_enabled && ctx.mcp_cfg.is_server_enabled(&name)
     } else {
-        mcp_cfg.is_server_enabled(&name)
+        ctx.mcp_cfg.is_server_enabled(&name)
     };
-    let (tools, error) = match pool.list_tools(&resolved_cmd, &args) {
+    let (tools, error) = match ctx.pool.list_tools(&resolved_cmd, &args) {
         Ok(raw_tools) => (
             raw_tools
                 .into_iter()
-                .filter_map(|t| map_mcp_tool_info(t, mcp_cfg))
+                .filter_map(|t| map_mcp_tool_info(t, ctx.mcp_cfg))
                 .collect(),
             None,
         ),
@@ -668,20 +667,17 @@ impl SidecarSupervisor {
         let pool = Arc::clone(&self.mcp_pool);
 
         tokio::task::spawn_blocking(move || {
+            let inspect_ctx = McpInspectCtx {
+                pool: &pool,
+                data_dir_str: &data_dir_str,
+                mcp_bin: mcp_bin.as_deref(),
+                radio_bin: radio_bin.as_deref(),
+                mcp_cfg: &mcp_cfg,
+                radio_enabled,
+            };
             let (builtins, users): (Vec<_>, Vec<_>) = servers
                 .into_iter()
-                .map(|(name, srv)| {
-                    inspect_single_mcp_server(
-                        &pool,
-                        name,
-                        &srv,
-                        &data_dir_str,
-                        mcp_bin.as_deref(),
-                        radio_bin.as_deref(),
-                        &mcp_cfg,
-                        radio_enabled,
-                    )
-                })
+                .map(|(name, srv)| inspect_single_mcp_server(&inspect_ctx, name, &srv))
                 .partition(|(is_builtin, _)| *is_builtin);
             let builtin_servers = builtins.into_iter().map(|(_, info)| info).collect();
             let mut user_servers: Vec<_> = users.into_iter().map(|(_, info)| info).collect();

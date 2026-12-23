@@ -12,6 +12,7 @@
 //! Tauri IPC commands for in-app runtime TTS, local LLM (`llama.cpp`), and E2E benchmarks
 //! with hardware identification and verifiable structured metric tables.
 
+use crate::AppState;
 use crate::commands::tts::active_skin_voice_info;
 use crate::config::{LlmConfig, TtsConfig};
 use crate::expressive_tts::manifest::VoiceManifest;
@@ -19,7 +20,6 @@ use crate::expressive_tts::tags::parse_tagged_stream;
 use crate::sidecar::LlmReplyMetrics;
 use crate::skins::ExpressiveVoicePackBytes;
 use crate::tts::{SpeakContext, TtsError, TtsStreamEvent, TtsSupervisor};
-use crate::AppState;
 use serde::Serialize;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -34,8 +34,7 @@ const EXPRESSIVE_BENCH_SCRIPT: &str = "\
 const PLAIN_LLM_BENCH_PROMPT: &str =
     "Briefly explain the difference between affect and effect in two crisp sentences.";
 
-const EXPRESSIVE_LLM_BENCH_PROMPT: &str =
-    "React to someone fixing a stubborn bug on the first try after a long night. Keep it to two short sentences.";
+const EXPRESSIVE_LLM_BENCH_PROMPT: &str = "React to someone fixing a stubborn bug on the first try after a long night. Keep it to two short sentences.";
 
 /// Hardware and active runtime profile captured alongside benchmark metrics.
 #[derive(Debug, Clone, Serialize)]
@@ -128,16 +127,15 @@ fn query_windows_cpu_name() -> Option<String> {
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
+        && out.status.success()
     {
-        if out.status.success() {
-            let txt = String::from_utf8_lossy(&out.stdout);
-            if let Some(name) = txt
-                .lines()
-                .filter_map(|line| line.split_once("REG_SZ").map(|(_, rhs)| rhs.trim()))
-                .find(|name| !name.is_empty())
-            {
-                return Some(name.to_string());
-            }
+        let txt = String::from_utf8_lossy(&out.stdout);
+        if let Some(name) = txt
+            .lines()
+            .filter_map(|line| line.split_once("REG_SZ").map(|(_, rhs)| rhs.trim()))
+            .find(|name| !name.is_empty())
+        {
+            return Some(name.to_string());
         }
     }
     std::env::var("PROCESSOR_IDENTIFIER")
@@ -1017,7 +1015,7 @@ pub async fn bench_run_e2e(
 
 #[cfg(test)]
 mod tests {
-    use super::{format_llm_cols, summarize_prosody_tags, tts_cols, TtsPassMetrics};
+    use super::{TtsPassMetrics, format_llm_cols, summarize_prosody_tags, tts_cols};
     use crate::sidecar::LlmReplyMetrics;
 
     #[test]

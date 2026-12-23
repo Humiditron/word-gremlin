@@ -18,7 +18,7 @@
 //! and atomic `.word-gremlin/badges/weather.json` updates.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -613,12 +613,12 @@ async fn fetch_bounded_json(
         .map_err(|e| WeatherError::HttpTransport(e.to_string()))?;
 
     let status = resp.status();
-    if let Some(len) = resp.content_length() {
-        if len > MAX_RESPONSE_BYTES as u64 {
-            return Err(WeatherError::ResponseTooLarge(
-                usize::try_from(len).unwrap_or(usize::MAX),
-            ));
-        }
+    if let Some(len) = resp.content_length()
+        && len > MAX_RESPONSE_BYTES as u64
+    {
+        return Err(WeatherError::ResponseTooLarge(
+            usize::try_from(len).unwrap_or(usize::MAX),
+        ));
     }
 
     let mut bytes = Vec::new();
@@ -954,14 +954,14 @@ pub async fn tool_geocode_place(
     let now_s = unix_now_s()?;
     let mut cache = read_disk_cache(data_dir);
     let existing = cache.entries.get(&cache_key).cloned();
-    if let Some(rec) = &existing {
-        if check_freshness(rec, now_s, CACHE_TTL_GEOCODE_S) == CacheFreshness::Fresh {
-            let mut out = rec.payload.clone();
-            out["stale"] = Value::Bool(false);
-            out["fetched_at_unix_s"] = json!(rec.fetched_at_unix_s);
-            return serde_json::to_string_pretty(&out)
-                .map_err(|e| WeatherError::ApiDecode(e.to_string()));
-        }
+    if let Some(rec) = &existing
+        && check_freshness(rec, now_s, CACHE_TTL_GEOCODE_S) == CacheFreshness::Fresh
+    {
+        let mut out = rec.payload.clone();
+        out["stale"] = Value::Bool(false);
+        out["fetched_at_unix_s"] = json!(rec.fetched_at_unix_s);
+        return serde_json::to_string_pretty(&out)
+            .map_err(|e| WeatherError::ApiDecode(e.to_string()));
     }
 
     let client = build_http_client()?;
@@ -1033,15 +1033,15 @@ pub async fn tool_get_current_weather(
     let now_s = unix_now_s()?;
     let mut cache = read_disk_cache(data_dir);
     let existing = cache.entries.get(&cache_key).cloned();
-    if let Some(rec) = &existing {
-        if check_freshness(rec, now_s, CACHE_TTL_CURRENT_S) == CacheFreshness::Fresh {
-            write_cached_badge(data_dir, &place, unit, rec, false);
-            let mut out = rec.payload.clone();
-            out["stale"] = Value::Bool(false);
-            out["fetched_at_unix_s"] = json!(rec.fetched_at_unix_s);
-            return serde_json::to_string_pretty(&out)
-                .map_err(|e| WeatherError::ApiDecode(e.to_string()));
-        }
+    if let Some(rec) = &existing
+        && check_freshness(rec, now_s, CACHE_TTL_CURRENT_S) == CacheFreshness::Fresh
+    {
+        write_cached_badge(data_dir, &place, unit, rec, false);
+        let mut out = rec.payload.clone();
+        out["stale"] = Value::Bool(false);
+        out["fetched_at_unix_s"] = json!(rec.fetched_at_unix_s);
+        return serde_json::to_string_pretty(&out)
+            .map_err(|e| WeatherError::ApiDecode(e.to_string()));
     }
 
     let client = build_http_client()?;
@@ -1201,14 +1201,14 @@ pub async fn tool_get_forecast(
     let now_s = unix_now_s()?;
     let mut cache = read_disk_cache(data_dir);
     let existing = cache.entries.get(&cache_key).cloned();
-    if let Some(rec) = &existing {
-        if check_freshness(rec, now_s, CACHE_TTL_FORECAST_S) == CacheFreshness::Fresh {
-            let mut out = rec.payload.clone();
-            out["stale"] = Value::Bool(false);
-            out["fetched_at_unix_s"] = json!(rec.fetched_at_unix_s);
-            return serde_json::to_string_pretty(&out)
-                .map_err(|e| WeatherError::ApiDecode(e.to_string()));
-        }
+    if let Some(rec) = &existing
+        && check_freshness(rec, now_s, CACHE_TTL_FORECAST_S) == CacheFreshness::Fresh
+    {
+        let mut out = rec.payload.clone();
+        out["stale"] = Value::Bool(false);
+        out["fetched_at_unix_s"] = json!(rec.fetched_at_unix_s);
+        return serde_json::to_string_pretty(&out)
+            .map_err(|e| WeatherError::ApiDecode(e.to_string()));
     }
 
     let client = build_http_client()?;

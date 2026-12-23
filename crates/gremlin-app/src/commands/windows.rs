@@ -21,7 +21,7 @@ use tauri::{
 };
 
 /// Maximum length for a tool-window registry identifier / Tauri window label.
-/// Keep in sync with `MAX_WIDGET_ID_LEN` / `isValidWidgetId` in `src/tool_window.ts`.
+/// Keep in sync with `MAX_WIDGET_ID_LEN` / `isValidWidgetId` in `ui/tool_window.ts`.
 pub const MAX_TOOL_WINDOW_ID_LEN: usize = 32;
 
 /// Magnetic snap threshold in logical pixels (`T_snap` from `SPEC-WG-WIN-001`).
@@ -568,10 +568,10 @@ pub fn open_tool_window(app: AppHandle, id: String) -> Result<(), String> {
 
     let app_handle = app.clone();
     let label = spec.window_label.to_string();
-    if let Some((rect, _)) = read_window_rect(&app, &label) {
-        if let Ok(mut st) = snap_state().lock() {
-            st.last_rects.insert(label.clone(), rect);
-        }
+    if let Some((rect, _)) = read_window_rect(&app, &label)
+        && let Ok(mut st) = snap_state().lock()
+    {
+        st.last_rects.insert(label.clone(), rect);
     }
     win.on_window_event(move |event| match event {
         WindowEvent::Moved(pos) => handle_window_moved(&app_handle, &label, pos.x, pos.y),

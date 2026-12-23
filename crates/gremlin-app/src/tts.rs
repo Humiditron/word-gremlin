@@ -11,17 +11,17 @@
 
 //! Local Pocket TTS runtime manager and streaming WAV chunker.
 
-use crate::config::{resolve_data_dir, TtsConfig};
+use crate::config::{TtsConfig, resolve_data_dir};
 use crate::expressive_tts::manifest::VoiceManifest;
 use crate::expressive_tts::tags::strip_spoken_markdown;
 use crate::expressive_tts::{
-    apply_post_synth_fx, load_tts_only, strip_emotion_tags, synth_tagged_streaming, HybridMode,
-    HybridRuntimeConfig, LoadedExpressiveVoice, MasterProfile, PromptCache, SkinFxConfig,
-    SteerMode, DEFAULT_MIX_GAIN,
+    DEFAULT_MIX_GAIN, HybridMode, HybridRuntimeConfig, LoadedExpressiveVoice, MasterProfile,
+    PromptCache, SkinFxConfig, SteerMode, apply_post_synth_fx, load_tts_only, strip_emotion_tags,
+    synth_tagged_streaming,
 };
 use crate::pocket_tts::{
-    get_default_voice_for_language, predefined_voice_names, FlowType, GenerationParams,
-    LoadOptions, PocketConfig, TtsModel, VoiceState, MAX_TOKEN_PER_CHUNK, POCKET_CONFIGS,
+    FlowType, GenerationParams, LoadOptions, MAX_TOKEN_PER_CHUNK, POCKET_CONFIGS, PocketConfig,
+    TtsModel, VoiceState, get_default_voice_for_language, predefined_voice_names,
 };
 use crate::skins::{ExpressiveVoicePackBytes, SkinVoiceParams};
 use base64::Engine as _;
@@ -137,21 +137,13 @@ impl SampleRateHz {
     )]
     #[must_use]
     pub const fn new(hz: u32) -> Option<Self> {
-        if hz < 8_000 {
-            None
-        } else {
-            Some(Self(hz))
-        }
+        if hz < 8_000 { None } else { Some(Self(hz)) }
     }
 
     /// Creates a [`SampleRateHz`] clamped to at least `8_000` Hz.
     #[must_use]
     pub const fn new_clamped(hz: u32) -> Self {
-        if hz < 8_000 {
-            Self(8_000)
-        } else {
-            Self(hz)
-        }
+        if hz < 8_000 { Self(8_000) } else { Self(hz) }
     }
 
     /// Returns the underlying sample rate in Hz.
@@ -459,10 +451,10 @@ impl TtsSupervisor {
 
     /// Signals any in-flight streaming TTS synthesis to stop.
     pub fn stop_active(&self) {
-        if let Ok(guard) = self.active_stop.lock() {
-            if let Some(flag) = guard.as_ref() {
-                flag.store(true, Ordering::Relaxed);
-            }
+        if let Ok(guard) = self.active_stop.lock()
+            && let Some(flag) = guard.as_ref()
+        {
+            flag.store(true, Ordering::Relaxed);
         }
     }
 
@@ -911,10 +903,10 @@ impl TtsSupervisor {
         );
 
         let cancelled = stop.load(Ordering::Relaxed);
-        if let Ok(mut active) = self.active_stop.lock() {
-            if active.as_ref().is_some_and(|a| Arc::ptr_eq(a, &stop)) {
-                *active = None;
-            }
+        if let Ok(mut active) = self.active_stop.lock()
+            && active.as_ref().is_some_and(|a| Arc::ptr_eq(a, &stop))
+        {
+            *active = None;
         }
 
         synth_res?;
@@ -1324,13 +1316,12 @@ fn ensure_expressive_loaded(
     quantize_mimi: bool,
 ) -> Result<(), TtsError> {
     let target_quant = normalize_expressive_quant(raw_quant);
-    if let Some(LoadedBackend::Expressive(existing)) = slot.as_ref() {
-        if existing.skin_id == pack.skin_id
-            && existing.quant == target_quant
-            && existing.quantize_mimi == quantize_mimi
-        {
-            return Ok(());
-        }
+    if let Some(LoadedBackend::Expressive(existing)) = slot.as_ref()
+        && existing.skin_id == pack.skin_id
+        && existing.quant == target_quant
+        && existing.quantize_mimi == quantize_mimi
+    {
+        return Ok(());
     }
 
     let voice = LoadedExpressiveVoice::from_pack_bytes(pack).map_err(|e| {
@@ -1344,20 +1335,19 @@ fn ensure_expressive_loaded(
         .model_spec()
         .map_err(|e| TtsError::Config(format!("{e:#}")))?;
 
-    if let Some(LoadedBackend::Expressive(existing)) = slot.as_mut() {
-        if existing.model_label == spec.label
-            && existing.quant == target_quant
-            && existing.quantize_mimi == quantize_mimi
-        {
-            existing.skin_id.clone_from(&pack.skin_id);
-            existing.voice = voice;
-            match &mut existing.backend {
-                ExpressiveModelBackend::Q80 { cache, .. } => *cache = PromptCache::new(),
-                ExpressiveModelBackend::Q40 { cache, .. } => *cache = PromptCache::new(),
-            }
-            prewarm_neutral_prompt(existing)?;
-            return Ok(());
+    if let Some(LoadedBackend::Expressive(existing)) = slot.as_mut()
+        && existing.model_label == spec.label
+        && existing.quant == target_quant
+        && existing.quantize_mimi == quantize_mimi
+    {
+        existing.skin_id.clone_from(&pack.skin_id);
+        existing.voice = voice;
+        match &mut existing.backend {
+            ExpressiveModelBackend::Q80 { cache, .. } => *cache = PromptCache::new(),
+            ExpressiveModelBackend::Q40 { cache, .. } => *cache = PromptCache::new(),
         }
+        prewarm_neutral_prompt(existing)?;
+        return Ok(());
     }
 
     // Unload inactive normal/other model before allocating the pinned expressive model.
@@ -1753,15 +1743,17 @@ mod tests {
 
         let fast = apply_speed_stretch(&pcm, 1.5, sr).unwrap();
         assert!(fast.len() < pcm.len());
-        assert!(fast
-            .iter()
-            .all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
+        assert!(
+            fast.iter()
+                .all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0)
+        );
 
         let slow = apply_speed_stretch(&pcm, 0.75, sr).unwrap();
         assert!(slow.len() > pcm.len());
-        assert!(slow
-            .iter()
-            .all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
+        assert!(
+            slow.iter()
+                .all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0)
+        );
     }
 
     #[test]

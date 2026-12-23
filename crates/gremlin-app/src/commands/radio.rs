@@ -11,11 +11,11 @@
 
 //! Tauri IPC handlers for Pandora radio playback, credentials, and external badges.
 
-use crate::badges::{read_active_badges, ExternalBadge};
-use crate::config::{resolve_data_dir, AppConfig};
+use crate::AppState;
+use crate::badges::{ExternalBadge, read_active_badges};
+use crate::config::{AppConfig, resolve_data_dir};
 use crate::job_object::assign_child_to_daemon_job;
 use crate::sidecar::resolve_radio_mcp_binary;
-use crate::AppState;
 use gremlin_protocol::creds::{load_player_hash, resolve_credentials, save_player_hash};
 use gremlin_protocol::radio::{DaemonCommand, DaemonResponse, RadioPlayerState};
 use serde::{Deserialize, Serialize};
@@ -49,7 +49,7 @@ fn read_radio_state_file(data_dir: &Path) -> RadioPlayerState {
     let raw = match fs::read_to_string(&path) {
         Ok(s) => s,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return RadioPlayerState::default()
+            return RadioPlayerState::default();
         }
         Err(err) => {
             tracing::warn!(path = %path.display(), error = %err, "Failed to read radio_state.json");

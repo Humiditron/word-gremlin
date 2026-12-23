@@ -19,7 +19,7 @@ use std::collections::{HashMap, VecDeque};
 use std::f64::consts::{PI, SQRT_2};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use rand_distr::{Distribution, StandardNormal};
 
 use crate::expressive_tts::rng::Pcg32;
@@ -567,10 +567,10 @@ fn cached_sinc_fir_kernel(factor: usize, half_lobes: usize) -> Arc<PolyphaseKern
     static KERNEL_CACHE: OnceLock<SincKernelCache> = OnceLock::new();
     let cache = KERNEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = (factor, half_lobes);
-    if let Ok(guard) = cache.lock() {
-        if let Some(existing) = guard.get(&key) {
-            return Arc::clone(existing);
-        }
+    if let Ok(guard) = cache.lock()
+        && let Some(existing) = guard.get(&key)
+    {
+        return Arc::clone(existing);
     }
     let half = factor * half_lobes;
     let len = 2 * half + 1;
@@ -988,10 +988,10 @@ fn stage7_air_and_ir(mut sig: Vec<f64>, fs: usize, cfg: &OrchConfig) -> Vec<f64>
 fn cached_micro_ambience_ir(fs: usize) -> Arc<[f64]> {
     static IR_CACHE: OnceLock<Mutex<HashMap<usize, Arc<[f64]>>>> = OnceLock::new();
     let cache = IR_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some(existing) = guard.get(&fs) {
-            return Arc::clone(existing);
-        }
+    if let Ok(guard) = cache.lock()
+        && let Some(existing) = guard.get(&fs)
+    {
+        return Arc::clone(existing);
     }
     let ir_len = ((0.018 * fs as f64).round() as usize).max(2);
     let mut ir = vec![0.0_f64; ir_len];

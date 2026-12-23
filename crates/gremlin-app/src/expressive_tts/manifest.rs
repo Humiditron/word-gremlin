@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use ptts::tts_model::{TTSConfig, TTSModel};
 use serde::{Deserialize, Serialize};
 use xn::BackendQ;
@@ -437,11 +437,7 @@ impl VoiceManifest {
                 den += w;
             }
         }
-        if den <= 1e-6 {
-            1.0
-        } else {
-            num / den
-        }
+        if den <= 1e-6 { 1.0 } else { num / den }
     }
 
     /// Returns the inter-segment silence duration in milliseconds for `axis`.

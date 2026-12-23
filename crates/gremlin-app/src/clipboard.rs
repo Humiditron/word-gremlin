@@ -67,7 +67,7 @@ const fn clipboard_sequence_number() -> u32 {
 
 #[cfg(windows)]
 fn clipboard_has_unicode_text() -> bool {
-    use crate::win32_ffi::{IsClipboardFormatAvailable, CF_UNICODETEXT};
+    use crate::win32_ffi::{CF_UNICODETEXT, IsClipboardFormatAvailable};
     // SAFETY: IsClipboardFormatAvailable queries format availability without opening the clipboard.
     unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 }
 }
@@ -161,21 +161,19 @@ fn classify_clipboard_update(
         return CopyAction::Ignore;
     }
 
-    if same_hash {
-        if let Some(prev) = state.last_copy_at {
-            let elapsed = now.saturating_duration_since(prev);
-            if elapsed < Duration::from_millis(MIN_DOUBLE_COPY_MS) {
-                // Coalesce multi-format WM_CLIPBOARDUPDATE bursts from a single Ctrl+C
-                // without resetting last_copy_at, so an intentional fast 2nd Ctrl+C still works.
-                state.last_seq = seq;
-                return CopyAction::Ignore;
-            }
-            if elapsed <= Duration::from_millis(MAX_DOUBLE_COPY_MS) {
-                state.last_hash = hash;
-                state.last_seq = seq;
-                state.last_copy_at = None;
-                return CopyAction::DoubleCopy;
-            }
+    if same_hash && let Some(prev) = state.last_copy_at {
+        let elapsed = now.saturating_duration_since(prev);
+        if elapsed < Duration::from_millis(MIN_DOUBLE_COPY_MS) {
+            // Coalesce multi-format WM_CLIPBOARDUPDATE bursts from a single Ctrl+C
+            // without resetting last_copy_at, so an intentional fast 2nd Ctrl+C still works.
+            state.last_seq = seq;
+            return CopyAction::Ignore;
+        }
+        if elapsed <= Duration::from_millis(MAX_DOUBLE_COPY_MS) {
+            state.last_hash = hash;
+            state.last_seq = seq;
+            state.last_copy_at = None;
+            return CopyAction::DoubleCopy;
         }
     }
 
@@ -334,10 +332,9 @@ impl ClipboardSentinel {
 #[cfg(windows)]
 pub fn restore_foreground_window(target_hwnd: WindowHandle) -> bool {
     use crate::win32_ffi::{
-        AllowSetForegroundWindow, AttachThreadInput, BringWindowToTop, GetCurrentThreadId,
-        GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, PeekMessageW,
-        SetForegroundWindow, ShowWindow, SwitchToThisWindow, ASFW_ANY, MSG, PM_NOREMOVE,
-        SW_RESTORE,
+        ASFW_ANY, AllowSetForegroundWindow, AttachThreadInput, BringWindowToTop,
+        GetCurrentThreadId, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, MSG,
+        PM_NOREMOVE, PeekMessageW, SW_RESTORE, SetForegroundWindow, ShowWindow, SwitchToThisWindow,
     };
     let raw_hwnd = target_hwnd.as_raw();
     if !target_hwnd.is_valid() {
@@ -417,8 +414,8 @@ pub const fn restore_foreground_window(_target_hwnd: WindowHandle) -> bool {
 #[cfg(windows)]
 pub fn synthesize_ctrl_v(target_hwnd: WindowHandle) {
     use crate::win32_ffi::{
-        GetAsyncKeyState, GetForegroundWindow, IsWindow, SendInput, INPUT, INPUT_KEYBOARD,
-        INPUT_UNION, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU,
+        GetAsyncKeyState, GetForegroundWindow, INPUT, INPUT_KEYBOARD, INPUT_UNION, IsWindow,
+        KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU,
         VK_RBUTTON, VK_RWIN, VK_SHIFT, VK_V,
     };
     let raw_hwnd = target_hwnd.as_raw();
@@ -524,15 +521,15 @@ pub const fn signal_clipboard_shutdown() {}
 #[cfg(windows)]
 mod win_listener {
     use super::{
-        signal_clipboard_shutdown, AppHandle, Arc, AtomicBool, ClipboardFindingEvent,
-        ClipboardSentinel, Emitter, LexicalEngine, Mutex, Ordering, CLIPBOARD_LISTENER_HWND,
+        AppHandle, Arc, AtomicBool, CLIPBOARD_LISTENER_HWND, ClipboardFindingEvent,
+        ClipboardSentinel, Emitter, LexicalEngine, Mutex, Ordering, signal_clipboard_shutdown,
     };
     use crate::win32_ffi::{
         AddClipboardFormatListener, CreateWindowExW, DefWindowProcW, DestroyWindow,
-        DispatchMessageW, GetMessageW, GetModuleHandleW, GetWindowLongPtrW, PostQuitMessage,
-        RegisterClassExW, RemoveClipboardFormatListener, SetWindowLongPtrW, TranslateMessage,
-        GWLP_USERDATA, HWND_MESSAGE, MSG, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_NCDESTROY,
-        WNDCLASSEXW,
+        DispatchMessageW, GWLP_USERDATA, GetMessageW, GetModuleHandleW, GetWindowLongPtrW,
+        HWND_MESSAGE, MSG, PostQuitMessage, RegisterClassExW, RemoveClipboardFormatListener,
+        SetWindowLongPtrW, TranslateMessage, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY,
+        WM_NCDESTROY, WNDCLASSEXW,
     };
 
     struct ClipboardWndCtx {
@@ -751,7 +748,7 @@ pub fn spawn_clipboard_watcher(
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_clipboard_update, ClipboardState, CopyAction, WindowHandle};
+    use super::{ClipboardState, CopyAction, WindowHandle, classify_clipboard_update};
     use std::time::{Duration, Instant};
 
     #[cfg(all(windows, target_pointer_width = "64"))]

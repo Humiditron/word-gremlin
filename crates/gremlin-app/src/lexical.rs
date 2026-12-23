@@ -11,15 +11,15 @@
 
 //! Offline `fst` + SQLite `dict.db` + `harper-core` lexical and grammar engine.
 
-use fst::{automaton::Levenshtein, IntoStreamer, Map, Streamer};
+use fst::{IntoStreamer, Map, Streamer, automaton::Levenshtein};
 use harper_core::{
+    Dialect, DictWordMetadata, Document,
     linting::{LintGroup, LintKind, Linter, Suggestion},
     parsers::PlainEnglish,
     spell::{FstDictionary, MergedDictionary, MutableDictionary},
-    Dialect, DictWordMetadata, Document,
 };
 use memmap2::Mmap;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -707,36 +707,35 @@ impl LexicalEngine {
             });
         }
 
-        if let Some(packed) = self.lexicon_fst.get(lower.as_bytes()) {
-            if let Some(report) =
+        if let Some(packed) = self.lexicon_fst.get(lower.as_bytes())
+            && let Some(report) =
                 self.inspect_fst_exact_word(word, &lower, is_capitalized, packed, start)?
-            {
-                return Ok(report);
-            }
+        {
+            return Ok(report);
         }
 
         let candidates = self.rank_spelling_candidates(word, &[]);
-        if let Some(best_owned) = candidates.first().cloned() {
-            if best_owned.to_ascii_lowercase() != lower {
-                let issue = LexicalIssue {
-                    start: 0,
-                    end: word.len(),
-                    original: word.to_string(),
-                    suggestion: best_owned.clone(),
-                    message: format!("Possible typo: did you mean '{best_owned}'?"),
-                    kind: "spelling".to_string(),
-                    alternatives: candidates,
-                };
-                return Ok(LexicalReport {
-                    skipped_as_noise: false,
-                    tier_used: 1,
-                    elapsed_micros: start.elapsed().as_micros(),
-                    original: word.to_string(),
-                    corrected: best_owned,
-                    issues: vec![issue],
-                    dict_entry: None,
-                });
-            }
+        if let Some(best_owned) = candidates.first().cloned()
+            && best_owned.to_ascii_lowercase() != lower
+        {
+            let issue = LexicalIssue {
+                start: 0,
+                end: word.len(),
+                original: word.to_string(),
+                suggestion: best_owned.clone(),
+                message: format!("Possible typo: did you mean '{best_owned}'?"),
+                kind: "spelling".to_string(),
+                alternatives: candidates,
+            };
+            return Ok(LexicalReport {
+                skipped_as_noise: false,
+                tier_used: 1,
+                elapsed_micros: start.elapsed().as_micros(),
+                original: word.to_string(),
+                corrected: best_owned,
+                issues: vec![issue],
+                dict_entry: None,
+            });
         }
 
         Ok(LexicalReport {
@@ -1396,11 +1395,11 @@ fn merge_overlapping_issues(mut raw_issues: Vec<(LexicalIssue, bool)>) -> Vec<Le
     raw_issues.sort_by_key(|(i, _)| (i.start, i.end));
     let mut issues: Vec<LexicalIssue> = Vec::new();
     for (issue, is_cap) in raw_issues {
-        if let Some(prev) = issues.last_mut() {
-            if issue.start < prev.end {
-                merge_overlap_into(prev, issue, is_cap);
-                continue;
-            }
+        if let Some(prev) = issues.last_mut()
+            && issue.start < prev.end
+        {
+            merge_overlap_into(prev, issue, is_cap);
+            continue;
         }
         issues.push(issue);
     }

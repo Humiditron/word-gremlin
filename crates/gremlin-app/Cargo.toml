@@ -1,7 +1,7 @@
 [package]
 name = "word-gremlin"
-version = "0.1.4"
-edition = "2021"
+version = "0.1.5"
+edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 default-run = "word-gremlin"
@@ -17,7 +17,7 @@ memmap2 = "0.9"
 harper-core = { version = "3.2", features = ["concurrent"] }
 arboard = "3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "blocking"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "io-util"] }
 base64 = "0.22"
 ptts = { git = "https://github.com/Humiditron/xn-ptts", branch = "main", default-features = false, features = ["hf", "audio"] }
 xn = "0.2.16"

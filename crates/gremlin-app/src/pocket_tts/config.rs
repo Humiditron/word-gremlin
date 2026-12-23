@@ -17,7 +17,7 @@
 
 use crate::pocket_tts::defaults::{DEFAULT_EOS_THRESHOLD, DEFAULT_LANGUAGE};
 use crate::pocket_tts::download::download_if_necessary;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 pub use ptts::flow_lm::FlowType;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -505,14 +505,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_embedded_config_parses_and_translates() {
+    fn every_embedded_config_parses_and_translates() -> Result<()> {
         for (name, yaml) in CONFIGS {
-            let config = Config::parse(yaml).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            let config = Config::parse(yaml).with_context(|| format!("parse {name}"))?;
             config
                 .to_ptts(1, -4.0)
-                .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+                .with_context(|| format!("translate {name}"))?;
         }
         assert!(available_languages().contains(&"english"));
+        Ok(())
     }
 
     fn english_with(extra: &str) -> Result<Config> {

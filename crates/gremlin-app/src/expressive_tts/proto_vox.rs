@@ -20,7 +20,7 @@
 
 use std::f64::consts::{PI, SQRT_2};
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
 const NYQUIST_GUARD_RATIO: f64 = 0.45;
 const ZING_LO_HZ: f64 = 1400.0;

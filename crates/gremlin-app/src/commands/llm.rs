@@ -11,10 +11,10 @@
 
 //! Tauri IPC commands for LLM chat, sidecar control, and model downloads.
 
-use crate::commands::tts::is_active_voice_expressive;
-use crate::config::{self, AppConfig};
-use crate::sidecar::{self, ChatReply, ModelProfileStatus, RemoteModelInfo, SidecarStatus};
 use crate::AppState;
+use crate::commands::tts::is_active_voice_expressive;
+use crate::config::{self, AppConfig, LlmConfig, OpenAiConfig};
+use crate::sidecar::{self, ChatReply, ModelProfileStatus, RemoteModelInfo, SidecarStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -303,10 +303,7 @@ struct SamplingOverrides {
     reasoning_budget: Option<u32>,
 }
 
-fn apply_active_backend(
-    cfg: &mut crate::config::AppConfig,
-    active_backend: Option<&str>,
-) -> Result<(), String> {
+fn apply_active_backend(cfg: &mut AppConfig, active_backend: Option<&str>) -> Result<(), String> {
     let Some(clean_backend) = active_backend.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
     };
@@ -321,7 +318,7 @@ fn apply_active_backend(
 }
 
 fn apply_remote_llm_settings(
-    remote: &mut crate::config::OpenAiConfig,
+    remote: &mut OpenAiConfig,
     base_url: &str,
     model: &str,
     api_key: &str,
@@ -348,7 +345,7 @@ fn apply_remote_llm_settings(
     }
 }
 
-fn apply_local_llm_settings(llm: &mut crate::config::LlmConfig, sampling: SamplingOverrides) {
+fn apply_local_llm_settings(llm: &mut LlmConfig, sampling: SamplingOverrides) {
     if let Some(temp) = sampling.temperature.filter(|v| v.is_finite()) {
         llm.temperature = temp.clamp(0.0, 2.0);
     }

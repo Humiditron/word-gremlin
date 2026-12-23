@@ -12,7 +12,7 @@
 //! Pure-Rust `f64` dense symmetric eigensolver, SPD matrix powers, orthonormal
 //! subspace construction, and exact low-rank + ridge covariance factorization.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
 /// Exact linear projection pair between pre-projection Mimi speaker latents
 /// `z_t in R^{latent_dim}` and ambient Flow LM prompt embeddings

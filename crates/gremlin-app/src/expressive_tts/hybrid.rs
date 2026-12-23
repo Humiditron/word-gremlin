@@ -13,10 +13,10 @@
 //! model-parameterized Flow LM layer bounds, `HeadBMlp` hidden-state steering
 //! inference, L2 norm ceiling, zero-anchor guarantee, and residual-stream hook.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use safetensors::SafeTensors;
 
-use crate::expressive_tts::manifest::{ModelKind, IN_DIM};
+use crate::expressive_tts::manifest::{IN_DIM, ModelKind};
 
 const LAYER_NORM_EPS: f32 = 1e-5;
 const NORM_EPS: f32 = 1e-8;
@@ -349,14 +349,15 @@ impl HeadBMlp {
             );
         }
 
-        let mut hook_layer = None;
-        if let Ok(t) = st.tensor("head_b.hook_layer") {
-            if let Some(first) = t.data().as_chunks::<8>().0.first() {
-                let layer = i64::from_le_bytes(*first) as usize;
-                profile.validate_hook_layer(layer)?;
-                hook_layer = Some(layer);
-            }
-        }
+        let hook_layer = if let Ok(t) = st.tensor("head_b.hook_layer")
+            && let Some(first) = t.data().as_chunks::<8>().0.first()
+        {
+            let layer = i64::from_le_bytes(*first) as usize;
+            profile.validate_hook_layer(layer)?;
+            Some(layer)
+        } else {
+            None
+        };
 
         let norm_max = read_f32_tensor(&st, "head_b.mood_norm_max")
             .map_or(MOOD_NORM_MAX, |(vals, _)| {

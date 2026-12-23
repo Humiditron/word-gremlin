@@ -14,7 +14,7 @@
 use crate::blowfish::Blowfish;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -491,11 +491,11 @@ mod tests {
         ) -> Result<(reqwest::StatusCode, String), PandoraError> {
             self.recorded
                 .lock()
-                .expect("lock recorded")
+                .map_err(|_| PandoraError::Other("recorded mutex poisoned".to_string()))?
                 .push((url.to_string(), body.to_string()));
             self.responses
                 .lock()
-                .expect("lock responses")
+                .map_err(|_| PandoraError::Other("responses mutex poisoned".to_string()))?
                 .pop_front()
                 .ok_or_else(|| PandoraError::Other("No mock response queued".to_string()))
         }

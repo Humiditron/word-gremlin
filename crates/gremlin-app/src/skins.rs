@@ -11,10 +11,10 @@
 
 //! Mascot `.wgs` skin archive discovery, strict validation, and URI routing.
 
-use crate::expressive_tts::{resolve_skin_fx_slot, SkinFxConfig};
-use crate::wgs::WgsArchive;
+use crate::expressive_tts::{SkinFxConfig, resolve_skin_fx_slot};
 #[cfg(test)]
 use crate::wgs::FLAG_HAS_EXPRESSIVE_VOICE;
+use crate::wgs::WgsArchive;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -331,13 +331,13 @@ fn validate_manifest_basics(manifest: &SkinManifest) -> Result<(), SkinError> {
             resolve_skin_fx_slot(slot)
                 .map_err(|e| SkinError::Validation(format!("Skin '{}': {e}", manifest.id)))?;
         }
-        if let Some(glitch) = params.skin_fx_glitch {
-            if !glitch.is_finite() || !(0.0..=1.0).contains(&glitch) {
-                return Err(SkinError::Validation(format!(
-                    "Skin '{}': skin_fx_glitch must be finite and in 0.0..=1.0, got {glitch}",
-                    manifest.id
-                )));
-            }
+        if let Some(glitch) = params.skin_fx_glitch
+            && (!glitch.is_finite() || !(0.0..=1.0).contains(&glitch))
+        {
+            return Err(SkinError::Validation(format!(
+                "Skin '{}': skin_fx_glitch must be finite and in 0.0..=1.0, got {glitch}",
+                manifest.id
+            )));
         }
     }
     Ok(())
@@ -668,8 +668,8 @@ impl SkinManager {
 mod tests {
     use super::*;
     use crate::wgs::{
-        crc32_ieee, CODEC_RAW, CODEC_ZSTD, FLAG_HAS_THEME_CSS, FLAG_HAS_VOICE, KIND_CSS,
-        KIND_FRAME, KIND_MANIFEST, KIND_SAFETENSORS, WGS_ALIGNMENT, WGS_MAGIC,
+        CODEC_RAW, CODEC_ZSTD, FLAG_HAS_THEME_CSS, FLAG_HAS_VOICE, KIND_CSS, KIND_FRAME,
+        KIND_MANIFEST, KIND_SAFETENSORS, WGS_ALIGNMENT, WGS_MAGIC, crc32_ieee,
     };
     use tempfile::TempDir;
 

@@ -12,7 +12,7 @@
 //! Deterministic PCG32 / ChaCha12 Ziggurat Gaussian noise RNG with optional
 //! per-axis rejection clamp and isotropic 32-D spherical L2 norm ceiling.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use rand::{RngCore, SeedableRng};
 use rand_distr::{Distribution, StandardNormal};
 use serde::{Deserialize, Serialize};

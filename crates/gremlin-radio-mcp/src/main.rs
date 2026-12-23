@@ -11,11 +11,13 @@
 
 //! Pandora radio MCP server and background audio daemon.
 
+#![forbid(unsafe_code)]
+
 use gremlin_protocol::creds;
 use gremlin_protocol::radio::{DaemonCommand, DaemonResponse, RadioPlayerState, StationEntry};
 use pandora::{PandoraClient, PandoraError, StationInfo, TrackInfo};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::env;
 use std::fs;
@@ -210,10 +212,10 @@ impl DaemonEngine {
         if let Some(exact_id) = self.stations.iter().find(|s| s.id == q) {
             return Some(exact_id.clone());
         }
-        if let Ok(idx) = q.parse::<usize>() {
-            if let Some(st) = self.stations.get(idx) {
-                return Some(st.clone());
-            }
+        if let Ok(idx) = q.parse::<usize>()
+            && let Some(st) = self.stations.get(idx)
+        {
+            return Some(st.clone());
         }
         let q_lower = q.to_ascii_lowercase();
         self.stations
@@ -436,14 +438,14 @@ fn persist_startup_error(data_dir: &Path, port_file: &Path, err: &RadioDaemonErr
             "Failed to persist radio daemon startup error state"
         );
     }
-    if let Err(rm_err) = fs::remove_file(port_file) {
-        if rm_err.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(
-                path = %port_file.display(),
-                error = %rm_err,
-                "Failed to remove stale radio_daemon.port"
-            );
-        }
+    if let Err(rm_err) = fs::remove_file(port_file)
+        && rm_err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(
+            path = %port_file.display(),
+            error = %rm_err,
+            "Failed to remove stale radio_daemon.port"
+        );
     }
 }
 

@@ -24,9 +24,9 @@ mod text;
 mod tokenizer;
 mod weights;
 
-pub use self::config::{Config as PocketConfig, FlowType, CONFIGS as POCKET_CONFIGS};
+pub use self::config::{CONFIGS as POCKET_CONFIGS, Config as PocketConfig, FlowType};
 pub use self::defaults::{
-    get_default_voice_for_language, predefined_voice_names, MAX_TOKEN_PER_CHUNK,
+    MAX_TOKEN_PER_CHUNK, get_default_voice_for_language, predefined_voice_names,
 };
 pub use self::download::set_progress_listener;
 pub use self::model::{GenerationParams, LoadOptions, TtsModel, VoiceState};

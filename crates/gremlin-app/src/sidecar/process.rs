@@ -11,12 +11,12 @@
 
 //! Local `llama-server` process lifecycle and GGUF validation.
 
-use crate::config::{resolve_data_dir, AppConfig};
+use crate::config::{AppConfig, resolve_data_dir};
 use crate::job_object::assign_child_to_daemon_job;
 use crate::logging::read_tail_lines;
 use crate::sidecar::{
-    silent_command, RunningSidecar, SidecarError, SidecarPreflight, SidecarStatus,
-    SidecarSupervisor,
+    RunningSidecar, SidecarError, SidecarPreflight, SidecarStatus, SidecarSupervisor,
+    silent_command,
 };
 use std::fs::{self, File};
 use std::io::Read;
@@ -160,10 +160,10 @@ impl SidecarSupervisor {
 
     /// Updates the `last_active` timestamp on the running `llama-server` child, if any.
     pub fn touch_activity(&self) {
-        if let Ok(mut guard) = self.state.lock() {
-            if let Some(running) = guard.as_mut() {
-                running.last_active = Instant::now();
-            }
+        if let Ok(mut guard) = self.state.lock()
+            && let Some(running) = guard.as_mut()
+        {
+            running.last_active = Instant::now();
         }
     }
 
@@ -184,10 +184,10 @@ impl SidecarSupervisor {
 
     /// Returns the cached preflight outcome, computing it once until invalidated by config changes (`WG-PAT-008`).
     pub(crate) fn cached_preflight_summary(&self) -> Result<(), String> {
-        if let Ok(guard) = self.cached_preflight.lock() {
-            if let Some(cached) = guard.as_ref() {
-                return cached.clone();
-            }
+        if let Ok(guard) = self.cached_preflight.lock()
+            && let Some(cached) = guard.as_ref()
+        {
+            return cached.clone();
         }
         let result = self
             .preflight_check()
@@ -212,7 +212,7 @@ impl SidecarSupervisor {
                     idle_seconds: None,
                     preflight_ok: false,
                     preflight_error: Some(e.to_string()),
-                }
+                };
             }
         };
         let preflight = self.cached_preflight_summary();
@@ -400,11 +400,7 @@ impl SidecarSupervisor {
             let is_idle = guard
                 .as_ref()
                 .is_some_and(|running| running.last_active.elapsed() >= ttl);
-            if is_idle {
-                guard.take()
-            } else {
-                None
-            }
+            if is_idle { guard.take() } else { None }
         });
         let reaped_sidecar = if let Some(running) = victim {
             terminate_sidecar_child(running, "idle reap");
@@ -437,10 +433,10 @@ fn inspect_running_sidecar(
 }
 
 fn terminate_sidecar_child(mut running: RunningSidecar, context: &str) {
-    if let Err(err) = running.child.kill() {
-        if err.kind() != std::io::ErrorKind::InvalidInput {
-            tracing::warn!(error = %err, "Failed to kill llama-server during {context}");
-        }
+    if let Err(err) = running.child.kill()
+        && err.kind() != std::io::ErrorKind::InvalidInput
+    {
+        tracing::warn!(error = %err, "Failed to kill llama-server during {context}");
     }
     if let Err(err) = running.child.wait() {
         tracing::warn!(error = %err, "Failed to wait on llama-server during {context}");

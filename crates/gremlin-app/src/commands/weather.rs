@@ -13,18 +13,18 @@
 //! Tauri IPC handlers for weather location settings, OpenStreetMap Nominatim geocoding,
 //! and background MET Norway (`api.met.no`) badge refreshes.
 
+use crate::AppState;
 #[cfg(test)]
 use crate::config::AppPaths;
-use crate::config::{resolve_data_dir, AppConfig};
-use crate::AppState;
+use crate::config::{AppConfig, resolve_data_dir};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::Notify;

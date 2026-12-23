@@ -12,14 +12,14 @@
 //! GGUF model and `llama.cpp` sidecar binary installer.
 
 use crate::config::{resolve_data_dir, resolve_repo_root};
-use crate::sidecar::{validate_gguf_file, SidecarError, SidecarSupervisor};
+use crate::sidecar::{SidecarError, SidecarSupervisor, validate_gguf_file};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, File};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+use tokio::io::AsyncWriteExt;
 
 const MAX_RELEASES_JSON_BYTES: usize = 4 * 1024 * 1024;
 
@@ -541,19 +541,27 @@ impl SidecarSupervisor {
             )));
         };
 
-        fs::create_dir_all(&models_dir).map_err(|source| SidecarError::Io {
-            context: format!("Failed to create models dir {}", models_dir.display()),
-            source,
-        })?;
+        tokio::fs::create_dir_all(&models_dir)
+            .await
+            .map_err(|source| SidecarError::Io {
+                context: format!("Failed to create models dir {}", models_dir.display()),
+                source,
+            })?;
 
         let dest = models_dir.join(profile.filename);
-        if validate_gguf_file(&dest).is_ok() {
+        let dest_check = dest.clone();
+        let already_valid =
+            tokio::task::spawn_blocking(move || validate_gguf_file(&dest_check).is_ok())
+                .await
+                .unwrap_or(false);
+        if already_valid {
+            let downloaded_bytes = tokio::fs::metadata(&dest).await.map_or(0, |m| m.len());
             let _ = app.emit(
                 "gremlin://model-download-progress",
                 ModelDownloadProgress {
                     key: profile.key.to_string(),
                     filename: profile.filename.to_string(),
-                    downloaded_bytes: fs::metadata(&dest).map_or(0, |m| m.len()),
+                    downloaded_bytes,
                     total_bytes: None,
                     percent: Some(100),
                     done: true,
@@ -587,10 +595,12 @@ impl SidecarSupervisor {
         let total_bytes = resp.content_length();
         let part = dest.with_extension("gguf.part");
         let mut part_guard = PartFileGuard::new(part.clone());
-        let mut out = File::create(&part).map_err(|source| SidecarError::Io {
-            context: format!("Failed to create {}", part.display()),
-            source,
-        })?;
+        let mut out = tokio::fs::File::create(&part)
+            .await
+            .map_err(|source| SidecarError::Io {
+                context: format!("Failed to create {}", part.display()),
+                source,
+            })?;
         let mut downloaded: u64 = 0;
         let mut last_emit = Instant::now();
 
@@ -600,10 +610,12 @@ impl SidecarSupervisor {
                 profile.filename
             ))
         })? {
-            out.write_all(&chunk).map_err(|source| SidecarError::Io {
-                context: format!("Disk write error on {}", part.display()),
-                source,
-            })?;
+            out.write_all(&chunk)
+                .await
+                .map_err(|source| SidecarError::Io {
+                    context: format!("Disk write error on {}", part.display()),
+                    source,
+                })?;
             downloaded += chunk.len() as u64;
             if last_emit.elapsed() >= Duration::from_millis(250) {
                 last_emit = Instant::now();
@@ -623,25 +635,33 @@ impl SidecarSupervisor {
                 );
             }
         }
-        out.flush().map_err(|source| SidecarError::Io {
+        out.flush().await.map_err(|source| SidecarError::Io {
             context: format!("Failed to flush {}", part.display()),
             source,
         })?;
         drop(out);
 
-        if let Err(e) = validate_gguf_file(&part) {
+        let part_verify = part.clone();
+        let verify_res = tokio::task::spawn_blocking(move || validate_gguf_file(&part_verify))
+            .await
+            .map_err(|e| {
+                SidecarError::InvalidInput(format!("GGUF verification task failed: {e}"))
+            })?;
+        if let Err(e) = verify_res {
             return Err(SidecarError::InvalidInput(format!(
                 "Downloaded file failed GGUF verification: {e}"
             )));
         }
-        fs::rename(&part, &dest).map_err(|source| SidecarError::Io {
-            context: format!(
-                "Failed to finalize model {} -> {}",
-                part.display(),
-                dest.display()
-            ),
-            source,
-        })?;
+        tokio::fs::rename(&part, &dest)
+            .await
+            .map_err(|source| SidecarError::Io {
+                context: format!(
+                    "Failed to finalize model {} -> {}",
+                    part.display(),
+                    dest.display()
+                ),
+                source,
+            })?;
         part_guard.defuse();
 
         let _ = app.emit(
@@ -656,6 +676,79 @@ impl SidecarSupervisor {
             },
         );
         Ok(profile.filename.to_string())
+    }
+
+    async fn download_and_extract_backend_asset(
+        api_client: &reqwest::Client,
+        app: &AppHandle,
+        preset_name: &str,
+        dest_dir: &Path,
+        asset: (&str, &str),
+    ) -> Result<(), SidecarError> {
+        let (asset_name, asset_url) = asset;
+        let part = dest_dir.join(format!("{asset_name}.part"));
+        let _part_guard = PartFileGuard::new(part.clone());
+        let mut resp = api_client
+            .get(asset_url)
+            .header("User-Agent", "word-gremlin/0.1")
+            .send()
+            .await
+            .map_err(|e| SidecarError::Http(format!("Failed to download {asset_name}: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(SidecarError::Http(format!(
+                "Backend download failed with HTTP {} for {asset_url}",
+                resp.status()
+            )));
+        }
+        let total_bytes = resp.content_length();
+        let mut out = tokio::fs::File::create(&part)
+            .await
+            .map_err(|source| SidecarError::Io {
+                context: format!("Failed to create {}", part.display()),
+                source,
+            })?;
+        let mut downloaded: u64 = 0;
+        let mut last_emit = Instant::now();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            SidecarError::Http(format!("Stream error downloading {asset_name}: {e}"))
+        })? {
+            out.write_all(&chunk)
+                .await
+                .map_err(|source| SidecarError::Io {
+                    context: format!("Disk write error on {}", part.display()),
+                    source,
+                })?;
+            downloaded += chunk.len() as u64;
+            emit_backend_progress_if_due(
+                app,
+                preset_name,
+                asset_name,
+                downloaded,
+                total_bytes,
+                &mut last_emit,
+            );
+        }
+        out.flush().await.map_err(|source| SidecarError::Io {
+            context: format!("Failed to flush {}", part.display()),
+            source,
+        })?;
+        drop(out);
+
+        if !Path::new(asset_name)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        {
+            return Err(SidecarError::Zip(format!(
+                "Unsupported archive format for {asset_name} (expected .zip)"
+            )));
+        }
+        let zip_part = part.clone();
+        let zip_dest = dest_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || extract_zip_safely(&zip_part, &zip_dest))
+            .await
+            .map_err(|e| SidecarError::Zip(format!("ZIP extraction task failed: {e}")))??;
+        let _ = tokio::fs::remove_file(&part).await;
+        Ok(())
     }
 
     /// Downloads and extracts a `llama.cpp` release archive for `backend_name` and returns `(server_exe, n_gpu_layers, tag)`.
@@ -726,67 +819,22 @@ impl SidecarSupervisor {
         let (tag_name, downloads) = select_backend_release(&releases_json, preset)?;
 
         let dest_dir = resolve_data_dir().join("backends").join(preset.name);
-        fs::create_dir_all(&dest_dir).map_err(|source| SidecarError::Io {
-            context: format!("Failed to create backend dir {}", dest_dir.display()),
-            source,
-        })?;
+        tokio::fs::create_dir_all(&dest_dir)
+            .await
+            .map_err(|source| SidecarError::Io {
+                context: format!("Failed to create backend dir {}", dest_dir.display()),
+                source,
+            })?;
 
         for (asset_name, asset_url) in downloads {
-            let part = dest_dir.join(format!("{asset_name}.part"));
-            let _part_guard = PartFileGuard::new(part.clone());
-            let mut resp = api_client
-                .get(&asset_url)
-                .header("User-Agent", "word-gremlin/0.1")
-                .send()
-                .await
-                .map_err(|e| SidecarError::Http(format!("Failed to download {asset_name}: {e}")))?;
-            if !resp.status().is_success() {
-                return Err(SidecarError::Http(format!(
-                    "Backend download failed with HTTP {} for {asset_url}",
-                    resp.status()
-                )));
-            }
-            let total_bytes = resp.content_length();
-            let mut out = File::create(&part).map_err(|source| SidecarError::Io {
-                context: format!("Failed to create {}", part.display()),
-                source,
-            })?;
-            let mut downloaded: u64 = 0;
-            let mut last_emit = Instant::now();
-            while let Some(chunk) = resp.chunk().await.map_err(|e| {
-                SidecarError::Http(format!("Stream error downloading {asset_name}: {e}"))
-            })? {
-                out.write_all(&chunk).map_err(|source| SidecarError::Io {
-                    context: format!("Disk write error on {}", part.display()),
-                    source,
-                })?;
-                downloaded += chunk.len() as u64;
-                emit_backend_progress_if_due(
-                    app,
-                    preset.name,
-                    &asset_name,
-                    downloaded,
-                    total_bytes,
-                    &mut last_emit,
-                );
-            }
-            out.flush().map_err(|source| SidecarError::Io {
-                context: format!("Failed to flush {}", part.display()),
-                source,
-            })?;
-            drop(out);
-
-            if Path::new(&asset_name)
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
-            {
-                extract_zip_safely(&part, &dest_dir)?;
-            } else {
-                return Err(SidecarError::Zip(format!(
-                    "Unsupported archive format for {asset_name} (expected .zip)"
-                )));
-            }
-            let _ = fs::remove_file(&part);
+            Self::download_and_extract_backend_asset(
+                &api_client,
+                app,
+                preset.name,
+                &dest_dir,
+                (&asset_name, &asset_url),
+            )
+            .await?;
         }
 
         let server_exe = find_llama_server_exe(&dest_dir).ok_or_else(|| {

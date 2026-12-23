@@ -15,22 +15,24 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use ptts::tts_model::{TTSModel, TTSState};
 use xn::{BackendQ, Tensor};
 
 use crate::expressive_tts::dsp::MasterProfile;
 use crate::expressive_tts::hybrid::{
-    apply_hidden_hook, step_envelope, ActiveHiddenNudge, HiddenHookParams, HybridMode,
-    HybridRuntimeConfig, ALPHA_MAX, ALPHA_MIN,
+    ALPHA_MAX, ALPHA_MIN, ActiveHiddenNudge, HiddenHookParams, HybridMode, HybridRuntimeConfig,
+    apply_hidden_hook, step_envelope,
 };
 use crate::expressive_tts::manifest::SAMPLE_RATE;
 use crate::expressive_tts::rng::{CpuNoiseRng, RngConfig};
-use crate::expressive_tts::skin::{mix_to_sliders, LoadedExpressiveVoice, PromptCache, SteerMode};
-use crate::expressive_tts::skin_fx::{apply_post_synth_fx, SkinFxConfig};
+use crate::expressive_tts::skin::{
+    CachedPrompt, LoadedExpressiveVoice, PromptCache, SteerMode, mix_to_sliders,
+};
+use crate::expressive_tts::skin_fx::{SkinFxConfig, apply_post_synth_fx};
 use crate::expressive_tts::tags::{
-    canonical_emotion, parse_tagged_stream, prepare_text_for_tts, split_inner_clauses, ClauseBreak,
-    EmotionWeight,
+    ClauseBreak, ClauseChunk, EmotionWeight, canonical_emotion, parse_tagged_stream,
+    prepare_text_for_tts, split_inner_clauses,
 };
 
 /// Maximum queued Mimi latents decoded together in one batched call.
@@ -385,26 +387,27 @@ where
                 let clauses = split_inner_clauses(&seg.text);
                 let is_last_seg = idx + 1 >= segments.len();
 
-                synth_segment_clauses(
+                let mut seg_ctx = SegmentSynthCtx {
                     model,
                     voice,
                     cached,
                     is_hit,
-                    &clauses,
-                    &pause_weights,
+                    clauses: &clauses,
+                    pause_weights: &pause_weights,
                     idx,
-                    segments.len(),
+                    total_segs: segments.len(),
                     is_last_seg,
                     eff_temp,
                     eff_alpha,
                     rng_cfg,
-                    active_nudge.as_ref(),
-                    &mut pace,
+                    active_nudge: active_nudge.as_ref(),
+                    pace: &mut pace,
                     utterance_turn,
-                    &mut chunk_idx,
-                    &job_tx,
+                    chunk_idx: &mut chunk_idx,
+                    job_tx: &job_tx,
                     stop,
-                )?;
+                };
+                synth_segment_clauses(&mut seg_ctx)?;
             }
             Ok(())
         })();
@@ -645,82 +648,83 @@ fn resolve_mood_vec(
     Ok(Some(voice.predict_head_b_mood(&sliders)?))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    clippy::fn_params_excessive_bools,
-    reason = "Segment clause synthesis helper forwards shared streaming state, pace tracker, and channel"
-)]
-fn synth_segment_clauses<Q: BackendQ<T = f32, B = xn::CpuDevice>>(
-    model: &TTSModel<Q>,
-    voice: &LoadedExpressiveVoice,
-    cached: &super::skin::CachedPrompt<Q>,
+struct SegmentSynthCtx<'a, Q: BackendQ<T = f32, B = xn::CpuDevice>> {
+    model: &'a TTSModel<Q>,
+    voice: &'a LoadedExpressiveVoice,
+    cached: &'a CachedPrompt<Q>,
     is_hit: bool,
-    clauses: &[super::tags::ClauseChunk],
-    pause_weights: &[(&str, f32)],
+    clauses: &'a [ClauseChunk],
+    pause_weights: &'a [(&'a str, f32)],
     idx: usize,
     total_segs: usize,
     is_last_seg: bool,
     eff_temp: f32,
     eff_alpha: f32,
     rng_cfg: RngConfig,
-    active_nudge: Option<&ActiveHiddenNudge<'_>>,
-    pace: &mut PaceTracker,
+    active_nudge: Option<&'a ActiveHiddenNudge<'a>>,
+    pace: &'a mut PaceTracker,
     utterance_turn: u64,
-    chunk_idx: &mut u64,
-    job_tx: &std::sync::mpsc::SyncSender<RawClauseJob>,
-    stop: &AtomicBool,
+    chunk_idx: &'a mut u64,
+    job_tx: &'a std::sync::mpsc::SyncSender<RawClauseJob>,
+    stop: &'a AtomicBool,
+}
+
+fn synth_segment_clauses<Q: BackendQ<T = f32, B = xn::CpuDevice>>(
+    ctx: &mut SegmentSynthCtx<'_, Q>,
 ) -> Result<()> {
-    for (c_idx, clause) in clauses.iter().enumerate() {
-        if stop.load(Ordering::Relaxed) {
+    for (c_idx, clause) in ctx.clauses.iter().enumerate() {
+        if ctx.stop.load(Ordering::Relaxed) {
             break;
         }
         let clause_t0 = Instant::now();
-        let clause_seed = rng_cfg
+        let clause_seed = ctx
+            .rng_cfg
             .seed
-            .wrapping_add((idx as u64) * 31)
+            .wrapping_add((ctx.idx as u64) * 31)
             .wrapping_add(c_idx as u64);
         let (mut clause_pcm, gen_frames) = synthesize_from_primed_state_with_nudge(
-            model,
-            &cached.primed_state,
-            cached.frames,
+            ctx.model,
+            &ctx.cached.primed_state,
+            ctx.cached.frames,
             &clause.text,
             clause_seed,
-            eff_temp,
-            rng_cfg,
-            active_nudge,
-            stop,
+            ctx.eff_temp,
+            ctx.rng_cfg,
+            ctx.active_nudge,
+            ctx.stop,
         )?;
-        if stop.load(Ordering::Relaxed) || clause_pcm.is_empty() {
+        if ctx.stop.load(Ordering::Relaxed) || clause_pcm.is_empty() {
             break;
         }
-        let trim_tail = !is_last_seg || (clause.after_break != ClauseBreak::End);
+        let trim_tail = !ctx.is_last_seg || (clause.after_break != ClauseBreak::End);
         let timing = analyze_and_trim_clause(&mut clause_pcm, clause.word_count, trim_tail);
-        pace.update(&timing);
+        ctx.pace.update(&timing);
 
         let pause_ms = if clause.after_break != ClauseBreak::End {
-            pace.inner_pause_ms(clause.after_break, timing.voiced_s)
-        } else if !is_last_seg {
-            pace.segment_pause_ms(voice, pause_weights, timing.voiced_s)
+            ctx.pace.inner_pause_ms(clause.after_break, timing.voiced_s)
+        } else if !ctx.is_last_seg {
+            ctx.pace
+                .segment_pause_ms(ctx.voice, ctx.pause_weights, timing.voiced_s)
         } else {
             0
         };
 
         tracing::info!(
-            seg = idx + 1,
-            total_segs,
+            seg = ctx.idx + 1,
+            total_segs = ctx.total_segs,
             clause = c_idx + 1,
-            total_clauses = clauses.len(),
-            cache = if is_hit && c_idx == 0 {
+            total_clauses = ctx.clauses.len(),
+            cache = if ctx.is_hit && c_idx == 0 {
                 "HIT"
             } else if c_idx > 0 {
                 "REUSE"
             } else {
                 "MISS"
             },
-            mix = %cached.mix_summary,
-            eff_alpha = format_args!("{eff_alpha:.2}"),
+            mix = %ctx.cached.mix_summary,
+            eff_alpha = format_args!("{:.2}", ctx.eff_alpha),
             gen_frames,
-            temp = format_args!("{eff_temp:.2}"),
+            temp = format_args!("{:.2}", ctx.eff_temp),
             pause_ms,
             elapsed_ms = clause_t0.elapsed().as_millis(),
             "Synthesized expressive clause"
@@ -729,10 +733,10 @@ fn synth_segment_clauses<Q: BackendQ<T = f32, B = xn::CpuDevice>>(
         let job = RawClauseJob {
             pcm: clause_pcm,
             pause_ms,
-            turn: utterance_turn.wrapping_add(*chunk_idx),
+            turn: ctx.utterance_turn.wrapping_add(*ctx.chunk_idx),
         };
-        *chunk_idx = chunk_idx.wrapping_add(1);
-        if job_tx.send(job).is_err() {
+        *ctx.chunk_idx = ctx.chunk_idx.wrapping_add(1);
+        if ctx.job_tx.send(job).is_err() {
             break;
         }
     }

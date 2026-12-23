@@ -46,7 +46,8 @@ Default settings live in the immutable [`config.default.json`](../config.default
 | `llm.top_k` | `number` | `40` | Local Top-K sampling cutoff (`1`–`200`). |
 | `llm.top_p` | `number` | `0.9` | Local nucleus sampling `top_p` (`0.05`–`1.0`). |
 | `llm.max_tokens` | `number` | `2048` | Local max completion tokens (`64`–`8192`). |
-| `llm.reasoning_budget` | `number` | `384` | Token budget cap for local reasoning/thinking models. |
+| `llm.thinking_enabled` | `bool` | `false` | Enables local reasoning (`Think (local reasoning)` toggle in Settings → LLM & Models); passes `--reasoning auto\|off` to `llama-server` and sends `enable_thinking: false` when off. |
+| `llm.reasoning_budget` | `number` | `384` | Token budget cap (`0`–`2048`) for local reasoning/thinking models when `llm.thinking_enabled` is `true` (sent as `0` when disabled). |
 | `llm.model_filename` | `string` | `"Qwen3.5-2B-Q4_K_M.gguf"` | Exact `.gguf` filename inside `llm.models_dir`. |
 | `llm.models_dir` | `string` | `".word-gremlin/models"` | Directory containing local `.gguf` models. |
 | `llm.active_backend` | `string` | `"vulkan"` | Key into `llm.backends` (`vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, `openvino`). |

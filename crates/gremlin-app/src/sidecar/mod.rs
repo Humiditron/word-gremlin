@@ -11,7 +11,7 @@
 
 //! Sidecar LLM supervisor, MCP tool-call logging, and idle reaper.
 
-use crate::config::{resolve_data_dir, AppConfig, ConfigError, IdleSeconds};
+use crate::config::{AppConfig, ConfigError, IdleSeconds, resolve_data_dir};
 use crate::logging::MAX_LOG_BYTES;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,10 +33,10 @@ mod installer;
 mod mcp;
 mod process;
 
-pub use self::installer::{ModelProfileStatus, BACKEND_PRESETS};
+pub use self::installer::{BACKEND_PRESETS, ModelProfileStatus};
 pub use self::mcp::{
-    add_user_mcp_server, remove_user_mcp_server, resolve_radio_mcp_binary, McpOverview,
-    McpSessionPool,
+    McpOverview, McpSessionPool, add_user_mcp_server, remove_user_mcp_server,
+    resolve_radio_mcp_binary,
 };
 pub use self::process::validate_gguf_file;
 
@@ -546,13 +546,13 @@ impl SidecarSupervisor {
     }
 
     pub fn delete_chat_message(&self, role: &str, content: &str) {
-        if let Ok(mut h) = self.chat_history.lock() {
-            if let Some(pos) = h.iter().rposition(|(u, a)| match role {
+        if let Ok(mut h) = self.chat_history.lock()
+            && let Some(pos) = h.iter().rposition(|(u, a)| match role {
                 "user" => u == content,
                 _ => a == content,
-            }) {
-                h.remove(pos);
-            }
+            })
+        {
+            h.remove(pos);
         }
     }
 
@@ -595,10 +595,10 @@ pub fn log_tool_call(record: &ToolCallRecord) {
     };
     let log_path = resolve_data_dir().join("mcp_tool_calls.log");
     rotate_mcp_log_if_needed(&log_path, line.len() as u64 + 1);
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {
-        if let Err(err) = writeln!(f, "{line}") {
-            tracing::warn!(error = %err, "Failed to write MCP tool call log");
-        }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path)
+        && let Err(err) = writeln!(f, "{line}")
+    {
+        tracing::warn!(error = %err, "Failed to write MCP tool call log");
     }
 }
 
@@ -639,10 +639,10 @@ pub fn truncate_logically(text: &str, max_chars: usize) -> String {
         }
     }
 
-    if let Some(end_idx) = last_sentence_end {
-        if end_idx >= (prefix.len() * 2) / 5 {
-            return prefix[..end_idx].trim_end().to_string();
-        }
+    if let Some(end_idx) = last_sentence_end
+        && end_idx >= (prefix.len() * 2) / 5
+    {
+        return prefix[..end_idx].trim_end().to_string();
     }
 
     if let Some(ws_idx) = prefix.rfind(char::is_whitespace) {
@@ -696,7 +696,8 @@ pub fn spawn_idle_reaper(
                     if shutdown.load(Ordering::Relaxed) {
                         break;
                     }
-                    supervisor.reap_if_idle(ttl);
+                    let sup = Arc::clone(&supervisor);
+                    let _ = tokio::task::spawn_blocking(move || sup.reap_if_idle(ttl)).await;
                 }
                 () = shutdown_notify.notified() => {
                     break;

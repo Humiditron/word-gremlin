@@ -16,19 +16,19 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use ptts::tts_model::{TTSModel, TTSState};
 use safetensors::SafeTensors;
 use serde::{Deserialize, Serialize};
 use xn::{BackendQ, Tensor};
 
 use crate::expressive_tts::hybrid::{HeadBMlp, HybridMode, HybridRuntimeConfig, ModelProfile};
-use crate::expressive_tts::manifest::{VoiceManifest, DEFAULT_VAR_GAIN, EMOTION_AXES, IN_DIM};
+use crate::expressive_tts::manifest::{DEFAULT_VAR_GAIN, EMOTION_AXES, IN_DIM, VoiceManifest};
 use crate::expressive_tts::math::{
-    bures_barycenter_steer, coral_align_frames, effective_convex_weights, frechet_mean_sphere,
-    normalize_unit, spherical_exp, spherical_log, PromptDistView, SpeakerSubspace, ThinCovFactor,
+    PromptDistView, SpeakerSubspace, ThinCovFactor, bures_barycenter_steer, coral_align_frames,
+    effective_convex_weights, frechet_mean_sphere, normalize_unit, spherical_exp, spherical_log,
 };
-use crate::expressive_tts::tags::{canonical_emotion, percent_to_tier, EmotionWeight};
+use crate::expressive_tts::tags::{EmotionWeight, canonical_emotion, percent_to_tier};
 use crate::skins::ExpressiveVoicePackBytes;
 
 /// Steering algorithm used when mixing multiple emotions or slider weights.

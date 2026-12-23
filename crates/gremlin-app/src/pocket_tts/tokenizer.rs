@@ -13,7 +13,7 @@
 //! `tokenizer.json`, picked from the config's `tokenizer` field or the file's suffix.
 
 use crate::pocket_tts::download::download_if_necessary;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::sync::Arc;
 
 pub enum Tokenizer {

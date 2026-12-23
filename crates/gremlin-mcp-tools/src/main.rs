@@ -11,8 +11,10 @@
 
 //! Built-in Word Gremlin stdio MCP server for web, shell, and file tools.
 
-use rusqlite::{params, Connection};
-use serde_json::{json, Value};
+#![forbid(unsafe_code)]
+
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -388,12 +390,10 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError
         "SELECT lemma FROM lexicon WHERE word = ?1",
         params![word],
         |r| r.get::<_, String>(0),
-    ) {
-        if !lemma.is_empty() {
-            if let Some(found) = query_entry(&lemma)? {
-                return Ok(found);
-            }
-        }
+    ) && !lemma.is_empty()
+        && let Some(found) = query_entry(&lemma)?
+    {
+        return Ok(found);
     }
 
     let mut ustmt = conn
@@ -718,10 +718,10 @@ fn truncate_logically(text: &str, max_chars: usize) -> String {
         }
     }
 
-    if let Some(end_idx) = last_sentence_end {
-        if end_idx >= (prefix.len() * 2) / 5 {
-            return prefix[..end_idx].trim_end().to_string();
-        }
+    if let Some(end_idx) = last_sentence_end
+        && end_idx >= (prefix.len() * 2) / 5
+    {
+        return prefix[..end_idx].trim_end().to_string();
     }
 
     if let Some(ws_idx) = prefix.rfind(char::is_whitespace) {
@@ -1236,10 +1236,12 @@ mod tests {
             .await
             .expect("resp");
         assert_eq!(resp["result"]["isError"], true);
-        assert!(resp["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or("")
-            .contains("disabled"));
+        assert!(
+            resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("disabled")
+        );
 
         let free_dict_sample = json!([{
             "word": "hello",
@@ -1300,10 +1302,12 @@ mod tests {
             .await
             .expect("resp");
         assert_eq!(list_resp["result"]["isError"], false);
-        assert!(list_resp["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or("")
-            .contains("Test note line"));
+        assert!(
+            list_resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Test note line")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

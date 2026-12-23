@@ -16,12 +16,12 @@
 //! Settings UI dropdowns. Every active slot executes strictly post-synthesis
 //! and hands its `f64` output directly to `SPEC-DSP-ORCH-001` Slots `S8–S9`.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
 use crate::expressive_tts::dsp::{
-    apply_loudness_and_limiter_f64, apply_master_profile, MasterProfile,
+    MasterProfile, apply_loudness_and_limiter_f64, apply_master_profile,
 };
-use crate::expressive_tts::proto_vox::{mix_utterance_seed, process_core_f64, ProtoVoxConfig};
+use crate::expressive_tts::proto_vox::{ProtoVoxConfig, mix_utterance_seed, process_core_f64};
 
 /// Total number of slots in the built-in skin-only character FX table (`1..=32`).
 pub const SKIN_FX_TABLE_SLOTS: u8 = 32;

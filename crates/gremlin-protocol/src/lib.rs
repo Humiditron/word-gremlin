@@ -12,6 +12,7 @@
 
 //! Shared IPC protocol types and encrypted credential storage for Word Gremlin.
 
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod creds;

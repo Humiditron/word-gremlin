@@ -1,4 +1,8 @@
-edition = "2021"
+edition = "2024"
+style_edition = "2024"
+max_width = 100
+fn_call_width = 60
+chain_width = 60
 # Nightly-only rustfmt options (uncomment if running `cargo +nightly fmt`):
 # comment_width = 120
 # format_code_in_doc_comments = true

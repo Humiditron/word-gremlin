@@ -13,9 +13,9 @@
 
 use crate::clipboard;
 use crate::lexical::LexicalReport;
-use crate::{notify_hittest_update, track_worker_handle, AppState, HitRect};
-use std::sync::atomic::Ordering;
+use crate::{AppState, HitRect, notify_hittest_update, track_worker_handle};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use tauri::{State, WebviewWindow};
 
 /// Runs Tier 1 + Tier 2 lexical inspection on `text` and returns a spellcheck/grammar report.

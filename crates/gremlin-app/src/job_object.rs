@@ -28,9 +28,9 @@ pub fn assign_child_to_daemon_job(child: &Child) {
 #[cfg(windows)]
 mod windows_impl {
     use crate::win32_ffi::{
-        AssignProcessToJobObject, CloseHandle, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        AssignProcessToJobObject, CloseHandle, CreateJobObjectW,
+        JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
@@ -124,14 +124,14 @@ mod windows_impl {
     }
 
     pub fn assign(child: &Child) {
-        if let Some(job) = global_job() {
-            if let Err(err) = job.assign_child(child) {
-                tracing::warn!(
-                    pid = child.id(),
-                    error = %err,
-                    "Failed to assign child daemon to Windows Job Object"
-                );
-            }
+        if let Some(job) = global_job()
+            && let Err(err) = job.assign_child(child)
+        {
+            tracing::warn!(
+                pid = child.id(),
+                error = %err,
+                "Failed to assign child daemon to Windows Job Object"
+            );
         }
     }
 }

@@ -16,7 +16,7 @@
 //! - **Gaussian Wasserstein-2 (Bures) Barycenter** for multi-frame voice prompts.
 
 mod bures;
-pub use self::bures::{bures_barycenter_steer, PromptDistView};
+pub use self::bures::{PromptDistView, bures_barycenter_steer};
 
 mod coral;
 pub use self::coral::coral_align_frames;

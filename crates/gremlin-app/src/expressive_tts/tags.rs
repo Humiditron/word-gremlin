@@ -13,7 +13,7 @@
 //! clean UI text stripper, truncation sanitizer, clause splitter, and
 //! dynamic LLM system prompt addendum.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
 use crate::expressive_tts::manifest::EMOTION_AXES;
 

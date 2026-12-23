@@ -8,6 +8,7 @@ members = [
 ]
 
 [workspace.package]
+edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 
@@ -17,7 +18,19 @@ unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 
 [workspace.lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+cognitive_complexity = "deny"
 dbg_macro = "deny"
+expect_used = "deny"
+large_futures = "deny"
+panic = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+unimplemented = "deny"
+unwrap_in_result = "deny"
+unwrap_used = "deny"
+wildcard_imports = "deny"
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 cast_possible_truncation = "allow"

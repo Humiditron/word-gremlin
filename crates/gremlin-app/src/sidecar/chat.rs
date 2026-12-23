@@ -12,13 +12,13 @@
 //! Chat completion loop and multi-turn MCP tool execution.
 
 use crate::expressive_tts::{
-    sanitize_truncated_reply, strip_emotion_tags, PROSODY_SYSTEM_PROMPT_ADDENDUM,
+    PROSODY_SYSTEM_PROMPT_ADDENDUM, sanitize_truncated_reply, strip_emotion_tags,
 };
 use crate::sidecar::{
-    log_tool_call, make_tool_record, ChatReply, LlmReplyMetrics, RemoteModelInfo, RoutedToolCall,
-    SidecarError, SidecarSupervisor, ToolCallRecord,
+    ChatReply, LlmReplyMetrics, RemoteModelInfo, RoutedToolCall, SidecarError, SidecarSupervisor,
+    ToolCallRecord, log_tool_call, make_tool_record,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -125,43 +125,44 @@ impl SidecarSupervisor {
         bench_mode: bool,
     ) -> Result<ChatReply, SidecarError> {
         let cfg = self.config_snapshot()?;
-        if allow_tools && cfg.mcp.enabled {
-            if let Some((tool_name, args)) = parse_direct_tool_intent(prompt) {
-                if cfg.mcp.is_tool_enabled(&tool_name) {
-                    let t0 = Instant::now();
-                    let allow_web = self.is_allow_web();
-                    let res = self
-                        .mcp_executor
-                        .invoke_direct(&tool_name, &args, allow_web)
-                        .await;
-                    let rec = make_tool_record(
-                        "direct_router",
-                        &tool_name,
-                        &args,
-                        t0.elapsed().as_millis(),
-                        &res,
-                    );
-                    log_tool_call(&rec);
-                    let out = res?;
-                    if allow_tools && self.is_persist_context() {
-                        if let Ok(mut hist) = self.chat_history.lock() {
-                            hist.push((prompt.to_string(), out.clone()));
-                            if hist.len() > 3 {
-                                let excess = hist.len() - 3;
-                                hist.drain(0..excess);
-                            }
-                        }
-                    }
-                    return Ok(ChatReply {
-                        content: out,
-                        tts_content: None,
-                        used_mcp_tools: true,
-                        tool_calls: vec![rec],
-                        resolved_model: None,
-                        metrics: None,
-                    });
+        if allow_tools
+            && cfg.mcp.enabled
+            && let Some((tool_name, args)) = parse_direct_tool_intent(prompt)
+            && cfg.mcp.is_tool_enabled(&tool_name)
+        {
+            let t0 = Instant::now();
+            let allow_web = self.is_allow_web();
+            let res = self
+                .mcp_executor
+                .invoke_direct(&tool_name, &args, allow_web)
+                .await;
+            let rec = make_tool_record(
+                "direct_router",
+                &tool_name,
+                &args,
+                t0.elapsed().as_millis(),
+                &res,
+            );
+            log_tool_call(&rec);
+            let out = res?;
+            if allow_tools
+                && self.is_persist_context()
+                && let Ok(mut hist) = self.chat_history.lock()
+            {
+                hist.push((prompt.to_string(), out.clone()));
+                if hist.len() > 3 {
+                    let excess = hist.len() - 3;
+                    hist.drain(0..excess);
                 }
             }
+            return Ok(ChatReply {
+                content: out,
+                tts_content: None,
+                used_mcp_tools: true,
+                tool_calls: vec![rec],
+                resolved_model: None,
+                metrics: None,
+            });
         }
 
         self.ensure_started().await?;
@@ -207,41 +208,42 @@ impl SidecarSupervisor {
         }
 
         let mut messages = vec![json!({ "role": "system", "content": full_system_prompt })];
-        if allow_tools && self.is_persist_context() {
-            if let Ok(hist) = self.chat_history.lock() {
-                // Estimate prompt token budget (~3 chars/token) and drop oldest turns if needed
-                // so accumulated chat history never overflows local llama-server n_ctx.
-                let prompt_budget_tokens = if remote_cfg.is_none() {
-                    cfg.llm
-                        .ctx_size
-                        .max(8192)
-                        .saturating_sub(max_tokens)
-                        .max(1024) as usize
-                } else {
-                    16_384
-                };
-                let fixed_chars = full_system_prompt.len() + prompt.len() + 1200;
-                let max_hist_chars = prompt_budget_tokens
-                    .saturating_mul(3)
-                    .saturating_sub(fixed_chars);
-                let mut kept: Vec<(&str, &str)> = Vec::new();
-                let mut used_chars = 0usize;
-                for (u, a) in hist.iter().rev() {
-                    let pair_chars = u.len() + a.len() + 32;
-                    if used_chars + pair_chars > max_hist_chars {
-                        break;
-                    }
-                    used_chars += pair_chars;
-                    kept.push((u.as_str(), a.as_str()));
+        if allow_tools
+            && self.is_persist_context()
+            && let Ok(hist) = self.chat_history.lock()
+        {
+            // Estimate prompt token budget (~3 chars/token) and drop oldest turns if needed
+            // so accumulated chat history never overflows local llama-server n_ctx.
+            let prompt_budget_tokens = if remote_cfg.is_none() {
+                cfg.llm
+                    .ctx_size
+                    .max(8192)
+                    .saturating_sub(max_tokens)
+                    .max(1024) as usize
+            } else {
+                16_384
+            };
+            let fixed_chars = full_system_prompt.len() + prompt.len() + 1200;
+            let max_hist_chars = prompt_budget_tokens
+                .saturating_mul(3)
+                .saturating_sub(fixed_chars);
+            let mut kept: Vec<(&str, &str)> = Vec::new();
+            let mut used_chars = 0usize;
+            for (u, a) in hist.iter().rev() {
+                let pair_chars = u.len() + a.len() + 32;
+                if used_chars + pair_chars > max_hist_chars {
+                    break;
                 }
-                for (u, a) in kept.into_iter().rev() {
-                    messages.push(json!({ "role": "user", "content": u }));
-                    if expressive_prosody || !a.contains("[<") {
-                        messages.push(json!({ "role": "assistant", "content": a }));
-                    } else {
-                        let stripped = strip_emotion_tags(a);
-                        messages.push(json!({ "role": "assistant", "content": stripped }));
-                    }
+                used_chars += pair_chars;
+                kept.push((u.as_str(), a.as_str()));
+            }
+            for (u, a) in kept.into_iter().rev() {
+                messages.push(json!({ "role": "user", "content": u }));
+                if expressive_prosody || !a.contains("[<") {
+                    messages.push(json!({ "role": "assistant", "content": a }));
+                } else {
+                    let stripped = strip_emotion_tags(a);
+                    messages.push(json!({ "role": "assistant", "content": stripped }));
                 }
             }
         }
@@ -383,13 +385,14 @@ impl SidecarSupervisor {
                 } else {
                     (raw_content.clone(), None, raw_content)
                 };
-                if allow_tools && self.is_persist_context() {
-                    if let Ok(mut hist) = self.chat_history.lock() {
-                        hist.push((prompt.to_string(), history_content));
-                        if hist.len() > 3 {
-                            let excess = hist.len() - 3;
-                            hist.drain(0..excess);
-                        }
+                if allow_tools
+                    && self.is_persist_context()
+                    && let Ok(mut hist) = self.chat_history.lock()
+                {
+                    hist.push((prompt.to_string(), history_content));
+                    if hist.len() > 3 {
+                        let excess = hist.len() - 3;
+                        hist.drain(0..excess);
                     }
                 }
                 return Ok(ChatReply {
@@ -1200,9 +1203,11 @@ mod tests {
             .chat_completion("hello", "sys", false)
             .await
             .expect_err("404 data policy should fail");
-        assert!(err_404
-            .to_string()
-            .contains("openrouter.ai/settings/privacy"));
+        assert!(
+            err_404
+                .to_string()
+                .contains("openrouter.ai/settings/privacy")
+        );
     }
 
     #[tokio::test]

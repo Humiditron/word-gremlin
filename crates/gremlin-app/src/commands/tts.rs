@@ -11,14 +11,14 @@
 
 //! Tauri IPC commands for Pocket TTS synthesis and voice management.
 
+use crate::AppState;
 use crate::config::TtsConfig;
-use crate::expressive_tts::manifest::VoiceManifest;
 use crate::expressive_tts::MasterProfile;
+use crate::expressive_tts::manifest::VoiceManifest;
 use crate::skins::{ExpressiveVoicePackBytes, SkinManager, SkinVoiceParams};
 use crate::tts::{
     CustomVoiceSource, SpeakContext, TtsError, TtsStatus, TtsStreamEvent, TtsVoiceOption,
 };
-use crate::AppState;
 use serde::Deserialize;
 use tauri::State;
 
@@ -597,26 +597,28 @@ mod tests {
         );
 
         apply_clear_tts_settings_case(&mut tts);
-        assert!(apply_tts_settings_request(
-            &mut tts,
-            "gremlin",
-            SaveTtsSettingsRequest {
-                enabled: false,
-                auto_speak: false,
-                expressive_enabled: None,
-                dsp_profile: Some("invalid-preset".to_string()),
-                quant: None,
-                quantize_mimi: None,
-                randomize_seed: None,
-                voice: String::new(),
-                speed: None,
-                temperature: None,
-                sampler_decode_steps: None,
-                noise_clamp: None,
-                eos_threshold: None,
-            },
-        )
-        .is_err());
+        assert!(
+            apply_tts_settings_request(
+                &mut tts,
+                "gremlin",
+                SaveTtsSettingsRequest {
+                    enabled: false,
+                    auto_speak: false,
+                    expressive_enabled: None,
+                    dsp_profile: Some("invalid-preset".to_string()),
+                    quant: None,
+                    quantize_mimi: None,
+                    randomize_seed: None,
+                    voice: String::new(),
+                    speed: None,
+                    temperature: None,
+                    sampler_decode_steps: None,
+                    noise_clamp: None,
+                    eos_threshold: None,
+                },
+            )
+            .is_err()
+        );
     }
 
     #[test]

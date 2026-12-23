@@ -186,8 +186,9 @@ pub struct JobObjectExtendedLimitInformation {
 // kernel32.dll
 // ---------------------------------------------------------------------------
 
+// SAFETY: Signatures match the documented Win32 kernel32.dll C ABI on Windows.
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     pub fn GetCurrentThreadId() -> u32;
     pub fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
     pub fn CreateEventW(
@@ -213,8 +214,9 @@ extern "system" {
 // user32.dll
 // ---------------------------------------------------------------------------
 
+// SAFETY: Signatures match the documented Win32 user32.dll C ABI on Windows.
 #[link(name = "user32")]
-extern "system" {
+unsafe extern "system" {
     pub fn GetClipboardSequenceNumber() -> u32;
     pub fn IsClipboardFormatAvailable(format: u32) -> i32;
     pub fn AddClipboardFormatListener(hwnd: isize) -> i32;
@@ -286,7 +288,7 @@ extern "system" {
 
 #[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
-    use super::{JobObjectExtendedLimitInformation, INPUT, MSG, WNDCLASSEXW};
+    use super::{INPUT, JobObjectExtendedLimitInformation, MSG, WNDCLASSEXW};
     use std::mem::size_of;
 
     #[test]

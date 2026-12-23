@@ -77,15 +77,15 @@ fn build_fst(db_path: &PathBuf, out_path: &PathBuf) -> Result<usize, String> {
         .query([])
         .map_err(|e| format!("Failed to query lexicon table: {e}"))?;
 
-    if let Some(parent) = out_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| {
-                format!(
-                    "Failed to create output directory {}: {e}",
-                    parent.display()
-                )
-            })?;
-        }
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "Failed to create output directory {}: {e}",
+                parent.display()
+            )
+        })?;
     }
 
     let tmp_path = out_path.with_extension("fst.part");

@@ -31,7 +31,7 @@ Word Gremlin runs **local-first** with zero telemetry:
 3. **Tier 3 — Lazy Local LLM or Remote Provider + Dynamic MCP Tool Calling:**
    - **Local Sidecar (`llama-server`):** Starts on demand (`127.0.0.1:8088`) and automatically unloads after `idle_unload_seconds` (default `300s`). Supports in-app installation of `vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, and `openvino` backends from `ggml-org/llama.cpp` releases (Windows primary, with Linux/macOS asset matching).
    - **Remote Providers:** OpenAI-compatible routing for `openrouter`, `agnes`, and `gemini` (Google AI Studio) with live `/v1/models` browsing and per-model parameter intelligence.
-   - **LLM Sampling Controls:** Tune `temperature`, `top_k`, `top_p`, and `max_tokens` directly in **Settings → LLM & Models**.
+   - **LLM Sampling & Thinking Controls:** Tune `temperature`, `top_k`, `top_p`, `max_tokens`, and local reasoning (**Think** toggle + **Budget** slider) directly in **Settings → LLM & Models**.
 4. **Two-Section MCP Tools Manager (`Settings → MCP Tools Manager`):**
    - **Section A — Built-in Tools (`gremlin_tools`):** Toggle `mcp.enabled`, `allow_web`, and individual built-in tools (`dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, plus web-gated `web_dict_lookup`, `wiki_lookup`, `geocode_place`, `get_current_weather`, and `get_forecast`).
    - **Section B — User MCP Servers:** Select from configured servers in `mcp_servers.default.json`, inspect discovered `tools/list` schemas asynchronously, toggle servers or individual tools on/off, and add/remove custom stdio MCP servers.
@@ -129,6 +129,7 @@ Large binary assets (`dict.db.zst`, `lexicon.fst`, `assets/pocket_tts/`, and `as
   * **🔊 Speak / ⏹ Stop** — Speaks the definition or corrected text via Pocket TTS.
   * **+ Dict** — Adds the flagged word to `user_dictionary`.
 * **Chat & Settings:** Press **`Ctrl+Shift+Space`** (or double-click / right-click the mascot, or use the **System Tray** icon) to toggle the Chat Drawer, and click **⚙** to open Settings.
+  * *Note:* Because the local `llama-server` sidecar is lazy-loaded on demand (and unloaded when idle), **time to first reply is a little slow once first initialized** while the model loads and warms up; subsequent replies in the same session are much faster.
 * **Unload / Quit:** Use **Unload LLM** in Chat/Settings/Tray to stop `llama-server` while keeping deterministic spellcheck active, or **Quit** to exit cleanly.
 
 ## Configuration & Docs

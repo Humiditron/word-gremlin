@@ -91,11 +91,7 @@ impl Port {
     )]
     #[must_use]
     pub const fn new(port: u16) -> Option<Self> {
-        if port == 0 {
-            None
-        } else {
-            Some(Self(port))
-        }
+        if port == 0 { None } else { Some(Self(port)) }
     }
 
     /// Returns the underlying `u16` port number.
@@ -120,11 +116,7 @@ impl IdleSeconds {
     /// Creates an [`IdleSeconds`] value clamped to at least 10 seconds.
     #[must_use]
     pub const fn new(secs: u64) -> Self {
-        if secs < 10 {
-            Self(10)
-        } else {
-            Self(secs)
-        }
+        if secs < 10 { Self(10) } else { Self(secs) }
     }
 
     /// Returns the underlying seconds value.
@@ -289,10 +281,14 @@ pub enum ConfigError {
         source: serde_json::Error,
     },
     /// Remote provider API key is missing from both environment and config.
-    #[error("API key missing: set environment variable '{env_name}' or enter it in Settings -> LLM & Models")]
+    #[error(
+        "API key missing: set environment variable '{env_name}' or enter it in Settings -> LLM & Models"
+    )]
     MissingApiKey { env_name: String },
     /// Configured `llm.active_backend` does not exist in `llm.backends`.
-    #[error("llm.active_backend '{backend}' not found in config.default.json (available: {available:?})")]
+    #[error(
+        "llm.active_backend '{backend}' not found in config.default.json (available: {available:?})"
+    )]
     UnknownBackend {
         backend: String,
         available: Vec<String>,
@@ -928,10 +924,10 @@ fn diff_json_values(
     }
     match (default_val, current_val) {
         (serde_json::Value::Number(a), serde_json::Value::Number(b)) => {
-            if let (Some(fa), Some(fb)) = (a.as_f64(), b.as_f64()) {
-                if (fa - fb).abs() < 1e-6 {
-                    return None;
-                }
+            if let (Some(fa), Some(fb)) = (a.as_f64(), b.as_f64())
+                && (fa - fb).abs() < 1e-6
+            {
+                return None;
             }
             Some(clean_json_float(current_val))
         }
@@ -1082,10 +1078,10 @@ impl AppConfig {
                 pending.snapshot.take()
             })
         };
-        if let Some(cfg) = snapshot {
-            if let Err(err) = cfg.save() {
-                tracing::warn!(error = %err, "Failed to flush pending config save on shutdown");
-            }
+        if let Some(cfg) = snapshot
+            && let Err(err) = cfg.save()
+        {
+            tracing::warn!(error = %err, "Failed to flush pending config save on shutdown");
         }
     }
 
@@ -1278,13 +1274,13 @@ pub fn resolve_server_exe_path(raw: &str) -> PathBuf {
 /// then walking up from `current_dir` or `current_exe`.
 #[must_use]
 pub fn resolve_repo_root() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            let has_skins =
-                exe_dir.join("skins").is_dir() || exe_dir.join("assets").join("skins").is_dir();
-            if exe_dir.join("config.default.json").is_file() && has_skins {
-                return exe_dir.to_path_buf();
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let has_skins =
+            exe_dir.join("skins").is_dir() || exe_dir.join("assets").join("skins").is_dir();
+        if exe_dir.join("config.default.json").is_file() && has_skins {
+            return exe_dir.to_path_buf();
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
