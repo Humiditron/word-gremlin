@@ -1,0 +1,41 @@
+# Golden pyproject.toml — Unified 18-Pillar Python 3.14–3.15 Ruff Baseline
+
+[tool.ruff]
+target-version = "py314"
+line-length = 88
+
+[tool.ruff.format]
+quote-style = "double"
+docstring-code-format = true
+
+[tool.ruff.lint]
+select = [
+  "E", "W", "F", "I", "N", "D", "UP", "B", "SIM",
+  "C90", "PLR", "RET", "FBT", "TRY", "ASYNC", "TC",
+  "PERF", "PIE", "EXE", "PT", "LOG", "G", "RUF",
+  "S113", "S301",
+]
+ignore = [
+  "E501",    # Delegated to ruff format
+  "TRY003",  # Inline exception messages are idiomatic in CLI/utility scripts
+  "PLR2004", # Numeric thresholds/bounds are pervasive in color/image pipelines
+]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/app_scripts/build_dict_db.py" = ["RUF001"] # IPA phonetic glyphs in CURATED_OVERRIDES
+"scripts/skin_tools/gimp_plugins/wg-alpha-level-clamp/wg-alpha-level-clamp.py" = ["FBT003", "PLR0917"] # GIMP 3 GI positional bools + callback signature
+"scripts/skin_tools/gimp_plugins/wg-autocrop-center-groups/wg-autocrop-center-groups.py" = ["E402", "FBT003", "PLR0917"] # gi.require_version + GI API
+"scripts/skin_tools/gimp_plugins/wg-export-layers-by-group/wg-export-layers-by-group.py" = ["E402", "FBT003", "PLR0917"] # gi.require_version + GI API
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 5
+max-positional-args = 3
+max-returns = 6
+max-branches = 12
+max-statements = 40

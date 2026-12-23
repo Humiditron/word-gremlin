@@ -161,6 +161,80 @@ export class RadioDeck {
     return !this.el.classList.contains("hidden");
   }
 
+  private syncArtwork(artworkUrl?: string | null): void {
+    if (!artworkUrl) {
+      this.artEl.classList.add("hidden");
+      this.artFallbackEl.classList.remove("hidden");
+      return;
+    }
+    if (this.artEl.src !== artworkUrl) {
+      this.artEl.src = artworkUrl;
+    }
+    this.artEl.classList.remove("hidden");
+    this.artFallbackEl.classList.add("hidden");
+  }
+
+  private syncStations(state: RadioPlayerState): void {
+    if (document.activeElement === this.stationEl) {
+      return;
+    }
+    this.stationEl.innerHTML = "";
+    for (const st of state.available_stations ?? []) {
+      const opt = document.createElement("option");
+      opt.value = st.id;
+      opt.textContent = st.name;
+      if (st.id === state.station_id || st.name === state.station) {
+        opt.selected = true;
+      }
+      this.stationEl.appendChild(opt);
+    }
+  }
+
+  private syncAudioPlayback(state: RadioPlayerState): void {
+    if (state.track_seq !== this.lastTrackSeq && state.stream_url) {
+      this.lastTrackSeq = state.track_seq;
+      this.audio.pause();
+      this.audio.src = state.stream_url;
+      this.audio.load();
+      this.scheduleTrackPlay(state);
+      return;
+    }
+    if (!this.audio.src) {
+      return;
+    }
+    if ((state.paused || this.squelched) && !this.audio.paused) {
+      this.audio.pause();
+    } else if (
+      !state.paused &&
+      !this.squelched &&
+      this.audio.paused &&
+      this.audio.readyState >= 2
+    ) {
+      void this.audio.play().catch((err) => logIpcError("radioAudio.play(resume)", err));
+    }
+  }
+
+  private scheduleTrackPlay(state: RadioPlayerState): void {
+    if (state.paused || this.squelched) {
+      return;
+    }
+    const tryPlay = () => {
+      if (
+        !this.squelched &&
+        this.state &&
+        !this.state.paused &&
+        this.state.track_seq === state.track_seq
+      ) {
+        void this.audio.play().catch((err) => logIpcError("radioAudio.play(track)", err));
+      }
+    };
+    if (this.audio.readyState >= 2) {
+      tryPlay();
+    } else {
+      this.audio.addEventListener("canplay", tryPlay, { once: true });
+    }
+  }
+
   public setState(state: RadioPlayerState, notifyLayout = true): void {
     this.state = state;
     if (!state.active) {
@@ -181,29 +255,8 @@ export class RadioDeck {
     this.titleEl.textContent = trackText;
     this.titleEl.title = state.album ? `${trackText} (${state.album})` : trackText;
 
-    if (state.artwork_url) {
-      if (this.artEl.src !== state.artwork_url) {
-        this.artEl.src = state.artwork_url;
-      }
-      this.artEl.classList.remove("hidden");
-      this.artFallbackEl.classList.add("hidden");
-    } else {
-      this.artEl.classList.add("hidden");
-      this.artFallbackEl.classList.remove("hidden");
-    }
-
-    if (document.activeElement !== this.stationEl) {
-      this.stationEl.innerHTML = "";
-      for (const st of state.available_stations ?? []) {
-        const opt = document.createElement("option");
-        opt.value = st.id;
-        opt.textContent = st.name;
-        if (st.id === state.station_id || st.name === state.station) {
-          opt.selected = true;
-        }
-        this.stationEl.appendChild(opt);
-      }
-    }
+    this.syncArtwork(state.artwork_url);
+    this.syncStations(state);
 
     this.playBtn.replaceChildren(state.paused ? Icons.play() : Icons.pause());
     this.playBtn.title = state.paused ? "Resume playback" : "Pause playback";
@@ -214,41 +267,7 @@ export class RadioDeck {
     }
     this.audio.volume = Math.max(0, Math.min(1, state.volume ?? 0.85));
 
-    if (state.track_seq !== this.lastTrackSeq && state.stream_url) {
-      this.lastTrackSeq = state.track_seq;
-      this.audio.pause();
-      this.audio.src = state.stream_url;
-      this.audio.load();
-      if (!state.paused && !this.squelched) {
-        const tryPlay = () => {
-          if (
-            !this.squelched &&
-            this.state &&
-            !this.state.paused &&
-            this.state.track_seq === state.track_seq
-          ) {
-            void this.audio.play().catch((err) => logIpcError("radioAudio.play(track)", err));
-          }
-        };
-        if (this.audio.readyState >= 2) {
-          tryPlay();
-        } else {
-          this.audio.addEventListener("canplay", tryPlay, { once: true });
-        }
-      }
-    } else if (this.audio.src) {
-      if ((state.paused || this.squelched) && !this.audio.paused) {
-        this.audio.pause();
-      } else if (
-        !state.paused &&
-        !this.squelched &&
-        this.audio.paused &&
-        this.audio.readyState >= 2
-      ) {
-        void this.audio.play().catch((err) => logIpcError("radioAudio.play(resume)", err));
-      }
-    }
-
+    this.syncAudioPlayback(state);
     this.updateTime();
     this.callbacks.onStateChange(true, notifyLayout);
   }
@@ -258,7 +277,9 @@ export class RadioDeck {
    * the user's paused state in the Pandora daemon (WG-PAT-009 / WG-PAT-015).
    */
   public setSquelched(squelched: boolean): void {
-    if (this.squelched === squelched) return;
+    if (this.squelched === squelched) {
+      return;
+    }
     this.squelched = squelched;
     if (squelched) {
       if (!this.audio.paused) {
@@ -278,7 +299,9 @@ export class RadioDeck {
   }
 
   private formatSec(sec: number): string {
-    if (!Number.isFinite(sec) || sec < 0) return "0:00";
+    if (!Number.isFinite(sec) || sec < 0) {
+      return "0:00";
+    }
     const s = Math.floor(sec);
     const m = Math.floor(s / 60);
     const rem = s % 60;

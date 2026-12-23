@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
-import { SpriteAnimator, type GremlinState } from "./animator";
+import { SpriteAnimator } from "./animator";
 import { DiffBubble } from "./bubble";
 import { fireAndLog, logIpcError } from "./ipc_errors";
 import { DisposableBag } from "./lifecycle";
@@ -16,7 +16,7 @@ import type {
   TtsStatus,
 } from "./types";
 import { attachResizeHandles } from "./windowing/resize_controller";
-import { solveSnap, type Rect } from "./windowing/snap_solver";
+import { type Rect, solveSnap } from "./windowing/snap_solver";
 
 const emitToPanels = (ev: MainEvent): void => {
   void emit("gremlin://main-event", ev).catch((err) => logIpcError(`emit(${ev.type})`, err));
@@ -89,13 +89,17 @@ async function bootstrap(): Promise<void> {
   };
 
   const squelchRadioForSpeak = () => {
-    if (!radioSquelchEnabled || squelchedByTts) return;
+    if (!radioSquelchEnabled || squelchedByTts) {
+      return;
+    }
     squelchedByTts = true;
     emitToPanels({ type: "radio-squelch", squelched: true });
   };
 
   const unsquelchRadioAfterSpeak = () => {
-    if (!squelchedByTts) return;
+    if (!squelchedByTts) {
+      return;
+    }
     squelchedByTts = false;
     emitToPanels({ type: "radio-squelch", squelched: false });
   };
@@ -118,9 +122,188 @@ async function bootstrap(): Promise<void> {
     void invoke("tts_stop").catch((err) => logIpcError("tts_stop", err));
   };
 
+  const createStreamDoneWaiter = (): { promise: Promise<void>; finish: () => void } => {
+    let resolveWait: (() => void) | null = null;
+    const promise = new Promise<void>((resolve) => {
+      resolveWait = resolve;
+    });
+    const finish = () => {
+      if (!resolveWait) {
+        return;
+      }
+      const fn = resolveWait;
+      resolveWait = null;
+      fn();
+    };
+    return { promise, finish };
+  };
+
+  const waitForStreamDone = async (
+    doneReceived: Promise<void>,
+    finishDoneWait: () => void,
+  ): Promise<void> => {
+    let doneTimeoutId: number | null = null;
+    try {
+      await Promise.race([
+        doneReceived,
+        new Promise<void>((resolve) => {
+          doneTimeoutId = window.setTimeout(resolve, 1500);
+        }),
+      ]);
+    } finally {
+      if (doneTimeoutId !== null) {
+        window.clearTimeout(doneTimeoutId);
+      }
+      if (cancelPendingStreamWait === finishDoneWait) {
+        cancelPendingStreamWait = null;
+      }
+    }
+  };
+
+  const shouldBufferChunk = (seq: number, durationSecs: number, streamStartMs: number): boolean => {
+    if (seq !== 0 || durationSecs <= 0.05) {
+      return false;
+    }
+    const renderSecs = (performance.now() - streamStartMs) / 1000;
+    return renderSecs / durationSecs >= 0.95;
+  };
+
+  const updateSlowRenderMode = (
+    doneSnapshot: Extract<TtsStreamEvent, { event: "done" }> | null,
+  ): void => {
+    if (!doneSnapshot || doneSnapshot.cancelled || doneSnapshot.total_audio_secs <= 0.1) {
+      return;
+    }
+    const overallRtf = doneSnapshot.elapsed_ms / 1000 / doneSnapshot.total_audio_secs;
+    ttsSlowRenderMode = overallRtf >= 0.95;
+  };
+
+  const createBufferScheduler = (
+    ctx: AudioContext,
+    gen: number,
+    isStreamFinished: () => boolean,
+  ): ((audioBuffer: AudioBuffer) => void) => {
+    return (audioBuffer: AudioBuffer) => {
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuffer;
+      src.connect(ctx.destination);
+      const startAt = Math.max(ctx.currentTime + 0.015, nextStartTime);
+      nextStartTime = startAt + audioBuffer.duration;
+      activeSources.add(src);
+      src.onended = () => {
+        activeSources.delete(src);
+        if (gen === speakGeneration && isStreamFinished() && activeSources.size === 0) {
+          setActiveSpeakId(null);
+          unsquelchRadioAfterSpeak();
+        }
+      };
+      src.start(startAt);
+    };
+  };
+
+  const finalizeStreamPlayback = (
+    ctx: AudioContext,
+    gen: number,
+    doneSnapshot: Extract<TtsStreamEvent, { event: "done" }> | null,
+    deferredBuffers: AudioBuffer[],
+    scheduleBuffer: (audioBuffer: AudioBuffer) => void,
+  ): void => {
+    updateSlowRenderMode(doneSnapshot);
+    if (gen === speakGeneration && deferredBuffers.length > 0 && !doneSnapshot?.cancelled) {
+      nextStartTime = ctx.currentTime + 0.015;
+      for (const buf of deferredBuffers) {
+        scheduleBuffer(buf);
+      }
+    }
+  };
+
+  const createTtsChunkDecoder = (options: {
+    ctx: AudioContext;
+    gen: number;
+    streamStartMs: number;
+    initialBuffering: boolean;
+    deferredBuffers: AudioBuffer[];
+    scheduleBuffer: (audioBuffer: AudioBuffer) => void;
+  }): ((wavB64: string, seq: number) => Promise<void>) => {
+    let bufferingUntilDone = options.initialBuffering;
+    return async (wavB64: string, seq: number): Promise<void> => {
+      if (options.gen !== speakGeneration) {
+        return;
+      }
+      const buf = decodeBase64ToArrayBuffer(wavB64);
+      const audioBuffer = await options.ctx.decodeAudioData(buf);
+      if (options.gen !== speakGeneration) {
+        return;
+      }
+      if (shouldBufferChunk(seq, audioBuffer.duration, options.streamStartMs)) {
+        bufferingUntilDone = true;
+      }
+      if (bufferingUntilDone) {
+        options.deferredBuffers.push(audioBuffer);
+      } else {
+        options.scheduleBuffer(audioBuffer);
+      }
+    };
+  };
+
+  const runTtsStream = async (ctx: AudioContext, clean: string, gen: number): Promise<void> => {
+    const { Channel } = await import("@tauri-apps/api/core");
+    const onEvent = new Channel<TtsStreamEvent>();
+    let decodeChain = Promise.resolve();
+    let streamFinished = false;
+    let doneEvent: TtsStreamEvent | null = null;
+    const doneWaiter = createStreamDoneWaiter();
+    cancelPendingStreamWait = doneWaiter.finish;
+    const streamStartMs = performance.now();
+    const deferredBuffers: AudioBuffer[] = [];
+
+    const scheduleBuffer = createBufferScheduler(ctx, gen, () => streamFinished);
+    const decodeChunk = createTtsChunkDecoder({
+      ctx,
+      gen,
+      streamStartMs,
+      initialBuffering: ttsSlowRenderMode,
+      deferredBuffers,
+      scheduleBuffer,
+    });
+
+    onEvent.onmessage = (msg) => {
+      if (gen !== speakGeneration) {
+        return;
+      }
+      if (msg.event === "done") {
+        doneEvent = msg;
+        doneWaiter.finish();
+        return;
+      }
+      const wavB64 = msg.wav_base64;
+      const seq = msg.seq;
+      decodeChain = decodeChain.then(() => decodeChunk(wavB64, seq));
+    };
+
+    await invoke("tts_speak_stream", { text: clean, onEvent });
+    if (gen === speakGeneration) {
+      await waitForStreamDone(doneWaiter.promise, doneWaiter.finish);
+    }
+    await decodeChain;
+    const doneSnapshot = doneEvent as Extract<TtsStreamEvent, { event: "done" }> | null;
+    finalizeStreamPlayback(ctx, gen, doneSnapshot, deferredBuffers, scheduleBuffer);
+    streamFinished = true;
+    if (gen === speakGeneration) {
+      if (activeSources.size === 0) {
+        setActiveSpeakId(null);
+        unsquelchRadioAfterSpeak();
+      }
+      const refreshed = await invoke<TtsStatus>("get_tts_status");
+      emitToPanels({ type: "tts-status", status: refreshed });
+    }
+  };
+
   const speakText = async (text: string, sourceId?: string): Promise<void> => {
     const clean = text.trim();
-    if (!clean) return;
+    if (!clean) {
+      return;
+    }
     if (sourceId && activeSpeakId === sourceId) {
       stopStreamingAudio();
       return;
@@ -131,110 +314,10 @@ async function bootstrap(): Promise<void> {
     squelchRadioForSpeak();
     try {
       const ctx = await ensureAudioContext();
-      if (gen !== speakGeneration) return;
-
-      const { Channel } = await import("@tauri-apps/api/core");
-      const onEvent = new Channel<TtsStreamEvent>();
-      let decodeChain = Promise.resolve();
-      let streamFinished = false;
-      let doneEvent: TtsStreamEvent | null = null;
-      let resolveDoneWait: (() => void) | null = null;
-      const doneReceived = new Promise<void>((resolve) => {
-        resolveDoneWait = resolve;
-      });
-      const finishDoneWait = () => {
-        if (resolveDoneWait) {
-          const fn = resolveDoneWait;
-          resolveDoneWait = null;
-          fn();
-        }
-      };
-      cancelPendingStreamWait = finishDoneWait;
-      const streamStartMs = performance.now();
-      let bufferingUntilDone = ttsSlowRenderMode;
-      const deferredBuffers: AudioBuffer[] = [];
-
-      const scheduleBuffer = (audioBuffer: AudioBuffer) => {
-        const src = ctx.createBufferSource();
-        src.buffer = audioBuffer;
-        src.connect(ctx.destination);
-        const startAt = Math.max(ctx.currentTime + 0.015, nextStartTime);
-        nextStartTime = startAt + audioBuffer.duration;
-        activeSources.add(src);
-        src.onended = () => {
-          activeSources.delete(src);
-          if (gen === speakGeneration && streamFinished && activeSources.size === 0) {
-            setActiveSpeakId(null);
-            unsquelchRadioAfterSpeak();
-          }
-        };
-        src.start(startAt);
-      };
-
-      onEvent.onmessage = (msg) => {
-        if (gen !== speakGeneration) return;
-        if (msg.event === "done") {
-          doneEvent = msg;
-          finishDoneWait();
-          return;
-        }
-        const wavB64 = msg.wav_base64;
-        const seq = msg.seq;
-        decodeChain = decodeChain.then(async () => {
-          if (gen !== speakGeneration) return;
-          const buf = decodeBase64ToArrayBuffer(wavB64);
-          const audioBuffer = await ctx.decodeAudioData(buf);
-          if (gen !== speakGeneration) return;
-          if (seq === 0 && audioBuffer.duration > 0.05) {
-            const renderSecs = (performance.now() - streamStartMs) / 1000;
-            if (renderSecs / audioBuffer.duration >= 0.95) {
-              bufferingUntilDone = true;
-            }
-          }
-          if (bufferingUntilDone) {
-            deferredBuffers.push(audioBuffer);
-          } else {
-            scheduleBuffer(audioBuffer);
-          }
-        });
-      };
-
-      await invoke("tts_speak_stream", { text: clean, onEvent });
-      if (gen === speakGeneration) {
-        let doneTimeoutId: number | null = null;
-        try {
-          await Promise.race([
-            doneReceived,
-            new Promise<void>((resolve) => {
-              doneTimeoutId = window.setTimeout(resolve, 1500);
-            }),
-          ]);
-        } finally {
-          if (doneTimeoutId !== null) window.clearTimeout(doneTimeoutId);
-          if (cancelPendingStreamWait === finishDoneWait) cancelPendingStreamWait = null;
-        }
+      if (gen !== speakGeneration) {
+        return;
       }
-      await decodeChain;
-      const doneSnapshot = doneEvent as Extract<TtsStreamEvent, { event: "done" }> | null;
-      if (doneSnapshot && !doneSnapshot.cancelled && doneSnapshot.total_audio_secs > 0.1) {
-        const overallRtf = doneSnapshot.elapsed_ms / 1000 / doneSnapshot.total_audio_secs;
-        ttsSlowRenderMode = overallRtf >= 0.95;
-      }
-      if (gen === speakGeneration && deferredBuffers.length > 0 && !doneSnapshot?.cancelled) {
-        nextStartTime = ctx.currentTime + 0.015;
-        for (const buf of deferredBuffers) {
-          scheduleBuffer(buf);
-        }
-      }
-      streamFinished = true;
-      if (gen === speakGeneration) {
-        if (activeSources.size === 0) {
-          setActiveSpeakId(null);
-          unsquelchRadioAfterSpeak();
-        }
-        const refreshed = await invoke<TtsStatus>("get_tts_status");
-        emitToPanels({ type: "tts-status", status: refreshed });
-      }
+      await runTtsStream(ctx, clean, gen);
     } catch (err) {
       if (gen === speakGeneration) {
         setActiveSpeakId(null);
@@ -251,7 +334,9 @@ async function bootstrap(): Promise<void> {
 
   const flushHitRegions = () => {
     if (mascotHidden) {
-      if (lastHitSignature === "hidden") return;
+      if (lastHitSignature === "hidden") {
+        return;
+      }
       lastHitSignature = "hidden";
       void invoke("update_hit_region", { rects: [], dragging: false }).catch((err) =>
         logIpcError("update_hit_region(hidden)", err),
@@ -260,7 +345,9 @@ async function bootstrap(): Promise<void> {
     }
 
     const anyDragging = animator.isDragging() || bubble.isDragging();
-    if (anyDragging && wasDragging) return;
+    if (anyDragging && wasDragging) {
+      return;
+    }
     wasDragging = anyDragging;
 
     const rects: HitRect[] = [animator.getBounds()];
@@ -269,9 +356,14 @@ async function bootstrap(): Promise<void> {
       rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
     }
     const sig = `${anyDragging ? 1 : 0}|${rects
-      .map((r) => `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`)
+      .map(
+        (r) =>
+          `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`,
+      )
       .join(";")}`;
-    if (sig === lastHitSignature) return;
+    if (sig === lastHitSignature) {
+      return;
+    }
     lastHitSignature = sig;
     void invoke("update_hit_region", { rects, dragging: anyDragging }).catch((err) =>
       logIpcError("update_hit_region", err),
@@ -279,7 +371,9 @@ async function bootstrap(): Promise<void> {
   };
 
   const syncHitRegions = () => {
-    if (hitSyncRaf !== null) return;
+    if (hitSyncRaf !== null) {
+      return;
+    }
     hitSyncRaf = requestAnimationFrame(() => {
       hitSyncRaf = null;
       flushHitRegions();
@@ -303,7 +397,9 @@ async function bootstrap(): Promise<void> {
       liveCycleHue = ((Math.round(themeColor.hue) % 360) + 360) % 360;
       applyThemeColorVars(liveCycleHue, themeColor.saturation, themeColor.value);
       hueCycleTimer = window.setInterval(() => {
-        if (mascotHidden || bubbleEl.classList.contains("hidden")) return;
+        if (mascotHidden || bubbleEl.classList.contains("hidden")) {
+          return;
+        }
         liveCycleHue = (liveCycleHue + hueStep) % 360;
         applyThemeColorVars(liveCycleHue, themeColor.saturation, themeColor.value);
       }, stepMs);
@@ -361,7 +457,11 @@ async function bootstrap(): Promise<void> {
   });
 
   let themeStyleEl: HTMLStyleElement | null = null;
-  const applyLoadedSkin = async (skin: LoadedSkin, preservePos: boolean, scaleOverride?: number) => {
+  const applyLoadedSkin = async (
+    skin: LoadedSkin,
+    preservePos: boolean,
+    scaleOverride?: number,
+  ) => {
     const prevAnchor = animator.getBottomCenter();
     bubble.setOffset(...skin.manifest.anchors.bubble_offset);
 
@@ -508,7 +608,9 @@ async function bootstrap(): Promise<void> {
 
     animator.setStateFps(savedFps);
     bubble.setAutoHideSeconds(autoHideSecs);
-    if (radioCfg) radioSquelchEnabled = radioCfg.squelch_on_speak ?? true;
+    if (radioCfg) {
+      radioSquelchEnabled = radioCfg.squelch_on_speak ?? true;
+    }
     themeColor = loadedThemeColor;
     applyThemeColorMode();
 
@@ -544,36 +646,58 @@ async function bootstrap(): Promise<void> {
     reanchorBubble();
   }
 
-  bag.add(
-    await listen<PanelsAction>("gremlin://panels-action", async (ev) => {
-      const act = ev.payload;
-      if (act.type === "animator-state") {
+  const handlePanelsAction = async (act: PanelsAction): Promise<void> => {
+    switch (act.type) {
+      case "animator-state":
         animator.setState(act.state, act.nextState);
-      } else if (act.type === "apply-skin") {
+        break;
+      case "apply-skin":
         await applyLoadedSkin(act.skin, act.preservePos, act.scale);
-      } else if (act.type === "skin-scale") {
+        break;
+      case "skin-scale":
         animator.setScale(act.scale);
-      } else if (act.type === "state-fps") {
+        break;
+      case "state-fps":
         animator.setStateFps(act.map);
-      } else if (act.type === "bubble-auto-hide") {
+        break;
+      case "bubble-auto-hide":
         bubble.setAutoHideSeconds(act.seconds);
-      } else if (act.type === "quick-inspect") {
+        break;
+      case "quick-inspect":
         bubble.showReport(act.report);
         animator.setState("sniff", "smug");
         reanchorBubble();
-      } else if (act.type === "speak-text") {
+        break;
+      case "speak-text":
         await speakText(act.text, act.sourceId);
-      } else if (act.type === "stop-speak") {
+        break;
+      case "stop-speak":
         stopStreamingAudio();
-      } else if (act.type === "theme-color") {
+        break;
+      case "theme-color":
         themeColor = act.themeColor;
         applyThemeColorMode();
-      } else if (act.type === "radio-squelch") {
+        break;
+      case "radio-squelch":
         radioSquelchEnabled = act.enabled;
-      } else if (act.type === "bubble-alert") {
-        bubble.showAlert(act.title, act.message, { level: act.level });
+        break;
+      case "bubble-alert":
+        bubble.showAlert(
+          act.title,
+          act.message,
+          act.level !== undefined ? { level: act.level } : undefined,
+        );
         reanchorBubble();
-      }
+        break;
+      case "tts-auto-speak":
+      case "tts-status":
+        break;
+    }
+  };
+
+  bag.add(
+    await listen<PanelsAction>("gremlin://panels-action", (ev) => {
+      fireAndLog(handlePanelsAction(ev.payload), "panels-action");
     }),
   );
 
@@ -596,7 +720,9 @@ async function bootstrap(): Promise<void> {
     await listen<void>("gremlin://quick-accept", () => {
       fireAndLog(
         bubble.acceptCurrentFix().then((accepted) => {
-          if (accepted) reanchorBubble();
+          if (accepted) {
+            reanchorBubble();
+          }
         }),
         "quick-accept",
       );

@@ -168,7 +168,9 @@ export function setProgressBar(
   fillEl: HTMLDivElement | undefined,
   percent: number | null,
 ): void {
-  if (!trackEl || !fillEl) return;
+  if (!trackEl || !fillEl) {
+    return;
+  }
   trackEl.classList.remove("hidden");
   if (percent !== null) {
     fillEl.classList.remove("indeterminate");
@@ -183,7 +185,9 @@ export function hideProgressBar(
   trackEl: HTMLDivElement | undefined,
   fillEl: HTMLDivElement | undefined,
 ): void {
-  if (!trackEl || !fillEl) return;
+  if (!trackEl || !fillEl) {
+    return;
+  }
   trackEl.classList.add("hidden");
   fillEl.classList.remove("indeterminate");
   fillEl.style.width = "0%";

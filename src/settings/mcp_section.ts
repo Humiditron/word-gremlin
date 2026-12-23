@@ -1,6 +1,6 @@
 import { Icons } from "../icons";
 import type { McpOverview, McpServerInfo } from "../types";
-import { ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
+import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
 
 export class McpSection {
   public readonly details: HTMLDetailsElement;
@@ -20,7 +20,10 @@ export class McpSection {
   private selectedUserServer = "";
   private saveReqSeq = 0;
 
-  constructor(private handlers: ConfigHandlers) {
+  private handlers: ConfigHandlers;
+
+  constructor(handlers: ConfigHandlers) {
+    this.handlers = handlers;
     const { details, body } = makeCollapsibleSection("MCP Tools Manager", false, () =>
       this.handlers.onLayoutChange?.(),
     );
@@ -43,10 +46,10 @@ export class McpSection {
     sec.appendChild(topRow);
 
     // Section A: Built-in Tools (gremlin_tools)
-    const secAHeader = document.createElement("div");
-    secAHeader.className = "mcp-subsection-title";
-    secAHeader.textContent = "Section A · Built-in Tools (gremlin_tools)";
-    sec.appendChild(secAHeader);
+    const builtinSectionHeader = document.createElement("div");
+    builtinSectionHeader.className = "mcp-subsection-title";
+    builtinSectionHeader.textContent = "Section A · Built-in Tools (gremlin_tools)";
+    sec.appendChild(builtinSectionHeader);
 
     this.allowWebInput = makeToggle(sec, "Allow Web Lookup (web_dict / wiki)", (v) => {
       if (this.overview) {
@@ -60,10 +63,10 @@ export class McpSection {
     sec.appendChild(this.builtinContainerEl);
 
     // Section B: User-Installed MCP Servers
-    const secBHeader = document.createElement("div");
-    secBHeader.className = "mcp-subsection-title";
-    secBHeader.textContent = "Section B · User MCP Servers";
-    sec.appendChild(secBHeader);
+    const userSectionHeader = document.createElement("div");
+    userSectionHeader.className = "mcp-subsection-title";
+    userSectionHeader.textContent = "Section B · User MCP Servers";
+    sec.appendChild(userSectionHeader);
 
     const userSelectRow = document.createElement("div");
     userSelectRow.className = "config-row";
@@ -130,7 +133,9 @@ export class McpSection {
   }
 
   public setAllowWeb(allow: boolean): void {
-    if (this.allowWebInput) this.allowWebInput.checked = allow;
+    if (this.allowWebInput) {
+      this.allowWebInput.checked = allow;
+    }
   }
 
   public setOverview(overview: McpOverview): void {
@@ -193,7 +198,7 @@ export class McpSection {
       this.userSelectEl.appendChild(opt);
     }
     if (!users.some((u) => u.name === this.selectedUserServer)) {
-      this.selectedUserServer = users[0].name;
+      this.selectedUserServer = users[0]?.name ?? "";
     }
     this.userSelectEl.value = this.selectedUserServer;
   }
@@ -202,7 +207,9 @@ export class McpSection {
     this.userServerDetailEl.innerHTML = "";
     const users = this.overview?.user_servers ?? [];
     const srv = users.find((u) => u.name === this.selectedUserServer);
-    if (!srv) return;
+    if (!srv) {
+      return;
+    }
     this.renderServerTools(this.userServerDetailEl, srv, true);
   }
 
@@ -271,17 +278,19 @@ export class McpSection {
     }
   }
 
-  private async persistOverviewChanges(): Promise<void> {
-    if (!this.overview) return;
-    const seq = ++this.saveReqSeq;
+  private collectDisabledMcpTargets(overview: McpOverview): {
+    disabledServers: string[];
+    disabledTools: string[];
+  } {
     const disabledServers: string[] = [];
     const disabledTools: string[] = [];
-    for (const srv of [...this.overview.builtin_servers, ...this.overview.user_servers]) {
-      if (!srv.enabled && srv.name !== "radio") {
-        disabledServers.push(srv.name);
-      }
-      if (srv.name === "radio" && !srv.enabled) {
-        continue;
+    for (const srv of [...overview.builtin_servers, ...overview.user_servers]) {
+      if (!srv.enabled) {
+        if (srv.name !== "radio") {
+          disabledServers.push(srv.name);
+        } else {
+          continue;
+        }
       }
       for (const tool of srv.tools) {
         if (!tool.enabled) {
@@ -289,6 +298,15 @@ export class McpSection {
         }
       }
     }
+    return { disabledServers, disabledTools };
+  }
+
+  private async persistOverviewChanges(): Promise<void> {
+    if (!this.overview) {
+      return;
+    }
+    const seq = ++this.saveReqSeq;
+    const { disabledServers, disabledTools } = this.collectDisabledMcpTargets(this.overview);
     try {
       const next = await this.handlers.onSaveMcpSettings(
         this.mcpEnabledInput.checked,
@@ -296,10 +314,14 @@ export class McpSection {
         disabledServers,
         disabledTools,
       );
-      if (seq !== this.saveReqSeq) return;
+      if (seq !== this.saveReqSeq) {
+        return;
+      }
       this.setOverview(next);
     } catch (err) {
-      if (seq !== this.saveReqSeq) return;
+      if (seq !== this.saveReqSeq) {
+        return;
+      }
       this.statusEl.textContent = `Save error: ${String(err)}`;
       // Re-sync local overview from host so optimistic checkbox changes roll back cleanly.
       void this.refresh();
@@ -331,7 +353,9 @@ export class McpSection {
   }
 
   private async removeSelectedUserServer(): Promise<void> {
-    if (!this.selectedUserServer) return;
+    if (!this.selectedUserServer) {
+      return;
+    }
     const target = this.selectedUserServer;
     this.statusEl.textContent = `Removing '${target}'...`;
     try {

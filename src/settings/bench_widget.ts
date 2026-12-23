@@ -185,7 +185,12 @@ export class BenchWidget implements PanelWidget {
       controls.appendChild(btn);
     };
     addRun(ICONS.wave, "TTS Suite", "Cold, Warm, and Neutral passes on active quant", "tts");
-    addRun(ICONS.scale, "Q8 vs Q4", "Compare Q8_0 and Q4_0 side-by-side (expressive skins)", "tts-ab");
+    addRun(
+      ICONS.scale,
+      "Q8 vs Q4",
+      "Compare Q8_0 and Q4_0 side-by-side (expressive skins)",
+      "tts-ab",
+    );
     addRun(ICONS.cpu, "LLM Bench", "Exact llama.cpp timings + prosody tag check", "llm");
     addRun(ICONS.play, "E2E", "Combined LLM -> TTS prompt-to-audio benchmark", "e2e");
 
@@ -320,7 +325,9 @@ export class BenchWidget implements PanelWidget {
         this.activeSources.push(src);
         src.onended = () => {
           const idx = this.activeSources.indexOf(src);
-          if (idx >= 0) this.activeSources.splice(idx, 1);
+          if (idx >= 0) {
+            this.activeSources.splice(idx, 1);
+          }
         };
       })
       .catch(() => {
@@ -366,7 +373,9 @@ export class BenchWidget implements PanelWidget {
     cols.forEach((cell, idx) => {
       const td = document.createElement("td");
       td.textContent = cell;
-      if (idx === 0) td.className = "bench-cell-label";
+      if (idx === 0) {
+        td.className = "bench-cell-label";
+      }
       tr.appendChild(td);
     });
     tbody.appendChild(tr);
@@ -386,7 +395,9 @@ export class BenchWidget implements PanelWidget {
   }
 
   private async runSuite(suite: BenchSuite): Promise<void> {
-    if (this.running) return;
+    if (this.running) {
+      return;
+    }
     this.stopAudio();
     this.resetView();
     this.setRunning(true);
@@ -436,7 +447,9 @@ export class BenchWidget implements PanelWidget {
   }
 
   private async copyResults(): Promise<void> {
-    if (this.mdRows.length === 0) return;
+    if (this.mdRows.length === 0) {
+      return;
+    }
     const lines: string[] = [];
     if (this.mdEnvLines.length > 0) {
       lines.push(...this.mdEnvLines.map((l) => `- ${l}`), "");
@@ -454,9 +467,13 @@ export class BenchWidget implements PanelWidget {
     try {
       await navigator.clipboard.writeText(lines.join("\n"));
       const prev = this.copyBtn.lastChild;
-      if (prev) prev.textContent = "Copied";
+      if (prev) {
+        prev.textContent = "Copied";
+      }
       window.setTimeout(() => {
-        if (prev) prev.textContent = "Copy Markdown";
+        if (prev) {
+          prev.textContent = "Copy Markdown";
+        }
       }, 1200);
     } catch {
       this.statusEl.textContent = "Clipboard copy failed.";

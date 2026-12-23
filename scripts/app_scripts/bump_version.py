@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-"""Bump Word Gremlin semantic version across JS, Tauri, and Rust workspace manifests."""
+"""Bump Word Gremlin semantic version across JS, Tauri, and Rust manifests."""
+
+__all__ = [
+    "VERSION_FILES",
+    "atomic_write_text",
+    "compute_next_version",
+    "main",
+    "parse_semver",
+    "run_cmd",
+    "update_cargo_toml_version",
+    "update_json_version",
+]
 
 import argparse
 import json
@@ -27,13 +38,39 @@ VERSION_FILES = (
 
 
 def run_cmd(cmd: list[str], cwd: Path) -> None:
-    completed = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)
+    """Run a command and raise RuntimeError if it exits non-zero.
+
+    Args:
+        cmd: Command tokens to execute.
+        cwd: Working directory for the command.
+
+    Raises:
+        RuntimeError: If the command returns a non-zero exit code.
+    """
+    completed = subprocess.run(
+        cmd, cwd=cwd, capture_output=True, text=True, check=False
+    )
     if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip() or f"exit code {completed.returncode}"
+        detail = (
+            completed.stderr.strip()
+            or completed.stdout.strip()
+            or f"exit code {completed.returncode}"
+        )
         raise RuntimeError(f"Command failed ({' '.join(cmd)}): {detail}")
 
 
 def parse_semver(raw: str) -> tuple[int, int, int]:
+    """Parse an X.Y.Z semantic version string with optional leading 'v'.
+
+    Args:
+        raw: Version string to parse.
+
+    Returns:
+        Tuple of (major, minor, patch) integers.
+
+    Raises:
+        ValueError: If the input does not match X.Y.Z.
+    """
     match = SEMVER_RE.match(raw.strip())
     if not match:
         raise ValueError(f"Invalid semantic version '{raw}' (expected X.Y.Z)")
@@ -41,6 +78,15 @@ def parse_semver(raw: str) -> tuple[int, int, int]:
 
 
 def compute_next_version(current: str, target: str) -> str:
+    """Compute the next semantic version from a bump kind or explicit version.
+
+    Args:
+        current: Current semantic version string.
+        target: One of 'patch', 'minor', 'major', or an explicit X.Y.Z string.
+
+    Returns:
+        Calculated target semantic version string.
+    """
     major, minor, patch = parse_semver(current)
     clean = target.strip().lower()
     if clean == "patch":
@@ -54,6 +100,12 @@ def compute_next_version(current: str, target: str) -> str:
 
 
 def atomic_write_text(path: Path, content: str) -> None:
+    """Write UTF-8 LF text atomically via a sibling temporary file.
+
+    Args:
+        path: Destination file path.
+        content: Text content to write.
+    """
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -74,7 +126,20 @@ def atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
-def update_json_version(path: Path, new_version: str, dry_run: bool) -> str:
+def update_json_version(path: Path, new_version: str, *, dry_run: bool) -> str:
+    """Update the top-level ``version`` field in a JSON manifest.
+
+    Args:
+        path: Path to the JSON file.
+        new_version: Replacement semantic version string.
+        dry_run: When True, report the previous version without writing.
+
+    Returns:
+        Previous version string found in the file.
+
+    Raises:
+        RuntimeError: If the JSON file lacks a ``version`` field.
+    """
     data = json.loads(path.read_text(encoding="utf-8"))
     old_version = str(data.get("version", ""))
     if not old_version:
@@ -85,7 +150,20 @@ def update_json_version(path: Path, new_version: str, dry_run: bool) -> str:
     return old_version
 
 
-def update_cargo_toml_version(path: Path, new_version: str, dry_run: bool) -> str:
+def update_cargo_toml_version(path: Path, new_version: str, *, dry_run: bool) -> str:
+    """Update the ``[package]`` version in a Cargo.toml manifest.
+
+    Args:
+        path: Path to the Cargo.toml file.
+        new_version: Replacement semantic version string.
+        dry_run: When True, report the previous version without writing.
+
+    Returns:
+        Previous version string found in the file.
+
+    Raises:
+        RuntimeError: If no ``[package]`` version entry is located.
+    """
     raw = path.read_text(encoding="utf-8")
     match = CARGO_PKG_VERSION_RE.search(raw)
     if not match:
@@ -97,21 +175,103 @@ def update_cargo_toml_version(path: Path, new_version: str, dry_run: bool) -> st
     return old_version
 
 
-def main() -> int:
+def _apply_version_updates(
+    repo_root: Path,
+    new_version: str,
+    *,
+    dry_run: bool,
+    skip_lockfile: bool,
+) -> None:
+    for rel_path in VERSION_FILES:
+        full_path = repo_root / rel_path
+        if not full_path.is_file():
+            raise RuntimeError(f"Required version file missing: {full_path}")
+        if full_path.suffix == ".json":
+            old = update_json_version(full_path, new_version, dry_run=dry_run)
+        else:
+            old = update_cargo_toml_version(full_path, new_version, dry_run=dry_run)
+        print(f"  {rel_path}: {old} -> {new_version}")
+
+    if not dry_run and not skip_lockfile:
+        run_cmd(["cargo", "metadata", "--format-version", "1"], repo_root)
+        print("  Cargo.lock: refreshed workspace versions")
+
+
+def _run_git_actions(
+    repo_root: Path,
+    new_version: str,
+    *,
+    commit: bool,
+    tag: bool,
+    push: bool,
+) -> None:
+    if commit:
+        to_stage = [*(str(p) for p in VERSION_FILES), "Cargo.lock"]
+        run_cmd(["git", "add", *to_stage], repo_root)
+        run_cmd(["git", "commit", "-m", f"Bump version to v{new_version}"], repo_root)
+        print(f"  git commit: Bump version to v{new_version}")
+
+    if tag:
+        tag_name = f"v{new_version}"
+        run_cmd(
+            ["git", "tag", "-a", tag_name, "-m", f"Word Gremlin {tag_name}"],
+            repo_root,
+        )
+        print(f"  git tag: {tag_name}")
+
+    if push:
+        run_cmd(["git", "push", "origin", "HEAD"], repo_root)
+        if tag:
+            run_cmd(["git", "push", "origin", f"v{new_version}"], repo_root)
+        print("  git push: pushed to origin")
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Bump Word Gremlin version across package.json, tauri.conf.json, Cargo.toml, and Cargo.lock."
+        description=(
+            "Bump Word Gremlin version across package.json, tauri.conf.json, "
+            "Cargo.toml, and Cargo.lock."
+        )
     )
     parser.add_argument(
         "target",
         help="Bump kind ('patch', 'minor', 'major') or explicit semver ('0.1.5' / 'v0.1.5').",
     )
-    parser.add_argument("--dry-run", action="store_true", help="Print planned version changes without writing files.")
-    parser.add_argument("--skip-lockfile", action="store_true", help="Skip refreshing Cargo.lock via cargo metadata.")
-    parser.add_argument("--commit", action="store_true", help="Stage version files and create a git commit.")
-    parser.add_argument("--tag", action="store_true", help="Create an annotated git tag v<version>.")
-    parser.add_argument("--push", action="store_true", help="Push commit and tag (if created) to origin.")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print planned version changes without writing files.",
+    )
+    parser.add_argument(
+        "--skip-lockfile",
+        action="store_true",
+        help="Skip refreshing Cargo.lock via cargo metadata.",
+    )
+    parser.add_argument(
+        "--commit",
+        action="store_true",
+        help="Stage version files and create a git commit.",
+    )
+    parser.add_argument(
+        "--tag",
+        action="store_true",
+        help="Create an annotated git tag v<version>.",
+    )
+    parser.add_argument(
+        "--push",
+        action="store_true",
+        help="Push commit and tag (if created) to origin.",
+    )
+    return parser
 
+
+def main() -> int:
+    """Run the version bump CLI.
+
+    Returns:
+        Process exit code (0 on success, 1 on failure).
+    """
+    args = _build_parser().parse_args()
     repo_root = Path(__file__).resolve().parents[2]
     pkg_json = repo_root / "package.json"
     if not pkg_json.is_file():
@@ -119,49 +279,31 @@ def main() -> int:
         return 1
 
     try:
-        current_version = str(json.loads(pkg_json.read_text(encoding="utf-8"))["version"])
+        current_version = str(
+            json.loads(pkg_json.read_text(encoding="utf-8"))["version"]
+        )
         new_version = compute_next_version(current_version, args.target)
-        print(f"Version bump: {current_version} -> {new_version}{' (dry-run)' if args.dry_run else ''}")
-
-        for rel_path in VERSION_FILES:
-            full_path = repo_root / rel_path
-            if not full_path.is_file():
-                raise RuntimeError(f"Required version file missing: {full_path}")
-            if full_path.suffix == ".json":
-                old = update_json_version(full_path, new_version, args.dry_run)
-            else:
-                old = update_cargo_toml_version(full_path, new_version, args.dry_run)
-            print(f"  {rel_path}: {old} -> {new_version}")
-
-        if not args.dry_run and not args.skip_lockfile:
-            # Refresh Cargo.lock workspace package versions.
-            run_cmd(["cargo", "metadata", "--format-version", "1"], repo_root)
-            print("  Cargo.lock: refreshed workspace versions")
-
-        if args.dry_run:
-            return 0
-
-        if args.commit:
-            to_stage = [str(p) for p in VERSION_FILES] + ["Cargo.lock"]
-            run_cmd(["git", "add", *to_stage], repo_root)
-            run_cmd(["git", "commit", "-m", f"Bump version to v{new_version}"], repo_root)
-            print(f"  git commit: Bump version to v{new_version}")
-
-        if args.tag:
-            tag_name = f"v{new_version}"
-            run_cmd(["git", "tag", "-a", tag_name, "-m", f"Word Gremlin {tag_name}"], repo_root)
-            print(f"  git tag: {tag_name}")
-
-        if args.push:
-            run_cmd(["git", "push", "origin", "HEAD"], repo_root)
-            if args.tag:
-                run_cmd(["git", "push", "origin", f"v{new_version}"], repo_root)
-            print("  git push: pushed to origin")
-
-        return 0
+        suffix = " (dry-run)" if args.dry_run else ""
+        print(f"Version bump: {current_version} -> {new_version}{suffix}")
+        _apply_version_updates(
+            repo_root,
+            new_version,
+            dry_run=args.dry_run,
+            skip_lockfile=args.skip_lockfile,
+        )
+        if not args.dry_run:
+            _run_git_actions(
+                repo_root,
+                new_version,
+                commit=args.commit,
+                tag=args.tag,
+                push=args.push,
+            )
     except Exception as exc:
         print(f"ALERT: {exc}", file=sys.stderr)
         return 1
+    else:
+        return 0
 
 
 if __name__ == "__main__":

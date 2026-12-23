@@ -1,6 +1,10 @@
 import { getVersion } from "@tauri-apps/api/app";
 
 declare const __BUILD_DATE__: string;
+
+import { Icons } from "../icons";
+import { logIpcError } from "../ipc_errors";
+import { DisposableBag } from "../lifecycle";
 import type {
   LlmSettings,
   McpOverview,
@@ -12,9 +16,6 @@ import type {
   TtsStatus,
   WeatherSettings,
 } from "../types";
-import { Icons } from "../icons";
-import { logIpcError } from "../ipc_errors";
-import { DisposableBag } from "../lifecycle";
 import { GeneralSection } from "./general_section";
 import { LlmSection } from "./llm_section";
 import { McpSection } from "./mcp_section";
@@ -22,8 +23,8 @@ import { RadioSection } from "./radio_section";
 import { SpeedsSection } from "./speeds_section";
 import { ThemeSection } from "./theme_section";
 import { TtsSection } from "./tts_section";
-import { WeatherSection } from "./weather_section";
 import type { ConfigHandlers } from "./ui_helpers";
+import { WeatherSection } from "./weather_section";
 
 export class ConfigDrawer {
   private pinnedPos: [number, number] | null = null;
@@ -44,10 +45,12 @@ export class ConfigDrawer {
   private themeSection!: ThemeSection;
   private speedsSection!: SpeedsSection;
 
-  constructor(
-    private el: HTMLElement,
-    private handlers: ConfigHandlers,
-  ) {
+  private el: HTMLElement;
+  private handlers: ConfigHandlers;
+
+  constructor(el: HTMLElement, handlers: ConfigHandlers) {
+    this.el = el;
+    this.handlers = handlers;
     this.render();
   }
 
@@ -60,7 +63,9 @@ export class ConfigDrawer {
     oy: number,
     chatRect?: { left: number; right: number; top: number } | null,
   ): void {
-    if (this.dragging) return;
+    if (this.dragging) {
+      return;
+    }
     if (this.pinnedPos) {
       const w = this.el.offsetWidth || 344;
       const h = this.el.offsetHeight || 480;
@@ -118,7 +123,9 @@ export class ConfigDrawer {
   }
 
   private showAbout(): void {
-    if (!this.aboutOverlayEl) return;
+    if (!this.aboutOverlayEl) {
+      return;
+    }
     if (this.aboutTitleEl) {
       this.aboutTitleEl.textContent = this.currentVersion
         ? `Word Gremlin ${this.currentVersion}`
@@ -192,7 +199,9 @@ export class ConfigDrawer {
   }
 
   public syncLiveHue(hue: number): void {
-    if (!this.isVisible() || this.scrolling) return;
+    if (!this.isVisible() || this.scrolling) {
+      return;
+    }
     this.themeSection.syncLiveHue(hue);
   }
 
@@ -350,7 +359,9 @@ export class ConfigDrawer {
     head.className = "about-header";
     const title = document.createElement("span");
     title.className = "chat-title";
-    title.textContent = this.currentVersion ? `Word Gremlin ${this.currentVersion}` : "Word Gremlin";
+    title.textContent = this.currentVersion
+      ? `Word Gremlin ${this.currentVersion}`
+      : "Word Gremlin";
     this.aboutTitleEl = title;
 
     const closeBtn = document.createElement("button");
@@ -463,7 +474,9 @@ export class ConfigDrawer {
     let dragDetach = false;
 
     this.bag.listen(handle, "mousedown", (ev: MouseEvent) => {
-      if (ev.target === closeBtn || ev.target === versionBadge || ev.button !== 0) return;
+      if (ev.target === closeBtn || ev.target === versionBadge || ev.button !== 0) {
+        return;
+      }
       ev.preventDefault();
       this.dragging = true;
       dragDetach = ev.altKey;
@@ -476,7 +489,9 @@ export class ConfigDrawer {
     });
 
     this.bag.listen(window, "mousemove", (ev: MouseEvent) => {
-      if (!this.dragging) return;
+      if (!this.dragging) {
+        return;
+      }
       const w = this.el.offsetWidth || 344;
       const h = this.el.offsetHeight || 480;
       const prevLeft = this.pinnedPos ? this.pinnedPos[0] : origLeft;
@@ -504,11 +519,16 @@ export class ConfigDrawer {
     });
 
     this.bag.listen(window, "mouseup", () => {
-      if (!this.dragging) return;
+      if (!this.dragging) {
+        return;
+      }
       this.dragging = false;
       dragDetach = false;
       if (this.pinnedPos) {
-        this.handlers.onPositionCommit?.(Math.round(this.pinnedPos[0]), Math.round(this.pinnedPos[1]));
+        this.handlers.onPositionCommit?.(
+          Math.round(this.pinnedPos[0]),
+          Math.round(this.pinnedPos[1]),
+        );
       }
       this.handlers.onLayoutChange?.();
     });

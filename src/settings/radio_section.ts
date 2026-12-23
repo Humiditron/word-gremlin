@@ -1,10 +1,6 @@
 import { Icons } from "../icons";
 import type { RadioSettings } from "../types";
-import {
-  type ConfigHandlers,
-  makeCollapsibleSection,
-  makeToggle,
-} from "./ui_helpers";
+import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
 
 export class RadioSection {
   public readonly details: HTMLDetailsElement;
@@ -23,7 +19,10 @@ export class RadioSection {
   private currentSettings: RadioSettings | null = null;
   private saveReqSeq = 0;
 
-  constructor(private handlers: ConfigHandlers) {
+  private handlers: ConfigHandlers;
+
+  constructor(handlers: ConfigHandlers) {
+    this.handlers = handlers;
     const { details, body } = makeCollapsibleSection(
       "Radio & Music (Pandora)",
       false,
@@ -198,11 +197,15 @@ export class RadioSection {
         this.autostartEl.checked,
         this.squelchEl.checked,
       );
-      if (seq !== this.saveReqSeq) return;
+      if (seq !== this.saveReqSeq) {
+        return;
+      }
       this.setRadioSettings(updated);
       this.statusEl.textContent = "Saved • Encrypted in player.hash";
     } catch (err) {
-      if (seq !== this.saveReqSeq) return;
+      if (seq !== this.saveReqSeq) {
+        return;
+      }
       this.statusEl.textContent = `Save error: ${String(err)}`;
       if (this.currentSettings) {
         this.enabledEl.checked = this.currentSettings.enabled;

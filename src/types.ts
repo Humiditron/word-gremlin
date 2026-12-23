@@ -307,7 +307,7 @@ export interface WeatherBadgeDetails {
   fetched_at_unix_s: number;
   symbol_code?: string;
   wmo_code?: number;
-  unit: "fahrenheit" | "celsius" | string;
+  unit: "fahrenheit" | "celsius" | (string & {});
   air_quality?: WeatherAirQualitySummary | null;
   forecast_3day?: WeatherForecastDay[];
   attribution?: string;
@@ -386,14 +386,7 @@ export interface RadioPlayerState {
 }
 
 export type GremlinState =
-  | "idle"
-  | "blink"
-  | "sniff"
-  | "smug"
-  | "thinking"
-  | "casting"
-  | "fixed"
-  | "drag";
+  "idle" | "blink" | "sniff" | "smug" | "thinking" | "casting" | "fixed" | "drag";
 
 export interface HitRect {
   x: number;

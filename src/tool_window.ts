@@ -2,21 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { applyThemeColorVars, clearThemeColorVars } from "./theme_color";
 import type { ThemeColorSettings } from "./types";
-import {
-  WIDGET_REGISTRY,
-  type PanelWidget,
-  type WindowHostContext,
-} from "./windowing/widget";
+import { type PanelWidget, WIDGET_REGISTRY, type WindowHostContext } from "./windowing/widget";
 
 // Keep in sync with MAX_TOOL_WINDOW_ID_LEN and find_tool_window_spec in src-tauri/src/commands/windows.rs.
 const MAX_WIDGET_ID_LEN = 32;
 
 function isValidWidgetId(id: string): boolean {
-  return (
-    id.length >= 1 &&
-    id.length <= MAX_WIDGET_ID_LEN &&
-    /^[a-z0-9-]+$/.test(id)
-  );
+  return id.length >= 1 && id.length <= MAX_WIDGET_ID_LEN && /^[a-z0-9-]+$/.test(id);
 }
 
 function renderHostError(root: HTMLElement, message: string): void {
@@ -48,9 +40,11 @@ async function applySavedTheme(): Promise<void> {
 
 async function bootstrapToolWindow(): Promise<void> {
   const root = document.getElementById("tool-root");
-  if (!root) return;
+  if (!root) {
+    return;
+  }
 
-  const injectedId = (window as { __WG_WIDGET_ID__?: unknown }).__WG_WIDGET_ID__;
+  const injectedId: unknown = Reflect.get(window, "__WG_WIDGET_ID__");
   const widgetId =
     typeof injectedId === "string" && injectedId.trim().length > 0
       ? injectedId.trim()
@@ -74,13 +68,17 @@ async function bootstrapToolWindow(): Promise<void> {
   let closing = false;
 
   const disposeOnce = async (): Promise<void> => {
-    if (disposed || !widget) return;
+    if (disposed || !widget) {
+      return;
+    }
     disposed = true;
     await widget.dispose();
   };
 
   const finishClose = async (): Promise<void> => {
-    if (closing) return;
+    if (closing) {
+      return;
+    }
     closing = true;
     try {
       await disposeOnce();
@@ -114,7 +112,9 @@ async function bootstrapToolWindow(): Promise<void> {
   }
 
   await currentWindow.onCloseRequested(async (event) => {
-    if (closing) return;
+    if (closing) {
+      return;
+    }
     event.preventDefault();
     await finishClose();
   });

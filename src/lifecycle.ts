@@ -53,17 +53,21 @@ export class DisposableBag {
     handler: EventListenerOrEventListenerObject,
     options?: Omit<AddEventListenerOptions, "signal">,
   ): void {
-    if (this.disposed) return;
+    if (this.disposed) {
+      return;
+    }
     target.addEventListener(type, handler, { ...options, signal: this.controller.signal });
   }
 
   public dispose(): void {
-    if (this.disposed) return;
+    if (this.disposed) {
+      return;
+    }
     this.disposed = true;
     this.controller.abort();
     for (let i = this.cleanups.length - 1; i >= 0; i -= 1) {
       try {
-        this.cleanups[i]();
+        this.cleanups[i]?.();
       } catch (err) {
         logIpcError("DisposableBag.dispose", err);
       }

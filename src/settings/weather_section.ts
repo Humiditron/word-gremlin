@@ -16,7 +16,10 @@ export class WeatherSection {
   private clearBtn!: HTMLButtonElement;
   private statusEl!: HTMLDivElement;
 
-  constructor(private handlers: ConfigHandlers) {
+  private handlers: ConfigHandlers;
+
+  constructor(handlers: ConfigHandlers) {
+    this.handlers = handlers;
     const { details, body } = makeCollapsibleSection(
       "Weather (MET Norway)",
       false,
@@ -31,11 +34,11 @@ export class WeatherSection {
     this.placeEl.value = settings.place_label || "";
     this.latEl.value = settings.latitude !== null ? String(settings.latitude) : "";
     this.lonEl.value = settings.longitude !== null ? String(settings.longitude) : "";
-    this.unitEl.value =
-      settings.unit?.toLowerCase() === "celsius" ? "celsius" : "fahrenheit";
+    this.unitEl.value = settings.unit?.toLowerCase() === "celsius" ? "celsius" : "fahrenheit";
 
     if (settings.latitude !== null && settings.longitude !== null) {
-      const place = settings.place_label || `${settings.latitude.toFixed(2)}, ${settings.longitude.toFixed(2)}`;
+      const place =
+        settings.place_label || `${settings.latitude.toFixed(2)}, ${settings.longitude.toFixed(2)}`;
       const webHint = settings.allow_web
         ? ""
         : " · Enable Allow Web in MCP & Tools to fetch live weather";
@@ -163,7 +166,6 @@ export class WeatherSection {
     this.statusEl.textContent =
       "Enter a ZIP code or city and click Lookup, or set lat/lon manually.";
     body.appendChild(this.statusEl);
-
   }
 
   private clearResults(): void {
@@ -194,12 +196,14 @@ export class WeatherSection {
     this.clearResults();
     try {
       const results = await this.handlers.onLookupWeatherLocation(query);
-      if (reqId !== this.lookupReqSeq) return;
+      if (reqId !== this.lookupReqSeq) {
+        return;
+      }
       if (results.length === 0) {
         this.statusEl.textContent = `No matches found for "${query}".`;
         return;
       }
-      if (results.length === 1) {
+      if (results.length === 1 && results[0] !== undefined) {
         this.applyCandidate(results[0]);
         return;
       }
@@ -215,7 +219,9 @@ export class WeatherSection {
       this.statusEl.textContent = `Select a location (${results.length} matches):`;
       this.handlers.onLayoutChange?.();
     } catch (err) {
-      if (reqId !== this.lookupReqSeq) return;
+      if (reqId !== this.lookupReqSeq) {
+        return;
+      }
       this.statusEl.textContent = `Lookup error: ${String(err)}`;
     } finally {
       if (reqId === this.lookupReqSeq) {
@@ -248,10 +254,14 @@ export class WeatherSection {
         this.placeEl.value.trim(),
         this.unitEl.value,
       );
-      if (reqId !== this.saveReqSeq) return;
+      if (reqId !== this.saveReqSeq) {
+        return;
+      }
       this.setWeatherSettings(saved);
     } catch (err) {
-      if (reqId !== this.saveReqSeq) return;
+      if (reqId !== this.saveReqSeq) {
+        return;
+      }
       this.statusEl.textContent = `Save failed: ${String(err)}`;
     } finally {
       if (reqId === this.saveReqSeq) {

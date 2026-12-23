@@ -1,18 +1,7 @@
 import { Icons } from "../icons";
 import type { TtsDownloadProgress, TtsParamOverrides, TtsStatus, TtsVoiceOption } from "../types";
-
-function formatVoiceDisplayName(voiceId: string, voices: TtsVoiceOption[]): string {
-  const clean = voiceId.trim();
-  if (!clean) return "default";
-  const match = voices.find((v) => v.name.toLowerCase() === clean.toLowerCase());
-  if (match?.label) return match.label.replace(/^★\s*/, "");
-  const lower = clean.toLowerCase();
-  if (lower.endsWith(":hq")) return `${clean.slice(0, -3)} (HQ)`;
-  if (lower.endsWith(":lt")) return `${clean.slice(0, -3)} (LT)`;
-  return clean;
-}
 import {
-  ConfigHandlers,
+  type ConfigHandlers,
   hideProgressBar,
   makeCollapsibleSection,
   makeProgressBar,
@@ -20,6 +9,25 @@ import {
   makeTuningSliderRow,
   setProgressBar,
 } from "./ui_helpers";
+
+function formatVoiceDisplayName(voiceId: string, voices: TtsVoiceOption[]): string {
+  const clean = voiceId.trim();
+  if (!clean) {
+    return "default";
+  }
+  const match = voices.find((v) => v.name.toLowerCase() === clean.toLowerCase());
+  if (match?.label) {
+    return match.label.replace(/^★\s*/, "");
+  }
+  const lower = clean.toLowerCase();
+  if (lower.endsWith(":hq")) {
+    return `${clean.slice(0, -3)} (HQ)`;
+  }
+  if (lower.endsWith(":lt")) {
+    return `${clean.slice(0, -3)} (LT)`;
+  }
+  return clean;
+}
 
 export class TtsSection {
   public readonly details: HTMLDetailsElement;
@@ -70,7 +78,10 @@ export class TtsSection {
   private loading = false;
   private saving = false;
 
-  constructor(private handlers: ConfigHandlers) {
+  private handlers: ConfigHandlers;
+
+  constructor(handlers: ConfigHandlers) {
+    this.handlers = handlers;
     const { details, body } = makeCollapsibleSection("Voice & TTS (Pocket TTS)", false, () =>
       this.handlers.onLayoutChange?.(),
     );
@@ -92,10 +103,8 @@ export class TtsSection {
     this.ttsAutoSpeakInput = makeToggle(ttsSec, "Auto-speak chat replies", () =>
       this.persistTtsSettings(),
     );
-    this.expressiveEnabledInput = makeToggle(
-      ttsSec,
-      "Voice Mode: Emotional Prosody",
-      () => this.persistTtsSettings(),
+    this.expressiveEnabledInput = makeToggle(ttsSec, "Voice Mode: Emotional Prosody", () =>
+      this.persistTtsSettings(),
     );
     this.expressiveToggleLabelEl = this.expressiveEnabledInput.closest("label");
     this.expressiveHintEl = document.createElement("div");
@@ -336,14 +345,22 @@ export class TtsSection {
 
   public setTtsLoading(loading: boolean, message?: string): void {
     this.loading = loading;
-    if (this.ttsLoadBtnEl) this.ttsLoadBtnEl.disabled = loading;
-    if (loading && message && this.ttsStatusEl) this.ttsStatusEl.textContent = message;
-    if (!loading) hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
+    if (this.ttsLoadBtnEl) {
+      this.ttsLoadBtnEl.disabled = loading;
+    }
+    if (loading && message && this.ttsStatusEl) {
+      this.ttsStatusEl.textContent = message;
+    }
+    if (!loading) {
+      hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
+    }
     this.syncBusyState();
   }
 
   public setActiveSpeakId(id: string | null): void {
-    if (!this.ttsTestBtnEl) return;
+    if (!this.ttsTestBtnEl) {
+      return;
+    }
     const active = id === "settings-test";
     this.ttsTestBtnEl.innerHTML = "";
     if (active) {
@@ -359,17 +376,12 @@ export class TtsSection {
     this.ttsTestBtnEl.title = active ? "Click to stop test audio" : "Speak a test phrase";
   }
 
-  public setTtsStatus(status: TtsStatus): void {
-    const isLoading = Boolean(status.loading) || (this.loading && !status.loaded && !status.error);
-    this.loading = isLoading;
-    if (this.ttsLoadBtnEl) this.ttsLoadBtnEl.disabled = isLoading;
-    this.syncBusyState();
-    if (this.ttsEnabledInput) this.ttsEnabledInput.checked = status.enabled;
-    if (this.ttsAutoSpeakInput) this.ttsAutoSpeakInput.checked = status.auto_speak;
+  private syncExpressiveControls(status: TtsStatus): void {
     if (this.expressiveEnabledInput) {
       const disabled = !status.expressive_supported;
       this.expressiveEnabledInput.disabled = disabled;
-      this.expressiveEnabledInput.checked = status.expressive_supported && status.expressive_enabled;
+      this.expressiveEnabledInput.checked =
+        status.expressive_supported && status.expressive_enabled;
       this.expressiveToggleLabelEl?.classList.toggle("disabled", disabled);
       if (this.expressiveToggleLabelEl) {
         this.expressiveToggleLabelEl.title = disabled
@@ -377,76 +389,95 @@ export class TtsSection {
           : "Toggle emotional prosody tags and steering for expressive voices";
       }
     }
-    if (this.expressiveHintEl) {
-      if (!status.expressive_supported) {
-        const isLite = status.effective_voice.toLowerCase().endsWith(":lt");
-        this.expressiveHintEl.textContent = isLite
-          ? "Lite 18m-refl voice (normal mode only)"
-          : "Normal only (active voice has no expressive pack)";
-      } else if (status.expressive_enabled) {
-        const model = status.expressive_model ?? status.model;
-        const stack = [status.expressive_steer_mode, status.expressive_hybrid_mode]
-          .filter(Boolean)
-          .join(" + ");
-        this.expressiveHintEl.textContent = stack
-          ? `Emotional • ${model} (${stack})`
-          : `Emotional • ${model}`;
-      } else {
-        this.expressiveHintEl.textContent = "Normal mode (toggle on for expressive prosody)";
-      }
+    if (!this.expressiveHintEl) {
+      return;
     }
-    if (this.dspProfileSelectEl && status.dsp_profile) {
-      this.dspProfileSelectEl.value = status.dsp_profile;
+    if (!status.expressive_supported) {
+      const isLite = status.effective_voice.toLowerCase().endsWith(":lt");
+      this.expressiveHintEl.textContent = isLite
+        ? "Lite 18m-refl voice (normal mode only)"
+        : "Normal only (active voice has no expressive pack)";
+      return;
+    }
+    if (!status.expressive_enabled) {
+      this.expressiveHintEl.textContent = "Normal mode (toggle on for expressive prosody)";
+      return;
+    }
+    const model = status.expressive_model ?? status.model;
+    const stack = [status.expressive_steer_mode, status.expressive_hybrid_mode]
+      .filter(Boolean)
+      .join(" + ");
+    this.expressiveHintEl.textContent = stack
+      ? `Emotional • ${model} (${stack})`
+      : `Emotional • ${model}`;
+  }
+
+  private syncQuantSelect(status: TtsStatus): void {
+    if (!this.quantSelectEl) {
+      return;
     }
     const isExpressive = status.expressive_supported;
-    if (this.quantSelectEl) {
-      this.quantSelectEl.disabled = !isExpressive;
-      this.quantRowEl?.classList.toggle("disabled", !isExpressive);
-      if (!isExpressive) {
-        this.quantSelectEl.value = "q8_0";
-        if (this.quantRowEl) {
-          this.quantRowEl.title =
-            "Fixed at Q8_0 for 18m-refl models (Q4_0 applies to 100m-v2 expressive voices)";
-        }
-      } else {
-        if (status.quant) {
-          this.quantSelectEl.value = status.quant.toLowerCase().startsWith("q4") ? "q4_0" : "q8_0";
-        }
-        if (this.quantRowEl) {
-          this.quantRowEl.title = "Quantization precision for expressive 100m-v2 models";
-        }
+    this.quantSelectEl.disabled = !isExpressive;
+    this.quantRowEl?.classList.toggle("disabled", !isExpressive);
+    if (!isExpressive) {
+      this.quantSelectEl.value = "q8_0";
+      if (this.quantRowEl) {
+        this.quantRowEl.title =
+          "Fixed at Q8_0 for 18m-refl models (Q4_0 applies to 100m-v2 expressive voices)";
       }
+      return;
     }
-    if (this.quantizeMimiInput) {
-      this.quantizeMimiInput.disabled = !isExpressive;
-      this.quantizeMimiInput.checked = Boolean(status.quantize_mimi);
-      this.quantizeMimiLabelEl?.classList.toggle("disabled", !isExpressive);
-      if (this.quantizeMimiLabelEl) {
-        this.quantizeMimiLabelEl.title = isExpressive
-          ? "Quantize Mimi decoder transformer & widest convs to q8_0 on CPU (reduces L3/DRAM traffic; slight fidelity/RAM tradeoff)"
-          : "Only applies to 100m-v2 expressive voices";
-      }
+    if (status.quant) {
+      this.quantSelectEl.value = status.quant.toLowerCase().startsWith("q4") ? "q4_0" : "q8_0";
     }
-    if (this.randomizeSeedInput) {
-      this.randomizeSeedInput.disabled = !isExpressive;
-      this.randomizeSeedInput.checked = Boolean(status.randomize_seed);
-      this.randomizeSeedLabelEl?.classList.toggle("disabled", !isExpressive);
-      if (this.randomizeSeedLabelEl) {
-        this.randomizeSeedLabelEl.title = isExpressive
-          ? "Off: fixed manifest seed (42 / 0x2A). On: random seed each reply for natural variation."
-          : "Only applies to 100m-v2 expressive voices";
-      }
+    if (this.quantRowEl) {
+      this.quantRowEl.title = "Quantization precision for expressive 100m-v2 models";
     }
+  }
 
+  private syncQuantizationControls(status: TtsStatus): void {
+    const isExpressive = status.expressive_supported;
+    this.syncQuantSelect(status);
+    this.syncExpressiveCheckbox(
+      this.quantizeMimiInput,
+      this.quantizeMimiLabelEl,
+      Boolean(status.quantize_mimi),
+      isExpressive,
+      "Quantize Mimi decoder transformer & widest convs to q8_0 on CPU (reduces L3/DRAM traffic; slight fidelity/RAM tradeoff)",
+    );
+    this.syncExpressiveCheckbox(
+      this.randomizeSeedInput,
+      this.randomizeSeedLabelEl,
+      Boolean(status.randomize_seed),
+      isExpressive,
+      "Off: fixed manifest seed (42 / 0x2A). On: random seed each reply for natural variation.",
+    );
+  }
+
+  private syncExpressiveCheckbox(
+    input: HTMLInputElement | null,
+    label: HTMLLabelElement | null,
+    checked: boolean,
+    isExpressive: boolean,
+    activeTitle: string,
+  ): void {
+    if (!input) {
+      return;
+    }
+    input.disabled = !isExpressive;
+    input.checked = checked;
+    label?.classList.toggle("disabled", !isExpressive);
+    if (label) {
+      label.title = isExpressive ? activeTitle : "Only applies to 100m-v2 expressive voices";
+    }
+  }
+
+  private syncTuningSliders(status: TtsStatus): void {
+    const isExpressive = status.expressive_supported;
     this.overrides = { ...status.overrides };
     if (this.ttsResetBtnEl) {
-      this.ttsResetBtnEl.disabled = !(
-        this.overrides.speed ||
-        this.overrides.temperature ||
-        this.overrides.sampler_decode_steps ||
-        this.overrides.noise_clamp ||
-        this.overrides.eos_threshold
-      );
+      const hasOverride = Object.values(this.overrides).some(Boolean);
+      this.ttsResetBtnEl.disabled = !hasOverride;
     }
 
     const spd = status.speed ?? 1.0;
@@ -483,7 +514,22 @@ export class TtsSection {
     this.eosRow.title = isExpressive
       ? "Controlled by expressive voice_manifest.json"
       : "End-of-sequence logit threshold for 18m-refl synthesis";
+  }
 
+  private formatVoiceOptionLabel(v: TtsStatus["voices"][number]): string {
+    if (v.label) {
+      return v.label;
+    }
+    if (v.language === "custom") {
+      return `★ ${v.name} (custom)`;
+    }
+    if (v.language) {
+      return `${v.name} (${v.language})`;
+    }
+    return v.name;
+  }
+
+  private syncVoiceSelect(status: TtsStatus): void {
     if (this.ttsVoiceSelectEl) {
       this.ttsVoiceSelectEl.innerHTML = "";
       const defaultOpt = document.createElement("option");
@@ -495,14 +541,10 @@ export class TtsSection {
       for (const v of status.voices) {
         const opt = document.createElement("option");
         opt.value = v.name;
-        opt.textContent = v.label
-          ? v.label
-          : v.language === "custom"
-            ? `★ ${v.name} (custom)`
-            : v.language
-              ? `${v.name} (${v.language})`
-              : v.name;
-        if (v.description) opt.title = v.description;
+        opt.textContent = this.formatVoiceOptionLabel(v);
+        if (v.description) {
+          opt.title = v.description;
+        }
         this.ttsVoiceSelectEl.appendChild(opt);
       }
       if (status.voice && !status.voices.some((v) => v.name === status.voice)) {
@@ -520,25 +562,57 @@ export class TtsSection {
       this.ttsVoiceDescEl.textContent = desc;
       this.ttsVoiceDescEl.classList.toggle("hidden", desc.length === 0);
     }
-    if (this.ttsStatusEl) {
-      if (status.error) {
-        this.ttsStatusEl.textContent = `Error: ${status.error}`;
-        hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
-      } else if (isLoading) {
-        // Preserve active loading/download progress text while checkboxes are toggled.
-      } else if (status.loaded) {
-        const activeLabel = formatVoiceDisplayName(status.effective_voice, status.voices);
-        this.ttsStatusEl.textContent = `Loaded • ${status.voices.length} voices • Active: ${activeLabel}`;
-        hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
-      } else {
-        const activeLabel = formatVoiceDisplayName(status.effective_voice, status.voices);
-        this.ttsStatusEl.textContent = `Not loaded • ${status.model} • Voice: ${activeLabel}`;
-      }
+  }
+
+  private syncStatusText(status: TtsStatus, isLoading: boolean): void {
+    if (!this.ttsStatusEl) {
+      return;
     }
+    if (status.error) {
+      this.ttsStatusEl.textContent = `Error: ${status.error}`;
+      hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
+      return;
+    }
+    if (isLoading) {
+      // Preserve active loading/download progress text while checkboxes are toggled.
+      return;
+    }
+    const activeLabel = formatVoiceDisplayName(status.effective_voice, status.voices);
+    if (status.loaded) {
+      this.ttsStatusEl.textContent = `Loaded • ${status.voices.length} voices • Active: ${activeLabel}`;
+      hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
+      return;
+    }
+    this.ttsStatusEl.textContent = `Not loaded • ${status.model} • Voice: ${activeLabel}`;
+  }
+
+  public setTtsStatus(status: TtsStatus): void {
+    const isLoading = Boolean(status.loading) || (this.loading && !status.loaded && !status.error);
+    this.loading = isLoading;
+    if (this.ttsLoadBtnEl) {
+      this.ttsLoadBtnEl.disabled = isLoading;
+    }
+    this.syncBusyState();
+    if (this.ttsEnabledInput) {
+      this.ttsEnabledInput.checked = status.enabled;
+    }
+    if (this.ttsAutoSpeakInput) {
+      this.ttsAutoSpeakInput.checked = status.auto_speak;
+    }
+    this.syncExpressiveControls(status);
+    if (this.dspProfileSelectEl && status.dsp_profile) {
+      this.dspProfileSelectEl.value = status.dsp_profile;
+    }
+    this.syncQuantizationControls(status);
+    this.syncTuningSliders(status);
+    this.syncVoiceSelect(status);
+    this.syncStatusText(status, isLoading);
   }
 
   public updateTtsDownloadProgress(prog: TtsDownloadProgress): void {
-    if (!this.ttsStatusEl) return;
+    if (!this.ttsStatusEl) {
+      return;
+    }
     if (prog.done) {
       this.ttsStatusEl.textContent = "Loading Pocket TTS...";
       hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
@@ -550,32 +624,51 @@ export class TtsSection {
     }
   }
 
+  private readOptionalSliderOverride(
+    slider: HTMLInputElement,
+    enabled: boolean,
+    transform: (val: number) => number,
+    requirePositive = false,
+  ): number | null {
+    if (slider.disabled || !enabled) {
+      return null;
+    }
+    const val = Number(slider.value);
+    if (requirePositive && val <= 0) {
+      return null;
+    }
+    return transform(val);
+  }
+
+  private async saveCurrentTtsSettings(): Promise<TtsStatus> {
+    return this.handlers.onSaveTtsSettings(
+      Boolean(this.ttsEnabledInput?.checked),
+      Boolean(this.ttsAutoSpeakInput?.checked),
+      this.ttsVoiceSelectEl?.value ?? "",
+      this.overrides.speed ? Number(this.speedSlider.value) : null,
+      this.overrides.temperature ? Number(this.tempSlider.value) : null,
+      this.overrides.sampler_decode_steps ? Math.round(Number(this.stepsSlider.value)) : null,
+      this.readOptionalSliderOverride(this.noiseSlider, this.overrides.noise_clamp, (v) => v, true),
+      this.readOptionalSliderOverride(this.eosSlider, this.overrides.eos_threshold, (v) => v),
+      this.expressiveEnabledInput?.disabled ? null : Boolean(this.expressiveEnabledInput?.checked),
+      this.dspProfileSelectEl?.value ?? "post-gen-tts",
+      this.quantSelectEl?.disabled ? null : (this.quantSelectEl?.value ?? "q8_0"),
+      this.quantizeMimiInput?.disabled ? null : Boolean(this.quantizeMimiInput?.checked),
+      this.randomizeSeedInput?.disabled ? null : Boolean(this.randomizeSeedInput?.checked),
+    );
+  }
+
   private async persistTtsSettings(): Promise<void> {
     const seq = ++this.saveReqSeq;
     this.saving = true;
     this.syncBusyState();
     try {
-      const noiseVal = Number(this.noiseSlider.value);
-      const next = await this.handlers.onSaveTtsSettings(
-        Boolean(this.ttsEnabledInput?.checked),
-        Boolean(this.ttsAutoSpeakInput?.checked),
-        this.ttsVoiceSelectEl?.value ?? "",
-        this.overrides.speed ? Number(this.speedSlider.value) : null,
-        this.overrides.temperature ? Number(this.tempSlider.value) : null,
-        this.overrides.sampler_decode_steps ? Math.round(Number(this.stepsSlider.value)) : null,
-        !this.noiseSlider.disabled && this.overrides.noise_clamp && noiseVal > 0 ? noiseVal : null,
-        !this.eosSlider.disabled && this.overrides.eos_threshold ? Number(this.eosSlider.value) : null,
-        this.expressiveEnabledInput?.disabled ? null : Boolean(this.expressiveEnabledInput?.checked),
-        this.dspProfileSelectEl?.value ?? "post-gen-tts",
-        this.quantSelectEl?.disabled ? null : (this.quantSelectEl?.value ?? "q8_0"),
-        this.quantizeMimiInput?.disabled ? null : Boolean(this.quantizeMimiInput?.checked),
-        this.randomizeSeedInput?.disabled ? null : Boolean(this.randomizeSeedInput?.checked),
-      );
-      if (seq !== this.saveReqSeq) return;
-      this.setTtsStatus(next);
+      const next = await this.saveCurrentTtsSettings();
+      if (seq === this.saveReqSeq) {
+        this.setTtsStatus(next);
+      }
     } catch (err) {
-      if (seq !== this.saveReqSeq) return;
-      if (this.ttsStatusEl) {
+      if (seq === this.saveReqSeq && this.ttsStatusEl) {
         this.ttsStatusEl.textContent = `TTS error: ${String(err)}`;
       }
     } finally {

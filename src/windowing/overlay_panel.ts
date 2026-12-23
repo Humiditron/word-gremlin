@@ -44,7 +44,9 @@ export function applyExpansionAnchor(
 ): boolean {
   const dw = nextW - prevW;
   const dh = nextH - prevH;
-  if (Math.abs(dw) < 0.5 && Math.abs(dh) < 0.5) return false;
+  if (Math.abs(dw) < 0.5 && Math.abs(dh) < 0.5) {
+    return false;
+  }
 
   const rect = el.getBoundingClientRect();
   const curLeft = Number.isFinite(Number.parseFloat(el.style.left))
@@ -98,11 +100,12 @@ export class OverlayPanel {
   private readonly defaultExpandDirection: ExpandDirection;
   private readonly handlers: OverlayPanelHandlers;
 
-  constructor(
-    private readonly el: HTMLElement,
-    private readonly widget: PanelWidget,
-    options: OverlayPanelOptions,
-  ) {
+  private readonly el: HTMLElement;
+  private readonly widget: PanelWidget;
+
+  constructor(el: HTMLElement, widget: PanelWidget, options: OverlayPanelOptions) {
+    this.el = el;
+    this.widget = widget;
     this.id = options.id;
     this.bounds = options.bounds ?? DEFAULT_BOUNDS;
     this.defaultWidth = options.defaultWidth ?? 640;
@@ -138,7 +141,9 @@ export class OverlayPanel {
   }
 
   public anchorNear(anchorRect?: DOMRect | null): void {
-    if (this.dragging) return;
+    if (this.dragging) {
+      return;
+    }
     if (this.pinnedPos) {
       this.setPosition(this.pinnedPos[0], this.pinnedPos[1]);
       return;
@@ -167,8 +172,9 @@ export class OverlayPanel {
         close: async () => {
           await this.close();
         },
-        setTitle: async (title: string) => {
+        setTitle: (title: string) => {
           this.titleEl.textContent = title;
+          return Promise.resolve();
         },
         setBusy: (busy: boolean) => {
           this.el.dataset.busy = busy ? "true" : "false";
@@ -187,7 +193,9 @@ export class OverlayPanel {
   }
 
   public async close(): Promise<void> {
-    if (!this.isVisible()) return;
+    if (!this.isVisible()) {
+      return;
+    }
     this.el.classList.add("hidden");
     if (this.mounted) {
       await this.widget.dispose();
@@ -243,7 +251,9 @@ export class OverlayPanel {
     let dragDetach = false;
 
     this.bag.listen(handle, "mousedown", (ev: MouseEvent) => {
-      if (ev.target === closeBtn || ev.button !== 0) return;
+      if (ev.target === closeBtn || ev.button !== 0) {
+        return;
+      }
       ev.preventDefault();
       this.dragging = true;
       dragDetach = ev.altKey;
@@ -256,7 +266,9 @@ export class OverlayPanel {
     });
 
     this.bag.listen(window, "mousemove", (ev: MouseEvent) => {
-      if (!this.dragging) return;
+      if (!this.dragging) {
+        return;
+      }
       const w = this.el.offsetWidth || this.defaultWidth;
       const h = this.el.offsetHeight || this.defaultHeight;
       const prevLeft = this.pinnedPos ? this.pinnedPos[0] : origLeft;
@@ -284,11 +296,16 @@ export class OverlayPanel {
     });
 
     this.bag.listen(window, "mouseup", () => {
-      if (!this.dragging) return;
+      if (!this.dragging) {
+        return;
+      }
       this.dragging = false;
       dragDetach = false;
       if (this.pinnedPos) {
-        this.handlers.onPositionCommit?.(Math.round(this.pinnedPos[0]), Math.round(this.pinnedPos[1]));
+        this.handlers.onPositionCommit?.(
+          Math.round(this.pinnedPos[0]),
+          Math.round(this.pinnedPos[1]),
+        );
       }
       this.handlers.onLayoutChange?.();
     });
@@ -328,35 +345,43 @@ export class OverlayPanel {
   }
 
   private bindExpansionObserver(): void {
-    if (typeof ResizeObserver === "undefined") return;
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
     this.resizeObserver = new ResizeObserver((entries) => {
-      if (!this.isVisible() || this.suppressAnchorAdjust || this.dragging) return;
-      const entry = entries[0];
-      if (!entry) return;
-      const r = this.el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return;
-      if (this.lastSize) {
-        const dir = this.handlers.getExpandDirection?.() ?? this.defaultExpandDirection;
-        const moved = applyExpansionAnchor(
-          this.el,
-          this.lastSize.w,
-          this.lastSize.h,
-          r.width,
-          r.height,
-          dir,
-        );
-        if (moved) {
-          const x = Number.parseFloat(this.el.style.left);
-          const y = Number.parseFloat(this.el.style.top);
-          if (Number.isFinite(x) && Number.isFinite(y)) {
-            this.pinnedPos = [x, y];
-          }
-          this.handlers.onLayoutChange?.();
-        }
-      }
-      this.lastSize = { w: r.width, h: r.height };
+      this.handleObservedResize(entries);
     });
     this.resizeObserver.observe(this.el);
+  }
+
+  private handleObservedResize(entries: ResizeObserverEntry[]): void {
+    if (!this.isVisible() || this.suppressAnchorAdjust || this.dragging || !entries[0]) {
+      return;
+    }
+    const r = this.el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) {
+      return;
+    }
+    if (this.lastSize) {
+      const dir = this.handlers.getExpandDirection?.() ?? this.defaultExpandDirection;
+      const moved = applyExpansionAnchor(
+        this.el,
+        this.lastSize.w,
+        this.lastSize.h,
+        r.width,
+        r.height,
+        dir,
+      );
+      if (moved) {
+        const x = Number.parseFloat(this.el.style.left);
+        const y = Number.parseFloat(this.el.style.top);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          this.pinnedPos = [x, y];
+        }
+        this.handlers.onLayoutChange?.();
+      }
+    }
+    this.lastSize = { w: r.width, h: r.height };
   }
 
   public dispose(): void {

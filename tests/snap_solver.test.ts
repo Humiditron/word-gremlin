@@ -1,28 +1,38 @@
-import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import {
-  MAX_SNAP_FIELD_PX,
-  MIN_SNAP_FIELD_PX,
-  SNAP_THRESHOLD_PX,
   computeClusterBounds,
   detectSnapBond,
+  MAX_SNAP_FIELD_PX,
+  MIN_SNAP_FIELD_PX,
   propagateResizeBonds,
+  type Rect,
   resolveSnapBond,
+  SNAP_THRESHOLD_PX,
+  type SnapBond,
+  type SnapNode,
   solveNodeSnap,
   solveSnap,
   translateCluster,
   wouldCreateCycle,
-  type Rect,
-  type SnapBond,
-  type SnapNode,
 } from "../src/windowing/snap_solver.ts";
 
 describe("snap_solver", () => {
   describe("computeClusterBounds", () => {
     it("computes the AABB union of multiple nodes", () => {
       const members: SnapNode[] = [
-        { id: "a", bounds: { x: 100, y: 200, w: 300, h: 150 }, fieldRadiusPx: 12, activeEdges: ["right"] },
-        { id: "b", bounds: { x: 400, y: 180, w: 250, h: 400 }, fieldRadiusPx: 12, activeEdges: ["left"] },
+        {
+          id: "a",
+          bounds: { x: 100, y: 200, w: 300, h: 150 },
+          fieldRadiusPx: 12,
+          activeEdges: ["right"],
+        },
+        {
+          id: "b",
+          bounds: { x: 400, y: 180, w: 250, h: 400 },
+          fieldRadiusPx: 12,
+          activeEdges: ["left"],
+        },
       ];
       assert.deepEqual(computeClusterBounds(members), {
         x: 100,
@@ -118,7 +128,10 @@ describe("snap_solver", () => {
 
     it("throws RangeError for negative or non-finite gapPx", () => {
       assert.throws(() => resolveSnapBond(anchor, child, "right", -1), RangeError);
-      assert.throws(() => resolveSnapBond(anchor, child, "right", Number.POSITIVE_INFINITY), RangeError);
+      assert.throws(
+        () => resolveSnapBond(anchor, child, "right", Number.POSITIVE_INFINITY),
+        RangeError,
+      );
     });
   });
 

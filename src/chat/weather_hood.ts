@@ -1,25 +1,105 @@
 import { Icons } from "../icons";
-import type { ExternalBadge, WeatherBadgeDetails } from "../types";
+import type { ExternalBadge, WeatherBadgeDetails, WeatherForecastDay } from "../types";
+
+function hasValidWeatherCoreFields(rec: Record<string, unknown>): boolean {
+  return (
+    typeof rec.place === "string" &&
+    rec.place.length > 0 &&
+    typeof rec.schema_version === "number" &&
+    Number.isFinite(rec.schema_version) &&
+    typeof rec.stale === "boolean" &&
+    typeof rec.fetched_at_unix_s === "number" &&
+    Number.isFinite(rec.fetched_at_unix_s) &&
+    typeof rec.unit === "string"
+  );
+}
+
+function hasValidOptionalWeatherFields(rec: Record<string, unknown>): boolean {
+  if (rec.symbol_code !== undefined && typeof rec.symbol_code !== "string") {
+    return false;
+  }
+  if (
+    rec.wmo_code !== undefined &&
+    (typeof rec.wmo_code !== "number" || !Number.isFinite(rec.wmo_code))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function parseWeatherBadgeDetails(raw: unknown): WeatherBadgeDetails | null {
+  if (typeof raw !== "object" || raw === null) {
+    return null;
+  }
+  const rec = raw as Record<string, unknown>;
+  if (!hasValidWeatherCoreFields(rec) || !hasValidOptionalWeatherFields(rec)) {
+    return null;
+  }
+  const details: WeatherBadgeDetails = {
+    schema_version: rec.schema_version as number,
+    place: rec.place as string,
+    stale: rec.stale as boolean,
+    fetched_at_unix_s: rec.fetched_at_unix_s as number,
+    unit: rec.unit as string,
+  };
+  if (typeof rec.symbol_code === "string") {
+    details.symbol_code = rec.symbol_code;
+  }
+  if (typeof rec.wmo_code === "number") {
+    details.wmo_code = rec.wmo_code;
+  }
+  if (rec.air_quality === null) {
+    details.air_quality = null;
+  } else if (typeof rec.air_quality === "object") {
+    details.air_quality = rec.air_quality;
+  }
+  if (Array.isArray(rec.forecast_3day)) {
+    details.forecast_3day = rec.forecast_3day.filter(
+      (item): item is WeatherForecastDay => typeof item === "object" && item !== null,
+    );
+  }
+  if (typeof rec.attribution === "string") {
+    details.attribution = rec.attribution;
+  }
+  if (typeof rec.attribution_url === "string") {
+    details.attribution_url = rec.attribution_url;
+  }
+  if (typeof rec.license === "string") {
+    details.license = rec.license;
+  }
+  return details;
+}
 
 export function formatStaleAge(fetchedAtUnixS: number): string {
   const nowS = Math.floor(Date.now() / 1000);
   const ageS = Math.max(0, nowS - fetchedAtUnixS);
-  if (ageS < 60) return `${ageS}s`;
+  if (ageS < 60) {
+    return `${ageS}s`;
+  }
   const mins = Math.floor(ageS / 60);
-  if (mins < 60) return `${mins}m`;
+  if (mins < 60) {
+    return `${mins}m`;
+  }
   const hrs = Math.floor(mins / 60);
   const remM = mins % 60;
   return remM > 0 ? `${hrs}h ${remM}m` : `${hrs}h`;
 }
 
 function formatForecastDayLabel(dateIso: string): string {
-  const parts = dateIso.split("-").map(Number);
-  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+  const [year, month, day] = dateIso.split("-").map(Number);
+  if (
+    year === undefined ||
+    month === undefined ||
+    day === undefined ||
+    !Number.isFinite(year) ||
+    !Number.isFinite(month) ||
+    !Number.isFinite(day)
+  ) {
     return dateIso;
   }
-  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  const dt = new Date(Date.UTC(year, month - 1, day));
   const weekday = dt.toLocaleDateString(undefined, { weekday: "short", timeZone: "UTC" });
-  return `${weekday} ${parts[1]}/${parts[2]}`;
+  return `${weekday} ${month}/${day}`;
 }
 
 /**
@@ -67,21 +147,13 @@ export class WeatherHood {
     }, 200);
   }
 
-  public setBadge(badge: ExternalBadge | null): void {
-    this.badge = badge;
-    if (!badge) {
-      this.setVisible(false);
-      return;
-    }
-
-    const details = (badge.details ?? null) as WeatherBadgeDetails | null;
-    const stale = Boolean(details?.stale);
+  private renderHeaderRow(
+    badge: ExternalBadge,
+    details: WeatherBadgeDetails | null,
+    stale: boolean,
+  ): HTMLDivElement {
     const place = details?.place || "Local Weather";
     const iconKey = badge.icon || details?.symbol_code || "thermometer";
-
-    this.el.innerHTML = "";
-    this.el.classList.toggle("stale", stale);
-
     const headerRow = document.createElement("div");
     headerRow.className = "weather-hood-header";
 
@@ -108,7 +180,60 @@ export class WeatherHood {
 
     headerRow.appendChild(titleWrap);
     headerRow.appendChild(headerRight);
-    this.el.appendChild(headerRow);
+    return headerRow;
+  }
+
+  private renderDayCard(
+    day: NonNullable<WeatherBadgeDetails["forecast_3day"]>[number],
+    unitSym: string,
+  ): HTMLDivElement {
+    const card = document.createElement("div");
+    card.className = "weather-day-card";
+
+    const dateEl = document.createElement("div");
+    dateEl.className = "weather-day-date";
+    dateEl.textContent = formatForecastDayLabel(day.date);
+
+    const iconRow = document.createElement("div");
+    iconRow.className = "weather-day-cond";
+    iconRow.appendChild(Icons.weather(day.symbol_code || "cloud", 14));
+    const condSpan = document.createElement("span");
+    condSpan.textContent = day.label;
+    condSpan.title = day.label;
+    iconRow.appendChild(condSpan);
+
+    const tempEl = document.createElement("div");
+    tempEl.className = "weather-day-temps";
+    tempEl.textContent = `${day.hi}° / ${day.lo}${unitSym}`;
+
+    const metaEl = document.createElement("div");
+    metaEl.className = "weather-day-meta";
+    metaEl.textContent =
+      day.precip_mm != null && day.precip_mm > 0
+        ? `${day.precip_mm.toFixed(1)} mm`
+        : day.precip_pct != null
+          ? `${day.precip_pct}%`
+          : "Dry";
+
+    card.appendChild(dateEl);
+    card.appendChild(iconRow);
+    card.appendChild(tempEl);
+    card.appendChild(metaEl);
+    return card;
+  }
+
+  public setBadge(badge: ExternalBadge | null): void {
+    this.badge = badge;
+    if (!badge) {
+      this.setVisible(false);
+      return;
+    }
+
+    const details = parseWeatherBadgeDetails(badge.details);
+    const stale = Boolean(details?.stale);
+    this.el.innerHTML = "";
+    this.el.classList.toggle("stale", stale);
+    this.el.appendChild(this.renderHeaderRow(badge, details, stale));
 
     if (details?.air_quality?.us_aqi != null) {
       const aqRow = document.createElement("div");
@@ -125,39 +250,7 @@ export class WeatherHood {
       const grid = document.createElement("div");
       grid.className = "weather-hood-grid";
       for (const day of days) {
-        const card = document.createElement("div");
-        card.className = "weather-day-card";
-
-        const dateEl = document.createElement("div");
-        dateEl.className = "weather-day-date";
-        dateEl.textContent = formatForecastDayLabel(day.date);
-
-        const iconRow = document.createElement("div");
-        iconRow.className = "weather-day-cond";
-        iconRow.appendChild(Icons.weather(day.symbol_code || "cloud", 14));
-        const condSpan = document.createElement("span");
-        condSpan.textContent = day.label;
-        condSpan.title = day.label;
-        iconRow.appendChild(condSpan);
-
-        const tempEl = document.createElement("div");
-        tempEl.className = "weather-day-temps";
-        tempEl.textContent = `${day.hi}° / ${day.lo}${unitSym}`;
-
-        const metaEl = document.createElement("div");
-        metaEl.className = "weather-day-meta";
-        metaEl.textContent =
-          day.precip_mm != null && day.precip_mm > 0
-            ? `${day.precip_mm.toFixed(1)} mm`
-            : day.precip_pct != null
-              ? `${day.precip_pct}%`
-              : "Dry";
-
-        card.appendChild(dateEl);
-        card.appendChild(iconRow);
-        card.appendChild(tempEl);
-        card.appendChild(metaEl);
-        grid.appendChild(card);
+        grid.appendChild(this.renderDayCard(day, unitSym));
       }
       this.el.appendChild(grid);
     } else {

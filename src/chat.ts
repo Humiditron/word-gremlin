@@ -1,8 +1,9 @@
 import type MarkdownIt from "markdown-it-ts";
 import { RadioDeck } from "./chat/radio_deck";
-import { WeatherHood, formatStaleAge } from "./chat/weather_hood";
+import { formatStaleAge, parseWeatherBadgeDetails, WeatherHood } from "./chat/weather_hood";
 import { Icons } from "./icons";
 import { fireAndLog, logIpcError } from "./ipc_errors";
+import { DisposableBag } from "./lifecycle";
 import type {
   ChatReply,
   ExternalBadge,
@@ -10,7 +11,6 @@ import type {
   SidecarStatus,
   ToolCallRecord,
   TtsStatus,
-  WeatherBadgeDetails,
 } from "./types";
 
 export interface ChatHandlers {
@@ -64,11 +64,16 @@ export class ChatDrawer {
   private msgSeq = 0;
   private activeSpeakId: string | null = null;
   private speakButtons = new Map<string, HTMLButtonElement>();
+  private readonly bag = new DisposableBag();
 
   constructor(el: HTMLElement, handlers: ChatHandlers) {
     this.el = el;
     this.handlers = handlers;
     this.renderShell();
+  }
+
+  public dispose(): void {
+    this.bag.dispose();
   }
 
   public setActiveSpeakId(id: string | null): void {
@@ -79,9 +84,7 @@ export class ChatDrawer {
       btn.innerHTML = "";
       btn.appendChild(isPlaying ? Icons.stop(9) : Icons.volume(11));
       btn.appendChild(document.createTextNode(isPlaying ? " Stop" : " Speak"));
-      btn.title = isPlaying
-        ? "Click to stop speaking"
-        : "Speak aloud via local Pocket TTS";
+      btn.title = isPlaying ? "Click to stop speaking" : "Speak aloud via local Pocket TTS";
     }
   }
 
@@ -237,9 +240,15 @@ export class ChatDrawer {
 
     const maxAllowedH = Math.max(140, window.innerHeight - 16);
     const roundedCore = Math.round(coreHeight);
-    const nextTotalHeight = Math.min(maxAllowedH, Math.round(coreHeight + rawWeatherDelta + rawRadioDelta));
+    const nextTotalHeight = Math.min(
+      maxAllowedH,
+      Math.round(coreHeight + rawWeatherDelta + rawRadioDelta),
+    );
     const nextRadioAdded = Math.min(rawRadioDelta, Math.max(0, nextTotalHeight - roundedCore));
-    const nextWeatherAdded = Math.min(rawWeatherDelta, Math.max(0, nextTotalHeight - roundedCore - nextRadioAdded));
+    const nextWeatherAdded = Math.min(
+      rawWeatherDelta,
+      Math.max(0, nextTotalHeight - roundedCore - nextRadioAdded),
+    );
     const nextWeatherShift =
       nextWeatherAdded > 0 ? Math.min(nextWeatherAdded, Math.max(0, Math.floor(coreTop - 8))) : 0;
 
@@ -256,6 +265,100 @@ export class ChatDrawer {
     }
   }
 
+  private buildTtsBadge(): {
+    kind: "loading" | "error" | "tts";
+    text: string;
+    title: string;
+  } | null {
+    if (this.ttsLoading) {
+      return { kind: "loading", text: "Loading TTS...", title: "Loading Pocket TTS" };
+    }
+    if (!this.ttsStatus?.enabled) {
+      return null;
+    }
+    if (this.ttsStatus.error) {
+      return { kind: "error", text: "TTS Error", title: this.ttsStatus.error };
+    }
+    const rawVoice = this.ttsStatus.effective_voice || this.ttsStatus.voice || "default";
+    const lowerVoice = rawVoice.toLowerCase();
+    const voiceName = lowerVoice.endsWith(":hq")
+      ? `${rawVoice.slice(0, -3)} (HQ)`
+      : lowerVoice.endsWith(":lt")
+        ? `${rawVoice.slice(0, -3)} (LT)`
+        : rawVoice;
+    const rawModel = this.ttsStatus.model?.trim() ?? "";
+    const shortModel = rawModel
+      ? rawModel
+          .split(/[\\/]/)
+          .pop()
+          ?.replace(/^kyutai[-_]?/i, "") || "TTS"
+      : "TTS";
+    return {
+      kind: "tts",
+      text: `${voiceName} • ${shortModel}`,
+      title: `Voice: ${voiceName} (${rawModel || "Pocket TTS"})`,
+    };
+  }
+
+  private buildWeatherBadge(): {
+    kind: "weather";
+    iconKey: string;
+    text: string;
+    title: string;
+    stale: boolean;
+  } | null {
+    const weatherBadge = this.weatherHood?.getBadge() ?? null;
+    if (!weatherBadge?.active) {
+      return null;
+    }
+    const details = parseWeatherBadgeDetails(weatherBadge.details);
+    const stale = Boolean(details?.stale);
+    const ageSuffix =
+      stale && details?.fetched_at_unix_s
+        ? ` (stale · ${formatStaleAge(details.fetched_at_unix_s)})`
+        : "";
+    return {
+      kind: "weather",
+      iconKey: weatherBadge.icon || details?.symbol_code || "thermometer",
+      text: `${weatherBadge.text}${ageSuffix}`,
+      title: weatherBadge.tooltip || weatherBadge.text,
+      stale,
+    };
+  }
+
+  private createBadgePill(b: {
+    kind?: "weather" | "loading" | "error" | "tts" | "default";
+    iconKey?: string;
+    text: string;
+    title: string;
+    stale?: boolean;
+  }): HTMLSpanElement {
+    const pill = document.createElement("span");
+    pill.className = b.kind === "weather" ? "chat-status chat-status-weather" : "chat-status";
+    if (b.stale) {
+      pill.classList.add("stale");
+    }
+    pill.title = b.title;
+    if (b.kind === "weather") {
+      pill.appendChild(Icons.weather(b.iconKey || "thermometer", 12));
+      const label = document.createElement("span");
+      label.textContent = b.text;
+      pill.appendChild(label);
+      pill.addEventListener("mouseenter", () => this.weatherHood.show());
+      pill.addEventListener("mouseleave", () => this.weatherHood.scheduleHide());
+      return pill;
+    }
+    if (b.kind === "loading") {
+      pill.appendChild(Icons.hourglass(10));
+    } else if (b.kind === "error") {
+      pill.appendChild(Icons.alertTriangle(10));
+    } else if (b.kind === "tts") {
+      pill.appendChild(Icons.volume(10));
+    }
+    pill.appendChild(document.createTextNode(b.text));
+    return pill;
+  }
+
   private renderHeaderBadges(): void {
     const badges: Array<{
       kind?: "weather" | "loading" | "error" | "tts" | "default";
@@ -263,111 +366,45 @@ export class ChatDrawer {
       text: string;
       title: string;
       stale?: boolean;
-    }> = [{ kind: "default", text: this.llmBadgeText, title: this.llmBadgeTitle || this.llmBadgeText }];
-    if (this.ttsLoading) {
-      badges.push({
-        kind: "loading",
-        text: "Loading TTS...",
-        title: "Loading Pocket TTS",
-      });
-    } else if (this.ttsStatus?.enabled) {
-      if (this.ttsStatus.error) {
-        badges.push({
-          kind: "error",
-          text: "TTS Error",
-          title: this.ttsStatus.error,
-        });
-      } else {
-        const rawVoice = this.ttsStatus.effective_voice || this.ttsStatus.voice || "default";
-        const voiceName = rawVoice.toLowerCase().endsWith(":hq")
-          ? `${rawVoice.slice(0, -3)} (HQ)`
-          : rawVoice.toLowerCase().endsWith(":lt")
-            ? `${rawVoice.slice(0, -3)} (LT)`
-            : rawVoice;
-        const rawModel = this.ttsStatus.model?.trim() ?? "";
-        const shortModel = rawModel
-          ? rawModel.split(/[\\/]/).pop()?.replace(/^kyutai[-_]?/i, "") || "TTS"
-          : "TTS";
-        badges.push({
-          kind: "tts",
-          text: `${voiceName} • ${shortModel}`,
-          title: `Voice: ${voiceName} (${rawModel || "Pocket TTS"})`,
-        });
-      }
+    }> = [
+      { kind: "default", text: this.llmBadgeText, title: this.llmBadgeTitle || this.llmBadgeText },
+    ];
+    const ttsBadge = this.buildTtsBadge();
+    if (ttsBadge) {
+      badges.push(ttsBadge);
     }
-    const weatherBadge = this.weatherHood?.getBadge() ?? null;
-    if (weatherBadge && weatherBadge.active) {
-      const details = (weatherBadge.details ?? null) as WeatherBadgeDetails | null;
-      const stale = Boolean(details?.stale);
-      const ageSuffix =
-        stale && details?.fetched_at_unix_s
-          ? ` (stale · ${formatStaleAge(details.fetched_at_unix_s)})`
-          : "";
-      badges.push({
-        kind: "weather",
-        iconKey: weatherBadge.icon || details?.symbol_code || "thermometer",
-        text: `${weatherBadge.text}${ageSuffix}`,
-        title: weatherBadge.tooltip || weatherBadge.text,
-        stale,
-      });
+    const weatherBadge = this.buildWeatherBadge();
+    if (weatherBadge) {
+      badges.push(weatherBadge);
     }
-
     const unchanged =
       badges.length === this.marqueeBadges.length &&
-      badges.every(
-        (b, idx) =>
-          b.kind === this.marqueeBadges[idx].kind &&
-          b.iconKey === this.marqueeBadges[idx].iconKey &&
-          b.text === this.marqueeBadges[idx].text &&
-          b.title === this.marqueeBadges[idx].title &&
-          b.stale === this.marqueeBadges[idx].stale,
-      );
+      badges.every((b, idx) => {
+        const prev = this.marqueeBadges[idx];
+        return (
+          prev !== undefined &&
+          b.kind === prev.kind &&
+          b.iconKey === prev.iconKey &&
+          b.text === prev.text &&
+          b.title === prev.title &&
+          b.stale === prev.stale
+        );
+      });
     if (unchanged) {
       return;
     }
     this.marqueeBadges = badges;
     this.marqueeTrackEl.innerHTML = "";
     for (const b of badges) {
-      const pill = document.createElement("span");
-      pill.className = b.kind === "weather" ? "chat-status chat-status-weather" : "chat-status";
-      if (b.stale) {
-        pill.classList.add("stale");
-      }
-      pill.title = b.title;
-      if (b.kind === "weather") {
-        pill.appendChild(Icons.weather(b.iconKey || "thermometer", 12));
-        const label = document.createElement("span");
-        label.textContent = b.text;
-        pill.appendChild(label);
-        pill.addEventListener("mouseenter", () => this.weatherHood.show());
-        pill.addEventListener("mouseleave", () => this.weatherHood.scheduleHide());
-      } else if (b.kind === "loading") {
-        pill.appendChild(Icons.hourglass(10));
-        pill.appendChild(document.createTextNode(b.text));
-      } else if (b.kind === "error") {
-        pill.appendChild(Icons.alertTriangle(10));
-        pill.appendChild(document.createTextNode(b.text));
-      } else if (b.kind === "tts") {
-        pill.appendChild(Icons.volume(10));
-        pill.appendChild(document.createTextNode(b.text));
-      } else {
-        pill.textContent = b.text;
-      }
-      this.marqueeTrackEl.appendChild(pill);
+      this.marqueeTrackEl.appendChild(this.createBadgePill(b));
     }
-
-    this.marqueeTrackEl.style.animation = "none";
-    void this.marqueeTrackEl.offsetWidth;
-    this.marqueeTrackEl.style.animation = "";
   }
 
   public async refreshStatus(): Promise<void> {
     try {
       const status = await this.handlers.onRefreshStatus();
       this.llmBadgeTitle = status.model_name;
-      const shortModel = status.model_name
-        .replace(/-Instruct.*$/i, "")
-        .replace(/\.gguf$/i, "");
+      const shortModel = status.model_name.replace(/-Instruct.*$/i, "").replace(/\.gguf$/i, "");
       if (status.running && status.healthy) {
         this.llmBadgeText = `● ${shortModel}`;
       } else if (status.preflight_ok) {
@@ -481,7 +518,9 @@ export class ChatDrawer {
     });
 
     this.radioDeck = new RadioDeck({
-      onControl: this.handlers.onRadioControl,
+      ...(this.handlers.onRadioControl !== undefined
+        ? { onControl: this.handlers.onRadioControl }
+        : {}),
       onStateChange: (active, notifyLayout) => {
         this.radioHeaderBtn.classList.toggle("primary", active);
         this.radioHeaderBtn.title = active
@@ -533,7 +572,9 @@ export class ChatDrawer {
     row.onsubmit = async (ev) => {
       ev.preventDefault();
       const text = this.inputEl.value.trim();
-      if (!text) return;
+      if (!text) {
+        return;
+      }
       this.inputEl.value = "";
       this.appendMessage("user", text);
       try {
@@ -561,8 +602,13 @@ export class ChatDrawer {
     let dragDetach = false;
 
     handle.addEventListener("mousedown", (ev: MouseEvent) => {
-      const targetEl = ev.target as HTMLElement | null;
-      if (skipEl.contains(ev.target as Node) || targetEl?.closest("button, .chat-badge-marquee") || ev.button !== 0) {
+      const targetEl = ev.target instanceof HTMLElement ? ev.target : null;
+      const targetNode = ev.target instanceof Node ? ev.target : null;
+      if (
+        (targetNode !== null && skipEl.contains(targetNode)) ||
+        targetEl?.closest("button, .chat-badge-marquee") ||
+        ev.button !== 0
+      ) {
         return;
       }
       ev.preventDefault();
@@ -576,8 +622,14 @@ export class ChatDrawer {
       this.handlers.onLayoutChange?.();
     });
 
-    window.addEventListener("mousemove", (ev: MouseEvent) => {
-      if (!this.dragging) return;
+    this.bag.listen(window, "mousemove", (rawEv) => {
+      if (!(rawEv instanceof MouseEvent)) {
+        return;
+      }
+      const ev = rawEv;
+      if (!this.dragging) {
+        return;
+      }
       const w = this.el.offsetWidth || 340;
       const h = this.el.offsetHeight || 360;
       const prevLeft = this.pinnedPos ? this.pinnedPos[0] : origLeft;
@@ -604,15 +656,42 @@ export class ChatDrawer {
       this.handlers.onLayoutChange?.();
     });
 
-    window.addEventListener("mouseup", () => {
-      if (!this.dragging) return;
+    this.bag.listen(window, "mouseup", () => {
+      if (!this.dragging) {
+        return;
+      }
       this.dragging = false;
       dragDetach = false;
       if (this.pinnedPos) {
-        this.handlers.onPositionCommit?.(Math.round(this.pinnedPos[0]), Math.round(this.pinnedPos[1]));
+        this.handlers.onPositionCommit?.(
+          Math.round(this.pinnedPos[0]),
+          Math.round(this.pinnedPos[1]),
+        );
       }
       this.handlers.onLayoutChange?.();
     });
+  }
+
+  private appendToolTraces(container: HTMLDivElement, toolCalls?: ToolCallRecord[]): void {
+    if (!toolCalls || toolCalls.length === 0) {
+      return;
+    }
+    for (const tc of toolCalls) {
+      const trace = document.createElement("div");
+      trace.className = "chat-tool-trace";
+      trace.appendChild(Icons.wrench(10));
+      trace.appendChild(
+        document.createTextNode(
+          ` ${tc.tool_name}(${JSON.stringify(tc.arguments)}) • ${tc.elapsed_ms}ms • ${tc.ok ? "OK" : "ERR"}`,
+        ),
+      );
+      const detail = document.createElement("div");
+      detail.className = "chat-tool-detail hidden";
+      detail.textContent = `source: ${tc.source}\noutput: ${tc.output_preview}`;
+      trace.onclick = () => detail.classList.toggle("hidden");
+      trace.appendChild(detail);
+      container.appendChild(trace);
+    }
   }
 
   private appendMessage(
@@ -641,24 +720,7 @@ export class ChatDrawer {
       void this.handlers.onDeleteMessage?.(role, text);
     };
     div.appendChild(delBtn);
-    if (toolCalls && toolCalls.length > 0) {
-      for (const tc of toolCalls) {
-        const trace = document.createElement("div");
-        trace.className = "chat-tool-trace";
-        trace.appendChild(Icons.wrench(10));
-        trace.appendChild(
-          document.createTextNode(
-            ` ${tc.tool_name}(${JSON.stringify(tc.arguments)}) • ${tc.elapsed_ms}ms • ${tc.ok ? "OK" : "ERR"}`,
-          ),
-        );
-        const detail = document.createElement("div");
-        detail.className = "chat-tool-detail hidden";
-        detail.textContent = `source: ${tc.source}\noutput: ${tc.output_preview}`;
-        trace.onclick = () => detail.classList.toggle("hidden");
-        trace.appendChild(detail);
-        div.appendChild(trace);
-      }
-    }
+    this.appendToolTraces(div, toolCalls);
     const body = document.createElement("div");
     body.className = "chat-msg-body";
     if (role === "gremlin") {
@@ -679,11 +741,11 @@ export class ChatDrawer {
       speakBtn.style.gap = "4px";
       speakBtn.appendChild(isPlaying ? Icons.stop(9) : Icons.volume(11));
       speakBtn.appendChild(document.createTextNode(isPlaying ? " Stop" : " Speak"));
-      speakBtn.title = isPlaying
-        ? "Click to stop speaking"
-        : "Speak aloud via local Pocket TTS";
+      speakBtn.title = isPlaying ? "Click to stop speaking" : "Speak aloud via local Pocket TTS";
       speakBtn.onclick = () => {
-        if (!this.handlers.onSpeak) return;
+        if (!this.handlers.onSpeak) {
+          return;
+        }
         fireAndLog(this.handlers.onSpeak(ttsText ?? text, msgId), "chat.onSpeak");
       };
       this.speakButtons.set(msgId, speakBtn);
@@ -695,10 +757,16 @@ export class ChatDrawer {
   }
 
   private shouldAutoSpeakReply(reply: ChatReply): boolean {
-    if (!this.handlers.shouldAutoSpeak?.()) return false;
+    if (!this.handlers.shouldAutoSpeak?.()) {
+      return false;
+    }
     const trimmed = reply.content?.trim() ?? "";
-    if (!trimmed) return false;
-    if (/^(error|alert|failed|warning)\b\s*[:!]/i.test(trimmed)) return false;
+    if (!trimmed) {
+      return false;
+    }
+    if (/^(error|alert|failed|warning)\b\s*[:!]/i.test(trimmed)) {
+      return false;
+    }
     return true;
   }
 }
@@ -709,7 +777,9 @@ let chatMarkdown: ChatMarkdownInstance | null = null;
 let chatMarkdownPromise: Promise<ChatMarkdownInstance> | null = null;
 
 function loadChatMarkdown(): Promise<ChatMarkdownInstance> {
-  if (chatMarkdown) return Promise.resolve(chatMarkdown);
+  if (chatMarkdown) {
+    return Promise.resolve(chatMarkdown);
+  }
   if (!chatMarkdownPromise) {
     chatMarkdownPromise = import("markdown-it-ts")
       .then(({ default: MarkdownItCtor }) => {
@@ -721,8 +791,11 @@ function loadChatMarkdown(): Promise<ChatMarkdownInstance> {
         md.validateLink = (url: string): boolean => /^https?:\/\//i.test(url.trim());
         const defaultLinkOpen = md.renderer.rules.link_open;
         md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
-          tokens[idx].attrSet("target", "_blank");
-          tokens[idx].attrSet("rel", "noopener noreferrer");
+          const token = tokens[idx];
+          if (token) {
+            token.attrSet("target", "_blank");
+            token.attrSet("rel", "noopener noreferrer");
+          }
           return defaultLinkOpen
             ? defaultLinkOpen(tokens, idx, options, env, self)
             : self.renderToken(tokens, idx, options);

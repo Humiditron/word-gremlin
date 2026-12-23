@@ -1,7 +1,7 @@
 import { logIpcError } from "../ipc_errors";
 import { DisposableBag } from "../lifecycle";
 import type { SkinPreview } from "../types";
-import { ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
+import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
 
 export class GeneralSection {
   public readonly details: HTMLDetailsElement;
@@ -31,11 +31,44 @@ export class GeneralSection {
   private bodyEl: HTMLDivElement;
   private bag = new DisposableBag();
 
+  private handleSkinPickerKeydown(ev: KeyboardEvent): void {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      if (!this.isSkinMenuOpen()) {
+        this.openSkinPicker();
+        return;
+      }
+      if (this.skinList.length === 0) {
+        return;
+      }
+      const delta = ev.key === "ArrowDown" ? 1 : -1;
+      const next = (this.highlightedSkinIdx + delta + this.skinList.length) % this.skinList.length;
+      void this.highlightSkinIndex(next);
+      return;
+    }
+    if (!this.isSkinMenuOpen()) {
+      return;
+    }
+    if (ev.key === "Enter" && this.highlightedSkinIdx >= 0) {
+      ev.preventDefault();
+      const picked = this.skinList[this.highlightedSkinIdx];
+      if (picked !== undefined) {
+        void this.selectSkinFromPicker(picked);
+      }
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      this.closeSkinPicker();
+    }
+  }
+
   public dispose(): void {
     this.bag.dispose();
   }
 
-  constructor(private handlers: ConfigHandlers) {
+  private handlers: ConfigHandlers;
+
+  constructor(handlers: ConfigHandlers) {
+    this.handlers = handlers;
     const { details, body } = makeCollapsibleSection("General & Skin", true, () =>
       this.handlers.onLayoutChange?.(),
     );
@@ -63,25 +96,7 @@ export class GeneralSection {
         this.openSkinPicker();
       }
     };
-    this.skinPickerBtnEl.onkeydown = (ev) => {
-      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-        ev.preventDefault();
-        if (!this.isSkinMenuOpen()) {
-          this.openSkinPicker();
-          return;
-        }
-        if (this.skinList.length === 0) return;
-        const delta = ev.key === "ArrowDown" ? 1 : -1;
-        const next = (this.highlightedSkinIdx + delta + this.skinList.length) % this.skinList.length;
-        void this.highlightSkinIndex(next);
-      } else if (ev.key === "Enter" && this.isSkinMenuOpen() && this.highlightedSkinIdx >= 0) {
-        ev.preventDefault();
-        void this.selectSkinFromPicker(this.skinList[this.highlightedSkinIdx]);
-      } else if (ev.key === "Escape" && this.isSkinMenuOpen()) {
-        ev.preventDefault();
-        this.closeSkinPicker();
-      }
-    };
+    this.skinPickerBtnEl.onkeydown = (ev) => this.handleSkinPickerKeydown(ev);
     skinRow.appendChild(skinLbl);
     skinRow.appendChild(this.skinPickerBtnEl);
     genSec.appendChild(skinRow);
@@ -109,8 +124,10 @@ export class GeneralSection {
     mountRoot.appendChild(this.skinPreviewEl);
 
     this.bag.listen(window, "mousedown", (ev: MouseEvent) => {
-      if (!this.isSkinMenuOpen()) return;
-      const target = ev.target as Node | null;
+      if (!this.isSkinMenuOpen()) {
+        return;
+      }
+      const target = ev.target instanceof Node ? ev.target : null;
       if (
         target &&
         (this.skinPickerBtnEl.contains(target) ||
@@ -137,14 +154,18 @@ export class GeneralSection {
     this.sizeMetricEl.textContent = "100% (128×128px)";
 
     this.sizeSliderEl.oninput = () => {
-      if (!this.activeSkinId) return;
+      if (!this.activeSkinId) {
+        return;
+      }
       const val = Number(this.sizeSliderEl.value);
       this.skinScales[this.activeSkinId] = val;
       this.syncSizeControls();
       void this.handlers.onSetSkinScale(this.activeSkinId, val, false);
     };
     this.sizeSliderEl.onchange = () => {
-      if (!this.activeSkinId) return;
+      if (!this.activeSkinId) {
+        return;
+      }
       const val = Number(this.sizeSliderEl.value);
       this.skinScales[this.activeSkinId] = val;
       this.syncSizeControls();
@@ -207,7 +228,9 @@ export class GeneralSection {
     this.skinPreviewEl?.classList.add("hidden");
     this.skinPickerBtnEl?.setAttribute("aria-expanded", "false");
     this.highlightedSkinIdx = -1;
-    if (notify) this.handlers.onLayoutChange?.();
+    if (notify) {
+      this.handlers.onLayoutChange?.();
+    }
   }
 
   public setActiveSkin(skinId: string): void {
@@ -232,29 +255,39 @@ export class GeneralSection {
   }
 
   public setClipboardWatch(enabled: boolean): void {
-    if (this.clipWatchInput) this.clipWatchInput.checked = enabled;
+    if (this.clipWatchInput) {
+      this.clipWatchInput.checked = enabled;
+    }
   }
 
   public setAutoPaste(enabled: boolean): void {
-    if (this.autoPasteInput) this.autoPasteInput.checked = enabled;
+    if (this.autoPasteInput) {
+      this.autoPasteInput.checked = enabled;
+    }
   }
 
   public setBubbleAutoHide(seconds: number): void {
     const clamped = Math.max(0, Math.min(60, Math.round(seconds)));
-    if (this.hideSliderEl) this.hideSliderEl.value = String(clamped);
-    if (this.hideMetricEl) this.hideMetricEl.textContent = clamped === 0 ? "Off" : `${clamped}s`;
+    if (this.hideSliderEl) {
+      this.hideSliderEl.value = String(clamped);
+    }
+    if (this.hideMetricEl) {
+      this.hideMetricEl.textContent = clamped === 0 ? "Off" : `${clamped}s`;
+    }
   }
 
   public async refreshSkins(): Promise<void> {
     const reqId = ++this.skinsReqSeq;
     try {
       const skins = await this.handlers.onListSkins();
-      if (reqId !== this.skinsReqSeq) return;
+      if (reqId !== this.skinsReqSeq) {
+        return;
+      }
       this.skinList = skins;
       if (this.skinPickerBtnEl && this.activeSkinId) {
         this.skinPickerBtnEl.textContent = this.activeSkinId;
       } else if (this.skinPickerBtnEl && skins.length > 0) {
-        this.skinPickerBtnEl.textContent = skins[0];
+        this.skinPickerBtnEl.textContent = skins[0] ?? "";
       }
       this.renderSkinMenuOptions();
     } catch (err) {
@@ -265,7 +298,9 @@ export class GeneralSection {
   }
 
   private syncSizeControls(): void {
-    if (!this.sizeSliderEl || !this.sizeMetricEl) return;
+    if (!this.sizeSliderEl || !this.sizeMetricEl) {
+      return;
+    }
     const scale = this.skinScales[this.activeSkinId] ?? 1.0;
     const clamped = Math.max(0.1, Math.min(3.0, scale));
     this.sizeSliderEl.value = clamped.toFixed(2);
@@ -291,7 +326,9 @@ export class GeneralSection {
   }
 
   private renderSkinMenuOptions(): void {
-    if (!this.skinPickerMenuEl) return;
+    if (!this.skinPickerMenuEl) {
+      return;
+    }
     this.skinPickerMenuEl.innerHTML = "";
     this.skinList.forEach((id, idx) => {
       const opt = document.createElement("button");
@@ -300,8 +337,12 @@ export class GeneralSection {
       opt.setAttribute("role", "option");
       const isSelected = id === this.activeSkinId;
       opt.setAttribute("aria-selected", String(isSelected));
-      if (isSelected) opt.classList.add("selected");
-      if (idx === this.highlightedSkinIdx) opt.classList.add("highlighted");
+      if (isSelected) {
+        opt.classList.add("selected");
+      }
+      if (idx === this.highlightedSkinIdx) {
+        opt.classList.add("highlighted");
+      }
       opt.textContent = id;
       opt.onmouseenter = () => void this.highlightSkinIndex(idx);
       opt.onclick = () => void this.selectSkinFromPicker(id);
@@ -312,7 +353,8 @@ export class GeneralSection {
   private positionSkinMenu(): void {
     const btnRect = this.skinPickerBtnEl.getBoundingClientRect();
     const menuW = Math.max(160, btnRect.width);
-    const menuH = this.skinPickerMenuEl.offsetHeight || Math.min(200, this.skinList.length * 28 + 8);
+    const menuH =
+      this.skinPickerMenuEl.offsetHeight || Math.min(200, this.skinList.length * 28 + 8);
     const left = Math.max(8, Math.min(btnRect.left, window.innerWidth - menuW - 8));
     let top = btnRect.bottom + 4;
     if (top + menuH > window.innerHeight - 8) {
@@ -337,12 +379,17 @@ export class GeneralSection {
   }
 
   private async highlightSkinIndex(idx: number): Promise<void> {
-    if (idx < 0 || idx >= this.skinList.length) return;
+    if (idx < 0 || idx >= this.skinList.length) {
+      return;
+    }
     this.highlightedSkinIdx = idx;
     this.skinPickerMenuEl.querySelectorAll(".skin-picker-option").forEach((el, i) => {
       el.classList.toggle("highlighted", i === idx);
     });
     const skinId = this.skinList[idx];
+    if (skinId === undefined) {
+      return;
+    }
     const reqId = ++this.previewReqSeq;
     let preview = this.previewCache.get(skinId);
     if (!preview) {
@@ -353,9 +400,13 @@ export class GeneralSection {
         return;
       }
     }
-    if (reqId !== this.previewReqSeq || !this.isSkinMenuOpen()) return;
+    if (reqId !== this.previewReqSeq || !this.isSkinMenuOpen()) {
+      return;
+    }
     const resolvedPreview = preview;
-    if (!resolvedPreview) return;
+    if (!resolvedPreview) {
+      return;
+    }
     let img = this.previewImageCache.get(skinId);
     if (!img) {
       try {
@@ -372,7 +423,9 @@ export class GeneralSection {
         return;
       }
     }
-    if (reqId !== this.previewReqSeq || !this.isSkinMenuOpen()) return;
+    if (reqId !== this.previewReqSeq || !this.isSkinMenuOpen()) {
+      return;
+    }
     const scale = Math.min(1.0, 148 / preview.frame_width, 168 / preview.frame_height);
     const drawW = Math.max(16, Math.round(preview.frame_width * scale));
     const drawH = Math.max(16, Math.round(preview.frame_height * scale));

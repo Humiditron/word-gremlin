@@ -1,6 +1,6 @@
 import { hsvToHex } from "../theme_color";
 import type { ThemeColorSettings } from "../types";
-import { ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
+import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
 
 export class ThemeSection {
   public readonly details: HTMLDetailsElement;
@@ -27,7 +27,10 @@ export class ThemeSection {
   };
   private saveReqSeq = 0;
 
-  constructor(private handlers: ConfigHandlers) {
+  private handlers: ConfigHandlers;
+
+  constructor(handlers: ConfigHandlers) {
+    this.handlers = handlers;
     const { details, body } = makeCollapsibleSection("Theme & Colors", false, () => {
       if (this.details.open) {
         this.syncHueControlsOnly();
@@ -43,13 +46,17 @@ export class ThemeSection {
       const reqId = ++this.saveReqSeq;
       this.themeColorState = { ...this.themeColorState, hue_cycle: v };
       await this.handlers.onSaveThemeColor({ ...this.themeColorState }, true);
-      if (reqId !== this.saveReqSeq) return;
+      if (reqId !== this.saveReqSeq) {
+        return;
+      }
     });
     this.customColorInput = makeToggle(colorSec, "Custom Color Override", async (v) => {
       const reqId = ++this.saveReqSeq;
       this.themeColorState = { ...this.themeColorState, custom_enabled: v };
       await this.handlers.onSaveThemeColor({ ...this.themeColorState }, true);
-      if (reqId !== this.saveReqSeq) return;
+      if (reqId !== this.saveReqSeq) {
+        return;
+      }
     });
 
     const swatchRow = document.createElement("div");
@@ -155,30 +162,56 @@ export class ThemeSection {
 
   public setThemeColor(settings: ThemeColorSettings): void {
     this.themeColorState = { ...settings };
-    if (this.hueCycleInput) this.hueCycleInput.checked = settings.hue_cycle;
-    if (this.customColorInput) this.customColorInput.checked = settings.custom_enabled;
-    if (this.hueSliderEl) this.hueSliderEl.value = String(settings.hue);
-    if (this.hueValEl) this.hueValEl.textContent = `${settings.hue}°`;
-    if (this.satSliderEl) this.satSliderEl.value = String(settings.saturation);
-    if (this.satValEl) this.satValEl.textContent = `${settings.saturation}%`;
-    if (this.valSliderEl) this.valSliderEl.value = String(settings.value);
-    if (this.valValEl) this.valValEl.textContent = `${settings.value}%`;
-    if (this.cycleSliderEl) this.cycleSliderEl.value = String(settings.cycle_seconds);
-    if (this.cycleValEl) this.cycleValEl.textContent = `${settings.cycle_seconds}s`;
+    if (this.hueCycleInput) {
+      this.hueCycleInput.checked = settings.hue_cycle;
+    }
+    if (this.customColorInput) {
+      this.customColorInput.checked = settings.custom_enabled;
+    }
+    if (this.hueSliderEl) {
+      this.hueSliderEl.value = String(settings.hue);
+    }
+    if (this.hueValEl) {
+      this.hueValEl.textContent = `${settings.hue}°`;
+    }
+    if (this.satSliderEl) {
+      this.satSliderEl.value = String(settings.saturation);
+    }
+    if (this.satValEl) {
+      this.satValEl.textContent = `${settings.saturation}%`;
+    }
+    if (this.valSliderEl) {
+      this.valSliderEl.value = String(settings.value);
+    }
+    if (this.valValEl) {
+      this.valValEl.textContent = `${settings.value}%`;
+    }
+    if (this.cycleSliderEl) {
+      this.cycleSliderEl.value = String(settings.cycle_seconds);
+    }
+    if (this.cycleValEl) {
+      this.cycleValEl.textContent = `${settings.cycle_seconds}s`;
+    }
     this.syncThemeSwatch();
   }
 
   public syncLiveHue(hue: number): void {
     const h = ((Math.round(hue) % 360) + 360) % 360;
     this.themeColorState.hue = h;
-    if (!this.details.open) return;
+    if (!this.details.open) {
+      return;
+    }
     this.syncHueControlsOnly();
   }
 
   private syncHueControlsOnly(): void {
     const h = this.themeColorState.hue;
-    if (this.hueSliderEl) this.hueSliderEl.value = String(h);
-    if (this.hueValEl) this.hueValEl.textContent = `${h}°`;
+    if (this.hueSliderEl) {
+      this.hueSliderEl.value = String(h);
+    }
+    if (this.hueValEl) {
+      this.hueValEl.textContent = `${h}°`;
+    }
     this.syncThemeSwatch();
   }
 
@@ -188,7 +221,11 @@ export class ThemeSection {
       this.themeColorState.saturation,
       this.themeColorState.value,
     );
-    if (this.colorSwatchEl) this.colorSwatchEl.style.backgroundColor = hex;
-    if (this.colorHexEl) this.colorHexEl.textContent = hex;
+    if (this.colorSwatchEl) {
+      this.colorSwatchEl.style.backgroundColor = hex;
+    }
+    if (this.colorHexEl) {
+      this.colorHexEl.textContent = hex;
+    }
   }
 }

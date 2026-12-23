@@ -1,15 +1,14 @@
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 
-const pkg = JSON.parse(
-  readFileSync(new URL("./package.json", import.meta.url), "utf-8"),
-) as { version?: string };
+const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf-8")) as {
+  version?: string;
+};
 
 // Deterministic by default so `dist/` chunk hashes do not churn across calendar
 // days when frontend sources are unchanged (WG-PAT-025). Release builds may
 // still inject an explicit date via `WG_BUILD_DATE`.
-const buildDate =
-  process.env.WG_BUILD_DATE?.trim() || (pkg.version ? `v${pkg.version}` : "dev");
+const buildDate = process.env.WG_BUILD_DATE?.trim() || (pkg.version ? `v${pkg.version}` : "dev");
 
 export default defineConfig({
   root: "src",

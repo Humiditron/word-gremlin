@@ -1,14 +1,7 @@
 import type { Rect } from "./snap_solver";
 
 export type ResizeHandle =
-  | "top"
-  | "bottom"
-  | "left"
-  | "right"
-  | "top-left"
-  | "top-right"
-  | "bottom-left"
-  | "bottom-right";
+  "top" | "bottom" | "left" | "right" | "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
 export interface SizeBounds {
   readonly minW: number;
@@ -98,7 +91,9 @@ export function attachResizeHandles(
     let activePointerId: number | null = null;
 
     const onPointerDown = (ev: PointerEvent) => {
-      if (ev.button !== 0) return;
+      if (ev.button !== 0) {
+        return;
+      }
       ev.preventDefault();
       ev.stopPropagation();
       startX = ev.clientX;
@@ -110,7 +105,9 @@ export function attachResizeHandles(
     };
 
     const onPointerMove = (ev: PointerEvent) => {
-      if (activePointerId !== ev.pointerId || !startRect) return;
+      if (activePointerId !== ev.pointerId || !startRect) {
+        return;
+      }
       ev.preventDefault();
       const nextRect = applyResizeDelta(
         startRect,
@@ -123,7 +120,9 @@ export function attachResizeHandles(
     };
 
     const endDrag = (ev: PointerEvent) => {
-      if (activePointerId !== ev.pointerId || !startRect) return;
+      if (activePointerId !== ev.pointerId || !startRect) {
+        return;
+      }
       const finalRect = applyResizeDelta(
         startRect,
         handle,

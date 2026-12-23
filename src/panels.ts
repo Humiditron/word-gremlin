@@ -2,10 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ChatDrawer } from "./chat";
-import { ConfigDrawer } from "./config_drawer";
 import { fireAndLog, logIpcError } from "./ipc_errors";
 import { DisposableBag } from "./lifecycle";
 import { BenchWidget } from "./settings/bench_widget";
+import { ConfigDrawer } from "./settings/drawer";
 import { applyThemeColorVars, clearThemeColorVars } from "./theme_color";
 import type {
   ChatReply,
@@ -32,28 +32,32 @@ import type {
 } from "./types";
 import {
   applyExpansionAnchor,
-  OverlayPanel,
   type ExpandDirection,
+  OverlayPanel,
 } from "./windowing/overlay_panel";
 import { attachResizeHandles } from "./windowing/resize_controller";
 import {
   detectSnapBond,
   propagateResizeBonds,
-  solveSnap,
-  wouldCreateCycle,
   type Rect,
   type SnapBond,
+  solveSnap,
+  wouldCreateCycle,
 } from "./windowing/snap_solver";
 
 const emitToMain = (action: PanelsAction): void => {
-  void emit("gremlin://panels-action", action).catch((err) => logIpcError(`emit(${action.type})`, err));
+  void emit("gremlin://panels-action", action).catch((err) =>
+    logIpcError(`emit(${action.type})`, err),
+  );
 };
 
 async function bootstrapPanels(): Promise<void> {
   const overlayRoot = document.getElementById("overlay-root");
   const chatEl = document.getElementById("chat-drawer");
   const configEl = document.getElementById("config-drawer");
-  if (!chatEl || !configEl) return;
+  if (!chatEl || !configEl) {
+    return;
+  }
 
   const benchEl = document.createElement("div");
   overlayRoot?.appendChild(benchEl);
@@ -81,21 +85,7 @@ async function bootstrapPanels(): Promise<void> {
   let lastHitSignature = "";
   let wasDragging = false;
 
-  const flushHitRegions = () => {
-    if (mascotHidden) {
-      if (lastHitSignature === "hidden") return;
-      lastHitSignature = "hidden";
-      void invoke("update_panels_hit_region", { rects: [], dragging: false }).catch((err) =>
-        logIpcError("update_panels_hit_region(hidden)", err),
-      );
-      return;
-    }
-
-    const anyDragging =
-      chat.isDragging() || configDrawer.isDragging() || benchPanel.isDragging();
-    if (anyDragging && wasDragging) return;
-    wasDragging = anyDragging;
-
+  const collectVisiblePanelHitRects = (): HitRect[] => {
     const rects: HitRect[] = [...configDrawer.getExtraHitRects()];
     for (const el of [chatEl, configEl, benchEl]) {
       if (!el.classList.contains("hidden")) {
@@ -103,10 +93,42 @@ async function bootstrapPanels(): Promise<void> {
         rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
       }
     }
-    const sig = `${anyDragging ? 1 : 0}|${rects
-      .map((r) => `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`)
-      .join(";")}`;
-    if (sig === lastHitSignature) return;
+    return rects;
+  };
+
+  const buildHitSignature = (rects: readonly HitRect[], anyDragging: boolean): string => {
+    const body = rects
+      .map(
+        (r) =>
+          `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`,
+      )
+      .join(";");
+    return `${anyDragging ? 1 : 0}|${body}`;
+  };
+
+  const flushHitRegions = () => {
+    if (mascotHidden) {
+      if (lastHitSignature === "hidden") {
+        return;
+      }
+      lastHitSignature = "hidden";
+      void invoke("update_panels_hit_region", { rects: [], dragging: false }).catch((err) =>
+        logIpcError("update_panels_hit_region(hidden)", err),
+      );
+      return;
+    }
+
+    const anyDragging = chat.isDragging() || configDrawer.isDragging() || benchPanel.isDragging();
+    if (anyDragging && wasDragging) {
+      return;
+    }
+    wasDragging = anyDragging;
+
+    const rects = collectVisiblePanelHitRects();
+    const sig = buildHitSignature(rects, anyDragging);
+    if (sig === lastHitSignature) {
+      return;
+    }
     lastHitSignature = sig;
     void invoke("update_panels_hit_region", {
       rects,
@@ -115,7 +137,9 @@ async function bootstrapPanels(): Promise<void> {
   };
 
   const syncHitRegions = () => {
-    if (hitSyncRaf !== null) return;
+    if (hitSyncRaf !== null) {
+      return;
+    }
     hitSyncRaf = requestAnimationFrame(() => {
       hitSyncRaf = null;
       flushHitRegions();
@@ -140,7 +164,9 @@ async function bootstrapPanels(): Promise<void> {
       applyThemeColorVars(liveCycleHue, themeColor.saturation, themeColor.value);
       configDrawer.syncLiveHue(liveCycleHue);
       hueCycleTimer = window.setInterval(() => {
-        if (configDrawer.isScrollingActive()) return;
+        if (configDrawer.isScrollingActive()) {
+          return;
+        }
         if (
           mascotHidden ||
           (chatEl.classList.contains("hidden") &&
@@ -164,8 +190,12 @@ async function bootstrapPanels(): Promise<void> {
   let activeBonds: SnapBond[] = [];
 
   const getPanelEl = (panelId: PanelId): HTMLElement => {
-    if (panelId === "chat") return chatEl;
-    if (panelId === "config") return configEl;
+    if (panelId === "chat") {
+      return chatEl;
+    }
+    if (panelId === "config") {
+      return configEl;
+    }
     return benchEl;
   };
 
@@ -216,7 +246,9 @@ async function bootstrapPanels(): Promise<void> {
   };
 
   const persistPanelPos = (panelId: PanelId, x: number, y: number) => {
-    if (panelId === "bench") return;
+    if (panelId === "bench") {
+      return;
+    }
     void invoke("save_panel_position", {
       panelId,
       x: Math.round(x),
@@ -226,24 +258,44 @@ async function bootstrapPanels(): Promise<void> {
 
   const getExpandDirectionForPanel = (panelId: PanelId): ExpandDirection => {
     const bond = activeBonds.find((b) => b.childId === panelId);
-    if (!bond) return "center";
-    if (bond.edge === "top") return "up";
-    if (bond.edge === "bottom") return "down";
-    if (bond.edge === "left") return "left";
+    if (!bond) {
+      return "center";
+    }
+    if (bond.edge === "top") {
+      return "up";
+    }
+    if (bond.edge === "bottom") {
+      return "down";
+    }
+    if (bond.edge === "left") {
+      return "left";
+    }
     return "right";
+  };
+
+  const tryAddBond = (candidate: SnapBond | null): boolean => {
+    if (!candidate || wouldCreateCycle(activeBonds, candidate.anchorId, candidate.childId)) {
+      return false;
+    }
+    activeBonds.push(candidate);
+    return true;
+  };
+
+  const refreshChatChildBonds = (panelRect: Rect): void => {
+    for (const peer of getPanelEntries()) {
+      if (peer.id === "chat" || peer.el.classList.contains("hidden")) {
+        continue;
+      }
+      if (activeBonds.some((b) => b.childId === peer.id)) {
+        continue;
+      }
+      tryAddBond(detectSnapBond("chat", panelRect, peer.id, getPanelRect(peer.el)));
+    }
   };
 
   const refreshBondsForPanel = (panelId: PanelId, panelRect: Rect): void => {
     if (panelId === "chat") {
-      for (const peer of getPanelEntries()) {
-        if (peer.id === "chat" || peer.el.classList.contains("hidden")) continue;
-        if (activeBonds.some((b) => b.childId === peer.id)) continue;
-        const peerRect = getPanelRect(peer.el);
-        const candidate = detectSnapBond("chat", panelRect, peer.id, peerRect);
-        if (candidate && !wouldCreateCycle(activeBonds, candidate.anchorId, candidate.childId)) {
-          activeBonds.push(candidate);
-        }
-      }
+      refreshChatChildBonds(panelRect);
       return;
     }
 
@@ -252,20 +304,21 @@ async function bootstrapPanels(): Promise<void> {
       a.id === "chat" ? -1 : b.id === "chat" ? 1 : 0,
     );
     for (const peer of orderedPeers) {
-      if (peer.id === panelId || peer.el.classList.contains("hidden")) continue;
-      const peerRect = getPanelRect(peer.el);
-      const candidate = detectSnapBond(peer.id, peerRect, panelId, panelRect);
-      if (candidate && !wouldCreateCycle(activeBonds, candidate.anchorId, candidate.childId)) {
-        activeBonds.push(candidate);
+      if (peer.id === panelId || peer.el.classList.contains("hidden")) {
+        continue;
+      }
+      if (tryAddBond(detectSnapBond(peer.id, getPanelRect(peer.el), panelId, panelRect))) {
         break;
       }
     }
   };
 
   const setPanelPinnedPos = (panelId: PanelId, x: number, y: number): void => {
-    if (panelId === "chat") chat.setPosition(x, y);
-    else if (panelId === "bench") benchPanel.setPosition(x, y);
-    else {
+    if (panelId === "chat") {
+      chat.setPosition(x, y);
+    } else if (panelId === "bench") {
+      benchPanel.setPosition(x, y);
+    } else {
       configDrawer.setPosition(x, y);
       configEl.style.left = `${Math.round(x)}px`;
       configEl.style.top = `${Math.round(y)}px`;
@@ -288,51 +341,84 @@ async function bootstrapPanels(): Promise<void> {
     return didSnap ? { x: snapped.x, y: snapped.y } : null;
   };
 
+  const toPanelId = (id: string): PanelId | null => {
+    if (id === "chat" || id === "config" || id === "bench") {
+      return id;
+    }
+    return null;
+  };
+
+  const getOtherBondPanel = (bond: SnapBond, panelId: PanelId): PanelId | null => {
+    if (bond.anchorId === panelId) {
+      return toPanelId(bond.childId);
+    }
+    if (bond.childId === panelId) {
+      return toPanelId(bond.anchorId);
+    }
+    return null;
+  };
+
+  const collectBondedPeers = (rootId: PanelId): Set<PanelId> => {
+    const bondedPeers = new Set<PanelId>();
+    const queue: PanelId[] = [rootId];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (!cur) {
+        continue;
+      }
+      for (const b of activeBonds) {
+        const other = getOtherBondPanel(b, cur);
+        if (other && other !== rootId && !bondedPeers.has(other)) {
+          bondedPeers.add(other);
+          queue.push(other);
+        }
+      }
+    }
+    return bondedPeers;
+  };
+
+  const translateBondedPeer = (
+    peer: { id: PanelId; el: HTMLElement },
+    dx: number,
+    dy: number,
+  ): void => {
+    const curX = Number.parseFloat(peer.el.style.left);
+    const curY = Number.parseFloat(peer.el.style.top);
+    const baseX = Number.isFinite(curX) ? curX : 0;
+    const baseY = Number.isFinite(curY) ? curY : 0;
+    const nx = Math.round(
+      Math.max(8, Math.min(baseX + dx, window.innerWidth - peer.el.offsetWidth - 8)),
+    );
+    const ny = Math.round(
+      Math.max(8, Math.min(baseY + dy, window.innerHeight - peer.el.offsetHeight - 8)),
+    );
+    if (peer.id === "bench") {
+      benchPanel.setPosition(nx, ny);
+      return;
+    }
+    configDrawer.setPosition(nx, ny);
+    configEl.style.left = `${nx}px`;
+    configEl.style.top = `${ny}px`;
+  };
+
   const handlePanelDragDelta = (
     draggedId: PanelId,
     dx: number,
     dy: number,
     detach: boolean,
   ): void => {
-    if (activeBonds.length === 0) return;
+    if (activeBonds.length === 0) {
+      return;
+    }
     if (draggedId !== "chat" || detach) {
-      activeBonds = activeBonds.filter(
-        (b) => b.anchorId !== draggedId && b.childId !== draggedId,
-      );
+      activeBonds = activeBonds.filter((b) => b.anchorId !== draggedId && b.childId !== draggedId);
       return;
     }
 
-    const bondedPeers = new Set<PanelId>();
-    const queue: PanelId[] = [draggedId];
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      for (const b of activeBonds) {
-        const other =
-          b.anchorId === cur ? (b.childId as PanelId) : b.childId === cur ? (b.anchorId as PanelId) : null;
-        if (other && other !== draggedId && !bondedPeers.has(other)) {
-          bondedPeers.add(other);
-          queue.push(other);
-        }
-      }
-    }
-
+    const bondedPeers = collectBondedPeers(draggedId);
     for (const peer of getPanelEntries()) {
-      if (!bondedPeers.has(peer.id) || peer.el.classList.contains("hidden")) continue;
-      const curX = Number.parseFloat(peer.el.style.left);
-      const curY = Number.parseFloat(peer.el.style.top);
-      const baseX = Number.isFinite(curX) ? curX : 0;
-      const baseY = Number.isFinite(curY) ? curY : 0;
-      const nx = Math.round(
-        Math.max(8, Math.min(baseX + dx, window.innerWidth - peer.el.offsetWidth - 8)),
-      );
-      const ny = Math.round(
-        Math.max(8, Math.min(baseY + dy, window.innerHeight - peer.el.offsetHeight - 8)),
-      );
-      if (peer.id === "bench") benchPanel.setPosition(nx, ny);
-      else {
-        configDrawer.setPosition(nx, ny);
-        configEl.style.left = `${nx}px`;
-        configEl.style.top = `${ny}px`;
+      if (bondedPeers.has(peer.id) && !peer.el.classList.contains("hidden")) {
+        translateBondedPeer(peer, dx, dy);
       }
     }
   };
@@ -350,7 +436,9 @@ async function bootstrapPanels(): Promise<void> {
     persistPanelPos(panelId, committed.x, committed.y);
     refreshBondsForPanel(panelId, committed);
     for (const peer of getPanelEntries()) {
-      if (peer.id === panelId || peer.el.classList.contains("hidden")) continue;
+      if (peer.id === panelId || peer.el.classList.contains("hidden")) {
+        continue;
+      }
       const r = getPanelRect(peer.el);
       if (activeBonds.some((b) => b.anchorId === peer.id || b.childId === peer.id)) {
         persistPanelPos(peer.id, r.x, r.y);
@@ -367,14 +455,20 @@ async function bootstrapPanels(): Promise<void> {
       chatRect = { left: base.x, right: base.x + base.w, top: base.y };
     }
     configDrawer.anchorTo(ox, oy, chatRect);
-    if (chat.isVisible() && configDrawer.isVisible() && !activeBonds.some((b) => b.childId === "config")) {
+    if (
+      chat.isVisible() &&
+      configDrawer.isVisible() &&
+      !activeBonds.some((b) => b.childId === "config")
+    ) {
       refreshBondsForPanel("config", getPanelRect(configEl));
     }
     syncHitRegions();
   };
 
   const warmupTtsInBackground = async (currentStatus: TtsStatus): Promise<void> => {
-    if (ttsWarming) return;
+    if (ttsWarming) {
+      return;
+    }
     ttsWarming = true;
     const modelLabel =
       currentStatus.expressive_supported &&
@@ -454,8 +548,13 @@ async function bootstrapPanels(): Promise<void> {
     onToggleContext: async (enabled) => invoke<void>("set_chat_context", { enabled }),
     onClearHistory: async () => invoke<void>("clear_chat_history"),
     onDeleteMessage: async (role, text) => invoke<void>("delete_chat_message", { role, text }),
-    onSpeak: async (text, sourceId) => {
-      emitToMain({ type: "speak-text", text, sourceId });
+    onSpeak: (text, sourceId) => {
+      emitToMain({
+        type: "speak-text",
+        text,
+        ...(sourceId !== undefined ? { sourceId } : {}),
+      });
+      return Promise.resolve();
     },
     onStopSpeak: () => {
       emitToMain({ type: "stop-speak" });
@@ -484,11 +583,12 @@ async function bootstrapPanels(): Promise<void> {
       try {
         const skin = await invoke<LoadedSkin>("reload_skin", { skinId });
         applyLocalThemeCss(skin);
+        const savedScale = skinScales[skin.manifest.id];
         emitToMain({
           type: "apply-skin",
           skin,
           preservePos: true,
-          scale: skinScales[skin.manifest.id],
+          ...(savedScale !== undefined ? { scale: savedScale } : {}),
         });
         const refreshedTts = await invoke<TtsStatus>("get_tts_status");
         ttsAutoSpeak = refreshedTts.auto_speak;
@@ -511,7 +611,11 @@ async function bootstrapPanels(): Promise<void> {
           skinScales = await invoke<Record<string, number>>("save_skin_scale", { skinId, scale });
           configDrawer.setSkinScalesMap(skinScales);
         } catch (err) {
-          emitToMain({ type: "bubble-alert", title: "Save Skin Scale Failed", message: String(err) });
+          emitToMain({
+            type: "bubble-alert",
+            title: "Save Skin Scale Failed",
+            message: String(err),
+          });
         }
       }
     },
@@ -629,8 +733,13 @@ async function bootstrapPanels(): Promise<void> {
       return next;
     },
     onWarmupTts: async () => invoke<TtsStatus>("tts_warmup"),
-    onTestSpeak: async (text, sourceId) => {
-      emitToMain({ type: "speak-text", text, sourceId });
+    onTestSpeak: (text, sourceId) => {
+      emitToMain({
+        type: "speak-text",
+        text,
+        ...(sourceId !== undefined ? { sourceId } : {}),
+      });
+      return Promise.resolve();
     },
     onQuickInspect: async () => {
       const report = await invoke<LexicalReport>("inspect_text", {
@@ -657,7 +766,11 @@ async function bootstrapPanels(): Promise<void> {
           applyThemeColorMode();
           emitToMain({ type: "theme-color", themeColor });
         } catch (err) {
-          emitToMain({ type: "bubble-alert", title: "Save Theme Color Failed", message: String(err) });
+          emitToMain({
+            type: "bubble-alert",
+            title: "Save Theme Color Failed",
+            message: String(err),
+          });
         }
       }
     },
@@ -762,7 +875,9 @@ async function bootstrapPanels(): Promise<void> {
       void benchPanel.toggle(anchor).then(() => {
         if (benchPanel.isVisible()) {
           refreshBondsForPanel("bench", getPanelRect(benchEl));
-          void getCurrentWindow().setFocus().catch((err) => logIpcError("setFocus(bench)", err));
+          void getCurrentWindow()
+            .setFocus()
+            .catch((err) => logIpcError("setFocus(bench)", err));
         }
         syncHitRegions();
       });
@@ -824,34 +939,38 @@ async function bootstrapPanels(): Promise<void> {
   bag.add(() => observer.disconnect());
 
   let lastConfigSize: { w: number; h: number } | null = null;
+  const applyConfigExpansion = (prev: { w: number; h: number }, next: DOMRect): void => {
+    const dir = getExpandDirectionForPanel("config");
+    const moved = applyExpansionAnchor(configEl, prev.w, prev.h, next.width, next.height, dir);
+    if (!moved) {
+      return;
+    }
+    const nx = Number.parseFloat(configEl.style.left);
+    const ny = Number.parseFloat(configEl.style.top);
+    if (Number.isFinite(nx) && Number.isFinite(ny)) {
+      configDrawer.setPosition(nx, ny);
+    }
+  };
+
+  const handleConfigResize = (): void => {
+    if (!configDrawer.isVisible() || configDrawer.isDragging()) {
+      lastConfigSize = null;
+      return;
+    }
+    const r = configEl.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) {
+      return;
+    }
+    if (lastConfigSize) {
+      applyConfigExpansion(lastConfigSize, r);
+    }
+    lastConfigSize = { w: r.width, h: r.height };
+  };
+
   const resizeObserver = new ResizeObserver((entries) => {
     for (const entry of entries) {
       if (entry.target === configEl) {
-        if (!configDrawer.isVisible() || configDrawer.isDragging()) {
-          lastConfigSize = null;
-          continue;
-        }
-        const r = configEl.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) continue;
-        if (lastConfigSize) {
-          const dir = getExpandDirectionForPanel("config");
-          const moved = applyExpansionAnchor(
-            configEl,
-            lastConfigSize.w,
-            lastConfigSize.h,
-            r.width,
-            r.height,
-            dir,
-          );
-          if (moved) {
-            const nx = Number.parseFloat(configEl.style.left);
-            const ny = Number.parseFloat(configEl.style.top);
-            if (Number.isFinite(nx) && Number.isFinite(ny)) {
-              configDrawer.setPosition(nx, ny);
-            }
-          }
-        }
-        lastConfigSize = { w: r.width, h: r.height };
+        handleConfigResize();
       }
     }
     syncHitRegions();
@@ -871,20 +990,34 @@ async function bootstrapPanels(): Promise<void> {
     syncHitRegions();
   };
 
+  const syncPropagatedPeer = (
+    peer: { id: PanelId; el: HTMLElement },
+    r: Rect,
+    persist: boolean,
+  ): void => {
+    const prev = getPanelRect(peer.el);
+    if (Math.round(prev.x) === Math.round(r.x) && Math.round(prev.y) === Math.round(r.y)) {
+      return;
+    }
+    peer.el.style.left = `${Math.round(r.x)}px`;
+    peer.el.style.top = `${Math.round(r.y)}px`;
+    if (persist) {
+      persistPanelPos(peer.id, r.x, r.y);
+    }
+  };
+
   const applyPropagatedRects = (
     sourceId: PanelId,
     nextRects: Readonly<Record<string, Rect>>,
     persist: boolean,
   ): void => {
     for (const peer of getPanelEntries()) {
-      if (peer.id === sourceId) continue;
+      if (peer.id === sourceId || peer.el.classList.contains("hidden")) {
+        continue;
+      }
       const r = nextRects[peer.id];
-      if (!r || peer.el.classList.contains("hidden")) continue;
-      const prev = getPanelRect(peer.el);
-      if (Math.round(prev.x) !== Math.round(r.x) || Math.round(prev.y) !== Math.round(r.y)) {
-        peer.el.style.left = `${Math.round(r.x)}px`;
-        peer.el.style.top = `${Math.round(r.y)}px`;
-        if (persist) persistPanelPos(peer.id, r.x, r.y);
+      if (r) {
+        syncPropagatedPeer(peer, r, persist);
       }
     }
     syncHitRegions();
@@ -980,15 +1113,21 @@ async function bootstrapPanels(): Promise<void> {
     if (savedPos) {
       mascotOrigin = [savedPos.x, savedPos.y];
     }
-    if (savedPanels.chat) chat.setPosition(savedPanels.chat.x, savedPanels.chat.y);
-    if (savedPanels.config) configDrawer.setPosition(savedPanels.config.x, savedPanels.config.y);
+    if (savedPanels.chat) {
+      chat.setPosition(savedPanels.chat.x, savedPanels.chat.y);
+    }
+    if (savedPanels.config) {
+      configDrawer.setPosition(savedPanels.config.x, savedPanels.config.y);
+    }
 
     configDrawer.setStateFpsMap(savedFps);
     configDrawer.setClipboardWatch(clipWatch);
     configDrawer.setAutoPaste(autoPaste);
     configDrawer.setBubbleAutoHide(autoHideSecs);
     configDrawer.setAllowWeb(allowWeb);
-    if (mcpOverview) configDrawer.setMcpOverview(mcpOverview);
+    if (mcpOverview) {
+      configDrawer.setMcpOverview(mcpOverview);
+    }
     configDrawer.setLlmSettings(llmSettings);
     configDrawer.setModelProfiles(modelProfiles);
     ttsAutoSpeak = ttsStatus.auto_speak;
@@ -997,9 +1136,15 @@ async function bootstrapPanels(): Promise<void> {
     if (ttsStatus.enabled && !ttsStatus.loaded && !ttsStatus.loading) {
       void warmupTtsInBackground(ttsStatus);
     }
-    if (radioCfg) configDrawer.setRadioSettings(radioCfg);
-    if (radioState) chat.setRadioState(radioState, false);
-    if (weatherCfg) configDrawer.setWeatherSettings(weatherCfg);
+    if (radioCfg) {
+      configDrawer.setRadioSettings(radioCfg);
+    }
+    if (radioState) {
+      chat.setRadioState(radioState, false);
+    }
+    if (weatherCfg) {
+      configDrawer.setWeatherSettings(weatherCfg);
+    }
     themeColor = loadedThemeColor;
     configDrawer.setThemeColor(themeColor);
     applyThemeColorMode();
@@ -1008,53 +1153,72 @@ async function bootstrapPanels(): Promise<void> {
     emitToMain({ type: "bubble-alert", title: "Panels Init Failed", message: String(err) });
   }
 
-  bag.add(
-    await listen<MainEvent>("gremlin://main-event", async (ev) => {
-      const msg = ev.payload;
-      if (msg.type === "speak-state") {
-        chat.setActiveSpeakId(msg.id);
-        configDrawer.setActiveSpeakId(msg.id);
-      } else if (msg.type === "tts-status") {
-        ttsAutoSpeak = msg.status.auto_speak;
-        configDrawer.setTtsStatus(msg.status);
-        chat.setTtsStatus(msg.status);
-      } else if (msg.type === "mascot-origin") {
-        mascotOrigin = [msg.x, msg.y];
-        reanchorPanels();
-      } else if (msg.type === "mascot-toggle-chat") {
-        mascotHidden = false;
-        await chat.toggle();
-        reanchorPanels();
-        if (chat.isVisible()) {
-          void getCurrentWindow().setFocus().catch((err) => logIpcError("setFocus(chat)", err));
-        }
-      } else if (msg.type === "radio-squelch") {
-        chat.setRadioSquelched(msg.squelched);
-      }
-    }),
-  );
-
-  bag.add(
-    await listen<void>("gremlin://toggle-chat", async () => {
+  const handleMainEvent = async (msg: MainEvent): Promise<void> => {
+    if (msg.type === "speak-state") {
+      chat.setActiveSpeakId(msg.id);
+      configDrawer.setActiveSpeakId(msg.id);
+    } else if (msg.type === "tts-status") {
+      ttsAutoSpeak = msg.status.auto_speak;
+      configDrawer.setTtsStatus(msg.status);
+      chat.setTtsStatus(msg.status);
+    } else if (msg.type === "mascot-origin") {
+      mascotOrigin = [msg.x, msg.y];
+      reanchorPanels();
+    } else if (msg.type === "mascot-toggle-chat") {
       mascotHidden = false;
       await chat.toggle();
       reanchorPanels();
       if (chat.isVisible()) {
-        void getCurrentWindow().setFocus().catch((err) => logIpcError("setFocus(toggle-chat)", err));
+        void getCurrentWindow()
+          .setFocus()
+          .catch((err) => logIpcError("setFocus(chat)", err));
       }
+    } else if (msg.type === "radio-squelch") {
+      chat.setRadioSquelched(msg.squelched);
+    }
+  };
+
+  bag.add(
+    await listen<MainEvent>("gremlin://main-event", (ev) => {
+      fireAndLog(handleMainEvent(ev.payload), "main-event");
     }),
   );
 
   bag.add(
-    await listen<void>("gremlin://open-settings", async () => {
-      mascotHidden = false;
-      reanchorPanels();
-      try {
-        await configDrawer.open();
-        void getCurrentWindow().setFocus().catch((err) => logIpcError("setFocus(settings)", err));
-      } finally {
-        reanchorPanels();
-      }
+    await listen<void>("gremlin://toggle-chat", () => {
+      fireAndLog(
+        (async () => {
+          mascotHidden = false;
+          await chat.toggle();
+          reanchorPanels();
+          if (chat.isVisible()) {
+            void getCurrentWindow()
+              .setFocus()
+              .catch((err) => logIpcError("setFocus(toggle-chat)", err));
+          }
+        })(),
+        "toggle-chat",
+      );
+    }),
+  );
+
+  bag.add(
+    await listen<void>("gremlin://open-settings", () => {
+      fireAndLog(
+        (async () => {
+          mascotHidden = false;
+          reanchorPanels();
+          try {
+            await configDrawer.open();
+            void getCurrentWindow()
+              .setFocus()
+              .catch((err) => logIpcError("setFocus(settings)", err));
+          } finally {
+            reanchorPanels();
+          }
+        })(),
+        "open-settings",
+      );
     }),
   );
 

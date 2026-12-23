@@ -26,9 +26,9 @@ export function hsvToHex(hDeg: number, sPct: number, vPct: number): string {
   const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
   const m = v - c;
 
-  let r1 = 0;
-  let g1 = 0;
-  let b1 = 0;
+  let r1: number;
+  let g1: number;
+  let b1: number;
   if (h < 60) {
     [r1, g1, b1] = [c, x, 0];
   } else if (h < 120) {
@@ -50,7 +50,11 @@ export function hsvToHex(hDeg: number, sPct: number, vPct: number): string {
   return `#${toHex(r1)}${toHex(g1)}${toHex(b1)}`;
 }
 
-export function deriveThemePalette(hue: number, saturation: number, value: number): DerivedThemePalette {
+export function deriveThemePalette(
+  hue: number,
+  saturation: number,
+  value: number,
+): DerivedThemePalette {
   const h = ((Math.round(hue) % 360) + 360) % 360;
   const sRatio = clamp(saturation, 0, 100) / 78;
   const vRatio = clamp(value, 20, 100) / 90;
@@ -64,7 +68,11 @@ export function deriveThemePalette(hue: number, saturation: number, value: numbe
   };
 }
 
-export function applyThemeColorVars(hue: number, saturation: number, value: number): DerivedThemePalette {
+export function applyThemeColorVars(
+  hue: number,
+  saturation: number,
+  value: number,
+): DerivedThemePalette {
   const pal = deriveThemePalette(hue, saturation, value);
   const rootStyle = document.documentElement.style;
   rootStyle.setProperty("--gremlin-bg", pal.bg);

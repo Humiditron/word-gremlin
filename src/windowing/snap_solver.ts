@@ -78,8 +78,12 @@ export function solveSnap(
 
   const tryAxis = (delta: number, current: number | null): number | null => {
     const abs = Math.abs(delta);
-    if (abs > thresholdPx) return current;
-    if (current === null || abs < Math.abs(current)) return delta;
+    if (abs > thresholdPx) {
+      return current;
+    }
+    if (current === null || abs < Math.abs(current)) {
+      return delta;
+    }
     return current;
   };
 
@@ -109,6 +113,10 @@ export function solveSnap(
  * Resolves magnetic snapping between polymorphic `SnapNode`s using
  * `effective_field = max(candidate.fieldRadiusPx, target.fieldRadiusPx)`.
  */
+function isCloserDelta(current: number | null, candidateDelta: number): boolean {
+  return current === null || Math.abs(candidateDelta) < Math.abs(current);
+}
+
 export function solveNodeSnap(
   candidate: SnapNode,
   targets: readonly SnapNode[],
@@ -119,24 +127,22 @@ export function solveNodeSnap(
   let matchedTargetId: string | null = null;
 
   for (const target of targets) {
-    if (target.id === candidate.id) continue;
+    if (target.id === candidate.id) {
+      continue;
+    }
     assertValidField(target.fieldRadiusPx);
     const effectiveField = Math.max(candidate.fieldRadiusPx, target.fieldRadiusPx);
     const solved = solveSnap(candidate.bounds, [target.bounds], effectiveField);
+    const dx = solved.x - candidate.bounds.x;
+    const dy = solved.y - candidate.bounds.y;
 
-    if (solved.snappedX) {
-      const dx = solved.x - candidate.bounds.x;
-      if (bestDx === null || Math.abs(dx) < Math.abs(bestDx)) {
-        bestDx = dx;
-        matchedTargetId = target.id;
-      }
+    if (solved.snappedX && isCloserDelta(bestDx, dx)) {
+      bestDx = dx;
+      matchedTargetId = target.id;
     }
-    if (solved.snappedY) {
-      const dy = solved.y - candidate.bounds.y;
-      if (bestDy === null || Math.abs(dy) < Math.abs(bestDy)) {
-        bestDy = dy;
-        matchedTargetId = target.id;
-      }
+    if (solved.snappedY && isCloserDelta(bestDy, dy)) {
+      bestDy = dy;
+      matchedTargetId = target.id;
     }
   }
 
@@ -158,6 +164,44 @@ export function solveNodeSnap(
  * Optional `align` tracks the cross axis ("start" | "end" | "center").
  * Returns `detached: true` if clamping to `workArea` would force overlap.
  */
+function alignCrossAxis(
+  anchorStart: number,
+  anchorSize: number,
+  childSize: number,
+  align: SnapCrossAlign,
+  fallback: number,
+): number {
+  if (align === "start") {
+    return anchorStart;
+  }
+  if (align === "end") {
+    return anchorStart + anchorSize - childSize;
+  }
+  if (align === "center") {
+    return anchorStart + (anchorSize - childSize) / 2;
+  }
+  return fallback;
+}
+
+function bondOverlapsAnchor(
+  anchor: Rect,
+  child: Rect,
+  edge: SnapEdge,
+  clampedX: number,
+  clampedY: number,
+): boolean {
+  if (edge === "top") {
+    return clampedY + child.h > anchor.y;
+  }
+  if (edge === "bottom") {
+    return clampedY < anchor.y + anchor.h;
+  }
+  if (edge === "left") {
+    return clampedX + child.w > anchor.x;
+  }
+  return clampedX < anchor.x + anchor.w;
+}
+
 export function resolveSnapBond(
   anchor: Rect,
   child: Rect,
@@ -170,46 +214,25 @@ export function resolveSnapBond(
     throw new RangeError(`Snap bond gap must be >= 0 px: ${gapPx}`);
   }
 
-  let x = child.x;
-  let y = child.y;
+  const isVertical = edge === "top" || edge === "bottom";
+  const x = isVertical
+    ? alignCrossAxis(anchor.x, anchor.w, child.w, align, child.x)
+    : edge === "left"
+      ? anchor.x - child.w - gapPx
+      : anchor.x + anchor.w + gapPx;
+  const y = !isVertical
+    ? alignCrossAxis(anchor.y, anchor.h, child.h, align, child.y)
+    : edge === "top"
+      ? anchor.y - child.h - gapPx
+      : anchor.y + anchor.h + gapPx;
 
-  if (edge === "top") {
-    y = anchor.y - child.h - gapPx;
-    if (align === "start") x = anchor.x;
-    else if (align === "end") x = anchor.x + anchor.w - child.w;
-    else if (align === "center") x = anchor.x + (anchor.w - child.w) / 2;
-  } else if (edge === "bottom") {
-    y = anchor.y + anchor.h + gapPx;
-    if (align === "start") x = anchor.x;
-    else if (align === "end") x = anchor.x + anchor.w - child.w;
-    else if (align === "center") x = anchor.x + (anchor.w - child.w) / 2;
-  } else if (edge === "left") {
-    x = anchor.x - child.w - gapPx;
-    if (align === "start") y = anchor.y;
-    else if (align === "end") y = anchor.y + anchor.h - child.h;
-    else if (align === "center") y = anchor.y + (anchor.h - child.h) / 2;
-  } else {
-    x = anchor.x + anchor.w + gapPx;
-    if (align === "start") y = anchor.y;
-    else if (align === "end") y = anchor.y + anchor.h - child.h;
-    else if (align === "center") y = anchor.y + (anchor.h - child.h) / 2;
+  if (!workArea) {
+    return { x, y, detached: false };
   }
-
-  if (workArea) {
-    const clampedX = Math.max(workArea.x, Math.min(x, workArea.x + workArea.w - child.w));
-    const clampedY = Math.max(workArea.y, Math.min(y, workArea.y + workArea.h - child.h));
-    const overlap =
-      (edge === "top" && clampedY + child.h > anchor.y) ||
-      (edge === "bottom" && clampedY < anchor.y + anchor.h) ||
-      (edge === "left" && clampedX + child.w > anchor.x) ||
-      (edge === "right" && clampedX < anchor.x + anchor.w);
-    if (overlap) {
-      return { x: clampedX, y: clampedY, detached: true };
-    }
-    return { x: clampedX, y: clampedY, detached: false };
-  }
-
-  return { x, y, detached: false };
+  const clampedX = Math.max(workArea.x, Math.min(x, workArea.x + workArea.w - child.w));
+  const clampedY = Math.max(workArea.y, Math.min(y, workArea.y + workArea.h - child.h));
+  const detached = bondOverlapsAnchor(anchor, child, edge, clampedX, clampedY);
+  return { x: clampedX, y: clampedY, detached };
 }
 
 /**
@@ -220,7 +243,9 @@ export function wouldCreateCycle(
   anchorId: string,
   childId: string,
 ): boolean {
-  if (anchorId === childId) return true;
+  if (anchorId === childId) {
+    return true;
+  }
   const childrenByAnchor = new Map<string, string[]>();
   for (const b of bonds) {
     let list = childrenByAnchor.get(b.anchorId);
@@ -234,9 +259,15 @@ export function wouldCreateCycle(
   const stack: string[] = [childId];
   while (stack.length > 0) {
     const cur = stack.pop();
-    if (cur === undefined) break;
-    if (cur === anchorId) return true;
-    if (visited.has(cur)) continue;
+    if (cur === undefined) {
+      break;
+    }
+    if (cur === anchorId) {
+      return true;
+    }
+    if (visited.has(cur)) {
+      continue;
+    }
     visited.add(cur);
     for (const next of childrenByAnchor.get(cur) ?? []) {
       stack.push(next);
@@ -256,7 +287,9 @@ export function detectSnapBond(
   childRect: Rect,
   thresholdPx: number = SNAP_THRESHOLD_PX,
 ): SnapBond | null {
-  if (anchorId === childId) return null;
+  if (anchorId === childId) {
+    return null;
+  }
   const overlapX =
     Math.min(anchorRect.x + anchorRect.w, childRect.x + childRect.w) -
     Math.max(anchorRect.x, childRect.x);
@@ -266,19 +299,31 @@ export function detectSnapBond(
 
   const candidates: Array<{ edge: SnapEdge; dist: number; valid: boolean }> = [
     { edge: "top", dist: Math.abs(childRect.y + childRect.h - anchorRect.y), valid: overlapX > 0 },
-    { edge: "bottom", dist: Math.abs(childRect.y - (anchorRect.y + anchorRect.h)), valid: overlapX > 0 },
+    {
+      edge: "bottom",
+      dist: Math.abs(childRect.y - (anchorRect.y + anchorRect.h)),
+      valid: overlapX > 0,
+    },
     { edge: "left", dist: Math.abs(childRect.x + childRect.w - anchorRect.x), valid: overlapY > 0 },
-    { edge: "right", dist: Math.abs(childRect.x - (anchorRect.x + anchorRect.w)), valid: overlapY > 0 },
+    {
+      edge: "right",
+      dist: Math.abs(childRect.x - (anchorRect.x + anchorRect.w)),
+      valid: overlapY > 0,
+    },
   ];
 
   let best: { edge: SnapEdge; dist: number } | null = null;
   for (const c of candidates) {
-    if (!c.valid || c.dist > thresholdPx) continue;
+    if (!c.valid || c.dist > thresholdPx) {
+      continue;
+    }
     if (!best || c.dist < best.dist) {
       best = { edge: c.edge, dist: c.dist };
     }
   }
-  if (!best) return null;
+  if (!best) {
+    return null;
+  }
   return { anchorId, childId, edge: best.edge, gapPx: Math.round(best.dist) };
 }
 
@@ -287,6 +332,71 @@ export function detectSnapBond(
  * in breadth-first DAG order. Any bond whose clamped placement would overlap its
  * anchor is cleanly detached instead of jittering.
  */
+function groupBondsByAnchor(bonds: readonly SnapBond[]): Map<string, SnapBond[]> {
+  const byAnchor = new Map<string, SnapBond[]>();
+  for (const b of bonds) {
+    const list = byAnchor.get(b.anchorId);
+    if (list) {
+      list.push(b);
+    } else {
+      byAnchor.set(b.anchorId, [b]);
+    }
+  }
+  return byAnchor;
+}
+
+function propagateAnchorBonds(
+  anchorId: string,
+  anchorRect: Rect,
+  byAnchor: Map<string, SnapBond[]>,
+  nextRects: Record<string, Rect>,
+  workArea: Rect | undefined,
+  visited: Set<string>,
+  queue: string[],
+  detachedSet: Set<SnapBond>,
+): void {
+  for (const bond of byAnchor.get(anchorId) ?? []) {
+    const childRect = nextRects[bond.childId];
+    if (!childRect) {
+      continue;
+    }
+
+    const resolved = resolveSnapBond(
+      anchorRect,
+      childRect,
+      bond.edge,
+      bond.gapPx,
+      workArea,
+      bond.align ?? "none",
+    );
+    nextRects[bond.childId] = { ...childRect, x: resolved.x, y: resolved.y };
+    if (resolved.detached) {
+      detachedSet.add(bond);
+      continue;
+    }
+    if (!visited.has(bond.childId)) {
+      visited.add(bond.childId);
+      queue.push(bond.childId);
+    }
+  }
+}
+
+function partitionBonds(
+  bonds: readonly SnapBond[],
+  detachedSet: Set<SnapBond>,
+): { activeBonds: SnapBond[]; detachedBonds: SnapBond[] } {
+  const activeBonds: SnapBond[] = [];
+  const detachedBonds: SnapBond[] = [];
+  for (const b of bonds) {
+    if (detachedSet.has(b)) {
+      detachedBonds.push(b);
+    } else {
+      activeBonds.push(b);
+    }
+  }
+  return { activeBonds, detachedBonds };
+}
+
 export function propagateResizeBonds(
   rects: Readonly<Record<string, Rect>>,
   bonds: readonly SnapBond[],
@@ -295,58 +405,33 @@ export function propagateResizeBonds(
 ): { nextRects: Record<string, Rect>; activeBonds: SnapBond[]; detachedBonds: SnapBond[] } {
   const nextRects: Record<string, Rect> = { ...rects };
   const detachedSet = new Set<SnapBond>();
-  const byAnchor = new Map<string, SnapBond[]>();
-
-  for (const b of bonds) {
-    let list = byAnchor.get(b.anchorId);
-    if (!list) {
-      list = [];
-      byAnchor.set(b.anchorId, list);
-    }
-    list.push(b);
-  }
+  const byAnchor = groupBondsByAnchor(bonds);
 
   const visited = new Set<string>([resizedAnchorId]);
   const queue: string[] = [resizedAnchorId];
 
   while (queue.length > 0) {
     const anchorId = queue.shift();
-    if (anchorId === undefined) break;
-    const anchorRect = nextRects[anchorId];
-    if (!anchorRect) continue;
-
-    for (const bond of byAnchor.get(anchorId) ?? []) {
-      const childRect = nextRects[bond.childId];
-      if (!childRect) continue;
-
-      const resolved = resolveSnapBond(
-        anchorRect,
-        childRect,
-        bond.edge,
-        bond.gapPx,
-        workArea,
-        bond.align ?? "none",
-      );
-      nextRects[bond.childId] = { ...childRect, x: resolved.x, y: resolved.y };
-      if (resolved.detached) {
-        detachedSet.add(bond);
-        continue;
-      }
-      if (!visited.has(bond.childId)) {
-        visited.add(bond.childId);
-        queue.push(bond.childId);
-      }
+    if (anchorId === undefined) {
+      break;
     }
+    const anchorRect = nextRects[anchorId];
+    if (!anchorRect) {
+      continue;
+    }
+    propagateAnchorBonds(
+      anchorId,
+      anchorRect,
+      byAnchor,
+      nextRects,
+      workArea,
+      visited,
+      queue,
+      detachedSet,
+    );
   }
 
-  const activeBonds: SnapBond[] = [];
-  const detachedBonds: SnapBond[] = [];
-  for (const b of bonds) {
-    if (detachedSet.has(b)) detachedBonds.push(b);
-    else activeBonds.push(b);
-  }
-
-  return { nextRects, activeBonds, detachedBonds };
+  return { nextRects, ...partitionBonds(bonds, detachedSet) };
 }
 
 /**
@@ -354,6 +439,24 @@ export function propagateResizeBonds(
  * by the same `(dx, dy)` delta (undirected BFS over `bonds`).
  * Set `detachDragged = true` (e.g., Alt-drag) to move only `draggedId`.
  */
+function pushAdjacency(adj: Map<string, string[]>, from: string, to: string): void {
+  const list = adj.get(from);
+  if (list) {
+    list.push(to);
+  } else {
+    adj.set(from, [to]);
+  }
+}
+
+function buildUndirectedAdjacency(bonds: readonly SnapBond[]): Map<string, string[]> {
+  const adj = new Map<string, string[]>();
+  for (const b of bonds) {
+    pushAdjacency(adj, b.anchorId, b.childId);
+    pushAdjacency(adj, b.childId, b.anchorId);
+  }
+  return adj;
+}
+
 export function translateCluster(
   rects: Readonly<Record<string, Rect>>,
   bonds: readonly SnapBond[],
@@ -369,33 +472,19 @@ export function translateCluster(
   if (detachDragged) {
     const r = nextRects[draggedId];
     nextRects[draggedId] = { ...r, x: r.x + dx, y: r.y + dy };
-    const activeBonds = bonds.filter(
-      (b) => b.anchorId !== draggedId && b.childId !== draggedId,
-    );
+    const activeBonds = bonds.filter((b) => b.anchorId !== draggedId && b.childId !== draggedId);
     return { nextRects, activeBonds };
   }
 
-  const adj = new Map<string, string[]>();
-  for (const b of bonds) {
-    let anchorAdj = adj.get(b.anchorId);
-    if (!anchorAdj) {
-      anchorAdj = [];
-      adj.set(b.anchorId, anchorAdj);
-    }
-    anchorAdj.push(b.childId);
-    let childAdj = adj.get(b.childId);
-    if (!childAdj) {
-      childAdj = [];
-      adj.set(b.childId, childAdj);
-    }
-    childAdj.push(b.anchorId);
-  }
+  const adj = buildUndirectedAdjacency(bonds);
 
   const visited = new Set<string>([draggedId]);
   const queue: string[] = [draggedId];
   while (queue.length > 0) {
     const cur = queue.shift();
-    if (cur === undefined) break;
+    if (cur === undefined) {
+      break;
+    }
     const r = nextRects[cur];
     if (r) {
       nextRects[cur] = { ...r, x: r.x + dx, y: r.y + dy };

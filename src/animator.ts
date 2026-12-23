@@ -24,7 +24,7 @@ export class SpriteAnimator {
   private dragOffsetY = 0;
   private onMoveCallback?: (x: number, y: number) => void;
   private onClickCallback?: () => void;
-  private onDragChangeCallback?: (dragging: boolean) => void;
+  private onDragChangeCallback?: ((dragging: boolean) => void) | undefined;
   private bag = new DisposableBag();
 
   constructor(canvas: HTMLCanvasElement) {
@@ -90,7 +90,7 @@ export class SpriteAnimator {
     // Tightly bind hit/outline box to the visible gremlin silhouette at current display size
     const [dw, dh] = this.getDisplaySize();
     const padX = Math.round(dw * 0.18);
-    const padY = Math.round(dh * 0.20);
+    const padY = Math.round(dh * 0.2);
     return {
       x: this.originX + padX,
       y: this.originY + padY,
@@ -107,7 +107,7 @@ export class SpriteAnimator {
     const nextFrames: Map<string, (ImageBitmap | HTMLImageElement)[]> = new Map();
     const loads: Promise<void>[] = [];
     for (const [stateName, urls] of Object.entries(skin.frame_urls)) {
-      const stateImages: (ImageBitmap | HTMLImageElement)[] = new Array(urls.length);
+      const stateImages: (ImageBitmap | HTMLImageElement)[] = [];
       nextFrames.set(stateName, stateImages);
       urls.forEach((url, idx) => {
         loads.push(
@@ -164,7 +164,7 @@ export class SpriteAnimator {
   public setOrigin(x: number, y: number): void {
     const [dw, dh] = this.getDisplaySize();
     const padX = Math.round(dw * 0.18);
-    const padY = Math.round(dh * 0.20);
+    const padY = Math.round(dh * 0.2);
     const minX = -padX;
     const minY = -padY;
     const maxX = Math.max(minX, window.innerWidth - dw + padX);
@@ -225,7 +225,7 @@ export class SpriteAnimator {
       return false;
     }
     const pixel = this.ctx.getImageData(localX, localY, 1, 1).data;
-    return pixel[3] > 20;
+    return (pixel[3] ?? 0) > 20;
   }
 
   public start(): void {
@@ -284,23 +284,47 @@ export class SpriteAnimator {
 
     this.frameIdx += 1;
     if (this.frameIdx >= stateCfg.frames) {
-      if (this.oneShotNext) {
-        const next = this.oneShotNext;
-        this.oneShotNext = null;
-        this.setState(next);
-      } else if (stateCfg.loop) {
-        this.frameIdx = 0;
-        if (this.state === "idle") {
-          this.idleLoops += 1;
-          if (this.idleLoops >= 2) {
-            this.setState("blink");
-          }
-        }
-      } else {
-        const next = (stateCfg.next as GremlinState | undefined) ?? "idle";
-        this.setState(next);
-      }
+      this.advanceAfterEndOfState(stateCfg);
     }
+  }
+
+  private advanceAfterEndOfState(stateCfg: { loop: boolean; next?: string }): void {
+    if (this.oneShotNext) {
+      const next = this.oneShotNext;
+      this.oneShotNext = null;
+      this.setState(next);
+      return;
+    }
+    if (stateCfg.loop) {
+      this.frameIdx = 0;
+      if (this.state === "idle") {
+        this.idleLoops += 1;
+        if (this.idleLoops >= 2) {
+          this.setState("blink");
+        }
+      }
+      return;
+    }
+    const candidate = stateCfg.next;
+    const validStates: readonly GremlinState[] = [
+      "idle",
+      "blink",
+      "sniff",
+      "smug",
+      "thinking",
+      "casting",
+      "fixed",
+      "drag",
+    ];
+    const isGremlinState = (val: string): val is GremlinState => validStates.some((s) => s === val);
+    const next: GremlinState =
+      this.skin &&
+      candidate !== undefined &&
+      candidate in this.skin.manifest.states &&
+      isGremlinState(candidate)
+        ? candidate
+        : "idle";
+    this.setState(next);
   }
 
   private bindPointerEvents(): void {
@@ -309,15 +333,14 @@ export class SpriteAnimator {
     let downY = 0;
 
     this.bag.listen(this.canvas, "mousedown", (ev: Event) => {
-      const mev = ev as MouseEvent;
-      if (mev.button !== 0) {
+      if (!(ev instanceof MouseEvent) || ev.button !== 0) {
         return;
       }
       pointerDown = true;
-      downX = mev.clientX;
-      downY = mev.clientY;
-      this.dragOffsetX = mev.clientX - this.originX;
-      this.dragOffsetY = mev.clientY - this.originY;
+      downX = ev.clientX;
+      downY = ev.clientY;
+      this.dragOffsetX = ev.clientX - this.originX;
+      this.dragOffsetY = ev.clientY - this.originY;
     });
 
     this.bag.listen(window, "mousemove", (ev: MouseEvent) => {

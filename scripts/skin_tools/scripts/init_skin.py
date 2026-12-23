@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Scaffold a new Word Gremlin skin workspace under work/skins/<skin_id>/."""
 
-from __future__ import annotations
+__all__ = ["SKIN_ID_RE", "SUBDIRS", "init_skin", "main", "parse_args"]
 
 import argparse
 import re
@@ -25,7 +25,18 @@ SUBDIRS = (
 
 
 def init_skin(skin_id: str, work_root: Path) -> Path:
-    """Create the canonical skin working directories for skin_id."""
+    """Create the canonical skin working directories for ``skin_id``.
+
+    Args:
+        skin_id: Lowercase skin identifier matching ``^[a-z0-9][a-z0-9_-]*$``.
+        work_root: Base ``work/`` directory path.
+
+    Returns:
+        Created skin workspace root directory.
+
+    Raises:
+        ValueError: If ``skin_id`` fails identifier validation.
+    """
     if not SKIN_ID_RE.match(skin_id):
         raise ValueError(
             f"FAIL: Invalid skin_id '{skin_id}'. Must match ^[a-z0-9][a-z0-9_-]*$"
@@ -38,6 +49,14 @@ def init_skin(skin_id: str, work_root: Path) -> Path:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse CLI arguments for scaffolding a skin workspace.
+
+    Args:
+        argv: Optional argument list overriding ``sys.argv``.
+
+    Returns:
+        Parsed argument namespace.
+    """
     default_work_root = Path(__file__).resolve().parents[3] / "work"
     parser = argparse.ArgumentParser(
         description="Scaffold a gitignored Word Gremlin skin working directory."
@@ -56,14 +75,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Initialize a skin workspace from CLI arguments.
+
+    Args:
+        argv: Optional argument list overriding ``sys.argv``.
+
+    Returns:
+        Process exit code (0 on success, 1 on failure).
+    """
     args = parse_args(argv)
     try:
         skin_root = init_skin(args.skin_id, args.work_root.resolve())
-        print(f"PASS: Initialized skin workspace at {skin_root}")
-        return 0
     except Exception as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    else:
+        print(f"PASS: Initialized skin workspace at {skin_root}")
+        return 0
 
 
 if __name__ == "__main__":

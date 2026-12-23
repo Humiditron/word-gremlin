@@ -12,7 +12,7 @@ export function logFrontendError(
   context: string,
   err: unknown,
 ): void {
-  const message = err instanceof Error ? (err.stack || err.message) : String(err);
+  const message = err instanceof Error ? err.stack || err.message : String(err);
   if (level === "error") {
     console.error(`[word-gremlin] ${context}:`, err);
   } else if (level === "info") {
@@ -20,7 +20,9 @@ export function logFrontendError(
   } else {
     console.warn(`[word-gremlin] ${context}:`, err);
   }
-  if (context === "log_frontend_error" || typeof window === "undefined") return;
+  if (context === "log_frontend_error" || typeof window === "undefined") {
+    return;
+  }
   void invoke("log_frontend_error", { level, context, message }).catch(() => {
     // Avoid recursive logging if the Tauri IPC bridge itself is unavailable.
   });
@@ -34,8 +36,8 @@ export function logIpcError(op: string, err: unknown): void {
  * Attaches a non-fatal `.catch()` logger to a fire-and-forget async operation
  * so rejections never become unhandled promise rejections (WG-PAT-026).
  */
-export function fireAndLog(maybePromise: Promise<unknown> | void, op: string): void {
-  if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === "function") {
-    void (maybePromise as Promise<unknown>).catch((err) => logIpcError(op, err));
+export function fireAndLog(maybePromise: unknown, op: string): void {
+  if (maybePromise instanceof Promise) {
+    void maybePromise.catch((err: unknown) => logIpcError(op, err));
   }
 }

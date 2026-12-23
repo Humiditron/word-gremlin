@@ -1,11 +1,14 @@
-import { ACTION_STATES, ConfigHandlers, makeCollapsibleSection } from "./ui_helpers";
+import { ACTION_STATES, type ConfigHandlers, makeCollapsibleSection } from "./ui_helpers";
 
 export class SpeedsSection {
   public readonly details: HTMLDetailsElement;
   private speedsEl!: HTMLDivElement;
   private stateFpsMap: Record<string, number> = {};
 
-  constructor(private handlers: ConfigHandlers) {
+  private handlers: ConfigHandlers;
+
+  constructor(handlers: ConfigHandlers) {
+    this.handlers = handlers;
     const { details, body } = makeCollapsibleSection("Action Speeds (FPS)", false, () =>
       this.handlers.onLayoutChange?.(),
     );
@@ -24,7 +27,9 @@ export class SpeedsSection {
   }
 
   private renderSpeedSliders(): void {
-    if (!this.speedsEl) return;
+    if (!this.speedsEl) {
+      return;
+    }
     this.speedsEl.innerHTML = "";
     for (const st of ACTION_STATES) {
       const row = document.createElement("div");
@@ -54,7 +59,9 @@ export class SpeedsSection {
         try {
           await this.handlers.onSetStateFps(st, nextFps);
         } catch (err) {
-          if (this.fpsReqSeq.get(st) !== reqId) return;
+          if (this.fpsReqSeq.get(st) !== reqId) {
+            return;
+          }
           console.error(`Failed to update FPS for ${st}:`, err);
         }
       };

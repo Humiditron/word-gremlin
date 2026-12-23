@@ -88,11 +88,7 @@ export const Icons = {
     ),
   volume: (size = 12) =>
     strokeSvgIcon(
-      [
-        "M11 5L6 9H2v6h4l5 4V5z",
-        "M15.54 8.46a5 5 0 0 1 0 7.07",
-        "M19.07 4.93a10 10 0 0 1 0 14.14",
-      ],
+      ["M11 5L6 9H2v6h4l5 4V5z", "M15.54 8.46a5 5 0 0 1 0 7.07", "M19.07 4.93a10 10 0 0 1 0 14.14"],
       size,
     ),
   hourglass: (size = 11) =>
@@ -182,10 +178,7 @@ function weatherSvgIcon(code: string, size = 12): SVGSVGElement {
   const key = code.trim().toLowerCase();
   if (key.includes("thunder")) {
     return strokeSvgIcon(
-      [
-        "M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973",
-        "M13 12l-3 5h4l-3 5",
-      ],
+      ["M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973", "M13 12l-3 5h4l-3 5"],
       size,
     );
   }
@@ -210,10 +203,7 @@ function weatherSvgIcon(code: string, size = 12): SVGSVGElement {
   }
   if (key === "fog" || key.includes("fog")) {
     return strokeSvgIcon(
-      [
-        "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242",
-        "M4 18h16M6 22h12",
-      ],
+      ["M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242", "M4 18h16M6 22h12"],
       size,
     );
   }
@@ -236,13 +226,7 @@ function weatherSvgIcon(code: string, size = 12): SVGSVGElement {
     );
   }
   if (key === "cloud" || key.includes("cloud")) {
-    return strokeSvgIcon(
-      ["M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"],
-      size,
-    );
+    return strokeSvgIcon(["M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"], size);
   }
-  return strokeSvgIcon(
-    ["M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0z"],
-    size,
-  );
+  return strokeSvgIcon(["M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0z"], size);
 }
