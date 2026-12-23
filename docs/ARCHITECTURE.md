@@ -14,18 +14,18 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
    * **Idle / Deterministic-Only Mode:** `< 65 MB` total RSS RAM (`llama-server` unloaded).
    * **4 GB – 8 GB Hardware Profiles:** Lazy-loaded `llama-server` with idle TTL reaping (`idle_unload_seconds`) and Win32 Job Object binding (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so child processes never survive an unexpected host exit.
    * **Bounded Reads & Archives:** `.wgs` Zstd decompression is capped at `64 MiB` with `entry_mmap_slice` bounds checks; log tails use bounded `read_tail_lines`; HTTP installer/sidecar reads enforce explicit timeouts and body caps with RAII `.part` cleanup.
-4. **WebView & IPC Hardening:** `src-tauri/tauri.conf.json` enforces `withGlobalTauri: false` and an explicit Content Security Policy (CSP). Frontend `invoke()` targets are validated against Rust `generate_handler![]` by `npm run check:ipc` (`scripts/app_scripts/check_ipc_commands.mjs`), and frontend listeners/timers/observers tear down deterministically via `DisposableBag` (`src/lifecycle.ts`).
+4. **WebView & IPC Hardening:** `crates/gremlin-app/tauri.conf.json` enforces `withGlobalTauri: false` and an explicit Content Security Policy (CSP). Frontend `invoke()` targets are validated against Rust `generate_handler![]` by `npm run check:ipc` (`scripts/app_scripts/check_ipc_commands.mjs`), and frontend listeners/timers/observers tear down deterministically via `DisposableBag` (`ui/lifecycle.ts`).
 5. **Truthful Health & Validation Checks:** Startup diagnostics verify binary presence, SQLite schema integrity, GGUF magic bytes, and `llama-server` `/health` readiness without silent fallbacks.
 
 ## 2. System Topology
 
-* **Frontend (`src/` — Vanilla TypeScript + HTML5 Canvas + CSS, Vite 8 / Rolldown):**
+* **Frontend (`ui/` — Vanilla TypeScript + HTML5 Canvas + CSS, Vite 8 / Rolldown):**
   * **Multi-Window Shell:**
     * `index.html` + `main.ts`: Transparent, always-on-top mascot overlay with decoupled OS-level cursor hit-testing (`gremlin-mouse-hook` signaling `gremlin-hittest`) and `animator.ts` (exact-interval sprite sheet state machine).
-    * `panels.html` + `panels.ts`: Floating panel host (`bubble.ts` diff/dictionary popover, `chat.ts` lazy-loaded `markdown-it-ts` LLM + MCP trace drawer with cycling marquee weather pill & attached top-expanding forecast hood, and `src/settings/*` drawer) coordinated by `src/windowing/` (`overlay_panel.ts`, `snap_solver.ts`, `resize_controller.ts`) for magnetic edge snapping, persistent `SnapBond` clusters, and directional resizing.
-    * `tool_window.html` + `tool_window.ts`: Generic standalone decorated tool-window host (`?widget=<id>`) booting registered `PanelWidget` modules (`src/windowing/widget.ts`, e.g. `src/settings/bench_widget.ts`) backed by `src-tauri/src/commands/windows.rs`.
-  * **Shared Utilities:** `lifecycle.ts` (`DisposableBag`), `ipc_errors.ts` (`logIpcError` / `fireAndLog`), `icons.ts` (monochrome inline SVGs), `theme_color.ts` (HSV hue cycling + `--gremlin-*` CSS vars), `types.ts` (consolidated IPC/event contracts), and modular `src/settings/*` (`drawer.ts`, `bench_widget.ts`, `general_section.ts`, `mcp_section.ts`, `llm_section.ts`, `radio_section.ts`, `tts_section.ts`, `weather_section.ts`, `theme_section.ts`, `speeds_section.ts`).
-* **Core Daemon (`src-tauri/src/` — Rust 1.92+ + Tauri v2):**
+    * `panels.html` + `panels.ts`: Floating panel host (`bubble.ts` diff/dictionary popover, `chat.ts` lazy-loaded `markdown-it-ts` LLM + MCP trace drawer with cycling marquee weather pill & attached top-expanding forecast hood, and `ui/settings/*` drawer) coordinated by `ui/windowing/` (`overlay_panel.ts`, `snap_solver.ts`, `resize_controller.ts`) for magnetic edge snapping, persistent `SnapBond` clusters, and directional resizing.
+    * `tool_window.html` + `tool_window.ts`: Generic standalone decorated tool-window host (`?widget=<id>`) booting registered `PanelWidget` modules (`ui/windowing/widget.ts`, e.g. `ui/settings/bench_widget.ts`) backed by `crates/gremlin-app/src/commands/windows.rs`.
+  * **Shared Utilities:** `lifecycle.ts` (`DisposableBag`), `ipc_errors.ts` (`logIpcError` / `fireAndLog`), `icons.ts` (monochrome inline SVGs), `theme_color.ts` (HSV hue cycling + `--gremlin-*` CSS vars), `types.ts` (consolidated IPC/event contracts), and modular `ui/settings/*` (`drawer.ts`, `bench_widget.ts`, `general_section.ts`, `mcp_section.ts`, `llm_section.ts`, `radio_section.ts`, `tts_section.ts`, `weather_section.ts`, `theme_section.ts`, `speeds_section.ts`).
+* **Core Daemon (`crates/gremlin-app/src/` — Rust 1.92+ + Tauri v2):**
   * `logging.rs`: Structured `tracing` logs with `5 MiB` size-capped rotation (`.log` → `.log.1`, closing the active handle before rename on Windows) and bounded `read_tail_lines` under `.word-gremlin/logs/`.
   * `job_object.rs`: Windows Job Object guard (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) binding `llama-server` and `gremlin-radio-mcp` child processes.
   * `commands/*`: Modular Tauri IPC handlers (`skin.rs`, `lexical.rs`, `llm.rs`, `mcp.rs`, `tts.rs`, `radio.rs`, `bench.rs`, `weather.rs`, `windows.rs`), offloading blocking disk/process calls onto `tokio::task::spawn_blocking`.
@@ -36,7 +36,7 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
   * `tts.rs` + `pocket_tts/` + `expressive_tts/`: In-process Kyutai Pocket TTS v4.0 (`18m-refl` LT + `100m-v2` HQ expressive prosody), universal 10-slot `SPEC-DSP-ORCH-001` studio mastering, 32-slot skin-only character FX (`Proto-VOX #3`), and pipelined sentence streaming.
 * **Built-in MCP Server (`crates/gremlin-mcp-tools/`):**
   * Rust stdio binary exposing `dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, plus `--allow-web`-gated `web_dict_lookup`, `wiki_lookup`, `geocode_place`, `get_current_weather`, and `get_forecast` (`weather.rs` backed by MET Norway `api.met.no` + OpenStreetMap Nominatim).
-* **Pure-Rust Pandora Radio MCP (`crates/gremlin-radio-mcp/`) & State Watcher (`src-tauri/src/badges.rs`):**
+* **Pure-Rust Pandora Radio MCP (`crates/gremlin-radio-mcp/`) & State Watcher (`crates/gremlin-app/src/badges.rs`):**
   * `gremlin-radio-mcp` implements a pure-Rust port of `libpiano` (Blowfish-ECB + Pandora HTTPS JSON API, adapted from [`pianobar`](https://codeberg.org/purplesym/pianobar)) (`blowfish.rs`, `pandora.rs`, plus shared `gremlin-protocol`) with encrypted `.word-gremlin/player.hash` credentials, structured `tracing` logging to `stderr`, a detached `--daemon` core (`127.0.0.1:<port>`), and a stdio MCP server exposing 6 radio tools.
   * `badges.rs` watches `.word-gremlin/radio_state.json` (emitting `gremlin://radio-state`) and `.word-gremlin/badges/*.json` via `notify` (`ReadDirectoryChangesW` on Windows) with a 50 ms debounce and snapshot deduplication.
 
@@ -57,15 +57,41 @@ word-gremlin/
 ├── tsconfig.json
 ├── vite.config.ts
 ├── crates/
+│   ├── gremlin-app/
+│   │   ├── Cargo.toml
+│   │   ├── tauri.conf.json
+│   │   ├── capabilities/default.json
+│   │   ├── icons/
+│   │   └── src/
+│   │       ├── main.rs
+│   │       ├── badges.rs
+│   │       ├── clipboard.rs
+│   │       ├── config.rs
+│   │       ├── job_object.rs
+│   │       ├── lexical.rs
+│   │       ├── logging.rs
+│   │       ├── skins.rs
+│   │       ├── tts.rs
+│   │       ├── wgs.rs
+│   │       ├── win32_ffi.rs
+│   │       ├── bin/
+│   │       │   └── build_lexicon_fst.rs
+│   │       ├── commands/
+│   │       ├── sidecar/
+│   │       ├── expressive_tts/
+│   │       └── pocket_tts/
 │   ├── gremlin-mcp-tools/
 │   ├── gremlin-protocol/
 │   └── gremlin-radio-mcp/
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── CONFIGURATION.md
-│   ├── FOR_DUMMIES.md
 │   ├── ISSUE_PATTERNS.md
-│   └── WGS_SKIN_BIN_FORMAL_SPEC.md
+│   ├── REMEDIAL.md
+│   ├── WGS_SKIN_BIN_FORMAL_SPEC.md
+│   └── specs/
+│       ├── SPEC-REPO-001.md
+│       └── SPEC-WORK-001.md
 ├── scripts/
 │   ├── app_scripts/
 │   │   ├── build_dict_db.py
@@ -85,75 +111,40 @@ word-gremlin/
 │   ├── lexicon.fst                 # Gitignored dev FST index
 │   ├── pocket_tts/                 # Gitignored Pocket TTS weights
 │   └── .kaikki/                    # Gitignored Wiktionary source cache
-├── src/
-│   ├── index.html
-│   ├── panels.html
-│   ├── tool_window.html
-│   ├── styles.css
-│   ├── main.ts
-│   ├── panels.ts
-│   ├── tool_window.ts
-│   ├── animator.ts
-│   ├── bubble.ts
-│   ├── chat.ts
-│   ├── config_drawer.ts
-│   ├── icons.ts
-│   ├── ipc_errors.ts
-│   ├── lifecycle.ts
-│   ├── theme_color.ts
-│   ├── types.ts
-│   ├── windowing/
-│   │   ├── overlay_panel.ts
-│   │   ├── resize_controller.ts
-│   │   ├── snap_solver.ts
-│   │   └── widget.ts
-│   └── settings/
-│       ├── drawer.ts
-│       ├── bench_widget.ts
-│       ├── ui_helpers.ts
-│       ├── general_section.ts
-│       ├── mcp_section.ts
-│       ├── llm_section.ts
-│       ├── radio_section.ts
-│       ├── tts_section.ts
-│       ├── weather_section.ts
-│       ├── theme_section.ts
-│       └── speeds_section.ts
-└── src-tauri/
-    ├── Cargo.toml
-    ├── tauri.conf.json
-    ├── capabilities/default.json
-    ├── icons/
-    └── src/
-        ├── main.rs
-        ├── badges.rs
-        ├── clipboard.rs
-        ├── config.rs
-        ├── job_object.rs
-        ├── lexical.rs
-        ├── logging.rs
-        ├── skins.rs
-        ├── tts.rs
-        ├── wgs.rs
-        ├── bin/
-        │   └── build_lexicon_fst.rs
-        ├── commands/
-        │   ├── mod.rs
-        │   ├── bench.rs
-        │   ├── skin.rs
-        │   ├── lexical.rs
-        │   ├── llm.rs
-        │   ├── mcp.rs
-        │   ├── radio.rs
-        │   ├── tts.rs
-        │   ├── weather.rs
-        │   └── windows.rs
-        ├── sidecar/
-        │   ├── mod.rs
-        │   ├── process.rs
-        │   ├── installer.rs
-        │   ├── mcp.rs
-        │   └── chat.rs
-        ├── expressive_tts/
-        └── pocket_tts/
+└── ui/
+    ├── index.html
+    ├── panels.html
+    ├── tool_window.html
+    ├── styles.css
+    ├── main.ts
+    ├── panels.ts
+    ├── tool_window.ts
+    ├── animator.ts
+    ├── bubble.ts
+    ├── chat.ts
+    ├── icons.ts
+    ├── ipc_errors.ts
+    ├── lifecycle.ts
+    ├── theme_color.ts
+    ├── types.ts
+    ├── chat/
+    │   ├── radio_deck.ts
+    │   └── weather_hood.ts
+    ├── windowing/
+    │   ├── overlay_panel.ts
+    │   ├── resize_controller.ts
+    │   ├── snap_solver.ts
+    │   └── widget.ts
+    └── settings/
+        ├── drawer.ts
+        ├── bench_widget.ts
+        ├── ui_helpers.ts
+        ├── general_section.ts
+        ├── mcp_section.ts
+        ├── llm_section.ts
+        ├── radio_section.ts
+        ├── tts_section.ts
+        ├── weather_section.ts
+        ├── theme_section.ts
+        └── speeds_section.ts
 ```

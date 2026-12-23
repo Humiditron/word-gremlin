@@ -426,7 +426,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "and extract frames."
         )
     )
-    parser.add_argument("skin_id", help="Skin identifier under work/skins/<skin_id>/")
+    parser.add_argument(
+        "skin_id", help="Skin identifier under work/src_skin/<skin_id>/"
+    )
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument(
         "--state", choices=tuple(STATE_SPECS.keys()), help="Single state to generate"
@@ -537,7 +539,7 @@ def _build_jobs(
                 "duration_s": dur,
                 "est_cost_usd": est,
                 "video_out": str(skin_root / "assets" / "videos" / f"{st}_green.mp4"),
-                "frames_out": str(skin_root / "assets" / "green" / st),
+                "frames_out": str(skin_root / "assets" / "key_color" / "green" / st),
                 "prompt": build_state_prompt(st, dur, motion_override=args.motion),
             }
         )
@@ -662,8 +664,8 @@ def main(argv: list[str] | None = None) -> int:
     """
     args = parse_args(argv)
     work_root = args.work_root.resolve()
-    skin_root = work_root / "skins" / args.skin_id
-    master_green = skin_root / "master_img" / "master_green.png"
+    skin_root = work_root / "src_skin" / args.skin_id
+    master_green = skin_root / "masters" / "master_green.png"
     if not args.reextract_only and not master_green.is_file():
         raise FileNotFoundError(
             f"FAIL: Approved green master not found: {master_green}"

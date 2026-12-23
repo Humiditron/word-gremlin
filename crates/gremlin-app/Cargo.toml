@@ -1,0 +1,61 @@
+[package]
+name = "word-gremlin"
+version = "0.1.4"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+default-run = "word-gremlin"
+
+[dependencies]
+tauri = { version = "2.13.1", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+fst = { version = "0.4", features = ["levenshtein"] }
+memmap2 = "0.9"
+harper-core = { version = "3.2", features = ["concurrent"] }
+arboard = "3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "blocking"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+base64 = "0.22"
+ptts = { git = "https://github.com/Humiditron/xn-ptts", branch = "main", default-features = false, features = ["hf", "audio"] }
+xn = "0.2.16"
+anyhow = "1"
+gremlin-protocol = { path = "../gremlin-protocol" }
+notify = "7"
+thiserror = "2"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+half = "2"
+hf-hub = { version = "1.0", features = ["blocking"] }
+log = "0.4"
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+rand_distr = "0.5"
+safetensors = "0.7"
+sentencepiece = { version = "0.14", features = ["static"] }
+serde_yaml = "0.9"
+sha2 = "0.10"
+symphonia = { version = "0.5.3", default-features = false, features = ["wav", "pcm", "mp3", "flac", "ogg", "vorbis"] }
+tokenizers = { version = "0.23.1", default-features = false, features = ["fancy-regex"] }
+mimalloc = "0.1"
+rayon = "1"
+num_cpus = "1"
+zip = { version = "8", default-features = false, features = ["deflate"] }
+zstd = "0.13"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
+
+[features]
+# Used for production/portable builds so Tauri embeds ../../dist instead of connecting to devUrl (http://localhost:5173)
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[lints]
+workspace = true

@@ -7,7 +7,7 @@ export default tseslint.config(
     ignores: [
       "dist/**",
       "node_modules/**",
-      "src-tauri/**",
+      "crates/**",
       "target/**",
       ".venv/**",
       "assets/**",
@@ -17,10 +17,10 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommendedTypeChecked.map((cfg) => ({
     ...cfg,
-    files: ["src/**/*.ts"],
+    files: ["ui/**/*.ts"],
   })),
   {
-    files: ["src/**/*.ts"],
+    files: ["ui/**/*.ts"],
     languageOptions: {
       globals: {
         ...globals.browser,

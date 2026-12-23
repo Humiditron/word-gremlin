@@ -301,13 +301,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Run Agnes 2.5 Flash B&W conversion + extract.py + clean GIF/strip preview."
         )
     )
-    parser.add_argument("skin_id", help="Skin identifier under work/skins/<skin_id>/")
+    parser.add_argument(
+        "skin_id", help="Skin identifier under work/src_skin/<skin_id>/"
+    )
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--state", help="Single state under assets/green/<state>/")
+    group.add_argument(
+        "--state", help="Single state under assets/key_color/green/<state>/"
+    )
     group.add_argument(
         "--all-states",
         action="store_true",
-        help="Process every state folder in assets/green/",
+        help="Process every state folder in assets/key_color/green/",
     )
     parser.add_argument(
         "--size",
@@ -381,9 +385,9 @@ def _process_state(
     frames: list[Path],
     args: argparse.Namespace,
 ) -> None:
-    w_dir = skin_root / "assets" / "white" / state
-    b_dir = skin_root / "assets" / "black" / state
-    a_dir = skin_root / "assets" / "alphas" / state
+    w_dir = skin_root / "assets" / "key_color" / "white" / state
+    b_dir = skin_root / "assets" / "key_color" / "black" / state
+    a_dir = skin_root / "assets" / "key_color" / "alphas" / state
     for directory in (w_dir, b_dir, a_dir):
         if directory.exists():
             shutil.rmtree(directory)
@@ -422,11 +426,11 @@ def _process_state(
         extract_alpha_two_pass(w_out, b_out, a_out)
         alpha_paths.append(a_out)
 
-    gif_out = skin_root / "assets" / "previews" / f"{state}.gif"
+    gif_out = skin_root / "assets" / "previews" / "gif" / f"{state}.gif"
     strip_out = (
         None
         if args.no_strip
-        else skin_root / "assets" / "previews" / f"{state}_strip.png"
+        else skin_root / "assets" / "previews" / "png" / f"{state}_strip.png"
     )
     spec = PreviewSpec(cell_w=args.cell_width, cell_h=args.cell_height, fps=args.fps)
     build_strip_and_gif(alpha_paths, strip_out, gif_out, spec=spec)
@@ -445,8 +449,10 @@ def main(argv: list[str] | None = None) -> int:
     """
     args = parse_args(argv)
     work_root = args.work_root.resolve()
-    skin_root = work_root / "skins" / args.skin_id
-    jobs, total_calls = _collect_jobs(skin_root / "assets" / "green", args)
+    skin_root = work_root / "src_skin" / args.skin_id
+    jobs, total_calls = _collect_jobs(
+        skin_root / "assets" / "key_color" / "green", args
+    )
 
     if args.dry_run:
         print(
@@ -466,12 +472,20 @@ def main(argv: list[str] | None = None) -> int:
                     },
                     "outputs": {
                         st: {
-                            "alphas_dir": str(skin_root / "assets" / "alphas" / st),
-                            "gif": str(skin_root / "assets" / "previews" / f"{st}.gif"),
+                            "alphas_dir": str(
+                                skin_root / "assets" / "key_color" / "alphas" / st
+                            ),
+                            "gif": str(
+                                skin_root / "assets" / "previews" / "gif" / f"{st}.gif"
+                            ),
                             "strip": None
                             if args.no_strip
                             else str(
-                                skin_root / "assets" / "previews" / f"{st}_strip.png"
+                                skin_root
+                                / "assets"
+                                / "previews"
+                                / "png"
+                                / f"{st}_strip.png"
                             ),
                         }
                         for st, _ in jobs

@@ -423,6 +423,78 @@ fn emit_readiness_line(line: &str) {
     let _ = stdout.flush();
 }
 
+fn persist_startup_error(data_dir: &Path, port_file: &Path, err: &RadioDaemonError) {
+    let mut st = load_radio_state(&data_dir.join("radio_state.json"));
+    st.last_error = Some(err.to_string());
+    st.playing = false;
+    st.updated_at_ms = now_ms();
+    let state_path = data_dir.join("radio_state.json");
+    if let Err(write_err) = write_json_atomic(&state_path, &st) {
+        tracing::warn!(
+            path = %state_path.display(),
+            error = %write_err,
+            "Failed to persist radio daemon startup error state"
+        );
+    }
+    if let Err(rm_err) = fs::remove_file(port_file) {
+        if rm_err.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(
+                path = %port_file.display(),
+                error = %rm_err,
+                "Failed to remove stale radio_daemon.port"
+            );
+        }
+    }
+}
+
+fn write_daemon_response(writer: &mut &std::net::TcpStream, resp: &DaemonResponse, label: &str) {
+    let Ok(json_line) = serde_json::to_string(resp) else {
+        return;
+    };
+    if let Err(io_err) = writeln!(writer, "{json_line}").and_then(|()| writer.flush()) {
+        tracing::warn!(error = %io_err, "Failed to write {label} response");
+    }
+}
+
+fn handle_daemon_stream(engine: &mut DaemonEngine, stream: &std::net::TcpStream) -> bool {
+    if let Err(err) = stream.set_read_timeout(Some(Duration::from_secs(5))) {
+        tracing::warn!(error = %err, "Failed to set read timeout on radio daemon client");
+    }
+    if let Err(err) = stream.set_write_timeout(Some(Duration::from_secs(5))) {
+        tracing::warn!(error = %err, "Failed to set write timeout on radio daemon client");
+    }
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return false;
+    }
+    let cmd_str = line.trim_end_matches(&['\r', '\n'][..]);
+    let mut writer = stream;
+    let cmd: DaemonCommand = match serde_json::from_str(cmd_str) {
+        Ok(c) => c,
+        Err(err) => {
+            let resp = DaemonResponse::Err {
+                message: format!("Invalid radio command: {err}"),
+            };
+            write_daemon_response(&mut writer, &resp, "error");
+            return false;
+        }
+    };
+    match engine.handle_command(cmd) {
+        Ok(should_exit) => {
+            write_daemon_response(&mut writer, &DaemonResponse::Ok, "ok");
+            should_exit
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            engine.state.last_error = Some(msg.clone());
+            engine.save_state();
+            write_daemon_response(&mut writer, &DaemonResponse::Err { message: msg }, "error");
+            false
+        }
+    }
+}
+
 fn run_daemon(data_dir: PathBuf) -> Result<(), RadioDaemonError> {
     let port_file = data_dir.join("radio_daemon.port");
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|source| RadioDaemonError::Io {
@@ -448,27 +520,7 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), RadioDaemonError> {
     let mut engine = match DaemonEngine::new(data_dir.clone()) {
         Ok(e) => e,
         Err(err) => {
-            let mut st = load_radio_state(&data_dir.join("radio_state.json"));
-            st.last_error = Some(err.to_string());
-            st.playing = false;
-            st.updated_at_ms = now_ms();
-            let state_path = data_dir.join("radio_state.json");
-            if let Err(write_err) = write_json_atomic(&state_path, &st) {
-                tracing::warn!(
-                    path = %state_path.display(),
-                    error = %write_err,
-                    "Failed to persist radio daemon startup error state"
-                );
-            }
-            if let Err(rm_err) = fs::remove_file(&port_file) {
-                if rm_err.kind() != std::io::ErrorKind::NotFound {
-                    tracing::warn!(
-                        path = %port_file.display(),
-                        error = %rm_err,
-                        "Failed to remove stale radio_daemon.port"
-                    );
-                }
-            }
+            persist_startup_error(&data_dir, &port_file, &err);
             emit_readiness_line(&format!("{ERR_PREFIX}{err}"));
             return Err(err);
         }
@@ -476,61 +528,8 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), RadioDaemonError> {
     emit_readiness_line(&format!("{READY_PREFIX}{port}"));
 
     for stream in listener.incoming().flatten() {
-        if let Err(err) = stream.set_read_timeout(Some(Duration::from_secs(5))) {
-            tracing::warn!(error = %err, "Failed to set read timeout on radio daemon client");
-        }
-        if let Err(err) = stream.set_write_timeout(Some(Duration::from_secs(5))) {
-            tracing::warn!(error = %err, "Failed to set write timeout on radio daemon client");
-        }
-        let mut reader = BufReader::new(&stream);
-        let mut line = String::new();
-        if reader.read_line(&mut line).is_err() {
-            continue;
-        }
-        let cmd_str = line.trim_end_matches(&['\r', '\n'][..]);
-        let mut writer = &stream;
-        let cmd: DaemonCommand = match serde_json::from_str(cmd_str) {
-            Ok(c) => c,
-            Err(err) => {
-                let resp = DaemonResponse::Err {
-                    message: format!("Invalid radio command: {err}"),
-                };
-                if let Ok(json_line) = serde_json::to_string(&resp) {
-                    if let Err(io_err) =
-                        writeln!(writer, "{json_line}").and_then(|()| writer.flush())
-                    {
-                        tracing::warn!(error = %io_err, "Failed to write error response");
-                    }
-                }
-                continue;
-            }
-        };
-        match engine.handle_command(cmd) {
-            Ok(should_exit) => {
-                if let Ok(json_line) = serde_json::to_string(&DaemonResponse::Ok) {
-                    if let Err(io_err) =
-                        writeln!(writer, "{json_line}").and_then(|()| writer.flush())
-                    {
-                        tracing::warn!(error = %io_err, "Failed to write ok response");
-                    }
-                }
-                if should_exit {
-                    break;
-                }
-            }
-            Err(err) => {
-                let msg = err.to_string();
-                engine.state.last_error = Some(msg.clone());
-                engine.save_state();
-                let resp = DaemonResponse::Err { message: msg };
-                if let Ok(json_line) = serde_json::to_string(&resp) {
-                    if let Err(io_err) =
-                        writeln!(writer, "{json_line}").and_then(|()| writer.flush())
-                    {
-                        tracing::warn!(error = %io_err, "Failed to write error response");
-                    }
-                }
-            }
+        if handle_daemon_stream(&mut engine, &stream) {
+            break;
         }
     }
 

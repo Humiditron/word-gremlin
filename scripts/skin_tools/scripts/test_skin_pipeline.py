@@ -589,7 +589,7 @@ def render_html_report(report: dict[str, Any], out_html: Path) -> None:
     <p class="notes">{html.escape(report.get("alpha_clamp_summary", "Alpha clamp skipped"))}</p>
     <div class="two-col">
       <div class="card">
-        <div class="preview-box bg-dark"><img src="proofs/norm_compare_reel.png" alt="Raw vs Normalized Reel"><span>Left: Raw v3_stage | Right: Normalized (8-bit alpha APNG)</span></div>
+        <div class="preview-box bg-dark"><img src="proofs/norm_compare_reel.png" alt="Raw vs Normalized Reel"><span>Left: Raw staged | Right: Normalized (8-bit alpha APNG)</span></div>
       </div>
       <div class="card">
         <table>
@@ -828,7 +828,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("skin_id", help="Skin identifier under --stage-dir.")
     parser.add_argument(
-        "--stage-dir", type=Path, default=REPO_ROOT / "work" / "v3_stage"
+        "--stage-dir", type=Path, default=REPO_ROOT / "work" / "staged"
     )
     parser.add_argument("--presets-dir", type=Path, default=SKIN_TOOLS_DIR / "presets")
     parser.add_argument("--out-dir", type=Path, default=None)

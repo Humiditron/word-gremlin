@@ -241,14 +241,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "master_green.png."
         )
     )
-    parser.add_argument("skin_id", help="Skin identifier under work/skins/<skin_id>/")
+    parser.add_argument(
+        "skin_id", help="Skin identifier under work/src_skin/<skin_id>/"
+    )
     parser.add_argument(
         "--ref",
         action="append",
         dest="refs",
         type=Path,
         default=None,
-        help="Reference image path (repeatable; default: first image in ref/)",
+        help="Reference image path (repeatable; default: first image in reference/)",
     )
     parser.add_argument(
         "--image-size",
@@ -282,7 +284,7 @@ def _resolve_ref_paths(skin_root: Path, explicit_refs: list[Path] | None) -> lis
             if not ref_path.is_file():
                 raise FileNotFoundError(f"FAIL: Reference image not found: {ref_path}")
         return explicit_refs
-    ref_dir = skin_root / "ref"
+    ref_dir = skin_root / "reference"
     allowed = (".png", ".jpg", ".jpeg", ".webp")
     candidates = (
         sorted(
@@ -323,8 +325,8 @@ def main(argv: list[str] | None = None) -> int:
     """
     args = parse_args(argv)
     work_root = args.work_root.resolve()
-    skin_root = work_root / "skins" / args.skin_id
-    master_dir = skin_root / "master_img"
+    skin_root = work_root / "src_skin" / args.skin_id
+    master_dir = skin_root / "masters"
     white_path = master_dir / "master_white.png"
     green_path = master_dir / "master_green.png"
     meta_path = master_dir / "master_meta.json"

@@ -318,9 +318,9 @@ def compute_frontend_input_hash(repo_root: Path) -> str:
     if build_date_override:
         hasher.update(f"WG_BUILD_DATE={build_date_override}\0".encode())
     input_files: list[Path] = []
-    src_dir = repo_root / "src"
-    if src_dir.is_dir():
-        input_files.extend(p for p in src_dir.rglob("*") if p.is_file())
+    ui_dir = repo_root / "ui"
+    if ui_dir.is_dir():
+        input_files.extend(p for p in ui_dir.rglob("*") if p.is_file())
     for rel in FRONTEND_INPUT_FILES:
         candidate = repo_root / rel
         if candidate.is_file():

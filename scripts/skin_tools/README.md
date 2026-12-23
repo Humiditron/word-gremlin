@@ -2,7 +2,7 @@
 
 This directory contains the **git-tracked** asset-authoring scripts (`scripts/skin_tools/scripts/`) and GIMP 3 plug-ins (`scripts/skin_tools/gimp_plugins/`) used to produce Word Gremlin pixel-art skins and custom Pocket TTS voice tensors.
 
-Generated workspaces, intermediate frames, videos, and API keys stay isolated inside the **gitignored** `work/` directory (`work/.env` and `work/skins/<skin_id>/`).
+Generated workspaces, intermediate frames, videos, and API keys stay isolated inside the **gitignored** `work/` directory (`work/.env`, `work/src_skin/<skin_id>/`, `work/src_splash/`, `work/staged/<skin_id>/`; see [`docs/specs/SPEC-WORK-001.md`](../../docs/specs/SPEC-WORK-001.md)).
 
 ---
 
@@ -12,7 +12,7 @@ Generated workspaces, intermediate frames, videos, and API keys stay isolated in
 scripts/skin_tools/
 ├── README.md
 ├── scripts/
-│   ├── init_skin.py                # Stage 0: Scaffold work/skins/<skin_id>/
+│   ├── init_skin.py                # Stage 0: Scaffold work/src_skin/<skin_id>/
 │   ├── gemini_master.py            # Stage 1: Generate Cel-Shaded Master + local green-screen rig
 │   ├── gemini_video_state.py       # Stage 2A: Generate 720p green-screen clips + extract frames
 │   ├── agnes_bw_matte.py           # Stage 2B/3: Agnes 1K B&W passes + extract.py + GIF/strip preview
@@ -38,7 +38,7 @@ scripts/skin_tools/
 
 | Tool | Stage / Domain | Purpose |
 | :--- | :--- | :--- |
-| [init_skin.py](scripts/init_skin.py) | Stage 0 (Skin) | Scaffolds `work/skins/<skin_id>/` folder structure |
+| [init_skin.py](scripts/init_skin.py) | Stage 0 (Skin) | Scaffolds `work/src_skin/<skin_id>/` folder structure |
 | [gemini_master.py](scripts/gemini_master.py) | Stage 1 (Skin) | Generates `master_white.png` (`gemini-nano-banana-2.1`) & local `master_green.png` |
 | [gemini_video_state.py](scripts/gemini_video_state.py) | Stage 2A (Skin) | Generates `720p` green-screen state videos (`gemini-omni-1.2-flash`) & extracts frames |
 | [agnes_bw_matte.py](scripts/agnes_bw_matte.py) | Stage 2B/3 (Skin) | Runs Agnes `1K` `#FFFFFF`/`#000000` passes, mattes via `extract.py`, builds GIFs |
@@ -68,7 +68,7 @@ scripts/skin_tools/
 For the full `.wgs` binary and pixel-art pipeline specification, see [WGS_SKIN_BIN_FORMAL_SPEC.md](../../docs/WGS_SKIN_BIN_FORMAL_SPEC.md).
 
 ### 1. `init_skin.py` — Scaffold Skin Workspace
-Creates `work/skins/<skin_id>/` with `ref/`, `master_img/`, and `assets/` subdirectories.
+Creates `work/src_skin/<skin_id>/` with `reference/`, `masters/`, `gimp/`, and `assets/{videos,key_color,previews,exports}` subdirectories.
 
 * **Options:** `--work-root <path>` (defaults to `<repo_root>/work`)
 * **Example:**
@@ -77,7 +77,7 @@ Creates `work/skins/<skin_id>/` with `ref/`, `master_img/`, and `assets/` subdir
   ```
 
 ### 2. `gemini_master.py` — Stage 1 Master Rig
-Generates `master_white.png` via `gemini-nano-banana-2.1` from a reference image in `ref/` and locally keys out `#00FF00` into `master_green.png`.
+Generates `master_white.png` via `gemini-nano-banana-2.1` from a reference image in `reference/` and locally keys out `#00FF00` into `master_green.png`.
 
 * **Options:** `--ref <path>` (repeatable), `--image-size {1K,2K,4K}`, `--aspect-ratio`, `--prompt`, `--local-green-only`, `--work-root`, `--dry-run`
 * **Examples:**
@@ -100,7 +100,7 @@ Generates `720p` green-screen state loops via `gemini-omni-1.2-flash` (`first_fr
   ```
 
 ### 4. `agnes_bw_matte.py` — Stage 2B/3 B&W Passes, Matting & Previews
-Runs Agnes `2.5 Flash` (`1K`) dual-background passes (`#FFFFFF` and `#000000`), invokes `extract.py` to produce straight RGBA frames in `assets/alphas/<state>/`, and builds clean animated GIFs + optional glance strips in `assets/previews/`.
+Runs Agnes `2.5 Flash` (`1K`) dual-background passes (`#FFFFFF` and `#000000`), invokes `extract.py` to produce straight RGBA frames in `assets/key_color/alphas/<state>/`, and builds clean animated GIFs in `assets/previews/gif/` + optional glance strips in `assets/previews/png/`.
 
 * **Options:** `--state <name>` or `--all-states`, `--size {1K,2K}`, `--ratio`, `--cell-width`, `--cell-height`, `--fps`, `--no-strip`, `--work-root`, `--dry-run`
 * **Examples:**
@@ -125,7 +125,7 @@ Normalizes brightness, hue, and saturation across per-action frame directories (
 * **Options:** `--ref-action <name>`, `--ref-frame <idx>`, `--grid <N>`, `--max-delta-e <val>`, `--strength-l`, `--strength-ab`, `--strength-sat`, `--blur-sigma`, `--meter-mode {grid,global}`, `--on-low-match {error,global}`, `--debug-grid`
 * **Example:**
   ```powershell
-  python scripts/skin_tools/scripts/normalize_sprites.py work/v3_stage/sourCherry/sprites work/v3_stage/sourCherry/norm_sprites
+  python scripts/skin_tools/scripts/normalize_sprites.py work/staged/sourCherry/sprites work/staged/sourCherry/norm_sprites
   ```
 
 ### 7. `bayer_dither.py` — Post-GIMP Step 2: Ordered Bayer Dithering
@@ -134,8 +134,8 @@ Applies vectorized ordered Bayer dithering in either GIMP-style per-channel mode
 * **Options:** `--mode {channel,palette}`, `--r-levels`, `--g-levels`, `--b-levels`, `--colors`, `--matrix {2,4,8}`, `--strength`, `--linear-light`, `--alpha-mode {preserve,levels}`, `--alpha-levels`, `--preset <json>`
 * **Examples:**
   ```powershell
-  python scripts/skin_tools/scripts/bayer_dither.py work/v3_stage/sourCherry/norm_sprites work/v3_stage/sourCherry/dither_sprites --mode channel --r-levels 32 --g-levels 32 --b-levels 32
-  python scripts/skin_tools/scripts/bayer_dither.py work/v3_stage/sourCherry/norm_sprites work/v3_stage/sourCherry/dither_idx --mode palette --colors 96
+  python scripts/skin_tools/scripts/bayer_dither.py work/staged/sourCherry/norm_sprites work/staged/sourCherry/dither_sprites --mode channel --r-levels 32 --g-levels 32 --b-levels 32
+  python scripts/skin_tools/scripts/bayer_dither.py work/staged/sourCherry/norm_sprites work/staged/sourCherry/dither_idx --mode palette --colors 96
   ```
 
 ### 8. `pack_wgs.py` — Post-GIMP Step 3: `.wgs` Archive Packager & Verifier
@@ -144,7 +144,7 @@ Validates all 8 required states and uniform PNG frame dimensions (`color_type` 3
 * **Options:** `--codec {raw,zstd}` (default `zstd`), `--verify <wgs_file>`
 * **Examples:**
   ```powershell
-  python scripts/skin_tools/scripts/pack_wgs.py work/v3_stage/sourCherry assets/skins/sourCherry.wgs
+  python scripts/skin_tools/scripts/pack_wgs.py work/staged/sourCherry assets/skins/sourCherry.wgs
   python scripts/skin_tools/scripts/pack_wgs.py --verify assets/skins/sourCherry.wgs
   ```
 

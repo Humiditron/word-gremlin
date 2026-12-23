@@ -21,7 +21,7 @@ This skill governs the creation and processing of **Word Gremlin** desktop pet s
 
 ```mermaid
 graph TD;
-    Ref["0. Source Reference (ref/)"] --> Master["1. gemini_master.py: Nano Banana 2.1 (#FFFFFF) + local #00FF00"];
+    Ref["0. Source Reference (reference/)"] --> Master["1. gemini_master.py: Nano Banana 2.1 (#FFFFFF) + local #00FF00"];
     Master --> Approval{"User Approves Master + §2.1 Video Confirm?"};
     Approval -- "NO" --> Master;
     Approval -- "YES" --> Vid["2A. gemini_video_state.py: Omni 1.2 Flash 720p Green + ffmpeg frames"];
@@ -36,19 +36,19 @@ graph TD;
 1. **Zero Autonomous Retry Loops:** Never run retry/backoff loops on `429`/`503`/queue-full errors or autonomous "regenerate until good" loops. Stop after a single failed or defective call and report the sanitized error.
 2. **Double-Confirmation Before Every Generative Stage:** Always run `--dry-run` on `gemini_master.py`, `gemini_video_state.py`, and `agnes_bw_matte.py` first, present exact model(s), call count, estimated cost, prompt(s), inputs, and output paths, and wait for explicit user confirmation.
 3. **Master Approval Gate:** Never chain from Master generation into video states without explicit user visual sign-off on `master_white.png` and `master_green.png`.
-4. **Clean Glance Previews Only:** Output `assets/previews/<state>.gif` and an optional single-row `<state>_strip.png` bound to frame size (`N × 180×320`). Do **not** generate multi-row zoomed contact sheets.
-5. **Stage 4 Hard Stop:** Automated scope ends at `assets/alphas/<state>/f1..fN.png` and `assets/previews/<state>.gif`. Never overwrite `skins/<skin_id>/sprites/*.png` automatically.
+4. **Clean Glance Previews Only:** Output `assets/previews/gif/<state>.gif` and an optional single-row `assets/previews/png/<state>_strip.png` bound to frame size (`N × 180×320`). Do **not** generate multi-row zoomed contact sheets.
+5. **Stage 4 Hard Stop:** Automated scope ends at `assets/key_color/alphas/<state>/f1..fN.png` and `assets/previews/gif/<state>.gif`. Never overwrite `work/staged/<skin_id>/sprites/` or `assets/skins/<skin_id>.wgs` automatically.
 
 ---
 
 ## 2. Canonical Working Directory & States
 
-All tracked worker scripts and GIMP plug-ins live under `scripts/skin_tools/`, while generated skin workspaces live under gitignored `work/skins/<skin_id>/`:
+All tracked worker scripts and GIMP plug-ins live under `scripts/skin_tools/`, while generated skin workspaces live under gitignored `work/src_skin/<skin_id>/` (see `docs/specs/SPEC-WORK-001.md`):
 
 ```text
 scripts/skin_tools/
 ├── scripts/
-│   ├── init_skin.py                      # Scaffold work/skins/<skin_id>/
+│   ├── init_skin.py                      # Scaffold work/src_skin/<skin_id>/
 │   ├── gemini_master.py                  # Stage 1: Master (#FFFFFF + local #00FF00)
 │   ├── gemini_video_state.py             # Stage 2A: 720p green-screen clips + ffmpeg frames
 │   ├── agnes_bw_matte.py                 # Stage 2B/3: Agnes 1K B&W + extract.py + GIF/strip
@@ -66,18 +66,23 @@ scripts/skin_tools/
 
 work/
 ├── .env                                  # GEMINI_API_KEY & AGNES_API_KEY (gitignored, never print)
-└── skins/<skin_id>/
-    ├── ref/<source>.(png|jpg)
-    ├── master_img/{master_white.png, master_green.png, master_meta.json}
+├── staged/<skin_id>/                     # Pack-ready master (skin.json, theme.css, voice/, sprites/)
+├── src_splash/{source/, masters/, exports/}
+└── src_skin/<skin_id>/
+    ├── reference/<source>.(png|jpg)
+    ├── masters/{master_white.png, master_green.png, master_meta.json}
+    ├── gimp/*.xcf                        # Manual GIMP projects
     └── assets/
         ├── videos/<state>_green.mp4      # 720p (720x1280 @ 24fps)
-        ├── green/<state>/f1..fN.png
-        ├── white/<state>/f1..fN.png
-        ├── black/<state>/f1..fN.png
-        ├── alphas/<state>/f1..fN.png     # STAGE 4 HARD STOP
-        ├── previews/<state>.gif          # + optional <state>_strip.png
-        ├── exports/
-        └── v1/
+        ├── key_color/
+        │   ├── green/<state>/f1..fN.png
+        │   ├── white/<state>/f1..fN.png
+        │   ├── black/<state>/f1..fN.png
+        │   └── alphas/<state>/f1..fN.png # STAGE 4 HARD STOP
+        ├── previews/
+        │   ├── gif/<state>.gif
+        │   └── png/<state>_strip.png
+        └── exports/<state>/1..N.png
 ```
 
 ### 2.1 Canonical 8-State Table (`720p` Per-State Clips)
@@ -121,7 +126,7 @@ Each state uses its own short loop (`first_frame = last_frame = master_green.png
    python scripts/skin_tools/scripts/agnes_bw_matte.py <skin_id> --state idle --dry-run
    python scripts/skin_tools/scripts/agnes_bw_matte.py <skin_id> --state idle
    ```
-   - Outputs `assets/alphas/<state>/f1..fN.png` and `assets/previews/<state>.gif` (plus `assets/previews/<state>_strip.png` unless `--no-strip`).
+   - Outputs `assets/key_color/alphas/<state>/f1..fN.png` and `assets/previews/gif/<state>.gif` (plus `assets/previews/png/<state>_strip.png` unless `--no-strip`).
 5. **Stage 4 — Mandatory Hard Stop & Handoff.**
 
 ---
@@ -129,13 +134,13 @@ Each state uses its own short loop (`first_frame = last_frame = master_green.png
 ## 4. Post-Handoff Manual GIMP 3 Workflow (User-Owned)
 
 1. Install/update all 3 plug-ins anytime: `python scripts/skin_tools/gimp_plugins/install_gimp_plugins.py` (restart GIMP 3.2).
-2. Open `assets/alphas/<state>/f1..fN.png` as layers inside named action folders (`1`..`N`).
+2. Open `assets/key_color/alphas/<state>/f1..fN.png` as layers inside named action folders (`1`..`N`).
 3. **Word Gremlin → Alpha Level Clamp...** (`wg-alpha-level-clamp`): Default `low=38`, `high=204`, `gamma=1.0`, `zero-rgb-when-transparent=True` — eliminates `extract.py` background haze and snaps semi-opaque interior regions to solid `255`.
 4. **Word Gremlin → Autocrop & Center Group Layers...** (`wg-autocrop-center-groups`): Optional — trim transparent margins and center every frame.
-5. **Word Gremlin → Export Layers by Group...** (`wg-export-layers-by-group`): Export numbered PNGs to `work/v3_stage/<skin_id>/sprites/<action>/`.
+5. **Word Gremlin → Export Layers by Group...** (`wg-export-layers-by-group`): Export numbered PNGs to `work/src_skin/<skin_id>/assets/exports/<action>/` (or `work/staged/<skin_id>/sprites/<action>/`).
 6. **Normalize, Bayer-dither, and pack `.wgs`:**
    ```bash
-   python scripts/skin_tools/scripts/normalize_sprites.py work/v3_stage/<skin_id>/sprites <norm_dir>
+   python scripts/skin_tools/scripts/normalize_sprites.py work/staged/<skin_id>/sprites <norm_dir>
    python scripts/skin_tools/scripts/bayer_dither.py <norm_dir> <dither_dir> --mode channel --r-levels 32 --g-levels 32 --b-levels 32
-   python scripts/skin_tools/scripts/pack_wgs.py <staged_skin_dir> skins/<skin_id>.wgs
+   python scripts/skin_tools/scripts/pack_wgs.py work/staged/<skin_id> assets/skins/<skin_id>.wgs
    ```

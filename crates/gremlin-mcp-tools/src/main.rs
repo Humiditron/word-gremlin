@@ -104,14 +104,18 @@ fn parse_cli_args(args: &[String]) -> (PathBuf, bool) {
     let mut allow_web = false;
     let mut iter = args.iter().skip(1);
     while let Some(arg) = iter.next() {
-        if arg == "--data-dir" {
-            if let Some(val) = iter.next() {
-                if !val.trim().is_empty() && val != "${USER_DATA_DIR}" {
-                    data_dir = Some(PathBuf::from(val));
-                }
-            }
-        } else if arg == "--allow-web" {
+        if arg == "--allow-web" {
             allow_web = true;
+            continue;
+        }
+        if arg != "--data-dir" {
+            continue;
+        }
+        if let Some(val) = iter
+            .next()
+            .filter(|v| !v.trim().is_empty() && *v != "${USER_DATA_DIR}")
+        {
+            data_dir = Some(PathBuf::from(val));
         }
     }
     (data_dir.unwrap_or_else(resolve_default_data_dir), allow_web)
@@ -240,7 +244,6 @@ fn ensure_dict_schema(conn: &Connection) -> Result<(), ToolError> {
 }
 
 fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError> {
-    const MAX_DISPLAY_SENSES: usize = 6;
     let word = args
         .get("word")
         .and_then(|v| v.as_str())
@@ -306,41 +309,7 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError
 
         let senses_val: Value =
             serde_json::from_str(&senses_json).unwrap_or(Value::Array(Vec::new()));
-        let mut def_lines = Vec::new();
-        let mut total_senses = 0usize;
-        if let Some(arr) = senses_val.as_array() {
-            let non_empty: Vec<_> = arr
-                .iter()
-                .filter_map(|s| {
-                    let gloss = s.get("gloss").and_then(|v| v.as_str()).unwrap_or("").trim();
-                    if gloss.is_empty() {
-                        None
-                    } else {
-                        let s_pos = s.get("pos").and_then(|v| v.as_str()).unwrap_or("").trim();
-                        Some((s_pos, gloss))
-                    }
-                })
-                .collect();
-            total_senses = non_empty.len();
-            if total_senses == 1 {
-                def_lines.push(non_empty[0].1.to_string());
-            } else {
-                for (idx, (s_pos, gloss)) in non_empty.iter().take(MAX_DISPLAY_SENSES).enumerate() {
-                    if s_pos.is_empty() {
-                        def_lines.push(format!("{}. {gloss}", idx + 1));
-                    } else {
-                        def_lines.push(format!("{}. **[{s_pos}]** {gloss}", idx + 1));
-                    }
-                }
-                if total_senses > MAX_DISPLAY_SENSES {
-                    def_lines.push(format!(
-                        "*(+{} more senses)*",
-                        total_senses - MAX_DISPLAY_SENSES
-                    ));
-                }
-            }
-        }
-        let def_body = def_lines.join("\n");
+        let (def_body, total_senses) = format_senses_markdown(&senses_val);
 
         let thes_val: Value = serde_json::from_str(&thes_json).unwrap_or(Value::Null);
         let syn = thes_val
@@ -581,12 +550,13 @@ fn tool_notes_search(ctx: &ToolContext, args: &Value) -> Result<String, ToolErro
                 source,
             })?;
             let path = entry.path();
-            if path.is_file() {
-                if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
-                    if ext == "md" || ext == "txt" {
-                        list.push(path);
-                    }
-                }
+            let is_note = path.is_file()
+                && matches!(
+                    path.extension().and_then(|s| s.to_str()),
+                    Some("md" | "txt")
+                );
+            if is_note {
+                list.push(path);
             }
         }
         list.sort();
@@ -648,19 +618,66 @@ fn parse_free_dict_json(val: &Value) -> Result<String, ToolError> {
         format!("### {} `{}`", word.trim(), phonetic.trim())
     };
     let mut lines = vec![header, String::new()];
-    if let Some(meanings) = entry["meanings"].as_array() {
-        for m in meanings.iter().take(3) {
-            let pos = m["partOfSpeech"].as_str().unwrap_or("unknown");
-            if let Some(defs) = m["definitions"].as_array() {
-                for d in defs.iter().take(2) {
-                    if let Some(def_txt) = d["definition"].as_str() {
-                        lines.push(format!("- **({pos})** {def_txt}"));
-                    }
-                }
+    append_free_dict_meanings(&entry["meanings"], &mut lines);
+    Ok(lines.join("\n"))
+}
+
+fn format_senses_markdown(senses_val: &Value) -> (String, usize) {
+    const MAX_DISPLAY_SENSES: usize = 6;
+    let Some(arr) = senses_val.as_array() else {
+        return (String::new(), 0);
+    };
+    let non_empty: Vec<(&str, &str)> = arr
+        .iter()
+        .filter_map(|s| {
+            let gloss = s.get("gloss").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if gloss.is_empty() {
+                return None;
+            }
+            let s_pos = s.get("pos").and_then(|v| v.as_str()).unwrap_or("").trim();
+            Some((s_pos, gloss))
+        })
+        .collect();
+    let total_senses = non_empty.len();
+    if total_senses == 1 {
+        return (non_empty[0].1.to_string(), 1);
+    }
+    let mut def_lines: Vec<String> = non_empty
+        .iter()
+        .take(MAX_DISPLAY_SENSES)
+        .enumerate()
+        .map(|(idx, (s_pos, gloss))| {
+            if s_pos.is_empty() {
+                format!("{}. {gloss}", idx + 1)
+            } else {
+                format!("{}. **[{s_pos}]** {gloss}", idx + 1)
+            }
+        })
+        .collect();
+    if total_senses > MAX_DISPLAY_SENSES {
+        def_lines.push(format!(
+            "*(+{} more senses)*",
+            total_senses - MAX_DISPLAY_SENSES
+        ));
+    }
+    (def_lines.join("\n"), total_senses)
+}
+
+fn append_free_dict_meanings(meanings_val: &Value, lines: &mut Vec<String>) {
+    let Some(meanings) = meanings_val.as_array() else {
+        return;
+    };
+    for m in meanings.iter().take(3) {
+        let pos = m["partOfSpeech"].as_str().unwrap_or("unknown");
+        let Some(defs) = m["definitions"].as_array() else {
+            continue;
+        };
+        for d in defs.iter().take(2) {
+            if let Some(def_txt) = d["definition"].as_str() {
+                lines.push(format!("- **({pos})** {def_txt}"));
             }
         }
     }
-    Ok(lines.join("\n"))
 }
 
 fn clean_wiki_extract(raw: &str) -> String {

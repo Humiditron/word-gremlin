@@ -1020,7 +1020,7 @@ def compile_fst(db_path: Path, fst_path: Path) -> int:
         Exit code returned by Cargo.
     """
     repo_root = Path(__file__).resolve().parents[2]
-    manifest = repo_root / "src-tauri" / "Cargo.toml"
+    manifest = repo_root / "crates" / "gremlin-app" / "Cargo.toml"
     cmd = [
         "cargo",
         "run",

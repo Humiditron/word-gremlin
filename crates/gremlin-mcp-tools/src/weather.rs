@@ -1,10 +1,11 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:     weather.rs                            ||
-||  Abstract: MET Norway weather MCP tool module.   ||
-||  Date:     12/20/2026                            ||
-||  Author:   Humiditron and Gemini                 ||
+||  File:       weather.rs                          ||
+||  Abstract:   MET Norway weather MCP tool         ||
+||              module.                             ||
+||  Date:       12/20/2026                          ||
+||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */
@@ -765,26 +766,29 @@ fn aggregate_daily_rows(
         .collect()
 }
 
+/// Input parameters for constructing the weather external badge JSON document.
+pub struct WeatherBadgeInput<'a> {
+    pub place: &'a str,
+    pub temp_rounded: i64,
+    pub symbol_code: &'a str,
+    pub unit: TemperatureUnit,
+    pub fetched_at_unix_s: u64,
+    pub stale: bool,
+    pub forecast_3day: &'a [Value],
+}
+
 /// Builds the `.word-gremlin/badges/weather.json` document conforming to `ExternalBadge`.
 #[must_use]
-pub fn build_weather_badge_json(
-    place: &str,
-    temp_rounded: i64,
-    symbol_code: &str,
-    unit: TemperatureUnit,
-    fetched_at_unix_s: u64,
-    stale: bool,
-    forecast_3day: &[Value],
-) -> Value {
-    let cond = met_symbol_label(symbol_code);
-    let icon = met_symbol_icon(symbol_code);
-    let chip_label = format!("{temp_rounded}{} · {cond}", unit.symbol());
-    let tooltip = if stale {
-        format!("{place} — {chip_label} (stale)")
+pub fn build_weather_badge_json(input: &WeatherBadgeInput<'_>) -> Value {
+    let cond = met_symbol_label(input.symbol_code);
+    let icon = met_symbol_icon(input.symbol_code);
+    let chip_label = format!("{}{} · {cond}", input.temp_rounded, input.unit.symbol());
+    let tooltip = if input.stale {
+        format!("{} — {chip_label} (stale)", input.place)
     } else {
-        format!("{place} — {chip_label}")
+        format!("{} — {chip_label}", input.place)
     };
-    let updated_at_ms = fetched_at_unix_s.saturating_mul(1000);
+    let updated_at_ms = input.fetched_at_unix_s.saturating_mul(1000);
 
     json!({
         "id": "weather",
@@ -797,17 +801,51 @@ pub fn build_weather_badge_json(
         "actions": [],
         "details": {
             "schema_version": 1,
-            "place": place,
-            "stale": stale,
-            "fetched_at_unix_s": fetched_at_unix_s,
-            "symbol_code": symbol_code,
-            "unit": unit.as_str(),
-            "forecast_3day": forecast_3day,
+            "place": input.place,
+            "stale": input.stale,
+            "fetched_at_unix_s": input.fetched_at_unix_s,
+            "symbol_code": input.symbol_code,
+            "unit": input.unit.as_str(),
+            "forecast_3day": input.forecast_3day,
             "attribution": ATTRIBUTION_TEXT,
             "attribution_url": ATTRIBUTION_URL,
             "license": ATTRIBUTION_LICENSE,
         }
     })
+}
+
+fn write_cached_badge(
+    data_dir: &Path,
+    place: &str,
+    unit: TemperatureUnit,
+    rec: &CacheRecord<Value>,
+    stale: bool,
+) {
+    let (Some(temp), Some(sym)) = (
+        rec.payload.get("temp").and_then(Value::as_f64),
+        rec.payload.get("symbol_code").and_then(Value::as_str),
+    ) else {
+        return;
+    };
+    let forecast_arr = rec
+        .payload
+        .get("forecast_3day")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let badge = build_weather_badge_json(&WeatherBadgeInput {
+        place,
+        temp_rounded: temp.round() as i64,
+        symbol_code: sym,
+        unit,
+        fetched_at_unix_s: rec.fetched_at_unix_s,
+        stale,
+        forecast_3day: &forecast_arr,
+    });
+    if let Err(err) = write_atomic_json(&badge_file_path(data_dir), &badge) {
+        let label = if stale { "stale" } else { "fresh" };
+        eprintln!("[weather-mcp] failed to write {label} weather badge: {err}");
+    }
 }
 
 fn format_stale_error_payload(
@@ -997,29 +1035,7 @@ pub async fn tool_get_current_weather(
     let existing = cache.entries.get(&cache_key).cloned();
     if let Some(rec) = &existing {
         if check_freshness(rec, now_s, CACHE_TTL_CURRENT_S) == CacheFreshness::Fresh {
-            if let (Some(temp), Some(sym)) = (
-                rec.payload.get("temp").and_then(Value::as_f64),
-                rec.payload.get("symbol_code").and_then(Value::as_str),
-            ) {
-                let forecast_arr = rec
-                    .payload
-                    .get("forecast_3day")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let badge = build_weather_badge_json(
-                    &place,
-                    temp.round() as i64,
-                    sym,
-                    unit,
-                    rec.fetched_at_unix_s,
-                    false,
-                    &forecast_arr,
-                );
-                if let Err(err) = write_atomic_json(&badge_file_path(data_dir), &badge) {
-                    eprintln!("[weather-mcp] failed to write fresh weather badge: {err}");
-                }
-            }
+            write_cached_badge(data_dir, &place, unit, rec, false);
             let mut out = rec.payload.clone();
             out["stale"] = Value::Bool(false);
             out["fetched_at_unix_s"] = json!(rec.fetched_at_unix_s);
@@ -1039,29 +1055,7 @@ pub async fn tool_get_current_weather(
         Ok(val) => val,
         Err(err) => {
             if let Some(rec) = &existing {
-                if let (Some(temp), Some(sym)) = (
-                    rec.payload.get("temp").and_then(Value::as_f64),
-                    rec.payload.get("symbol_code").and_then(Value::as_str),
-                ) {
-                    let forecast_arr = rec
-                        .payload
-                        .get("forecast_3day")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    let badge = build_weather_badge_json(
-                        &place,
-                        temp.round() as i64,
-                        sym,
-                        unit,
-                        rec.fetched_at_unix_s,
-                        true,
-                        &forecast_arr,
-                    );
-                    if let Err(err) = write_atomic_json(&badge_file_path(data_dir), &badge) {
-                        eprintln!("[weather-mcp] failed to write stale weather badge: {err}");
-                    }
-                }
+                write_cached_badge(data_dir, &place, unit, rec, true);
             }
             return Err(WeatherError::HttpTransport(format_stale_error_payload(
                 &err,
@@ -1145,15 +1139,15 @@ pub async fn tool_get_current_weather(
     );
     let _ = save_disk_cache(data_dir, &cache);
 
-    let badge = build_weather_badge_json(
-        &place,
-        temp.round() as i64,
+    let badge = build_weather_badge_json(&WeatherBadgeInput {
+        place: &place,
+        temp_rounded: temp.round() as i64,
         symbol_code,
         unit,
-        now_s,
-        false,
-        &forecast_3day_json,
-    );
+        fetched_at_unix_s: now_s,
+        stale: false,
+        forecast_3day: &forecast_3day_json,
+    });
     let _ = write_atomic_json(&badge_file_path(data_dir), &badge);
 
     serde_json::to_string_pretty(&payload).map_err(|e| WeatherError::ApiDecode(e.to_string()))
@@ -1458,15 +1452,15 @@ mod tests {
 
     #[test]
     fn badge_json_conforms_to_external_badge_contract() {
-        let badge = build_weather_badge_json(
-            "Tokyo, Japan",
-            42,
-            "cloudy",
-            TemperatureUnit::Fahrenheit,
-            1_797_807_870,
-            false,
-            &[],
-        );
+        let badge = build_weather_badge_json(&WeatherBadgeInput {
+            place: "Tokyo, Japan",
+            temp_rounded: 42,
+            symbol_code: "cloudy",
+            unit: TemperatureUnit::Fahrenheit,
+            fetched_at_unix_s: 1_797_807_870,
+            stale: false,
+            forecast_3day: &[],
+        });
         assert_eq!(badge["id"], "weather");
         assert_eq!(badge["text"], "42°F · Cloudy");
         assert_eq!(badge["active"], true);

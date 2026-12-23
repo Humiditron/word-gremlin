@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-  "src-tauri",
+  "crates/gremlin-app",
   "crates/gremlin-protocol",
   "crates/gremlin-mcp-tools",
   "crates/gremlin-radio-mcp",

@@ -299,7 +299,6 @@ mod tests {
         assert_eq!(std::str::from_utf8(trimmed).unwrap(), msg);
     }
 
-    #[allow(clippy::pedantic, clippy::nursery)]
     mod proptests {
         use super::*;
         use proptest::prelude::*;

@@ -5,7 +5,7 @@ import {
   clearThemeColorVars,
   deriveThemePalette,
   hsvToHex,
-} from "../src/theme_color.ts";
+} from "../ui/theme_color.ts";
 
 const HEX_RE = /^#[0-9a-f]{6}$/;
 

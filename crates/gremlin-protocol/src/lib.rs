@@ -1,10 +1,11 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:     lib.rs                                ||
-||  Abstract: Shared radio protocol & creds crate.  ||
-||  Date:     12/11/2026                            ||
-||  Author:   Humiditron and Gemini                 ||
+||  File:       lib.rs                              ||
+||  Abstract:   Shared radio protocol & creds       ||
+||              crate.                              ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */

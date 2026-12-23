@@ -15,7 +15,7 @@ import {
   solveSnap,
   translateCluster,
   wouldCreateCycle,
-} from "../src/windowing/snap_solver.ts";
+} from "../ui/windowing/snap_solver.ts";
 
 describe("snap_solver", () => {
   describe("computeClusterBounds", () => {

@@ -1,10 +1,10 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:     radio.rs                              ||
-||  Abstract: Radio state and daemon IPC types.     ||
-||  Date:     12/11/2026                            ||
-||  Author:   Humiditron and Gemini                 ||
+||  File:       radio.rs                            ||
+||  Abstract:   Radio state and daemon IPC types.   ||
+||  Date:       12/11/2026                          ||
+||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */
@@ -193,7 +193,6 @@ mod tests {
         assert_eq!(decoded.available_stations.len(), 1);
     }
 
-    #[allow(clippy::pedantic, clippy::nursery)]
     mod proptests {
         use super::*;
         use proptest::prelude::*;

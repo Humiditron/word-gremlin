@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scaffold a new Word Gremlin skin workspace under work/skins/<skin_id>/."""
+"""Scaffold a new Word Gremlin skin workspace under work/src_skin/<skin_id>/."""
 
 __all__ = ["SKIN_ID_RE", "SUBDIRS", "init_skin", "main", "parse_args"]
 
@@ -11,16 +11,17 @@ from pathlib import Path
 SKIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 SUBDIRS = (
-    "ref",
-    "master_img",
+    "reference",
+    "masters",
+    "gimp",
     "assets/videos",
-    "assets/green",
-    "assets/white",
-    "assets/black",
-    "assets/alphas",
-    "assets/previews",
+    "assets/key_color/green",
+    "assets/key_color/white",
+    "assets/key_color/black",
+    "assets/key_color/alphas",
+    "assets/previews/gif",
+    "assets/previews/png",
     "assets/exports",
-    "assets/v1",
 )
 
 
@@ -42,7 +43,7 @@ def init_skin(skin_id: str, work_root: Path) -> Path:
             f"FAIL: Invalid skin_id '{skin_id}'. Must match ^[a-z0-9][a-z0-9_-]*$"
         )
 
-    skin_root = work_root / "skins" / skin_id
+    skin_root = work_root / "src_skin" / skin_id
     for rel in SUBDIRS:
         (skin_root / rel).mkdir(parents=True, exist_ok=True)
     return skin_root

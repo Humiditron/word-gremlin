@@ -11,7 +11,7 @@ const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), 
 const buildDate = process.env.WG_BUILD_DATE?.trim() || (pkg.version ? `v${pkg.version}` : "dev");
 
 export default defineConfig({
-  root: "src",
+  root: "ui",
   clearScreen: false,
   define: {
     __BUILD_DATE__: JSON.stringify(buildDate),
@@ -26,9 +26,9 @@ export default defineConfig({
     target: "es2022",
     rollupOptions: {
       input: {
-        main: "src/index.html",
-        panels: "src/panels.html",
-        tool_window: "src/tool_window.html",
+        main: "ui/index.html",
+        panels: "ui/panels.html",
+        tool_window: "ui/tool_window.html",
       },
     },
   },

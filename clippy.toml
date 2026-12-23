@@ -1,0 +1,10 @@
+# Clippy configuration — Unified 18-Pillar Thresholds
+cognitive-complexity-threshold = 15
+excessive-nesting-threshold = 4
+too-many-arguments-threshold = 5
+too-many-lines-threshold = 60
+max-fn-params-bools = 1
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+# Keep false until private helpers carry `# Errors` doc sections (avoids pedantic noise on `fn main` / private handlers).
+check-private-items = false

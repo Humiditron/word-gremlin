@@ -29,7 +29,7 @@ Bundled datasets, neural model weights, artwork, and third-party libraries remai
 
 ## 3. Pixel-Art Skins (`assets/skins/*.wgs`) & Application Icons
 
-* **Skins:** `gremlin.wgs`, `kitty.wgs`, `sourCherry.wgs`, and `cybernetic.wgs` (plus application icons in `src-tauri/icons/`) were authored and curated by **Humiditron**.
+* **Skins:** `gremlin.wgs`, `kitty.wgs`, `sourCherry.wgs`, and `cybernetic.wgs` (plus application icons in `crates/gremlin-app/icons/`) were authored and curated by **Humiditron**.
 * **Generation & Authoring Pipeline (`scripts/skin_tools/`):**
   * **Google Gemini & Google DeepMind Developers** (`gemini-nano-banana-2.1` for cel-shaded master sprites, `gemini-omni-1.2-flash` for `720p` animation clips, and the engineers behind Antigravity and the Gemini developer tools used to build Word Gremlin).
   * **Agnes AI** (`Agnes 2.5 Flash` for `1K` black-and-white difference-matte passes).
@@ -39,7 +39,7 @@ Bundled datasets, neural model weights, artwork, and third-party libraries remai
 
 ## 4. Vendored & Ported Upstream Source Code
 
-* **Kyutai Pocket TTS Inference (`src-tauri/src/pocket_tts/`):**
+* **Kyutai Pocket TTS Inference (`crates/gremlin-app/src/pocket_tts/`):**
   * Vendored inference modules from Kyutai Labs [`pocket-tts`](https://github.com/kyutai-labs/pocket-tts) v4.0.1 (**MIT License**), paired with [`gradium-ai/xn-ptts`](https://github.com/gradium-ai/xn-ptts) (`ptts`, **MIT OR Apache-2.0**) and [`LaurentMazare/xn`](https://github.com/LaurentMazare/xn) (`xn`, **MIT/Apache-2.0**).
 * **Pandora Radio Client & Cipher (`crates/gremlin-radio-mcp/src/{pandora.rs,blowfish.rs}`):**
   * Pure-Rust port of the `libpiano` Pandora JSON API and Blowfish-ECB `crypt.c` implementation from [`pianobar`](https://codeberg.org/purplesym/pianobar) (**MIT License**).

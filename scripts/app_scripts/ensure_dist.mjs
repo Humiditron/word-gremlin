@@ -30,7 +30,7 @@ function collectFiles(dir, out) {
 
 function computeInputHash() {
   const files = [];
-  collectFiles(path.join(repoRoot, "src"), files);
+  collectFiles(path.join(repoRoot, "ui"), files);
   for (const rel of [
     "package.json",
     "package-lock.json",

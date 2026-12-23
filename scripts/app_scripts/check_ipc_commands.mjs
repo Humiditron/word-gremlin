@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Cross-checks TypeScript `invoke(...)` command targets in `src/` against
- * Rust `generate_handler![...]` registrations in `src-tauri/src/main.rs` (WG-PAT-021).
+ * Cross-checks TypeScript `invoke(...)` command targets in `ui/` against
+ * Rust `generate_handler![...]` registrations in `crates/gremlin-app/src/main.rs` (WG-PAT-021).
  *
  * Exits non-zero if any TypeScript `invoke()` calls an unregistered Rust command.
  * Also reports registered Rust commands with no static TypeScript callers (informational).
@@ -12,8 +12,8 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
-const srcDir = path.join(repoRoot, "src");
-const rustMainPath = path.join(repoRoot, "src-tauri", "src", "main.rs");
+const uiDir = path.join(repoRoot, "ui");
+const rustMainPath = path.join(repoRoot, "crates", "gremlin-app", "src", "main.rs");
 
 function walkTsFiles(dir) {
   const results = [];
@@ -67,7 +67,7 @@ function extractInvokes(text) {
 }
 
 const tsCommands = new Map();
-for (const file of walkTsFiles(srcDir)) {
+for (const file of walkTsFiles(uiDir)) {
   const text = fs.readFileSync(file, "utf8");
   const rel = path.relative(repoRoot, file).replaceAll("\\", "/");
   for (const cmd of extractInvokes(text)) {
@@ -79,7 +79,7 @@ for (const file of walkTsFiles(srcDir)) {
 const rustMain = fs.readFileSync(rustMainPath, "utf8");
 const ghStart = rustMain.indexOf("generate_handler![");
 if (ghStart === -1) {
-  console.error("Could not locate generate_handler![] in src-tauri/src/main.rs");
+  console.error("Could not locate generate_handler![] in crates/gremlin-app/src/main.rs");
   process.exit(2);
 }
 const ghEnd = rustMain.indexOf("])", ghStart);

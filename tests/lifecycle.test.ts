@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { DisposableBag } from "../src/lifecycle.ts";
+import { DisposableBag } from "../ui/lifecycle.ts";
 
 describe("DisposableBag", () => {
   it("aborts registered EventTarget listeners on dispose", () => {
