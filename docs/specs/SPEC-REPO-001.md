@@ -83,12 +83,12 @@ word-gremlin/
 │   ├── gremlin-mcp-tools/           # Built-in offline + --allow-web MCP stdio server
 │   ├── gremlin-protocol/            # Shared IPC, radio state, and credential protocol crate
 │   └── gremlin-radio-mcp/           # Opt-in pure-Rust Pandora radio MCP daemon
-├── assets/                          # [MIXED] Runtime assets (skins/*.wgs & splash.png tracked; caches ignored)
-│   ├── skins/                       # Tracked .wgs binary skin archives
+├── assets/                          # [MIXED] Runtime assets (splash.png tracked; binary packs hosted in assets-v1)
 │   ├── splash.png                   # Tracked splash image
-│   ├── dict.db / dict.db.zst        # [IGNORED] Generated SQLite dictionary
-│   ├── lexicon.fst                  # [IGNORED] Generated FST spellcheck index
-│   ├── pocket_tts/                  # [IGNORED] Downloaded Kyutai Pocket TTS weights
+│   ├── skins/                       # [IGNORED] .wgs binary skin archives (hosted in assets-v1/skins.zip)
+│   ├── dict.db / dict.db.zst        # [IGNORED] Generated SQLite dictionary (hosted in assets-v1)
+│   ├── lexicon.fst                  # [IGNORED] Generated FST spellcheck index (hosted in assets-v1)
+│   ├── pocket_tts/                  # [IGNORED] Kyutai Pocket TTS weights (hosted in assets-v1/pocket_tts.zip)
 │   └── .kaikki/                     # [IGNORED] Raw Wiktionary JSONL download cache
 ├── scripts/                         # [TRACKED] Automation, build, release, and asset tooling
 │   ├── app_scripts/                 # build_dict_db.py, bump_version.py, check_ipc_commands.mjs, ensure_dist.mjs, gremlin.py, package_release.py
@@ -124,8 +124,8 @@ word-gremlin/
 - **`crates/gremlin-radio-mcp/`:** Opt-in pure-Rust Pandora radio MCP/daemon binary.
 
 ### 4.3 Runtime Assets (`assets/`)
-- Tracked subset (controlled by `.gitignore`): `assets/skins/*.wgs` and `assets/splash.png`.
-- Ignored runtime/build artifacts: `dict.db`, `dict.db.zst`, `lexicon.fst`, `pocket_tts/`, `.kaikki/`.
+- Tracked subset (controlled by `.gitignore`): `assets/splash.png`.
+- Ignored binary/runtime artifacts (hosted in GitHub Release `assets-v1` for CI): `skins/*.wgs` (`skins.zip`), `dict.db` / `dict.db.zst`, `lexicon.fst`, `pocket_tts/` (`pocket_tts.zip`), and local `.kaikki/` download cache.
 
 ### 4.4 Scripts (`scripts/`)
 - **`scripts/app_scripts/`:** Application build, version bumping, dictionary compilation, IPC parity, hash-gated `dist/` building, and portable release packaging.
@@ -150,7 +150,7 @@ word-gremlin/
 | `crates/gremlin-protocol/` | Yes | Cargo workspace | Referenced by `gremlin-app` and `gremlin-radio-mcp` | Restore from Git |
 | `crates/gremlin-mcp-tools/` | Yes | Cargo workspace | Built into `target/<profile>/gremlin-mcp-tools` | Restore from Git |
 | `crates/gremlin-radio-mcp/` | Yes | Cargo workspace | Built into `target/<profile>/gremlin-radio-mcp` | Restore from Git |
-| `assets/` | Partial | Runtime app, `build_dict_db.py`, `package_release.py` | `skins/*.wgs` & `splash.png` tracked; `dict.db`/`lexicon.fst` built via `build_dict_db.py` | Git + `build_dict_db.py` |
+| `assets/` | Partial | Runtime app, `build_dict_db.py`, `pack_ci_assets.py`, `package_release.py` | `splash.png` tracked; `skins/*.wgs`, `dict.db.zst`, `lexicon.fst`, `pocket_tts/` hosted in `assets-v1` | Git + `gh release download assets-v1` |
 | `scripts/` | Yes | Node 24+, Python 3.12+ | Resolves `repoRoot` two levels up from `scripts/app_scripts/` | Restore from Git |
 | `tests/` | Yes | `npm test` (`node --test`), CI | Imports from `../ui/...` | Restore from Git |
 | `docs/` | Yes | Maintainers, Agents | Referenced by `AGENTS.md` and `README.md` | Restore from Git |

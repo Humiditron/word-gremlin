@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage static binary assets (dict.db.zst, lexicon.fst, pocket_tts.zip, SHA256SUMS.txt) for GitHub Release hosting."""
+"""Stage static binary assets (dict.db.zst, lexicon.fst, pocket_tts.zip, skins.zip, SHA256SUMS.txt) for GitHub Release hosting."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ __all__ = [
     "ZSTD_MAGIC",
     "main",
     "pack_pocket_tts_zip",
+    "pack_skins_zip",
     "sha256_file",
     "stage_ci_assets",
 ]
@@ -66,11 +67,37 @@ def pack_pocket_tts_zip(tts_dir: Path, dst_zip: Path) -> Path:
     return dst_zip
 
 
+def pack_skins_zip(skins_dir: Path, dst_zip: Path) -> Path:
+    """Pack ``assets/skins/*.wgs`` into a store-only (uncompressed) ZIP archive.
+
+    ``.wgs`` archives are already Zstd-compressed with 64-byte-aligned raw
+    ``.safetensors`` payloads, so ``ZIP_STORED`` avoids double-compression.
+    """
+    if not skins_dir.is_dir():
+        raise FileNotFoundError(f"Missing skins directory: {skins_dir}")
+    wgs_files = sorted(skins_dir.glob("*.wgs"))
+    if not wgs_files:
+        raise FileNotFoundError(f"No .wgs skin archives found in: {skins_dir}")
+
+    tmp_zip = dst_zip.with_name(f".{dst_zip.name}.tmp")
+    tmp_zip.unlink(missing_ok=True)
+    try:
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+            for file_path in wgs_files:
+                zf.write(file_path, arcname=file_path.name)
+        tmp_zip.replace(dst_zip)
+    except BaseException:
+        tmp_zip.unlink(missing_ok=True)
+        raise
+    return dst_zip
+
+
 def stage_ci_assets(assets_dir: Path, out_dir: Path) -> list[tuple[str, str, int]]:
-    """Stage ``dict.db.zst``, ``lexicon.fst``, ``pocket_tts.zip``, and ``SHA256SUMS.txt``."""
+    """Stage ``dict.db.zst``, ``lexicon.fst``, ``pocket_tts.zip``, ``skins.zip``, and ``SHA256SUMS.txt``."""
     src_zst = assets_dir / "dict.db.zst"
     src_fst = assets_dir / "lexicon.fst"
     src_tts = assets_dir / "pocket_tts"
+    src_skins = assets_dir / "skins"
 
     if not src_zst.is_file():
         raise FileNotFoundError(
@@ -86,12 +113,14 @@ def stage_ci_assets(assets_dir: Path, out_dir: Path) -> list[tuple[str, str, int
     dst_zst = out_dir / "dict.db.zst"
     dst_fst = out_dir / "lexicon.fst"
     dst_tts = out_dir / "pocket_tts.zip"
+    dst_skins = out_dir / "skins.zip"
 
     shutil.copy2(src_zst, dst_zst)
     shutil.copy2(src_fst, dst_fst)
     pack_pocket_tts_zip(src_tts, dst_tts)
+    pack_skins_zip(src_skins, dst_skins)
 
-    staged = (dst_zst, dst_fst, dst_tts)
+    staged = (dst_zst, dst_fst, dst_tts, dst_skins)
     manifest_rows: list[tuple[str, str, int]] = []
     lines: list[str] = []
     for artifact in staged:
@@ -144,17 +173,17 @@ def main(argv: list[str] | None = None) -> int:
     for name, digest, size in rows:
         total_bytes += size
         print(f"  - {name:<16} {size / (1024 * 1024):6.2f} MiB  sha256:{digest[:16]}...")
-    print(f"  - {'SHA256SUMS.txt':<16} (3 entries) | Total: {total_bytes / (1024 * 1024):.2f} MiB")
+    print(f"  - {'SHA256SUMS.txt':<16} ({len(rows)} entries) | Total: {total_bytes / (1024 * 1024):.2f} MiB")
     print("\nCreate the GitHub Release (first time):")
     print(
         f'  gh release create {args.tag} "{out_rel / "dict.db.zst"}" "{out_rel / "lexicon.fst"}" '
-        f'"{out_rel / "pocket_tts.zip"}" "{out_rel / "SHA256SUMS.txt"}" '
-        f'--title "Static Assets ({args.tag})" --notes "Pre-built dictionary, FST lexicon, and Pocket TTS weights for CI release builds."'
+        f'"{out_rel / "pocket_tts.zip"}" "{out_rel / "skins.zip"}" "{out_rel / "SHA256SUMS.txt"}" '
+        f'--title "Static Assets ({args.tag})" --notes "Pre-built dictionary, FST lexicon, Pocket TTS weights, and .wgs skins for CI release builds."'
     )
     print("\nOr update existing release assets in place:")
     print(
         f'  gh release upload {args.tag} "{out_rel / "dict.db.zst"}" "{out_rel / "lexicon.fst"}" '
-        f'"{out_rel / "pocket_tts.zip"}" "{out_rel / "SHA256SUMS.txt"}" --clobber'
+        f'"{out_rel / "pocket_tts.zip"}" "{out_rel / "skins.zip"}" "{out_rel / "SHA256SUMS.txt"}" --clobber'
     )
     return 0
 

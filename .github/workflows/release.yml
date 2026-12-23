@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       assets_tag:
-        description: "GitHub Release tag hosting static CI assets (dict.db.zst, lexicon.fst, pocket_tts.zip, SHA256SUMS.txt)"
+        description: "GitHub Release tag hosting static CI assets (dict.db.zst, lexicon.fst, pocket_tts.zip, skins.zip, SHA256SUMS.txt)"
         required: false
         default: "assets-v1"
         type: string
@@ -54,6 +54,7 @@ jobs:
             --pattern "dict.db.zst" `
             --pattern "lexicon.fst" `
             --pattern "pocket_tts.zip" `
+            --pattern "skins.zip" `
             --pattern "SHA256SUMS.txt"
 
           $sumsPath = Join-Path $tmp "SHA256SUMS.txt"
@@ -68,7 +69,7 @@ jobs:
             }
           }
 
-          foreach ($name in @("dict.db.zst", "lexicon.fst", "pocket_tts.zip")) {
+          foreach ($name in @("dict.db.zst", "lexicon.fst", "pocket_tts.zip", "skins.zip")) {
             $filePath = Join-Path $tmp $name
             if (-not (Test-Path $filePath)) {
               throw "Missing required asset '$name' from release $env:ASSETS_TAG"
@@ -91,6 +92,11 @@ jobs:
           if (Test-Path $ttsOut) { Remove-Item -Recurse -Force $ttsOut }
           python -c "import pathlib, zipfile; z = zipfile.ZipFile(r'$tmp\pocket_tts.zip'); z.extractall(pathlib.Path('assets/pocket_tts')); z.close()"
           Write-Host "Extracted pocket_tts.zip -> assets/pocket_tts"
+
+          $skinsOut = "assets/skins"
+          if (Test-Path $skinsOut) { Remove-Item -Recurse -Force $skinsOut }
+          python -c "import pathlib, zipfile; z = zipfile.ZipFile(r'$tmp\skins.zip'); z.extractall(pathlib.Path('assets/skins')); z.close()"
+          Write-Host "Extracted skins.zip -> assets/skins"
 
       - name: Install npm dependencies
         run: npm ci

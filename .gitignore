@@ -16,5 +16,4 @@ mcp_servers.runtime.json
 
 # Asset Directories and Files
 /assets/*
-!/assets/skins/
 !/assets/splash.png
