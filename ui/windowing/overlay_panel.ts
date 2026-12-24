@@ -131,8 +131,8 @@ export class OverlayPanel {
   }
 
   public setPosition(x: number, y: number): void {
-    const w = this.el.offsetWidth || this.defaultWidth;
-    const h = this.el.offsetHeight || this.defaultHeight;
+    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : this.defaultWidth;
+    const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : this.defaultHeight;
     const clampedX = Math.max(8, Math.min(x, window.innerWidth - w - 8));
     const clampedY = Math.max(8, Math.min(y, window.innerHeight - h - 8));
     this.pinnedPos = [clampedX, clampedY];
@@ -148,8 +148,8 @@ export class OverlayPanel {
       this.setPosition(this.pinnedPos[0], this.pinnedPos[1]);
       return;
     }
-    const w = this.el.offsetWidth || this.defaultWidth;
-    const h = this.el.offsetHeight || this.defaultHeight;
+    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : this.defaultWidth;
+    const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : this.defaultHeight;
     let left = Math.round((window.innerWidth - w) / 2);
     let top = Math.round((window.innerHeight - h) / 2);
     if (anchorRect) {
@@ -269,8 +269,8 @@ export class OverlayPanel {
       if (!this.dragging) {
         return;
       }
-      const w = this.el.offsetWidth || this.defaultWidth;
-      const h = this.el.offsetHeight || this.defaultHeight;
+      const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : this.defaultWidth;
+      const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : this.defaultHeight;
       const prevLeft = this.pinnedPos ? this.pinnedPos[0] : origLeft;
       const prevTop = this.pinnedPos ? this.pinnedPos[1] : origTop;
       let nextLeft = Math.round(

@@ -11,6 +11,12 @@
 
 //! Local `llama-server` process lifecycle and GGUF validation.
 
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
 use crate::config::{AppConfig, resolve_data_dir};
 use crate::job_object::assign_child_to_daemon_job;
 use crate::logging::read_tail_lines;
@@ -18,11 +24,6 @@ use crate::sidecar::{
     RunningSidecar, SidecarError, SidecarPreflight, SidecarStatus, SidecarSupervisor,
     silent_command,
 };
-use std::fs::{self, File};
-use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::{Duration, Instant};
 
 const GGUF_MAGIC: &[u8; 4] = b"GGUF";
 

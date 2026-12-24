@@ -219,7 +219,7 @@ def probe_video(mp4_path: Path) -> dict[str, Any]:
         "json",
         str(mp4_path),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=60)
     streams = json.loads(res.stdout).get("streams") or []
     if not streams:
         raise RuntimeError(f"FAIL: ffprobe found no video stream in {mp4_path}")

@@ -121,8 +121,8 @@ export class ChatDrawer {
       return;
     }
 
-    const w = this.el.offsetWidth || 340;
-    const h = this.el.offsetHeight || 360;
+    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 340;
+    const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 360;
     let left = mascotX + this.offsetX;
     if (left < 8) {
       left = mascotX + 140;
@@ -213,8 +213,10 @@ export class ChatDrawer {
     }
     const cs = window.getComputedStyle(el);
     const parentCs = window.getComputedStyle(this.el);
-    const marginTop = Number.parseFloat(cs.marginTop) || 0;
-    const marginBottom = Number.parseFloat(cs.marginBottom) || 0;
+    const parsedTop = Number.parseFloat(cs.marginTop);
+    const marginTop = Number.isFinite(parsedTop) ? parsedTop : 0;
+    const parsedBottom = Number.parseFloat(cs.marginBottom);
+    const marginBottom = Number.isFinite(parsedBottom) ? parsedBottom : 0;
     const rowGap = Number.parseFloat(parentCs.rowGap);
     const gap = Number.isFinite(rowGap) ? rowGap : 8;
     return Math.ceil(rectH + marginTop + marginBottom + gap);
@@ -273,13 +275,22 @@ export class ChatDrawer {
     if (this.ttsLoading) {
       return { kind: "loading", text: "Loading TTS...", title: "Loading Pocket TTS" };
     }
-    if (!this.ttsStatus?.enabled) {
+    if (this.ttsStatus?.enabled !== true) {
       return null;
     }
-    if (this.ttsStatus.error) {
+    if (
+      this.ttsStatus.error !== null &&
+      this.ttsStatus.error !== undefined &&
+      this.ttsStatus.error !== ""
+    ) {
       return { kind: "error", text: "TTS Error", title: this.ttsStatus.error };
     }
-    const rawVoice = this.ttsStatus.effective_voice || this.ttsStatus.voice || "default";
+    const rawVoice =
+      this.ttsStatus.effective_voice !== ""
+        ? this.ttsStatus.effective_voice
+        : this.ttsStatus.voice !== ""
+          ? this.ttsStatus.voice
+          : "default";
     const lowerVoice = rawVoice.toLowerCase();
     const voiceName = lowerVoice.endsWith(":hq")
       ? `${rawVoice.slice(0, -3)} (HQ)`
@@ -287,16 +298,18 @@ export class ChatDrawer {
         ? `${rawVoice.slice(0, -3)} (LT)`
         : rawVoice;
     const rawModel = this.ttsStatus.model?.trim() ?? "";
-    const shortModel = rawModel
-      ? rawModel
-          .split(/[\\/]/)
-          .pop()
-          ?.replace(/^kyutai[-_]?/i, "") || "TTS"
-      : "TTS";
+    const trimmedModel =
+      rawModel !== ""
+        ? (rawModel
+            .split(/[\\/]/)
+            .pop()
+            ?.replace(/^kyutai[-_]?/i, "") ?? "")
+        : "";
+    const shortModel = trimmedModel !== "" ? trimmedModel : "TTS";
     return {
       kind: "tts",
       text: `${voiceName} • ${shortModel}`,
-      title: `Voice: ${voiceName} (${rawModel || "Pocket TTS"})`,
+      title: `Voice: ${voiceName} (${rawModel !== "" ? rawModel : "Pocket TTS"})`,
     };
   }
 
@@ -308,20 +321,26 @@ export class ChatDrawer {
     stale: boolean;
   } | null {
     const weatherBadge = this.weatherHood?.getBadge() ?? null;
-    if (!weatherBadge?.active) {
+    if (weatherBadge?.active !== true) {
       return null;
     }
     const details = parseWeatherBadgeDetails(weatherBadge.details);
     const stale = Boolean(details?.stale);
     const ageSuffix =
-      stale && details?.fetched_at_unix_s
+      stale && details?.fetched_at_unix_s !== undefined && details.fetched_at_unix_s > 0
         ? ` (stale · ${formatStaleAge(details.fetched_at_unix_s)})`
         : "";
+    const iconKey =
+      weatherBadge.icon !== ""
+        ? weatherBadge.icon
+        : details?.symbol_code !== undefined && details.symbol_code !== ""
+          ? details.symbol_code
+          : "thermometer";
     return {
       kind: "weather",
-      iconKey: weatherBadge.icon || details?.symbol_code || "thermometer",
+      iconKey,
       text: `${weatherBadge.text}${ageSuffix}`,
-      title: weatherBadge.tooltip || weatherBadge.text,
+      title: weatherBadge.tooltip !== "" ? weatherBadge.tooltip : weatherBadge.text,
       stale,
     };
   }
@@ -335,12 +354,13 @@ export class ChatDrawer {
   }): HTMLSpanElement {
     const pill = document.createElement("span");
     pill.className = b.kind === "weather" ? "chat-status chat-status-weather" : "chat-status";
-    if (b.stale) {
+    if (b.stale === true) {
       pill.classList.add("stale");
     }
     pill.title = b.title;
     if (b.kind === "weather") {
-      pill.appendChild(Icons.weather(b.iconKey || "thermometer", 12));
+      const iconKey = b.iconKey !== undefined && b.iconKey !== "" ? b.iconKey : "thermometer";
+      pill.appendChild(Icons.weather(iconKey, 12));
       const label = document.createElement("span");
       label.textContent = b.text;
       pill.appendChild(label);
@@ -367,7 +387,11 @@ export class ChatDrawer {
       title: string;
       stale?: boolean;
     }> = [
-      { kind: "default", text: this.llmBadgeText, title: this.llmBadgeTitle || this.llmBadgeText },
+      {
+        kind: "default",
+        text: this.llmBadgeText,
+        title: this.llmBadgeTitle !== "" ? this.llmBadgeTitle : this.llmBadgeText,
+      },
     ];
     const ttsBadge = this.buildTtsBadge();
     if (ttsBadge) {
@@ -572,14 +596,14 @@ export class ChatDrawer {
     row.onsubmit = async (ev) => {
       ev.preventDefault();
       const text = this.inputEl.value.trim();
-      if (!text) {
+      if (text === "") {
         return;
       }
       this.inputEl.value = "";
       this.appendMessage("user", text);
       try {
         const reply = await this.handlers.onSend(text);
-        const replyText = reply.content || "(empty response)";
+        const replyText = reply.content !== "" ? reply.content : "(empty response)";
         const speakText = reply.tts_content ?? reply.content;
         const msgId = this.appendMessage("gremlin", replyText, reply.tool_calls, speakText);
         if (this.shouldAutoSpeakReply(reply)) {
@@ -630,10 +654,8 @@ export class ChatDrawer {
       if (!this.dragging) {
         return;
       }
-      const w = this.el.offsetWidth || 340;
-      const h = this.el.offsetHeight || 360;
-      const prevLeft = this.pinnedPos ? this.pinnedPos[0] : origLeft;
-      const prevTop = this.pinnedPos ? this.pinnedPos[1] : origTop;
+      const { w, h } = this.currentPanelSize();
+      const [prevLeft, prevTop] = this.pinnedPos ?? [origLeft, origTop];
       let nextLeft = Math.round(
         Math.max(8, Math.min(origLeft + (ev.clientX - startX), window.innerWidth - w - 8)),
       );
@@ -729,7 +751,7 @@ export class ChatDrawer {
       body.textContent = text;
     }
     div.appendChild(body);
-    if (role === "gremlin" && this.handlers.onSpeak && text.trim()) {
+    if (role === "gremlin" && this.handlers.onSpeak && text.trim() !== "") {
       const speakBtn = document.createElement("button");
       speakBtn.className = "gremlin-btn";
       speakBtn.style.marginTop = "4px";
@@ -757,17 +779,24 @@ export class ChatDrawer {
   }
 
   private shouldAutoSpeakReply(reply: ChatReply): boolean {
-    if (!this.handlers.shouldAutoSpeak?.()) {
+    if (this.handlers.shouldAutoSpeak?.() !== true) {
       return false;
     }
     const trimmed = reply.content?.trim() ?? "";
-    if (!trimmed) {
+    if (trimmed === "") {
       return false;
     }
     if (/^(error|alert|failed|warning)\b\s*[:!]/i.test(trimmed)) {
       return false;
     }
     return true;
+  }
+
+  private currentPanelSize(): { w: number; h: number } {
+    return {
+      w: this.el.offsetWidth > 0 ? this.el.offsetWidth : 340,
+      h: this.el.offsetHeight > 0 ? this.el.offsetHeight : 360,
+    };
   }
 }
 

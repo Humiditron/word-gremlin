@@ -11,6 +11,8 @@
 
 //! Tauri IPC commands for MCP server configuration and tool call logs.
 
+use tauri::State;
+
 use crate::AppState;
 use crate::commands::weather::{
     clear_weather_badge, is_weather_reporting_enabled, refresh_weather_badge_from_config,
@@ -18,7 +20,6 @@ use crate::commands::weather::{
 use crate::config::resolve_data_dir;
 use crate::logging::read_tail_lines;
 use crate::sidecar::{McpOverview, ToolCallRecord, add_user_mcp_server, remove_user_mcp_server};
-use tauri::State;
 
 /// Returns whether web-backed MCP tools (`web_dict_lookup`, `wiki_lookup`) are allowed.
 ///

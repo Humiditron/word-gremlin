@@ -28,25 +28,21 @@ __all__ = [
 
 import argparse
 import json
-import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import cv2
-from PIL import Image, ImageDraw, ImageFont
-
-SCRIPTS_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPTS_DIR.parents[2]
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-from gemini_video_state import (  # noqa: E402
+from gemini_video_state import (
     EXTRACTED_STAMP_NAME,
     STATE_SPECS,
     select_smart_keyframe_indices,
 )
+from PIL import Image, ImageDraw, ImageFont
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parents[2]
 
 STATE_ORDER = (
     "idle",

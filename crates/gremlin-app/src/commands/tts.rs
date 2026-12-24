@@ -11,6 +11,9 @@
 
 //! Tauri IPC commands for Pocket TTS synthesis and voice management.
 
+use serde::Deserialize;
+use tauri::State;
+
 use crate::AppState;
 use crate::config::TtsConfig;
 use crate::expressive_tts::MasterProfile;
@@ -19,8 +22,6 @@ use crate::skins::{ExpressiveVoicePackBytes, SkinManager, SkinVoiceParams};
 use crate::tts::{
     CustomVoiceSource, SpeakContext, TtsError, TtsStatus, TtsStreamEvent, TtsVoiceOption,
 };
-use serde::Deserialize;
-use tauri::State;
 
 pub type ActiveSkinVoiceInfo = (
     String,
@@ -283,7 +284,7 @@ pub async fn get_tts_status(state: State<'_, AppState>) -> Result<TtsStatus, Str
         (cfg.active_skin.clone(), cfg.tts.clone())
     };
     let skins = std::sync::Arc::clone(&state.skins);
-    let supervisor = state.tts.clone();
+    let supervisor = std::sync::Arc::clone(&state.tts);
     tokio::task::spawn_blocking(move || {
         let bundle = {
             let mut mgr = skins
@@ -408,7 +409,7 @@ pub async fn save_tts_settings(
         (skin, cfg.clone(), cfg.tts.clone())
     };
     let skins = std::sync::Arc::clone(&state.skins);
-    let supervisor = state.tts.clone();
+    let supervisor = std::sync::Arc::clone(&state.tts);
     tokio::task::spawn_blocking(move || {
         full_cfg.save().map_err(|e| e.to_string())?;
         let bundle = {
@@ -439,7 +440,7 @@ pub async fn save_tts_settings(
 #[tauri::command]
 pub async fn tts_warmup(state: State<'_, AppState>) -> Result<TtsStatus, String> {
     let bundle = active_skin_voice_bundle(&state)?;
-    let supervisor = state.tts.clone();
+    let supervisor = std::sync::Arc::clone(&state.tts);
     tokio::task::spawn_blocking(move || {
         supervisor.warmup(
             &bundle.tts_cfg,
@@ -465,7 +466,7 @@ pub async fn tts_warmup(state: State<'_, AppState>) -> Result<TtsStatus, String>
 pub async fn tts_speak(state: State<'_, AppState>, text: String) -> Result<String, String> {
     let (active_skin, skin_default_voice, voice_params, custom_voices, expressive_pack, tts_cfg) =
         active_skin_voice_info(&state)?;
-    let supervisor = state.tts.clone();
+    let supervisor = std::sync::Arc::clone(&state.tts);
     tokio::task::spawn_blocking(move || {
         supervisor.speak_wav_base64(
             &text,
@@ -506,7 +507,7 @@ pub async fn tts_speak_stream(
 ) -> Result<(), String> {
     let (active_skin, skin_default_voice, voice_params, custom_voices, expressive_pack, tts_cfg) =
         active_skin_voice_info(&state)?;
-    let supervisor = state.tts.clone();
+    let supervisor = std::sync::Arc::clone(&state.tts);
     tokio::task::spawn_blocking(move || {
         let ctx = SpeakContext {
             cfg: &tts_cfg,

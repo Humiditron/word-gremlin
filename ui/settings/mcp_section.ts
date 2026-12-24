@@ -133,9 +133,7 @@ export class McpSection {
   }
 
   public setAllowWeb(allow: boolean): void {
-    if (this.allowWebInput) {
-      this.allowWebInput.checked = allow;
-    }
+    this.allowWebInput.checked = allow;
   }
 
   public setOverview(overview: McpOverview): void {
@@ -230,7 +228,7 @@ export class McpSection {
       srvToggle.checked = srv.enabled;
     }
 
-    if (srv.error) {
+    if (srv.error !== null && srv.error !== undefined && srv.error !== "") {
       const errEl = document.createElement("div");
       errEl.className = "config-status-text";
       errEl.style.display = "inline-flex";
@@ -244,7 +242,7 @@ export class McpSection {
     for (const tool of srv.tools) {
       const label = document.createElement("label");
       label.className = "mcp-tool-row";
-      label.title = tool.description || tool.name;
+      label.title = tool.description !== "" ? tool.description : tool.name;
 
       const cb = document.createElement("input");
       cb.type = "checkbox";
@@ -335,7 +333,7 @@ export class McpSection {
       .trim()
       .split(/\s+/)
       .filter((a) => a.length > 0);
-    if (!name || !command) {
+    if (name === "" || command === "") {
       this.statusEl.textContent = "Server name and command are required.";
       return;
     }
@@ -353,7 +351,7 @@ export class McpSection {
   }
 
   private async removeSelectedUserServer(): Promise<void> {
-    if (!this.selectedUserServer) {
+    if (this.selectedUserServer === "") {
       return;
     }
     const target = this.selectedUserServer;

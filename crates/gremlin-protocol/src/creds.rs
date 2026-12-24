@@ -11,11 +11,12 @@
 
 //! Encrypted `player.hash` (`WGPH1:`) credential persistence and environment resolution.
 
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 const HASH_PREFIX: &str = "WGPH1";

@@ -38,9 +38,9 @@ export class RadioSection {
     this.enabledEl.checked = settings.enabled;
     this.autostartEl.checked = settings.autostart;
     this.squelchEl.checked = settings.squelch_on_speak ?? true;
-    this.userEl.value = settings.username || "";
+    this.userEl.value = settings.username;
     this.passEl.value = "";
-    this.stationEl.value = settings.default_station || "";
+    this.stationEl.value = settings.default_station;
 
     this.userEl.placeholder = settings.has_env_user
       ? "Using PANDORA_USER env var"
@@ -63,9 +63,10 @@ export class RadioSection {
       this.stopBtn.disabled = true;
     }
 
-    this.statusEl.textContent = settings.username
-      ? "Credentials encrypted in player.hash"
-      : "Enter Pandora credentials & click Save";
+    this.statusEl.textContent =
+      settings.username !== ""
+        ? "Credentials encrypted in player.hash"
+        : "Enter Pandora credentials & click Save";
     this.statusEl.title = settings.hash_path;
   }
 

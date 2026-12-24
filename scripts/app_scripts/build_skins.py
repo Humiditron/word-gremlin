@@ -206,7 +206,7 @@ def resolve_state_frame_counts(
     return counts
 
 
-def _parse_pick_list(state: str, raw: Any) -> tuple[int, ...]:
+def _parse_pick_list(state: str, raw: object) -> tuple[int, ...]:
     if not isinstance(raw, list) or not (1 <= len(raw) <= 32):
         raise ValueError(
             f"FAIL: frame_picks.json[{state!r}] must contain 1..=32 frame indices"
@@ -397,7 +397,7 @@ def clamp_exports_tree(
     Returns:
         Number of PNG frames clamped.
     """
-    lut = build_alpha_lut(low, high, gamma)
+    lut = build_alpha_lut(low_threshold=low, high_threshold=high, gamma=gamma)
     count = 0
     for png in sorted(exports_dir.rglob("*.png")):
         clamp_image(png, png, lut, zero_rgb_when_transparent=True)
@@ -438,9 +438,9 @@ def mirror_exports_to_staged(
     return copied
 
 
-def _run_subprocess(cmd: list[str], *, label: str) -> None:
+def _run_subprocess(cmd: list[str], *, label: str, timeout_sec: float = 3600.0) -> None:
     print(f"  [{label}] {' '.join(cmd)}", flush=True)
-    proc = subprocess.run(cmd, cwd=REPO_ROOT, check=False)
+    proc = subprocess.run(cmd, cwd=REPO_ROOT, check=False, timeout=timeout_sec)
     if proc.returncode != 0:
         raise RuntimeError(f"FAIL: {label} exited with code {proc.returncode}")
 

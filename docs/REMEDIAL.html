@@ -1,0 +1,877 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Word Gremlin v0.1.6 — Remedial Guide &amp; Operator Workbook (REM-SPEC-001)</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --surface: #161d24;
+      --surface-alt: #1c252e;
+      --border: #2a3744;
+      --text: #e6edf3;
+      --muted: #9fb0c0;
+      --accent: #38bdf8;
+      --accent-soft: #122b3a;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --purple: #a78bfa;
+      --code-bg: #0b1015;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      line-height: 1.6;
+      font-size: 15px;
+    }
+
+    .page {
+      max-width: 1020px;
+      margin: 0 auto;
+      padding: 32px 24px 64px;
+    }
+
+    header.hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-top: 4px solid var(--accent);
+      border-radius: 10px;
+      padding: 28px 28px 22px;
+      margin-bottom: 24px;
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid #1e4b66;
+    }
+
+    .badge.green {
+      background: #102a22;
+      color: var(--green);
+      border-color: #1c5442;
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      line-height: 1.25;
+      letter-spacing: -0.01em;
+    }
+
+    h2 {
+      margin: 34px 0 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      font-size: 20px;
+      color: var(--accent);
+    }
+
+    h3 {
+      margin: 22px 0 8px;
+      font-size: 16px;
+      color: var(--text);
+    }
+
+    p {
+      margin: 0 0 12px;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    ul, ol {
+      margin: 0 0 14px;
+      padding-left: 22px;
+    }
+
+    li {
+      margin-bottom: 6px;
+    }
+
+    code {
+      font-family: 'Consolas', 'Courier New', monospace;
+      font-size: 13px;
+      background: var(--code-bg);
+      color: #dbeafe;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid #22303c;
+    }
+
+    pre {
+      margin: 12px 0 16px;
+      padding: 14px 16px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow-x: auto;
+      font-family: 'Consolas', 'Courier New', monospace;
+      font-size: 13px;
+      line-height: 1.5;
+      color: #dbeafe;
+    }
+
+    pre code {
+      background: transparent;
+      border: 0;
+      padding: 0;
+    }
+
+    .meta-table, table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 12px 0 18px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      font-size: 14px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-alt);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .toc {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 16px;
+      margin-bottom: 24px;
+      font-size: 13.5px;
+    }
+
+    .callout {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--green);
+      border-radius: 8px;
+      padding: 14px 16px;
+      margin: 14px 0 18px;
+    }
+
+    .callout.amber {
+      border-left-color: var(--amber);
+    }
+
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin: 14px 0 18px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+
+    .card h3 {
+      margin-top: 0;
+      color: var(--accent);
+      font-size: 15px;
+    }
+
+    .figure {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin: 18px 0 22px;
+    }
+
+    .figure-caption {
+      margin-top: 10px;
+      font-size: 13px;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    svg.diagram {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    .link-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+      font-size: 13.5px;
+      margin-top: 12px;
+      color: var(--muted);
+    }
+
+    footer {
+      margin-top: 36px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    @media (max-width: 780px) {
+      .card-grid {
+        grid-template-columns: 1fr;
+      }
+      .page {
+        padding: 18px 14px 40px;
+      }
+      h1 {
+        font-size: 23px;
+      }
+    }
+
+    @media print {
+      :root {
+        --bg: #ffffff;
+        --surface: #f8fafc;
+        --surface-alt: #eef2f6;
+        --border: #cbd5e1;
+        --text: #0f172a;
+        --muted: #475569;
+        --accent: #0369a1;
+        --accent-soft: #e0f2fe;
+        --code-bg: #f1f5f9;
+      }
+      body {
+        background: #ffffff;
+        color: #0f172a;
+        font-size: 12px;
+      }
+      .page {
+        max-width: 100%;
+        padding: 0;
+      }
+      .figure, .card, table, pre, .callout {
+        break-inside: avoid;
+      }
+      code, pre {
+        color: #0f172a;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="hero">
+      <div class="badge-row">
+        <span class="badge">REM-SPEC-001</span>
+        <span class="badge green">word-gremlin v0.1.6</span>
+        <span class="badge">Zero-JS Visual Companion</span>
+      </div>
+      <h1>Word Gremlin — Remedial Guide &amp; Operator Workbook</h1>
+      <p>Never touched Rust, Tauri, or a multi-language desktop build before? This illustrated handbook explains how Word Gremlin works in plain English, walks through one-time Windows setup, documents everyday hotkeys and tray controls, lists verified operator defaults, and gives copy-paste fixes for common snags.</p>
+      <div class="link-bar">
+        <span><strong>Markdown Twin:</strong> <a href="REMEDIAL.md">docs/REMEDIAL.md</a></span>
+        <span><strong>Quickstart:</strong> <a href="../README.md">README.md</a></span>
+        <span><strong>CI Gates:</strong> <a href="../CONTRIBUTING.md">CONTRIBUTING.md</a></span>
+        <span><strong>Architecture:</strong> <a href="ARCHITECTURE.md">ARCHITECTURE.md</a></span>
+        <span><strong>Config Reference:</strong> <a href="CONFIGURATION.md">CONFIGURATION.md</a></span>
+      </div>
+    </header>
+
+    <table class="meta-table">
+      <thead>
+        <tr>
+          <th>Field</th>
+          <th>Value</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Document Format</td>
+          <td><code>REM-SPEC-001</code></td>
+        </tr>
+        <tr>
+          <td>Project &amp; Version</td>
+          <td><code>word-gremlin</code> v<code>0.1.6</code></td>
+        </tr>
+        <tr>
+          <td>Effective Date</td>
+          <td><code>2026-12-23</code></td>
+        </tr>
+        <tr>
+          <td>Text Companion</td>
+          <td><a href="REMEDIAL.md">REMEDIAL.md</a> (diff-friendly source of parity)</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <nav class="toc" aria-label="Section navigation">
+      <a href="#s1">1. 60-Second Mental Model</a>
+      <a href="#s2">2. Prerequisites &amp; Setup</a>
+      <a href="#s3">3. Architecture &amp; File Map</a>
+      <a href="#s4">4. Subsystem Deep Dives</a>
+      <a href="#s5">5. Operator Reference</a>
+      <a href="#s6">6. Copy-Paste Recipes</a>
+      <a href="#s7">7. Troubleshooting</a>
+      <a href="#s8">8. Format Note</a>
+    </nav>
+
+    <section id="s1">
+      <h2>1. The 60-Second Mental Model</h2>
+      <p>Think of Word Gremlin as a <strong>three-stage editorial assistant glued together by Tauri v2</strong>:</p>
+      <div class="card-grid">
+        <div class="card">
+          <h3>1. Fast-Path Inspector (&lt; 15 ms)</h3>
+          <p>On <code>Ctrl+C</code>, Rust skips code/URLs and runs memory-mapped <code>lexicon.fst</code> (&lt; 2 ms), SQLite <code>dict.db</code>, and offline <code>harper-core</code> grammar checks (&lt; 10 ms) with zero AI calls.</p>
+        </div>
+        <div class="card">
+          <h3>2. On-Demand AI &amp; MCP Bench</h3>
+          <p>On <code>Ctrl+Shift+Space</code>, the Chat Drawer wakes local <code>llama-server</code> (<code>127.0.0.1:8088</code>, auto-unloaded after <code>300s</code> idle) or calls OpenRouter / Agnes / Gemini with optional stdio MCP tools.</p>
+        </div>
+        <div class="card">
+          <h3>3. Floating Pixel-Art Shell</h3>
+          <p>Vanilla TypeScript + HTML5 Canvas (Vite 8) renders the transparent mascot, magnetic panels, and tool windows; Python 3.14 scripts build dictionaries, skins, and portable zips.</p>
+        </div>
+      </div>
+      <div class="callout">
+        <strong>Single Most Important Invariant:</strong> Word Gremlin is <strong>local-first with zero telemetry</strong>. Passive spellcheck, grammar checking, and Pocket TTS run 100% on your machine at <code>&lt; 65 MB</code> idle RAM. Data leaves your host only when you explicitly configure a remote LLM provider, enable web MCP lookups (<code>allow_web: true</code>), set a weather location, stream Pandora radio, or download a model/backend.
+      </div>
+    </section>
+
+    <section id="s2">
+      <h2>2. Prerequisites, Toolchain &amp; Environment Setup</h2>
+      <p>Install these tools once on Windows (in order), then <strong>close and reopen PowerShell</strong> so Windows refreshes <code>PATH</code>.</p>
+      <table>
+        <thead>
+          <tr>
+            <th>Requirement</th>
+            <th>Version / Target</th>
+            <th>Why It Is Needed</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Microsoft C++ Build Tools</td>
+            <td>Visual Studio Build Tools (<strong>Desktop development with C++</strong>)</td>
+            <td>Provides <code>link.exe</code> so Rust can link native Windows <code>.exe</code> binaries.</td>
+          </tr>
+          <tr>
+            <td>Rust (<code>rustup</code>)</td>
+            <td><code>1.92+</code> (Edition 2024: <code>rustc</code>, <code>cargo</code>, <code>rustfmt</code>, <code>clippy</code>)</td>
+            <td>Compiles the four Rust workspace crates (<code>gremlin-app</code>, <code>gremlin-mcp-tools</code>, <code>gremlin-radio-mcp</code>, <code>gremlin-protocol</code>).</td>
+          </tr>
+          <tr>
+            <td>Node.js</td>
+            <td><code>24 LTS</code> (<code>node</code>, <code>npm</code>)</td>
+            <td>Runs Vite 8 frontend builds, TypeScript/Biome/Oxlint/ESLint checks, and native <code>node --test</code>.</td>
+          </tr>
+          <tr>
+            <td>Python</td>
+            <td><code>3.14+</code> (<code>python</code>)</td>
+            <td>Runs dictionary builder (<code>build_dict_db.py</code>), skin tools, and portable <code>.zip</code> release packaging.</td>
+          </tr>
+          <tr>
+            <td>WebView2 Runtime</td>
+            <td>Windows 10/11 built-in (or Evergreen Bootstrapper)</td>
+            <td>Powers Tauri v2's lightweight desktop webview without bundling Chromium.</td>
+          </tr>
+        </tbody>
+      </table>
+      <pre><code># 1. Verify all five tools respond in a fresh PowerShell window
+rustc --version
+cargo --version
+node --version
+npm --version
+python --version
+
+# 2. Install frontend packages, build the offline dictionary + FST index, and compile Rust
+npm install
+python scripts/app_scripts/build_dict_db.py --out-dir assets
+cargo build --workspace</code></pre>
+      <div class="callout amber">
+        <strong>First-Run Note:</strong> The initial <code>cargo</code> compile takes 5–10 minutes while <code>harper-core</code> and <code>ptts</code> build with optimizations. Subsequent builds reuse <code>target/</code> and finish in seconds.
+      </div>
+    </section>
+
+    <section id="s3">
+      <h2>3. Repository Architecture &amp; File Map</h2>
+
+      <div class="figure">
+        <svg class="diagram" viewBox="0 0 940 270" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Three-Tier Inspection and Lazy Sidecar Pipeline">
+          <title>Three-Tier Inspection and Lazy Sidecar Pipeline</title>
+          <defs>
+            <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+            </marker>
+            <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+            </marker>
+          </defs>
+          <!-- Row 1: Fast Path -->
+          <text x="18" y="24" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">FAST PATH — 100% OFFLINE &amp; DETERMINISTIC (&lt; 15 ms, &lt; 65 MB IDLE RAM)</text>
+
+          <rect x="18" y="38" width="135" height="66" rx="8" fill="#1c252e" stroke="#34d399" stroke-width="1.5" />
+          <text x="85" y="65" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Ctrl+C Copy</text>
+          <text x="85" y="85" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Clipboard Watch</text>
+
+          <line x1="153" y1="71" x2="184" y2="71" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-green)" />
+
+          <rect x="188" y="38" width="142" height="66" rx="8" fill="#1c252e" stroke="#2a3744" stroke-width="1.5" />
+          <text x="259" y="65" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Noise Filter</text>
+          <text x="259" y="85" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Skips URLs/Code</text>
+
+          <line x1="330" y1="71" x2="361" y2="71" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-green)" />
+
+          <rect x="365" y="38" width="175" height="66" rx="8" fill="#102a22" stroke="#34d399" stroke-width="1.5" />
+          <text x="452" y="64" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Tier 1 (&lt; 2 ms)</text>
+          <text x="452" y="84" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">lexicon.fst + dict.db</text>
+
+          <line x1="540" y1="71" x2="571" y2="71" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-green)" />
+
+          <rect x="575" y="38" width="165" height="66" rx="8" fill="#102a22" stroke="#34d399" stroke-width="1.5" />
+          <text x="657" y="64" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Tier 2 (&lt; 10 ms)</text>
+          <text x="657" y="84" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">harper-core Grammar</text>
+
+          <line x1="740" y1="71" x2="771" y2="71" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-green)" />
+
+          <rect x="775" y="38" width="147" height="66" rx="8" fill="#122b3a" stroke="#38bdf8" stroke-width="1.5" />
+          <text x="848" y="64" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Diff Bubble</text>
+          <text x="848" y="84" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Ctrl+Shift+A Fix</text>
+
+          <!-- Row 2: Lazy AI + MCP Path -->
+          <text x="18" y="148" fill="#38bdf8" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">ON-DEMAND CHAT, MCP TOOLS &amp; NEURAL VOICE (LAZY-LOADED)</text>
+
+          <rect x="18" y="164" width="185" height="78" rx="8" fill="#122b3a" stroke="#38bdf8" stroke-width="1.5" />
+          <text x="110" y="194" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Ctrl+Shift+Space</text>
+          <text x="110" y="214" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Chat Drawer + Weather</text>
+          <text x="110" y="232" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">or Tray Icon Click</text>
+
+          <line x1="203" y1="203" x2="244" y2="203" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)" />
+
+          <rect x="248" y="164" width="235" height="78" rx="8" fill="#1c252e" stroke="#38bdf8" stroke-width="1.5" />
+          <text x="365" y="191" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Tier 3: LLM Supervisor</text>
+          <text x="365" y="211" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Local llama-server (:8088, 300s TTL)</text>
+          <text x="365" y="229" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">OR OpenRouter / Agnes / Gemini</text>
+
+          <line x1="483" y1="203" x2="524" y2="203" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)" />
+
+          <rect x="528" y="164" width="195" height="78" rx="8" fill="#1c252e" stroke="#a78bfa" stroke-width="1.5" />
+          <text x="625" y="191" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">McpSessionPool</text>
+          <text x="625" y="211" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">gremlin-mcp-tools</text>
+          <text x="625" y="229" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">radio-mcp + user stdio</text>
+
+          <line x1="723" y1="203" x2="764" y2="203" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)" />
+
+          <rect x="768" y="164" width="154" height="78" rx="8" fill="#1c252e" stroke="#fbbf24" stroke-width="1.5" />
+          <text x="845" y="191" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Pocket TTS</text>
+          <text x="845" y="211" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">In-Process CPU GGUF</text>
+          <text x="845" y="229" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Web Audio Stream</text>
+        </svg>
+        <div class="figure-caption">Figure 1 — Passive clipboard checking stays strictly offline in Tiers 1–2; Tier 3 LLM, MCP tools, and Pocket TTS wake only on demand.</div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Path</th>
+            <th>Plain-English Role</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>ui/</code></td>
+            <td>Floating frontend: mascot canvas (<code>index.html</code>), Diff Bubble / Chat Drawer / Settings (<code>panels.html</code>), and standalone tool windows (<code>tool_window.html</code>).</td>
+          </tr>
+          <tr>
+            <td><code>crates/gremlin-app/</code></td>
+            <td>Main Rust + Tauri v2 daemon: clipboard watcher, Tier 1/2 lexical engine, Pocket TTS, <code>llama-server</code> supervisor, <code>.wgs</code> skin protocol, tray menu, and <code>5 MiB</code> rotating logs.</td>
+          </tr>
+          <tr>
+            <td><code>crates/gremlin-mcp-tools/</code></td>
+            <td>Built-in stdio MCP server: local dictionary, custom words, local notes, plus opt-in web dictionary, Wikipedia, geocoding, and MET Norway weather.</td>
+          </tr>
+          <tr>
+            <td><code>crates/gremlin-radio-mcp/</code></td>
+            <td>Pure-Rust Pandora radio daemon (<code>127.0.0.1:&lt;port&gt;</code>) and stdio MCP server with machine-bound encrypted <code>player.hash</code> credentials.</td>
+          </tr>
+          <tr>
+            <td><code>crates/gremlin-protocol/</code></td>
+            <td>Shared Rust types for radio state snapshots and encrypted credential files (<code>player.hash</code>, <code>api_keys.hash</code>).</td>
+          </tr>
+          <tr>
+            <td><code>assets/</code></td>
+            <td>Tracked <code>splash.png</code> plus gitignored dev binaries (<code>skins/*.wgs</code>, <code>dict.db</code>, <code>lexicon.fst</code>, <code>pocket_tts/</code>, <code>.kaikki/</code>) hosted on the <code>assets-v1</code> GitHub Release.</td>
+          </tr>
+          <tr>
+            <td><code>scripts/</code></td>
+            <td>Python and Node utilities (<code>scripts/app_scripts/</code> for dictionary/release/IPC checks; <code>scripts/skin_tools/</code> for pixel-art skin authoring).</td>
+          </tr>
+          <tr>
+            <td><code>.word-gremlin/</code></td>
+            <td>Local runtime state directory: <code>config.user.json</code>, <code>logs/word-gremlin.log</code>, <code>mcp_tool_calls.log</code>, <code>badges/</code>, <code>models/</code>, <code>pocket_tts/</code>, and portable dictionary files.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="s4">
+      <h2>4. Plain-English Subsystem Deep Dives</h2>
+
+      <h3>4.1 Everyday App Controls &amp; System Tray</h3>
+      <p>Once launched, the pixel-art mascot floats on your desktop and a <strong>Word Gremlin</strong> icon sits in the Windows system tray (bottom-right taskbar):</p>
+      <ul>
+        <li><strong>Copy Text (<code>Ctrl+C</code>):</strong> Inspects copied text locally in <code>&lt; 15 ms</code> and opens the <strong>Diff Bubble</strong> if a typo or grammar issue is detected. URLs, file paths, JSON, and code snippets are intentionally skipped.</li>
+        <li><strong>Accept Fix (<code>Ctrl+Shift+A</code> or click Accept):</strong> Writes the corrected text to your clipboard, restores focus to your previous foreground window, and optionally pastes it (<code>auto_paste_on_accept</code>).</li>
+        <li><strong>Open / Hide Chat (<code>Ctrl+Shift+Space</code>, double-click mascot, or left-click tray icon):</strong> Toggles the <strong>Chat Drawer</strong> for local or remote LLM chat with MCP tool traces and optional weather marquee.</li>
+        <li><strong>Right-Click System Tray Menu:</strong>
+          <ul>
+            <li><strong>Toggle Chat / HUD</strong> — Opens or closes the Chat Drawer (restoring the overlay if hidden).</li>
+            <li><strong>Hide / Show Mascot</strong> — Temporarily hides or restores the on-screen mascot overlay.</li>
+            <li><strong>Open Settings &amp; Speeds</strong> — Opens the Settings drawer even when the mascot is hidden.</li>
+            <li><strong>Toggle Clipboard Inspector</strong> — Pauses or resumes automatic <code>Ctrl+C</code> checking.</li>
+            <li><strong>Unload LLM Sidecar</strong> — Immediately stops <code>llama-server</code> to reclaim GPU/RAM while keeping spellcheck active.</li>
+            <li><strong>Quit Word Gremlin</strong> — Cleanly terminates the app, <code>llama-server</code>, and the radio daemon (backed by a Windows Job Object so no orphan processes survive).</li>
+          </ul>
+        </li>
+      </ul>
+
+      <h3>4.2 Multi-Window Tauri v2 Shell &amp; IPC Hardening</h3>
+      <p>Instead of cramming everything into one giant transparent window, Word Gremlin uses three focused Tauri webviews coordinated by <code>ui/windowing/</code>. Every frontend <code>invoke()</code> call is validated against Rust's <code>generate_handler![]</code> list by <code>npm run check:ipc</code> (<code>66</code> frontend targets verified against <code>72</code> Rust commands), and <code>tauri.conf.json</code> enforces <code>withGlobalTauri: false</code> with an explicit Content Security Policy.</p>
+
+      <div class="figure">
+        <svg class="diagram" viewBox="0 0 940 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Multi-Window Tauri v2 Shell and IPC Topology">
+          <title>Multi-Window Tauri v2 Shell and IPC Topology</title>
+          <defs>
+            <marker id="arrow-ipc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+            </marker>
+          </defs>
+          <!-- Left: 3 Webviews -->
+          <text x="18" y="24" fill="#38bdf8" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">FRONTEND WEBVIEWS (ui/ — VITE 8 + TYPESCRIPT)</text>
+
+          <rect x="18" y="38" width="265" height="58" rx="8" fill="#122b3a" stroke="#38bdf8" stroke-width="1.5" />
+          <text x="150" y="62" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">index.html (Mascot Overlay)</text>
+          <text x="150" y="81" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Canvas Animator + OS Hit-Test</text>
+
+          <rect x="18" y="108" width="265" height="58" rx="8" fill="#122b3a" stroke="#38bdf8" stroke-width="1.5" />
+          <text x="150" y="132" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">panels.html (Floating Panels)</text>
+          <text x="150" y="151" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Bubble + Chat + Settings + Snap</text>
+
+          <rect x="18" y="178" width="265" height="58" rx="8" fill="#122b3a" stroke="#38bdf8" stroke-width="1.5" />
+          <text x="150" y="202" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">tool_window.html (Widgets)</text>
+          <text x="150" y="221" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Standalone ?widget=bench Host</text>
+
+          <!-- IPC Connectors -->
+          <line x1="283" y1="67" x2="368" y2="122" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-ipc)" />
+          <line x1="283" y1="137" x2="368" y2="137" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-ipc)" />
+          <line x1="283" y1="207" x2="368" y2="152" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-ipc)" />
+          <text x="325" y="102" text-anchor="middle" fill="#fbbf24" font-family="Consolas, monospace" font-size="12">66 IPC</text>
+
+          <!-- Center: Rust Daemon -->
+          <rect x="372" y="42" width="248" height="190" rx="10" fill="#1c252e" stroke="#34d399" stroke-width="2" />
+          <text x="496" y="70" text-anchor="middle" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">gremlin-app (Rust)</text>
+          <text x="496" y="94" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">commands/* (72 Handlers)</text>
+          <text x="496" y="116" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">lexical.rs + clipboard.rs</text>
+          <text x="496" y="138" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">skins.rs (wgs://) + tts.rs</text>
+          <text x="496" y="160" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">sidecar/* + badges.rs</text>
+          <text x="496" y="182" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Win32 Job Object Guard</text>
+          <text x="496" y="204" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">5 MiB Rotating Logs</text>
+
+          <!-- Right: Local State & Child Daemons -->
+          <line x1="620" y1="88" x2="676" y2="68" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-ipc)" />
+          <line x1="620" y1="137" x2="676" y2="137" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-ipc)" />
+          <line x1="620" y1="186" x2="676" y2="206" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-ipc)" />
+
+          <rect x="680" y="38" width="242" height="58" rx="8" fill="#1c252e" stroke="#a78bfa" stroke-width="1.5" />
+          <text x="801" y="62" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">gremlin-mcp-tools</text>
+          <text x="801" y="81" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Dict, Notes, Web, MET Weather</text>
+
+          <rect x="680" y="108" width="242" height="58" rx="8" fill="#1c252e" stroke="#a78bfa" stroke-width="1.5" />
+          <text x="801" y="132" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">gremlin-radio-mcp</text>
+          <text x="801" y="151" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Pandora Daemon + player.hash</text>
+
+          <rect x="680" y="178" width="242" height="58" rx="8" fill="#1c252e" stroke="#fbbf24" stroke-width="1.5" />
+          <text x="801" y="202" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">.word-gremlin/ State</text>
+          <text x="801" y="221" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">config.user.json, logs, models</text>
+        </svg>
+        <div class="figure-caption">Figure 2 — Three isolated Tauri v2 webviews communicate over verified IPC commands with the Rust daemon and its managed child processes.</div>
+      </div>
+
+      <h3>4.3 <code>.wgs</code> v1 Skins &amp; On-Demand Pocket TTS</h3>
+      <ul>
+        <li><strong><code>.wgs</code> Skin Archives:</strong> Each mascot skin (<code>gremlin</code>, <code>sourCherry</code>, <code>kitty</code>, <code>cybernetic</code>) is packed into a single memory-mapped <code>.wgs</code> binary served over the custom <code>wgs://</code> protocol with header, alignment, CRC-32, and <code>64 MiB</code> Zstd decompression caps. For skin authoring, see <a href="HOW_TO_FILET_MIGNON.md">docs/HOW_TO_FILET_MIGNON.md</a> and <a href="../scripts/skin_tools/README.md">scripts/skin_tools/README.md</a>.</li>
+        <li><strong>Offline Pocket TTS (<code>ptts</code>):</strong> Runs neural text-to-speech in-process on CPU using GGUF-only (<code>q8_0</code> or <code>q4_0</code>) checkpoints (<code>english_18m_refl_2026-10</code> lightweight or <code>100m-v2</code> expressive). To keep portable release zips small, the app downloads only the selected GGUF checkpoint on demand into <code>.word-gremlin/pocket_tts/</code> and streams synthesized sentences gaplessly into the Web Audio queue.</li>
+      </ul>
+
+      <div class="figure">
+        <svg class="diagram" viewBox="0 0 940 205" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Static assets-v1 Release and On-Demand Asset Flow">
+          <title>Static assets-v1 Release and On-Demand Asset Flow</title>
+          <defs>
+            <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24" />
+            </marker>
+          </defs>
+          <rect x="18" y="34" width="225" height="136" rx="10" fill="#1c252e" stroke="#fbbf24" stroke-width="1.5" />
+          <text x="130" y="64" text-anchor="middle" fill="#fbbf24" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">GitHub assets-v1</text>
+          <text x="130" y="90" text-anchor="middle" fill="#e6edf3" font-family="Consolas, monospace" font-size="12">dict.db.zst + lexicon.fst</text>
+          <text x="130" y="112" text-anchor="middle" fill="#e6edf3" font-family="Consolas, monospace" font-size="12">skins.zip (*.wgs v1)</text>
+          <text x="130" y="134" text-anchor="middle" fill="#e6edf3" font-family="Consolas, monospace" font-size="12">pocket_tts-*.gguf</text>
+          <text x="130" y="156" text-anchor="middle" fill="#9fb0c0" font-family="Consolas, monospace" font-size="12">SHA256SUMS.txt</text>
+
+          <line x1="243" y1="74" x2="314" y2="62" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)" />
+          <line x1="243" y1="132" x2="314" y2="142" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)" />
+
+          <rect x="318" y="28" width="275" height="68" rx="8" fill="#122b3a" stroke="#38bdf8" stroke-width="1.5" />
+          <text x="455" y="54" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Portable Zip &amp; Dev Assets</text>
+          <text x="455" y="75" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Auto-inflated dict.db + mmap .wgs</text>
+
+          <rect x="318" y="110" width="275" height="68" rx="8" fill="#102a22" stroke="#34d399" stroke-width="1.5" />
+          <text x="455" y="136" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">On-Demand TTS Download</text>
+          <text x="455" y="157" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Fetches selected q8_0 / q4_0 GGUF</text>
+
+          <line x1="593" y1="62" x2="652" y2="62" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)" />
+          <line x1="593" y1="144" x2="652" y2="144" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)" />
+
+          <rect x="656" y="28" width="266" height="68" rx="8" fill="#1c252e" stroke="#2a3744" stroke-width="1.5" />
+          <text x="789" y="54" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">wgs:// Custom Protocol</text>
+          <text x="789" y="75" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">CRC-32 + 64 MiB Zstd Cap</text>
+
+          <rect x="656" y="110" width="266" height="68" rx="8" fill="#1c252e" stroke="#2a3744" stroke-width="1.5" />
+          <text x="789" y="136" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Gapless Web Audio Queue</text>
+          <text x="789" y="157" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">10-Slot Studio DSP + Skin FX</text>
+        </svg>
+        <div class="figure-caption">Figure 3 — Large binary assets live outside Git history on the <code>assets-v1</code> release with SHA-256 verification and on-demand TTS fetching.</div>
+      </div>
+    </section>
+
+    <section id="s5">
+      <h2>5. Operator Reference (Profiles, Flags &amp; Tuning)</h2>
+      <p>All runtime defaults live in <a href="../config.default.json"><code>config.default.json</code></a> and are overridden per-user in <code>.word-gremlin/config.user.json</code> (or via <strong>Settings</strong> in the app).</p>
+      <table>
+        <thead>
+          <tr>
+            <th>Setting (<code>config.default.json</code>)</th>
+            <th>Default</th>
+            <th>Valid Values / Units</th>
+            <th>Effect</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>active_skin</code></td>
+            <td><code>"gremlin"</code></td>
+            <td><code>"gremlin"</code>, <code>"sourCherry"</code>, <code>"kitty"</code>, <code>"cybernetic"</code></td>
+            <td>Selects the active <code>.wgs</code> mascot skin (default scales: <code>0.18</code>, <code>0.30</code>, <code>0.33</code>, <code>0.32</code>).</td>
+          </tr>
+          <tr>
+            <td><code>hotkey</code> / <code>accept_hotkey</code></td>
+            <td><code>CommandOrControl+Shift+Space</code> / <code>...+A</code></td>
+            <td>Tauri accelerator string</td>
+            <td>Global hotkeys to toggle the Chat Drawer and accept a Diff Bubble fix.</td>
+          </tr>
+          <tr>
+            <td><code>clipboard_watch</code></td>
+            <td><code>true</code></td>
+            <td><code>true</code> / <code>false</code></td>
+            <td>Enables or pauses passive <code>Ctrl+C</code> Tier 1/2 spell and grammar inspection.</td>
+          </tr>
+          <tr>
+            <td><code>auto_paste_on_accept</code></td>
+            <td><code>false</code></td>
+            <td><code>true</code> / <code>false</code></td>
+            <td>Automatically sends <code>Ctrl+V</code> after restoring focus when accepting a fix.</td>
+          </tr>
+          <tr>
+            <td><code>llm.provider</code></td>
+            <td><code>"openrouter"</code></td>
+            <td><code>"local"</code>, <code>"openrouter"</code>, <code>"agnes"</code>, <code>"gemini"</code></td>
+            <td>Routes Chat Drawer requests to local <code>llama-server</code> or an OpenAI-compatible remote API.</td>
+          </tr>
+          <tr>
+            <td><code>llm.active_backend</code></td>
+            <td><code>"vulkan"</code></td>
+            <td><code>"vulkan"</code>, <code>"cpu"</code>, <code>"cuda-12.4"</code>, <code>"cuda-13.5"</code>, <code>"rocm"</code>, <code>"sycl"</code>, <code>"openvino"</code></td>
+            <td>Selects which <code>llama.cpp</code> backend binary runs on <code>127.0.0.1:8088</code>.</td>
+          </tr>
+          <tr>
+            <td><code>llm.model_filename</code></td>
+            <td><code>"Qwen3.5-2B-Q4_K_M.gguf"</code></td>
+            <td><code>.gguf</code> file in <code>.word-gremlin/models</code></td>
+            <td>Local GGUF model loaded by <code>llama-server</code> (<code>ctx_size: 8192</code>, <code>max_tokens: 2048</code>).</td>
+          </tr>
+          <tr>
+            <td><code>llm.idle_unload_seconds</code></td>
+            <td><code>300</code></td>
+            <td>Seconds (<code>&gt;= 0</code>)</td>
+            <td>Auto-unloads <code>llama-server</code> after inactivity to return RSS below <code>65 MB</code>.</td>
+          </tr>
+          <tr>
+            <td><code>llm.temperature</code> / <code>top_k</code> / <code>top_p</code></td>
+            <td><code>0.3</code> / <code>40</code> / <code>0.9</code></td>
+            <td>Float / Int / Float</td>
+            <td>Controls local LLM sampling creativity (<code>thinking_enabled: false</code>, <code>reasoning_budget: 384</code>).</td>
+          </tr>
+          <tr>
+            <td><code>mcp.enabled</code> / <code>mcp.allow_web</code></td>
+            <td><code>true</code> / <code>false</code></td>
+            <td><code>true</code> / <code>false</code></td>
+            <td>Enables stdio MCP tools; <code>allow_web</code> gates web dictionary, Wikipedia, and weather tools.</td>
+          </tr>
+          <tr>
+            <td><code>tts.enabled</code> / <code>tts.auto_speak</code></td>
+            <td><code>false</code> / <code>false</code></td>
+            <td><code>true</code> / <code>false</code></td>
+            <td>Enables offline Pocket TTS (<code>english_18m_refl_2026-10</code>, <code>quant: "q8_0"</code> or <code>"q4_0"</code>, <code>dsp_profile: "post-gen-tts"</code>).</td>
+          </tr>
+          <tr>
+            <td><code>radio.enabled</code> / <code>squelch_on_speak</code></td>
+            <td><code>false</code> / <code>true</code></td>
+            <td><code>true</code> / <code>false</code></td>
+            <td>Enables optional Pandora radio MCP (<code>provider: "pandora"</code>) and ducks volume while TTS speaks.</td>
+          </tr>
+          <tr>
+            <td><code>theme_color.hue_cycle</code></td>
+            <td><code>false</code></td>
+            <td><code>true</code> / <code>false</code> (<code>cycle_seconds: 20</code>)</td>
+            <td>Cycles <code>--gremlin-*</code> UI accent colors smoothly around the HSV wheel (default <code>hue: 199</code>).</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="s6">
+      <h2>6. Detailed Use Cases &amp; Copy-Paste Recipes</h2>
+      <ol>
+        <li>
+          <strong>First Verified Dev Run (Live Reload):</strong>
+          <pre><code>npm run tauri dev</code></pre>
+          <p><em>Expected result:</em> Vite compiles <code>ui/</code> and Cargo launches the floating mascot + system tray icon. Copy a misspelled sentence (<code>Ctrl+C</code>) to confirm the Diff Bubble pops up in <code>&lt; 15 ms</code>.</p>
+        </li>
+        <li>
+          <strong>Switch Between Local <code>llama-server</code> and Remote APIs (In-App):</strong>
+          <p>Open <strong>Settings → LLM &amp; Models</strong>. For offline local mode, pick <code>vulkan</code> (GPU) or <code>cpu</code>, install <code>llama-server</code>, download a <code>.gguf</code> model into <code>.word-gremlin/models</code>, and set provider to <strong>Local</strong>. For remote API mode, select <strong>OpenRouter</strong> (<code>openrouter/free</code>), <strong>Agnes AI</strong> (<code>agnes-3.0-flash</code>), or <strong>Google Gemini</strong> (<code>gemini-3.5-flash-lite</code>) and save your API key.</p>
+        </li>
+        <li>
+          <strong>Build a Clean Portable Windows <code>.zip</code> Release:</strong>
+          <pre><code>python scripts/app_scripts/package_release.py --zip</code></pre>
+          <p><em>Expected result:</em> Produces <code>release/WordGremlin-Portable/</code> plus <code>release/WordGremlin-v0.1.6-Portable.zip</code> and its <code>.sha256</code> checksum sidecar (automatically stripping API keys and resetting window coordinates). Pass <code>--include-model</code> to bundle the configured <code>.gguf</code> file.</p>
+        </li>
+        <li>
+          <strong>Refresh Static <code>assets-v1</code> Skins or Dictionary Without Re-Quantizing TTS:</strong>
+          <pre><code>.\.venv\Scripts\python.exe scripts\app_scripts\pack_ci_assets.py --skip-quantize
+.\scripts\app_scripts\upload_ci_assets.ps1</code></pre>
+        </li>
+        <li>
+          <strong>Inspect Runtime Logs or Run Full Pre-PR Verification Gates:</strong>
+          <pre><code># Tail the last 40 lines of the 5 MiB rotating runtime log
+Get-Content .word-gremlin/logs/word-gremlin.log -Tail 40</code></pre>
+          <p>For the complete Rust, TypeScript, IPC parity, and Python lint/test gate suite, run the canonical commands in <a href="../CONTRIBUTING.md">CONTRIBUTING.md — Required Local Gates</a>.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="s7">
+      <h2>7. Troubleshooting &amp; Quick Fixes</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Symptom</th>
+            <th>Root Cause</th>
+            <th>Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>error: linker 'link.exe' not found</code></td>
+            <td>Missing Windows C++ linker</td>
+            <td>Open Visual Studio Installer and install <strong>Desktop development with C++</strong>.</td>
+          </tr>
+          <tr>
+            <td><code>'cargo' is not recognized</code></td>
+            <td><code>PATH</code> not refreshed after <code>rustup</code> install</td>
+            <td>Close and reopen PowerShell after running <code>rustup-init.exe</code>.</td>
+          </tr>
+          <tr>
+            <td>Diff Bubble never triggers / <code>dict.db</code> missing</td>
+            <td>Dictionary index has not been built yet (or copied text is code/URL)</td>
+            <td>Run <code>python scripts/app_scripts/build_dict_db.py --out-dir assets</code>. Remember URLs, file paths, JSON, and code snippets are intentionally ignored.</td>
+          </tr>
+          <tr>
+            <td>First <code>cargo</code> build takes 5–10 minutes</td>
+            <td>Compiling <code>harper-core</code> and <code>ptts</code> with optimizations</td>
+            <td>Normal on the first run; Cargo caches compiled artifacts in <code>target/</code> for future builds.</td>
+          </tr>
+          <tr>
+            <td><code>npm run build</code> fails with <code>Cannot find module</code></td>
+            <td><code>node_modules/</code> missing or out of date</td>
+            <td>Run <code>npm install</code> again in the repository root.</td>
+          </tr>
+          <tr>
+            <td>Hid the mascot and cannot find Settings</td>
+            <td>Mascot overlay is hidden</td>
+            <td>Right-click the <strong>Word Gremlin</strong> system tray icon and choose <strong>Open Settings &amp; Speeds</strong>—it restores the overlay and opens Settings automatically.</td>
+          </tr>
+          <tr>
+            <td>Chat says no model or <code>llama-server</code> is missing</td>
+            <td>No local backend or GGUF model installed yet</td>
+            <td>Open <strong>Settings → LLM &amp; Models</strong> to install <code>vulkan</code> or <code>cpu</code> and download a model, or switch to a remote provider (<code>openrouter</code>, <code>agnes</code>, <code>gemini</code>).</td>
+          </tr>
+          <tr>
+            <td>Need to inspect runtime or MCP tool errors</td>
+            <td>Diagnostics required</td>
+            <td>Check <code>.word-gremlin/logs/word-gremlin.log</code> (<code>5 MiB</code> rotating log) and <code>.word-gremlin/mcp_tool_calls.log</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="s8">
+      <h2>8. Format Note (<code>REM-SPEC-001</code>)</h2>
+      <p>This repository maintains paired <a href="REMEDIAL.md"><code>docs/REMEDIAL.md</code></a> (diff-friendly text) and <code>docs/REMEDIAL.html</code> (illustrated zero-JS visual companion) onboarding guides. Update both files in the same pass whenever commands, defaults, versions, or measured figures change.</p>
+    </section>
+
+    <footer>
+      Word Gremlin v0.1.6 · Format <code>REM-SPEC-001</code> · Effective 2026-12-23 · Zero-JS self-contained companion (printable via browser print / PDF).
+    </footer>
+  </div>
+</body>
+</html>

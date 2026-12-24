@@ -17,10 +17,10 @@ from PIL import Image
 
 
 def build_alpha_lut(
+    *,
     low_threshold: int = 38,
     high_threshold: int = 204,
     gamma: float = 1.0,
-    *,
     hard_binary: bool = False,
 ) -> np.ndarray:
     """Build a 256-entry uint8 alpha lookup table.

@@ -22,6 +22,9 @@ use serde::{Deserialize, Serialize};
 use xn::BackendQ;
 
 use crate::expressive_tts::rng::{RngBackend, RngConfig};
+use crate::pocket_tts::{
+    WeightQuant, ensure_gguf_model_downloaded, load_single_vb, resolve_bundled_pocket_tts_asset,
+};
 
 pub const IN_DIM: usize = 11;
 pub const SAMPLE_RATE: usize = 24_000;
@@ -523,8 +526,6 @@ impl ptts::Tokenizer for SpTokenizer {
     }
 }
 
-use crate::pocket_tts::WeightQuant;
-
 /// Resolves Pocket TTS GGUF weights and tokenizer from `.word-gremlin/pocket_tts`
 /// or `assets/pocket_tts`, downloading the selected GGUF checkpoint on demand
 /// from release assets (and the tokenizer from Hugging Face if absent).
@@ -536,22 +537,21 @@ pub fn fetch_cached_assets_for_quant(
     spec: &ModelSpec,
     quant: WeightQuant,
 ) -> Result<(PathBuf, PathBuf)> {
-    let model_path = crate::pocket_tts::ensure_gguf_model_downloaded(spec.model_file, quant)?;
+    let model_path = ensure_gguf_model_downloaded(spec.model_file, quant)?;
 
-    let tok_path =
-        if let Some(path) = crate::pocket_tts::resolve_bundled_pocket_tts_asset(spec.tok_file) {
-            path
-        } else {
-            let client = hf_hub::HFClientSync::new()?;
-            let (t_owner, t_name) = hf_hub::split_id(spec.tok_repo);
-            client
-                .model(t_owner, t_name)
-                .download_file()
-                .filename(spec.tok_file)
-                .revision(spec.tok_rev.to_string())
-                .send()
-                .with_context(|| format!("Could not download {}", spec.tok_file))?
-        };
+    let tok_path = if let Some(path) = resolve_bundled_pocket_tts_asset(spec.tok_file) {
+        path
+    } else {
+        let client = hf_hub::HFClientSync::new()?;
+        let (t_owner, t_name) = hf_hub::split_id(spec.tok_repo);
+        client
+            .model(t_owner, t_name)
+            .download_file()
+            .filename(spec.tok_file)
+            .revision(spec.tok_rev.to_string())
+            .send()
+            .with_context(|| format!("Could not download {}", spec.tok_file))?
+    };
 
     Ok((model_path, tok_path))
 }
@@ -562,7 +562,7 @@ pub fn fetch_cached_assets_for_quant(
 ///
 /// Returns an error if the weights file cannot be opened or mapped.
 pub fn load_vb(weights_path: &Path) -> Result<xn::nn::Path<xn::CpuDevice>> {
-    crate::pocket_tts::load_single_vb(weights_path)
+    load_single_vb(weights_path)
 }
 
 /// Loads `TTSModel<Q>` for `spec`, skipping `MimiEnc` and opening the tokenizer once.

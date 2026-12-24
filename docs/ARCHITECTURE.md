@@ -26,6 +26,7 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
     * `tool_window.html` + `tool_window.ts`: Generic standalone decorated tool-window host (`?widget=<id>`) booting registered `PanelWidget` modules (`ui/windowing/widget.ts`, e.g. `ui/settings/bench_widget.ts`) backed by `crates/gremlin-app/src/commands/windows.rs`.
   * **Shared Utilities:** `lifecycle.ts` (`DisposableBag`), `ipc_errors.ts` (`logIpcError` / `fireAndLog`), `icons.ts` (monochrome inline SVGs), `theme_color.ts` (HSV hue cycling + `--gremlin-*` CSS vars), `types.ts` (consolidated IPC/event contracts), and modular `ui/settings/*` (`drawer.ts`, `bench_widget.ts`, `general_section.ts`, `mcp_section.ts`, `llm_section.ts`, `radio_section.ts`, `tts_section.ts`, `weather_section.ts`, `theme_section.ts`, `speeds_section.ts`).
 * **Core Daemon (`crates/gremlin-app/src/` — Rust Edition 2024, MSRV 1.92+ + Tauri v2):**
+  * `main.rs`: Tauri app bootstrap, managed `AppState`, and structured lifecycle cleanup (`AppState.async_handles` tracks and aborts background `JoinHandle`s such as `spawn_weather_refresh_loop` and `spawn_idle_reaper` on exit).
   * `logging.rs`: Structured `tracing` logs with `5 MiB` size-capped rotation (`.log` → `.log.1`, closing the active handle before rename on Windows) and bounded `read_tail_lines` under `.word-gremlin/logs/`.
   * `job_object.rs`: Windows Job Object guard (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) binding `llama-server` and `gremlin-radio-mcp` child processes.
   * `commands/*`: Modular Tauri IPC handlers (`skin.rs`, `lexical.rs`, `llm.rs`, `mcp.rs`, `tts.rs`, `radio.rs`, `bench.rs`, `weather.rs`, `windows.rs`), offloading blocking disk/process calls onto `tokio::task::spawn_blocking`.
@@ -44,8 +45,15 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
 
 ```text
 word-gremlin/
+├── .agents/
+│   ├── agents/
+│   │   └── skin-walker.md
+│   └── skills/
+│       └── word-gremlin-skins/
+│           └── SKILL.md
 ├── AGENTS.md
 ├── CHANGELOG.md
+├── CONTRIBUTING.md
 ├── README.md
 ├── RELEASE_NOTES.md
 ├── THIRD_PARTY_NOTICES.md
@@ -90,7 +98,9 @@ word-gremlin/
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── CONFIGURATION.md
+│   ├── HOW_TO_FILET_MIGNON.md
 │   ├── ISSUE_PATTERNS.md
+│   ├── REMEDIAL.html
 │   ├── REMEDIAL.md
 │   ├── WGS_SKIN_BIN_FORMAL_SPEC.md
 │   ├── decisions/

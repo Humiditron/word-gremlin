@@ -154,8 +154,14 @@ export class WeatherHood {
     details: WeatherBadgeDetails | null,
     stale: boolean,
   ): HTMLDivElement {
-    const place = details?.place || "Local Weather";
-    const iconKey = badge.icon || details?.symbol_code || "thermometer";
+    const place =
+      details?.place !== undefined && details.place !== "" ? details.place : "Local Weather";
+    const iconKey =
+      badge.icon !== ""
+        ? badge.icon
+        : details?.symbol_code !== undefined && details.symbol_code !== ""
+          ? details.symbol_code
+          : "thermometer";
     const headerRow = document.createElement("div");
     headerRow.className = "weather-hood-header";
 
@@ -171,7 +177,7 @@ export class WeatherHood {
     const nowPill = document.createElement("span");
     nowPill.className = stale ? "weather-hood-now stale" : "weather-hood-now";
     const ageSuffix =
-      stale && details?.fetched_at_unix_s
+      stale && details?.fetched_at_unix_s !== undefined && details.fetched_at_unix_s > 0
         ? ` · ${formatStaleAge(details.fetched_at_unix_s)} old`
         : "";
     nowPill.textContent = `${badge.text}${ageSuffix}`;
@@ -198,7 +204,12 @@ export class WeatherHood {
 
     const iconRow = document.createElement("div");
     iconRow.className = "weather-day-cond";
-    iconRow.appendChild(Icons.weather(day.symbol_code || "cloud", 14));
+    iconRow.appendChild(
+      Icons.weather(
+        day.symbol_code !== undefined && day.symbol_code !== "" ? day.symbol_code : "cloud",
+        14,
+      ),
+    );
     const condSpan = document.createElement("span");
     condSpan.textContent = day.label;
     condSpan.title = day.label;

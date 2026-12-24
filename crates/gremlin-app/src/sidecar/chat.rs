@@ -11,6 +11,12 @@
 
 //! Chat completion loop and multi-turn MCP tool execution.
 
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::time::Instant;
+
+use serde_json::{Value, json};
+
 use crate::expressive_tts::{
     PROSODY_SYSTEM_PROMPT_ADDENDUM, sanitize_truncated_reply, strip_emotion_tags,
 };
@@ -18,10 +24,6 @@ use crate::sidecar::{
     ChatReply, LlmReplyMetrics, RemoteModelInfo, RoutedToolCall, SidecarError, SidecarSupervisor,
     ToolCallRecord, log_tool_call, make_tool_record,
 };
-use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
-use std::time::Instant;
 
 impl SidecarSupervisor {
     /// Rewrites or fixes `text` using the configured LLM provider with tool calling disabled.
@@ -433,7 +435,7 @@ impl SidecarSupervisor {
                     }
                     Value::Object(_) => tc["function"]["arguments"].clone(),
                     Value::Null => json!({}),
-                    other => {
+                    other @ (Value::Bool(_) | Value::Number(_) | Value::Array(_)) => {
                         return Err(SidecarError::InvalidInput(format!(
                             "LLM emitted unexpected arguments type for tool '{fn_name}': {other}"
                         )));
@@ -752,7 +754,7 @@ fn extract_message_content(msg: &Value) -> String {
             .join("")
             .trim()
             .to_string(),
-        _ => String::new(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => String::new(),
     };
     strip_think_blocks(&raw)
 }
@@ -1116,8 +1118,11 @@ mod tests {
         let mcp = Arc::new(MockMcpExecutor::with_dict_tool(
             "ephemeral: lasting briefly",
         ));
-        let sup =
-            SidecarSupervisor::with_transports(remote_test_config(), llm.clone(), mcp.clone());
+        let sup = SidecarSupervisor::with_transports(
+            remote_test_config(),
+            Arc::clone(&llm) as Arc<dyn LlmTransport>,
+            Arc::clone(&mcp) as Arc<dyn McpExecutor>,
+        );
 
         let reply = sup
             .chat_completion("define ephemeral?", "sys", false)
@@ -1164,8 +1169,11 @@ mod tests {
             }))),
         ]));
         let mcp = Arc::new(MockMcpExecutor::with_dict_tool("noun: mischievous sprite"));
-        let sup =
-            SidecarSupervisor::with_transports(remote_test_config(), llm.clone(), mcp.clone());
+        let sup = SidecarSupervisor::with_transports(
+            remote_test_config(),
+            Arc::clone(&llm) as Arc<dyn LlmTransport>,
+            Arc::clone(&mcp) as Arc<dyn McpExecutor>,
+        );
 
         let reply = sup
             .chat_completion("Tell me about gremlin", "You are helpful.", false)

@@ -156,7 +156,8 @@ async function bootstrapPanels(): Promise<void> {
   const applyThemeColorMode = () => {
     stopHueCycle();
     if (themeColor.hue_cycle) {
-      const cycleSecs = Math.max(10, Math.min(600, themeColor.cycle_seconds || 360));
+      const rawCycle = themeColor.cycle_seconds > 0 ? themeColor.cycle_seconds : 360;
+      const cycleSecs = Math.max(10, Math.min(600, rawCycle));
       const rawStepMs = Math.round((cycleSecs * 1000) / 360);
       const stepMs = Math.max(50, rawStepMs);
       const hueStep = Math.max(1, Math.round((360 * stepMs) / (cycleSecs * 1000)));
@@ -363,12 +364,12 @@ async function bootstrapPanels(): Promise<void> {
     const queue: PanelId[] = [rootId];
     while (queue.length > 0) {
       const cur = queue.shift();
-      if (!cur) {
+      if (cur === undefined) {
         continue;
       }
       for (const b of activeBonds) {
         const other = getOtherBondPanel(b, cur);
-        if (other && other !== rootId && !bondedPeers.has(other)) {
+        if (other !== null && other !== rootId && !bondedPeers.has(other)) {
           bondedPeers.add(other);
           queue.push(other);
         }
@@ -473,7 +474,9 @@ async function bootstrapPanels(): Promise<void> {
     const modelLabel =
       currentStatus.expressive_supported &&
       currentStatus.expressive_enabled &&
-      currentStatus.expressive_model
+      currentStatus.expressive_model !== null &&
+      currentStatus.expressive_model !== undefined &&
+      currentStatus.expressive_model !== ""
         ? currentStatus.expressive_model
         : "18M";
     configDrawer.setTtsLoading(true, `Loading Pocket TTS (${modelLabel})...`);
@@ -505,7 +508,7 @@ async function bootstrapPanels(): Promise<void> {
       skin.manifest.frame_width,
       skin.manifest.frame_height,
     );
-    if (skin.theme_css) {
+    if (skin.theme_css !== "") {
       if (!themeStyleEl) {
         themeStyleEl = document.createElement("style");
         themeStyleEl.id = "gremlin-skin-theme";

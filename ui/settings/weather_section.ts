@@ -31,14 +31,16 @@ export class WeatherSection {
   }
 
   public setWeatherSettings(settings: WeatherSettings): void {
-    this.placeEl.value = settings.place_label || "";
+    this.placeEl.value = settings.place_label;
     this.latEl.value = settings.latitude !== null ? String(settings.latitude) : "";
     this.lonEl.value = settings.longitude !== null ? String(settings.longitude) : "";
     this.unitEl.value = settings.unit?.toLowerCase() === "celsius" ? "celsius" : "fahrenheit";
 
     if (settings.latitude !== null && settings.longitude !== null) {
       const place =
-        settings.place_label || `${settings.latitude.toFixed(2)}, ${settings.longitude.toFixed(2)}`;
+        settings.place_label !== ""
+          ? settings.place_label
+          : `${settings.latitude.toFixed(2)}, ${settings.longitude.toFixed(2)}`;
       const webHint = settings.allow_web
         ? ""
         : " · Enable Allow Web in MCP & Tools to fetch live weather";
@@ -174,7 +176,7 @@ export class WeatherSection {
   }
 
   private applyCandidate(cand: GeocodeCandidate): void {
-    this.placeEl.value = cand.label || cand.name;
+    this.placeEl.value = cand.label !== "" ? cand.label : cand.name;
     this.latEl.value = String(Number(cand.latitude.toFixed(4)));
     this.lonEl.value = String(Number(cand.longitude.toFixed(4)));
     this.clearResults();

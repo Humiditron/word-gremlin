@@ -1,166 +1,184 @@
-# Word Gremlin For Dummies — Setup, Usage, Building & Testing
+# Word Gremlin — Remedial Guide & Operator Workbook
 
-Never touched Rust or a Tauri build chain before? No problem. This guide explains what Word Gremlin does in plain English, how to install prerequisites, how to use everyday controls, and the exact commands to run, test, and package a release on Windows.
+| Field | Value |
+| :--- | :--- |
+| Document Format | `REM-SPEC-001` |
+| Project & Version | `word-gremlin` v`0.1.6` |
+| Effective Date | `2026-12-23` |
+| Visual Companion | [REMEDIAL.html](REMEDIAL.html) |
+
+Never touched Rust, Tauri, or a multi-language desktop build before? This workbook explains how Word Gremlin works in plain English, walks through one-time Windows setup, documents everyday hotkeys and tray controls, lists verified operator defaults, and gives copy-paste fixes for common snags.
+
+- **Dev quickstart & release packaging:** [README.md](../README.md#prerequisites--first-time-setup)
+- **Full lint, test & build gates:** [CONTRIBUTING.md](../CONTRIBUTING.md#required-local-gates)
+- **Deep module map & invariants:** [ARCHITECTURE.md](ARCHITECTURE.md)
+- **Exhaustive config key reference:** [CONFIGURATION.md](CONFIGURATION.md)
 
 ---
 
-## 1. The 30-Second Mental Model
+## 1. The 60-Second Mental Model
 
-Word Gremlin has three parts glued together by **Tauri**:
+Think of Word Gremlin as a **three-stage editorial assistant glued together by Tauri v2**:
 
-* **Frontend (`src/` — TypeScript + HTML/CSS + Vite):** Draws the pixel-art mascot, Diff Bubble, Chat Drawer, and Settings panels. Managed by **Node.js (`npm`)**.
-* **Backend (`src-tauri/` + `crates/` — Rust):** Handles the clipboard watcher, offline spell/grammar check (`fst` `lexicon.fst` + `dict.db` + `harper-core`), Pocket TTS CPU audio, `llama-server` sidecar, MCP tool helpers (`gremlin-mcp-tools`, `gremlin-radio-mcp`, `gremlin-protocol`), system tray, and rotating logs. Managed by **Cargo (`cargo`)**.
-* **Helper Scripts (`scripts/app_scripts/` — Python 3):** Builds the local dictionary database and assembles clean portable `.zip` releases.
+1. **The Fast-Path Inspector (Rust — `< 15 ms`, Zero AI):** Whenever you copy text (`Ctrl+C`), the Rust backend filters out code/URLs and checks the text locally using a memory-mapped FST lexicon (`lexicon.fst`, `< 2 ms`), a local SQLite Wiktionary database (`dict.db`), and the offline `harper-core` grammar engine (`< 10 ms`). If it spots a typo or grammar slip, a **Diff Bubble** pops up next to your pixel-art mascot.
+2. **The On-Demand AI & Tool Bench (Lazy `llama-server` or Remote API + MCP):** When you press `Ctrl+Shift+Space` to open the **Chat Drawer**, Word Gremlin wakes up a local `llama.cpp` sidecar (`127.0.0.1:8088`, auto-unloaded after `300s` idle) or calls your chosen remote API (`openrouter`, `agnes`, or `gemini`), optionally invoking stdio **MCP** (Model Context Protocol) tools for dictionary lookups, local notes, weather, or Pandora radio.
+3. **The Floating Pixel-Art Shell (`ui/` — Vanilla TypeScript + HTML5 Canvas + Vite 8):** Renders the transparent mascot overlay, magnetic-snapping panels, and standalone tool windows, while Python helper scripts (`scripts/`) build the dictionary database, compile `.wgs` skin packs, and zip clean portable releases.
 
-When you run a build, **Node** compiles the UI into `dist/`, and **Cargo** compiles the Rust code and bundles everything into `word-gremlin.exe`.
+**Single Most Important Invariant:** Word Gremlin is **local-first with zero telemetry**. Passive spellcheck, grammar checking, and Pocket TTS run 100% on your machine with `< 65 MB` idle RAM. Data leaves your host only when you explicitly configure a remote LLM provider, enable web MCP lookups (`allow_web: true`), set a weather location, stream Pandora radio, or download a model/backend.
 
 ---
 
-## 2. One-Time Windows Setup
+## 2. Prerequisites, Toolchain & Environment Setup
 
-Install these tools once (in this order). After installing, **close and reopen PowerShell** so Windows picks up the new `PATH` entries.
+Install these tools once on Windows (in this order), then **close and reopen PowerShell** so Windows refreshes `PATH`.
 
-1. **Microsoft C++ Build Tools** *(required by Rust on Windows to link `.exe` files)*
-   * Download [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/).
-   * Run the installer and check **"Desktop development with C++"**.
-2. **Rust (`rustup`)**
-   * Download and run [`rustup-init.exe`](https://rustup.rs/) and press **Enter** for the default install.
-   * This installs `rustc` (the compiler), `cargo` (the build & test tool), `rustfmt` (code formatter), and `clippy` (linter).
-3. **Node.js 24 (LTS)**
-   * Download and install **Node.js 24 LTS** from [nodejs.org](https://nodejs.org/).
-   * This installs `node` and `npm` (required for Vite 8).
-4. **Python 3**
-   * Install Python 3.10+ from [python.org](https://www.python.org/downloads/) (check **"Add Python to PATH"** during setup).
-5. **WebView2 Runtime**
-   * Already built into Windows 10 and Windows 11. If you are on an older stripped-down build, grab the Evergreen Bootstrapper from [Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/).
-
-### Sanity Check
-Open a **fresh** PowerShell window in the repo folder and run:
+| Requirement | Version / Target | Why It Is Needed |
+| :--- | :--- | :--- |
+| Microsoft C++ Build Tools | Visual Studio Build Tools (**Desktop development with C++**) | Provides `link.exe` so Rust can link native Windows `.exe` binaries. |
+| Rust (`rustup`) | `1.92+` (Edition 2024: `rustc`, `cargo`, `rustfmt`, `clippy`) | Compiles the four Rust workspace crates (`gremlin-app`, `gremlin-mcp-tools`, `gremlin-radio-mcp`, `gremlin-protocol`). |
+| Node.js | `24 LTS` (`node`, `npm`) | Runs Vite 8 frontend builds, TypeScript/Biome/Oxlint/ESLint checks, and native `node --test`. |
+| Python | `3.14+` (`python`) | Runs dictionary builder (`build_dict_db.py`), skin tools, and portable `.zip` release packaging. |
+| WebView2 Runtime | Windows 10/11 built-in (or Evergreen Bootstrapper) | Powers Tauri v2's lightweight desktop webview without bundling Chromium. |
 
 ```powershell
+# 1. Verify all five tools respond in a fresh PowerShell window
 rustc --version
 cargo --version
 node --version
 npm --version
 python --version
-```
 
-If all five print a version number without errors, you are ready to go.
-
----
-
-## 3. First-Time Repo Prep
-
-Run these two commands once after cloning or unzipping the repo:
-
-```powershell
-# 1. Install frontend packages (TypeScript, Vite, Tauri CLI)
+# 2. Install frontend packages, build the offline dictionary + FST index, and compile Rust
 npm install
-
-# 2. Build the local SQLite dictionary (dict.db) and FST lexicon index (lexicon.fst)
 python scripts/app_scripts/build_dict_db.py --out-dir assets
+cargo build --workspace
 ```
 
----
-
-## 4. Everyday App Controls
-
-Once running, the pixel-art mascot floats on your desktop and a **Word Gremlin** icon sits in your Windows system tray (bottom-right taskbar):
-
-* **Copy Text (`Ctrl+C`):** Checks the copied text locally in under 15 ms. If a typo or grammar issue is found, the **Diff Bubble** appears near the mascot.
-* **Accept Fix (`Ctrl+Shift+A` or click Accept):** Replaces your clipboard with the corrected text (and pastes it automatically if **Auto-paste** is enabled in Settings).
-* **Open / Hide Chat (`Ctrl+Shift+Space` or left-click tray icon):** Toggles the **Chat Drawer** for talking to a local `llama-server` model or a remote API (`openrouter`, `agnes`, `gemini`).
-* **Right-Click the System Tray Icon:**
-  * **Toggle Chat / HUD** — Opens or closes the Chat Drawer (and restores the overlay if it was hidden).
-  * **Hide / Show Mascot** — Temporarily hides or restores the on-screen overlay.
-  * **Open Settings & Speeds** — Opens the Settings drawer even when the Chat Drawer or mascot is hidden.
-  * **Toggle Clipboard Inspector** — Pauses or resumes automatic `Ctrl+C` checking.
-  * **Unload LLM Sidecar** — Frees GPU/RAM by stopping `llama-server` while keeping spellcheck active.
-  * **Quit Word Gremlin** — Shuts down the app, `llama-server`, and the radio daemon cleanly.
+*(First-run note: the initial `cargo` compile takes 5–10 minutes while `harper-core` and `ptts` build with optimizations. Subsequent builds reuse `target/` and finish in seconds.)*
 
 ---
 
-## 5. What Each Folder Does
+## 3. Repository Architecture & File Map
 
-| Folder | Plain-English Purpose |
+```text
+Ctrl+C Copy ──► Noise Filter ──► Tier 1 (lexicon.fst + dict.db, <2ms) ──► Tier 2 (harper-core, <10ms) ──► Diff Bubble
+                                                                                                             │
+Ctrl+Shift+Space ──► Chat Drawer ──► Tier 3 (Lazy llama-server :8088 OR OpenRouter/Agnes/Gemini) ◄───────────┘
+                          │                  │
+                          ▼                  ▼
+                 Pocket TTS (CPU)     MCP Session Pool (gremlin-mcp-tools + gremlin-radio-mcp + user stdio)
+```
+
+| Path | Plain-English Role |
 | :--- | :--- |
-| `src/` | Floating UI: mascot canvas, Diff Bubble, Chat Drawer, and Settings panels (TypeScript + CSS). |
-| `src-tauri/` | Rust desktop engine: clipboard watcher, spell/grammar engine, Pocket TTS, `llama-server` manager, tray menu, and rotating logs. |
-| `crates/gremlin-mcp-tools/` | Built-in local tool server (dictionary lookup, custom words, local notes, optional web & MET Norway weather lookup). |
-| `crates/gremlin-radio-mcp/` | Optional Pandora radio player daemon and MCP server. |
-| `crates/gremlin-protocol/` | Shared radio state and encrypted credential (`player.hash`) helpers used by both the app and radio daemon. |
-| `assets/` | Project assets: Git-tracked `assets/skins/*.wgs` skin archives plus gitignored `dict.db`, `lexicon.fst`, `pocket_tts/`, and `.kaikki/` dev data. |
-| `scripts/` | Python helper scripts to build `dict.db`, bump version numbers, author skins, and package portable `.zip` releases. |
-| `.word-gremlin/` | Local runtime data folder: `config.user.json`, `badges/`, `logs/` (`5 MiB` rotating), downloaded models, notes, and portable `dict.db`/`lexicon.fst`. |
+| `ui/` | Floating frontend: mascot canvas (`index.html`), Diff Bubble / Chat Drawer / Settings (`panels.html`), and standalone tool windows (`tool_window.html`). |
+| `crates/gremlin-app/` | Main Rust + Tauri v2 daemon: clipboard watcher, Tier 1/2 lexical engine, Pocket TTS, `llama-server` supervisor, `.wgs` skin protocol, tray menu, and `5 MiB` rotating logs. |
+| `crates/gremlin-mcp-tools/` | Built-in stdio MCP server: local dictionary, custom words, local notes, plus opt-in web dictionary, Wikipedia, geocoding, and MET Norway weather. |
+| `crates/gremlin-radio-mcp/` | Pure-Rust Pandora radio daemon (`127.0.0.1:<port>`) and stdio MCP server with machine-bound encrypted `player.hash` credentials. |
+| `crates/gremlin-protocol/` | Shared Rust types for radio state snapshots and encrypted credential files (`player.hash`, `api_keys.hash`). |
+| `assets/` | Tracked `splash.png` plus gitignored dev binaries (`skins/*.wgs`, `dict.db`, `lexicon.fst`, `pocket_tts/`, `.kaikki/`) hosted on the `assets-v1` GitHub Release. |
+| `scripts/` | Python and Node utilities (`scripts/app_scripts/` for dictionary/release/IPC checks; `scripts/skin_tools/` for pixel-art skin authoring). |
+| `.word-gremlin/` | Local runtime state directory: `config.user.json`, `logs/word-gremlin.log`, `mcp_tool_calls.log`, `badges/`, `models/`, `pocket_tts/`, and portable dictionary files. |
 
 ---
 
-## 6. Day-to-Day Dev, Test & Packaging Commands
+## 4. Plain-English Subsystem Deep Dives
 
-### Run the App in Dev Mode (Live Reload)
-```powershell
-npm run tauri dev
-```
-* **First run warning:** The very first compile takes several minutes because Cargo downloads and builds all Rust crates (including `harper-core` and `ptts`). Subsequent runs only recompile what changed and take a few seconds.
-* Editing files in `src/` hot-reloads the UI automatically. Editing `.rs` files triggers an automatic Rust rebuild.
+### 4.1 Everyday App Controls & System Tray
+Once launched, the pixel-art mascot floats on your desktop and a **Word Gremlin** icon sits in the Windows system tray (bottom-right taskbar):
 
-### Check Frontend IPC Parity, TypeScript & UI Bundle
-```powershell
-npm run check:ipc
-npm run build
-```
-`check:ipc` verifies every TypeScript `invoke()` call matches a registered Rust Tauri command; `build` runs `tsc` and `vite build` (bundles the UI into `dist/`). During `tauri build`, `scripts/app_scripts/ensure_dist.mjs` automatically skips redundant frontend rebuilds when inputs have not changed.
+- **Copy Text (`Ctrl+C`):** Inspects copied text locally in `< 15 ms` and opens the **Diff Bubble** if a typo or grammar issue is detected. URLs, file paths, JSON, and code snippets are intentionally skipped.
+- **Accept Fix (`Ctrl+Shift+A` or click Accept):** Writes the corrected text to your clipboard, restores focus to your previous foreground window, and optionally pastes it (`auto_paste_on_accept`).
+- **Open / Hide Chat (`Ctrl+Shift+Space`, double-click mascot, or left-click tray icon):** Toggles the **Chat Drawer** for local or remote LLM chat with MCP tool traces and optional weather marquee.
+- **Right-Click System Tray Menu:**
+  - **Toggle Chat / HUD** — Opens or closes the Chat Drawer (restoring the overlay if hidden).
+  - **Hide / Show Mascot** — Temporarily hides or restores the on-screen mascot overlay.
+  - **Open Settings & Speeds** — Opens the Settings drawer even when the mascot is hidden.
+  - **Toggle Clipboard Inspector** — Pauses or resumes automatic `Ctrl+C` checking.
+  - **Unload LLM Sidecar** — Immediately stops `llama-server` to reclaim GPU/RAM while keeping spellcheck active.
+  - **Quit Word Gremlin** — Cleanly terminates the app, `llama-server`, and the radio daemon (backed by a Windows Job Object so no orphan processes survive).
 
-### Check Rust Formatting, Lints & Tests
-```powershell
-# Check formatting (exits non-zero if anything needs formatting)
-cargo fmt --all -- --check
+### 4.2 Multi-Window Tauri v2 Shell & IPC Hardening
+Instead of cramming everything into one giant transparent window, Word Gremlin uses three focused Tauri webviews:
+- **`index.html` (`main.ts`):** Always-on-top mascot canvas using an OS-level mouse hook for crisp pixel hit-testing.
+- **`panels.html` (`panels.ts`):** Hosts the Diff Bubble, Chat Drawer, and Settings Drawer with magnetic edge snapping (`snap_solver.ts`) and persistent `SnapBond` clusters.
+- **`tool_window.html` (`tool_window.ts`):** Hosts standalone decorated utility windows (such as the benchmark widget via `?widget=<id>`).
 
-# Auto-format all Rust files if cargo fmt --check complained
-cargo fmt --all
+Every frontend `invoke()` call is checked against Rust's `generate_handler![]` list by `npm run check:ipc` (currently `66` frontend targets verified against `72` Rust commands), and `tauri.conf.json` enforces `withGlobalTauri: false` with an explicit Content Security Policy.
 
-# Run the strict Rust linter across all 4 workspace crates
-cargo clippy --workspace --all-targets -- -D warnings
-
-# Run all unit and stdio integration tests
-cargo test --workspace
-```
-
-### Build a Portable Release
-Build optimized release binaries (`word-gremlin.exe`, `gremlin-mcp-tools.exe`, and `gremlin-radio-mcp.exe`) and assemble a clean portable folder in `release/WordGremlin-Portable/`:
-
-```powershell
-# Creates release/WordGremlin-Portable/
-python scripts/app_scripts/package_release.py
-
-# Same as above, plus release/WordGremlin-v<version>-Portable.zip
-python scripts/app_scripts/package_release.py --zip
-```
-
-Pass `--include-model` if you also want your configured `.gguf` model bundled into the portable folder. Packaging automatically strips API keys and resets window coordinates so you never leak personal settings.
-
-### Quick Pre-Release Checklist
-Before tagging or publishing a release, run these five commands in order (use `;` rather than `&&` if chaining on one line in Windows PowerShell 5.1) and make sure all five pass:
-
-```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-npm run check:ipc
-npm run build
-```
+### 4.3 `.wgs` v1 Skins & On-Demand Pocket TTS
+- **`.wgs` Skin Archives:** Each mascot skin (`gremlin`, `sourCherry`, `kitty`, `cybernetic`) is packed into a single memory-mapped `.wgs` binary served over the custom `wgs://` protocol with header, alignment, CRC-32, and `64 MiB` Zstd decompression caps. For skin authoring, see [docs/HOW_TO_FILET_MIGNON.md](HOW_TO_FILET_MIGNON.md) and [scripts/skin_tools/README.md](../scripts/skin_tools/README.md).
+- **Offline Pocket TTS (`ptts`):** Runs neural text-to-speech in-process on CPU using GGUF-only (`q8_0` or `q4_0`) checkpoints (`english_18m_refl_2026-10` lightweight or `100m-v2` expressive). To keep portable release zips small, the app downloads only the selected GGUF checkpoint on demand into `.word-gremlin/pocket_tts/` and streams synthesized sentences gaplessly into the Web Audio queue.
 
 ---
 
-## 7. Common Gotchas & Troubleshooting
+## 5. Operator Reference (Profiles, Flags & Tuning)
 
-| Symptom | Cause | Fix |
+All runtime defaults live in [`config.default.json`](../config.default.json) and are overridden per-user in `.word-gremlin/config.user.json` (or via **Settings** in the app).
+
+| Setting (`config.default.json`) | Default | Valid Values / Units | Effect |
+| :--- | :--- | :--- | :--- |
+| `active_skin` | `"gremlin"` | `"gremlin"`, `"sourCherry"`, `"kitty"`, `"cybernetic"` | Selects the active `.wgs` mascot skin (default scales: `0.18`, `0.30`, `0.33`, `0.32`). |
+| `hotkey` / `accept_hotkey` | `CommandOrControl+Shift+Space` / `...+A` | Tauri accelerator string | Global hotkeys to toggle the Chat Drawer and accept a Diff Bubble fix. |
+| `clipboard_watch` | `true` | `true` / `false` | Enables or pauses passive `Ctrl+C` Tier 1/2 spell and grammar inspection. |
+| `auto_paste_on_accept` | `false` | `true` / `false` | Automatically sends `Ctrl+V` after restoring focus when accepting a fix. |
+| `llm.provider` | `"openrouter"` | `"local"`, `"openrouter"`, `"agnes"`, `"gemini"` | Routes Chat Drawer requests to local `llama-server` or an OpenAI-compatible remote API. |
+| `llm.active_backend` | `"vulkan"` | `"vulkan"`, `"cpu"`, `"cuda-12.4"`, `"cuda-13.5"`, `"rocm"`, `"sycl"`, `"openvino"` | Selects which `llama.cpp` backend binary runs on `127.0.0.1:8088`. |
+| `llm.model_filename` | `"Qwen3.5-2B-Q4_K_M.gguf"` | `.gguf` file in `.word-gremlin/models` | Local GGUF model loaded by `llama-server` (`ctx_size: 8192`, `max_tokens: 2048`). |
+| `llm.idle_unload_seconds` | `300` | Seconds (`>= 0`) | Auto-unloads `llama-server` after inactivity to return RSS below `65 MB`. |
+| `llm.temperature` / `top_k` / `top_p` | `0.3` / `40` / `0.9` | Float / Int / Float | Controls local LLM sampling creativity (`thinking_enabled: false`, `reasoning_budget: 384`). |
+| `mcp.enabled` / `mcp.allow_web` | `true` / `false` | `true` / `false` | Enables stdio MCP tools; `allow_web` gates web dictionary, Wikipedia, and weather tools. |
+| `tts.enabled` / `tts.auto_speak` | `false` / `false` | `true` / `false` | Enables offline Pocket TTS (`english_18m_refl_2026-10`, `quant: "q8_0"` or `"q4_0"`, `dsp_profile: "post-gen-tts"`). |
+| `radio.enabled` / `squelch_on_speak` | `false` / `true` | `true` / `false` | Enables optional Pandora radio MCP (`provider: "pandora"`) and ducks volume while TTS speaks. |
+| `theme_color.hue_cycle` | `false` | `true` / `false` (`cycle_seconds: 20`) | Cycles `--gremlin-*` UI accent colors smoothly around the HSV wheel (default `hue: 199`). |
+
+---
+
+## 6. Detailed Use Cases & Copy-Paste Recipes
+
+1. **First Verified Dev Run (Live Reload):**
+   ```powershell
+   npm run tauri dev
+   ```
+   *Expected result:* Vite compiles `ui/` and Cargo launches the floating mascot + system tray icon. Copy a misspelled sentence (`Ctrl+C`) to confirm the Diff Bubble pops up in `< 15 ms`.
+2. **Switch Between Local `llama-server` and Remote APIs (In-App):**
+   Open **Settings → LLM & Models**:
+   - *Offline local mode:* Pick `vulkan` (GPU) or `cpu`, click install to fetch `llama-server`, download a `.gguf` model into `.word-gremlin/models`, and set provider to **Local**.
+   - *Remote API mode:* Select **OpenRouter** (`openrouter/free`), **Agnes AI** (`agnes-3.0-flash`), or **Google Gemini** (`gemini-3.5-flash-lite`) and save your API key.
+3. **Build a Clean Portable Windows `.zip` Release:**
+   ```powershell
+   python scripts/app_scripts/package_release.py --zip
+   ```
+   *Expected result:* Produces `release/WordGremlin-Portable/` plus `release/WordGremlin-v0.1.6-Portable.zip` and its `.sha256` checksum sidecar (automatically stripping API keys and resetting window coordinates). Pass `--include-model` to bundle the configured `.gguf` file.
+4. **Refresh Static `assets-v1` Skins or Dictionary Without Re-Quantizing TTS:**
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\app_scripts\pack_ci_assets.py --skip-quantize
+   .\scripts\app_scripts\upload_ci_assets.ps1
+   ```
+5. **Inspect Runtime Logs or Run Full Pre-PR Verification Gates:**
+   ```powershell
+   # Tail the last 40 lines of the 5 MiB rotating runtime log
+   Get-Content .word-gremlin/logs/word-gremlin.log -Tail 40
+   ```
+   For the complete Rust, TypeScript, IPC parity, and Python lint/test gate suite, run the canonical commands in [CONTRIBUTING.md — Required Local Gates](../CONTRIBUTING.md#required-local-gates).
+
+---
+
+## 7. Troubleshooting & Quick Fixes
+
+| Symptom | Root Cause | Fix |
 | :--- | :--- | :--- |
 | `error: linker 'link.exe' not found` | Missing Windows C++ linker | Open Visual Studio Installer and install **Desktop development with C++**. |
-| `'cargo' is not recognized` | `PATH` not refreshed | Close and reopen PowerShell after running `rustup-init.exe`. |
-| Spellcheck bubble never triggers / `dict.db` missing | Dictionary hasn't been built yet | Run `python scripts/app_scripts/build_dict_db.py --out-dir assets`. Note that URLs, file paths, JSON, and code snippets are intentionally ignored. |
-| First `cargo` build takes 5–10 minutes | Compiling `harper-core` and `ptts` with optimizations | Normal on the first run; Cargo caches the compiled artifacts in `target/` for future builds. |
-| `npm run build` fails with `Cannot find module` | `node_modules/` missing or stale | Run `npm install` again. |
-| Hid the mascot and can't find Settings | `#overlay-root` is hidden | Right-click the **Word Gremlin** tray icon and click **Open Settings & Speeds**—it restores the overlay and opens Settings automatically. |
-| Chat says no model or `llama-server` is missing | No local backend/model installed yet | Open **Settings → LLM & Models** to install a backend (`vulkan` or `cpu`) and download a model, or switch to a remote API provider. |
-| Need to inspect runtime or tool logs | Diagnostics needed | Check `.word-gremlin/logs/word-gremlin.log` (`5 MiB` size-capped rotating log) and `.word-gremlin/mcp_tool_calls.log` for MCP tool call history. |
+| `'cargo' is not recognized` | `PATH` not refreshed after `rustup` install | Close and reopen PowerShell after running `rustup-init.exe`. |
+| Diff Bubble never triggers / `dict.db` missing | Dictionary index has not been built yet (or copied text is code/URL) | Run `python scripts/app_scripts/build_dict_db.py --out-dir assets`. Remember URLs, file paths, JSON, and code snippets are intentionally ignored. |
+| First `cargo` build takes 5–10 minutes | Compiling `harper-core` and `ptts` with optimizations | Normal on the first run; Cargo caches compiled artifacts in `target/` for future builds. |
+| `npm run build` fails with `Cannot find module` | `node_modules/` missing or out of date | Run `npm install` again in the repository root. |
+| Hid the mascot and cannot find Settings | Mascot overlay is hidden | Right-click the **Word Gremlin** system tray icon and choose **Open Settings & Speeds**—it restores the overlay and opens Settings automatically. |
+| Chat says no model or `llama-server` is missing | No local backend or GGUF model installed yet | Open **Settings → LLM & Models** to install `vulkan` or `cpu` and download a model, or switch to a remote provider (`openrouter`, `agnes`, `gemini`). |
+| Need to inspect runtime or MCP tool errors | Diagnostics required | Check `.word-gremlin/logs/word-gremlin.log` (`5 MiB` rotating log) and `.word-gremlin/mcp_tool_calls.log`. |
+
+---
+
+## 8. Format Note (`REM-SPEC-001`)
+
+This repository maintains paired `docs/REMEDIAL.md` (diff-friendly text) and [`docs/REMEDIAL.html`](REMEDIAL.html) (illustrated zero-JS visual companion) onboarding guides. Update both files in the same pass whenever commands, defaults, versions, or measured figures change.

@@ -67,16 +67,16 @@ export class ConfigDrawer {
       return;
     }
     if (this.pinnedPos) {
-      const w = this.el.offsetWidth || 344;
-      const h = this.el.offsetHeight || 480;
+      const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 344;
+      const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 480;
       const clampedX = Math.max(8, Math.min(this.pinnedPos[0], window.innerWidth - w - 8));
       const clampedY = Math.max(8, Math.min(this.pinnedPos[1], window.innerHeight - h - 8));
       this.el.style.left = `${clampedX}px`;
       this.el.style.top = `${clampedY}px`;
       return;
     }
-    const w = this.el.offsetWidth || 344;
-    const h = this.el.offsetHeight || 480;
+    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 344;
+    const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 480;
     let left = ox + 140;
     let top = Math.max(8, Math.min(oy - 80, window.innerHeight - h - 8));
     if (chatRect) {
@@ -127,9 +127,8 @@ export class ConfigDrawer {
       return;
     }
     if (this.aboutTitleEl) {
-      this.aboutTitleEl.textContent = this.currentVersion
-        ? `Word Gremlin ${this.currentVersion}`
-        : "Word Gremlin";
+      this.aboutTitleEl.textContent =
+        this.currentVersion !== "" ? `Word Gremlin ${this.currentVersion}` : "Word Gremlin";
     }
     this.aboutOverlayEl.classList.remove("hidden");
   }
@@ -252,7 +251,7 @@ export class ConfigDrawer {
     versionBadge.className = "config-version";
     versionBadge.title = "Credits & Thank You";
     versionBadge.onclick = () => {
-      if (this.aboutOverlayEl?.classList.contains("hidden")) {
+      if (this.aboutOverlayEl?.classList.contains("hidden") === true) {
         this.showAbout();
       } else {
         this.hideAbout();
@@ -359,9 +358,8 @@ export class ConfigDrawer {
     head.className = "about-header";
     const title = document.createElement("span");
     title.className = "chat-title";
-    title.textContent = this.currentVersion
-      ? `Word Gremlin ${this.currentVersion}`
-      : "Word Gremlin";
+    title.textContent =
+      this.currentVersion !== "" ? `Word Gremlin ${this.currentVersion}` : "Word Gremlin";
     this.aboutTitleEl = title;
 
     const closeBtn = document.createElement("button");
@@ -492,8 +490,8 @@ export class ConfigDrawer {
       if (!this.dragging) {
         return;
       }
-      const w = this.el.offsetWidth || 344;
-      const h = this.el.offsetHeight || 480;
+      const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 344;
+      const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 480;
       const prevLeft = this.pinnedPos ? this.pinnedPos[0] : origLeft;
       const prevTop = this.pinnedPos ? this.pinnedPos[1] : origTop;
       let nextLeft = Math.round(

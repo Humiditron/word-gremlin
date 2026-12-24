@@ -13,16 +13,17 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+#[cfg(not(windows))]
+use std::time::Duration;
+
 use clipboard::{ClipboardSentinel, spawn_clipboard_watcher};
 use config::{AppConfig, resolve_dict_db_path, resolve_lexicon_fst_path, resolve_skins_dirs};
 use lexical::LexicalEngine;
 use serde::{Deserialize, Serialize};
 use sidecar::{SidecarSupervisor, spawn_idle_reaper};
 use skins::SkinManager;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-#[cfg(not(windows))]
-use std::time::Duration;
 use tauri::{
     Emitter, Manager, State,
     menu::{MenuBuilder, MenuItemBuilder},
@@ -56,16 +57,17 @@ fn virtual_screen_bounds() -> Option<(i32, i32, u32, u32)> {
         SM_YVIRTUALSCREEN,
     };
     // SAFETY: GetSystemMetrics takes integer constants and returns screen metrics.
-    unsafe {
-        let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-        if w > 0 && h > 0 {
-            Some((x, y, w as u32, h as u32))
-        } else {
-            None
-        }
+    let x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    // SAFETY: GetSystemMetrics takes integer constants and returns screen metrics.
+    let y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    // SAFETY: GetSystemMetrics takes integer constants and returns screen metrics.
+    let w = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    // SAFETY: GetSystemMetrics takes integer constants and returns screen metrics.
+    let h = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    if w > 0 && h > 0 {
+        Some((x, y, w as u32, h as u32))
+    } else {
+        None
     }
 }
 
@@ -94,6 +96,7 @@ pub(crate) struct AppState {
     pub shutdown: Arc<AtomicBool>,
     pub shutdown_notify: Arc<tokio::sync::Notify>,
     pub worker_handles: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    pub async_handles: Arc<Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>>,
     pub config: Mutex<AppConfig>,
     pub lexical: Arc<Mutex<LexicalEngine>>,
     pub skins: Arc<Mutex<SkinManager>>,
@@ -316,6 +319,14 @@ pub(crate) fn track_worker_handle(
     }
 }
 
+fn abort_async_handles(handles: &Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>) {
+    if let Ok(mut guard) = handles.lock() {
+        for handle in guard.drain(..) {
+            handle.abort();
+        }
+    }
+}
+
 fn join_worker_handles(handles: &Mutex<Vec<std::thread::JoinHandle<()>>>) {
     let drained = match handles.lock() {
         Ok(mut guard) => std::mem::take(&mut *guard),
@@ -394,6 +405,10 @@ mod win_hittest {
         panels_drag_ref: Arc<Mutex<bool>>,
         shutdown: Arc<AtomicBool>,
     ) {
+        #[expect(
+            clippy::multiple_unsafe_ops_per_block,
+            reason = "Sequential Win32 event, WH_MOUSE_LL hook, and message-pump lifecycle"
+        )]
         // SAFETY: Creates a Win32 auto-reset event (cleared before CloseHandle) and pumps
         // WH_MOUSE_LL on a dedicated non-blocking thread so hit-testing never stalls mouse input.
         unsafe {
@@ -607,6 +622,8 @@ fn main() {
     let shutdown_notify = Arc::new(tokio::sync::Notify::new());
     let worker_handles = Arc::new(Mutex::new(Vec::new()));
     let worker_handles_setup = Arc::clone(&worker_handles);
+    let async_handles = Arc::new(Mutex::new(Vec::new()));
+    let async_handles_setup = Arc::clone(&async_handles);
     let shutdown_notify_setup = Arc::clone(&shutdown_notify);
     let hit_rects = Arc::new(Mutex::new(Vec::new()));
     let is_dragging = Arc::new(Mutex::new(false));
@@ -617,17 +634,18 @@ fn main() {
         shutdown: Arc::clone(&shutdown),
         shutdown_notify: Arc::clone(&shutdown_notify),
         worker_handles: Arc::clone(&worker_handles),
+        async_handles: Arc::clone(&async_handles),
         config: Mutex::new(cfg),
-        lexical: lexical.clone(),
+        lexical: Arc::clone(&lexical),
         skins,
-        clipboard: clipboard.clone(),
-        sidecar: sidecar.clone(),
+        clipboard: Arc::clone(&clipboard),
+        sidecar: Arc::clone(&sidecar),
         tts,
         startup_alert: startup_alert.clone(),
-        hit_rects: hit_rects.clone(),
-        is_dragging: is_dragging.clone(),
-        panels_hit_rects: panels_hit_rects.clone(),
-        panels_is_dragging: panels_is_dragging.clone(),
+        hit_rects: Arc::clone(&hit_rects),
+        is_dragging: Arc::clone(&is_dragging),
+        panels_hit_rects: Arc::clone(&panels_hit_rects),
+        panels_is_dragging: Arc::clone(&panels_is_dragging),
     };
 
     let builder = tauri::Builder::default()
@@ -779,11 +797,11 @@ fn main() {
                 configure_overlay_window(&main_win, &handle, &shutdown, "Main");
                 spawn_hittest_worker(
                     main_win,
-                    hit_rects.clone(),
-                    is_dragging.clone(),
+                    Arc::clone(&hit_rects),
+                    Arc::clone(&is_dragging),
                     panels_win,
-                    panels_hit_rects.clone(),
-                    panels_is_dragging.clone(),
+                    Arc::clone(&panels_hit_rects),
+                    Arc::clone(&panels_is_dragging),
                     Arc::clone(&shutdown),
                 );
             }
@@ -851,7 +869,7 @@ fn main() {
             let badges_dir = config::resolve_data_dir().join("badges");
             let _ = std::fs::create_dir_all(&badges_dir);
             badges::spawn_badge_watcher(handle.clone(), badges_dir, Arc::clone(&shutdown));
-            commands::weather::spawn_weather_refresh_loop(
+            let weather_handle = commands::weather::spawn_weather_refresh_loop(
                 handle.clone(),
                 Arc::clone(&shutdown),
                 Arc::clone(&shutdown_notify_setup),
@@ -860,12 +878,16 @@ fn main() {
                 spawn_radio_autostart(&worker_handles_setup, radio_cfg);
             }
             spawn_clipboard_watcher(handle, clipboard, lexical, Arc::clone(&shutdown));
-            spawn_idle_reaper(
-                sidecar.clone(),
+            let reaper_handle = spawn_idle_reaper(
+                Arc::clone(&sidecar),
                 idle_ttl,
                 Arc::clone(&shutdown),
                 shutdown_notify_setup,
             );
+            if let Ok(mut handles) = async_handles_setup.lock() {
+                handles.push(weather_handle);
+                handles.push(reaper_handle);
+            }
             Ok(())
         });
 
@@ -883,6 +905,7 @@ fn main() {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.shutdown.store(true, Ordering::Relaxed);
                 state.shutdown_notify.notify_waiters();
+                abort_async_handles(&state.async_handles);
                 state.sidecar.stop();
                 clipboard::signal_clipboard_shutdown();
                 signal_hittest_shutdown();

@@ -12,9 +12,10 @@
 //! Audio input and output: port of `pocket_tts/data/audio.py` and
 //! `pocket_tts/data/audio_utils.py`.
 
-use anyhow::{Context, Result};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
+
+use anyhow::{Context, Result};
 
 /// Reads an audio file as mono samples, averaging the channels, and its sample rate.
 ///

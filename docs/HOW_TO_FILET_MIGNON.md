@@ -79,26 +79,9 @@ Before running `build_skins.py`, make sure `work\staged\<skin_id>\` contains `sk
 - **Useful optional flags:** `--skin cybernetic` (target one skin), `--skip-pack` (stop after updating `work\staged\<skin>\sprites\`), `--pad 16` (autocrop padding), `--force-extract`, `--force-matte`.
 - **QA artifacts:** Check `work\ab_tests\<skin>\align\` for Frame-1 Before/After magenta/cyan onion-skins, per-state preview GIFs, and `align_metrics.json`.
 
-### 2. Build & Upload CI Assets (`pack_ci_assets.py` + `upload_ci_assets.ps1`)
+### 2. Publish Updated Skins & Build a Release
 
-```powershell
-# Build release\ci-assets\ (skins.zip, dict.db.zst, lexicon.fst, pocket_tts.zip, SHA256SUMS.txt)
-.\.venv\Scripts\python.exe scripts\app_scripts\pack_ci_assets.py --skip-quantize
-
-# Preview staged upload list (dry run)
-.\scripts\app_scripts\upload_ci_assets.ps1 -DryRun
-
-# Upload to GitHub Release assets-v1 (--clobber)
-.\scripts\app_scripts\upload_ci_assets.ps1
-```
-
-- **What `--skip-quantize` does:** Skips Pocket TTS GGUF conversion (`model.safetensors` -> `model.q8.gguf` / `model.q4.gguf` via `ptts`) and requires pre-built `.gguf` files already on disk. Pass `--skip-quantize` whenever you are only rebuilding skins or dictionary assets so the script runs fast without checking TTS quantization. Omit it (or pass `--force-quantize`) only when updating Pocket TTS voice checkpoints.
-
-### 3. Build Portable App Release (`package_release.py`)
-
-```powershell
-.\.venv\Scripts\python.exe scripts\app_scripts\package_release.py --zip
-```
+After `build_skins.py` writes fresh `assets\skins\<id>.wgs` archives, follow **[README.md — Running & Packaging](../README.md#running--packaging)** to stage and upload `assets-v1` (`pack_ci_assets.py --skip-quantize` + `upload_ci_assets.ps1`) and assemble the portable bundle (`package_release.py --zip`).
 
 ## Individual Tool Recipes (When Needed)
 
@@ -143,18 +126,6 @@ Targets only specific broken frames. Use `--white-only` strictly for fast `$0.03
   --skip-alpha-clamp --presets 00_norm_only,03b_chan_16_b8 --skip-wgs
 ```
 
-## Canonical Workspace Layout (`SPEC-WORK-001 v3.0.0`)
+## Workspace Layout
 
-| Directory | Purpose |
-| :--- | :--- |
-| `work/archive/` | Cold backups of retired workspaces (`src_skin_legacy_2026-12-23.zip`) |
-| `work/src_skin/<skin_id>/reference/` | Concept art or character sheet (Stage 1 input) |
-| `work/src_skin/<skin_id>/masters/` | `master_white.png`, `master_green.png`, `master_meta.json` (Stage 1 output / Stage 2A input) |
-| `work/src_skin/<skin_id>/videos/` | Raw 720p green-screen `<state>_green.mp4` clips (Stage 2A output / `build_skins.py` input) |
-| `work/src_skin/<skin_id>/frame_picks.json` | Optional per-state exact 0-based frame indices (1..=32; seeded by `make_contact_sheet.py`, authoritative in `build_skins.py`) |
-| `work/src_skin/<skin_id>/key_color/{green,white,black,alphas}/` | Extracted green frames (`f1..fN.png` + `.extracted_frames.json`), Agnes `#FFFFFF`/`#000000` passes, and true B&W RGBA mattes |
-| `work/src_skin/<skin_id>/previews/{gif,png}/` | Matting preview GIFs, glance strips, and numbered `<state>_contact_sheet.png` pickers |
-| `work/src_skin/<skin_id>/exports/<state>/1..N.png` | Auto-aligned, autocropped, clamped, undithered stage masters |
-| `work/staged/<skin_id>/` | Pack-ready `skin.json` (behavioral metadata only), `theme.css`, `voice/`, and clean undithered `sprites/<state>/1..N.png` |
-| `work/ab_tests/<skin_id>/` | Ephemeral alignment onion-skins, A/B proofs, and surgical edits |
-| `assets/skins/<skin_id>.wgs` | Final hot-reloadable `.wgs` v1 binary archive |
+For the complete `work/` directory layout and path contract (`SPEC-WORK-001 v3.0.0`), see [`docs/specs/SPEC-WORK-001.md`](specs/SPEC-WORK-001.md).

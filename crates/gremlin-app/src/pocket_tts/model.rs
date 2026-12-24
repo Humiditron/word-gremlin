@@ -13,6 +13,19 @@
 //! xn-ptts: loading a config's weights, conditioning on a voice, and generating audio chunk by
 //! chunk while a second thread decodes it.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::TryRecvError;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use ptts::flow_lm::{FlowLMState, StepInput};
+use ptts::transformer::{LayerAttentionState, StreamingMHAState, StreamingTransformerState};
+use ptts::tts_model::{MimiEnc, TTSModel, TTSState};
+use xn::{BackendQ, Tensor, WithDTypeF};
+
 use crate::pocket_tts::audio;
 use crate::pocket_tts::config::{Config, FlowType, Origin};
 use crate::pocket_tts::defaults;
@@ -23,17 +36,6 @@ use crate::pocket_tts::rng::NoiseRng;
 use crate::pocket_tts::text::{TextOptions, prepare_text_prompt, split_into_best_sentences};
 use crate::pocket_tts::tokenizer::{SharedTokenizer, Tokenizer};
 use crate::pocket_tts::weights::{self, SafetensorsFile, WeightFiles};
-use anyhow::{Context, Result, bail};
-use ptts::flow_lm::{FlowLMState, StepInput};
-use ptts::transformer::{LayerAttentionState, StreamingMHAState, StreamingTransformerState};
-use ptts::tts_model::{MimiEnc, TTSModel, TTSState};
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::TryRecvError;
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
-use xn::{BackendQ, Tensor, WithDTypeF};
 
 /// The backends this binary runs on: the CPU, with f32 or int8 weights.
 pub trait CpuBackend: BackendQ<B = xn::CpuDevice> {}
@@ -212,7 +214,7 @@ impl<Q: CpuBackend> TtsModel<Q> {
         let weights = weights::load(&weight_files)?;
         let model = TTSModel::<Q>::load(
             &weights.vb,
-            Box::new(SharedTokenizer(tokenizer.clone())),
+            Box::new(SharedTokenizer(Arc::clone(&tokenizer))),
             &ptts_config,
             &HashMap::new(),
         )?;

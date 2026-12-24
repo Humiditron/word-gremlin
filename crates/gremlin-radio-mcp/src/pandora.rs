@@ -11,13 +11,15 @@
 
 //! Pure-Rust Pandora JSON API client ported from `libpiano` (`pianobar`: <https://codeberg.org/purplesym/pianobar>).
 
-use crate::blowfish::Blowfish;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
+
+use crate::blowfish::Blowfish;
 
 const RPC_BASE: &str = "https://tuner.pandora.com/services/json/";
 const PARTNER_USER: &str = "android";
@@ -579,7 +581,8 @@ mod tests {
             (reqwest::StatusCode::OK, json!({"stat": "ok", "result": {}}).to_string()),
         ]));
 
-        let mut client = PandoraClient::with_transport(transport.clone());
+        let mut client =
+            PandoraClient::with_transport(Arc::clone(&transport) as Arc<dyn PandoraTransport>);
         assert!(!client.is_logged_in());
         client
             .login("listener@example.com", "secret")

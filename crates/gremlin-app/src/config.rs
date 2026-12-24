@@ -11,7 +11,6 @@
 
 //! Persistent application configuration and path resolution.
 
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
@@ -19,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 
 /// Coalesce window for [`AppConfig::save_debounced`] background writes.
 pub const CONFIG_SAVE_DEBOUNCE_MS: u64 = 150;
@@ -911,7 +912,10 @@ fn clean_json_float(val: &serde_json::Value) -> serde_json::Value {
             }
             serde_json::Value::Object(out)
         }
-        _ => val.clone(),
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => val.clone(),
     }
 }
 
@@ -1119,9 +1123,10 @@ impl AppConfig {
             current_val
         };
 
-        let mut out_map = match diff_val {
-            serde_json::Value::Object(map) => map,
-            _ => serde_json::Map::new(),
+        let mut out_map = if let serde_json::Value::Object(map) = diff_val {
+            map
+        } else {
+            serde_json::Map::new()
         };
         out_map.insert(
             "saved_at".to_string(),

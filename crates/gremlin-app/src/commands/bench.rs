@@ -12,6 +12,12 @@
 //! Tauri IPC commands for in-app runtime TTS, local LLM (`llama.cpp`), and E2E benchmarks
 //! with hardware identification and verifiable structured metric tables.
 
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+use serde::Serialize;
+use tauri::State;
+
 use crate::AppState;
 use crate::commands::tts::active_skin_voice_info;
 use crate::config::{LlmConfig, TtsConfig};
@@ -20,10 +26,6 @@ use crate::expressive_tts::tags::parse_tagged_stream;
 use crate::sidecar::LlmReplyMetrics;
 use crate::skins::ExpressiveVoicePackBytes;
 use crate::tts::{SpeakContext, TtsError, TtsStreamEvent, TtsSupervisor};
-use serde::Serialize;
-use std::sync::OnceLock;
-use std::time::Instant;
-use tauri::State;
 
 const EXPRESSIVE_BENCH_SCRIPT: &str = "\
 [<excited 80%, happy 20%> Whoa, that actually compiled on the first try!]
@@ -497,7 +499,7 @@ pub async fn bench_run_tts(
     let hw = build_hardware_info(&active_skin, &tts_cfg, &llm_cfg, expressive_pack.as_ref());
     let _ = on_event.send(BenchEvent::Environment { hw: Box::new(hw) });
 
-    let supervisor = state.tts.clone();
+    let supervisor = Arc::clone(&state.tts);
     tokio::task::spawn_blocking(move || {
         let suite_t0 = Instant::now();
         let mut row_count = 0usize;
@@ -941,7 +943,7 @@ pub async fn bench_run_e2e(
     );
 
     send_progress(&on_event, "Step 2/2", "Streaming synthesized TTS audio...");
-    let supervisor = state.tts.clone();
+    let supervisor = Arc::clone(&state.tts);
     let on_event_clone = on_event.clone();
     let tts_metrics = tokio::task::spawn_blocking(move || {
         let mut cfg = tts_cfg;

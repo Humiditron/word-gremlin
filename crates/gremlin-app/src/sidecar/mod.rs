@@ -11,10 +11,6 @@
 
 //! Sidecar LLM supervisor, MCP tool-call logging, and idle reaper.
 
-use crate::config::{AppConfig, ConfigError, IdleSeconds, resolve_data_dir};
-use crate::logging::MAX_LOG_BYTES;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::future::Future;
@@ -25,8 +21,14 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 use tracing::Instrument;
+
+use crate::config::{AppConfig, ConfigError, IdleSeconds, resolve_data_dir};
+use crate::logging::MAX_LOG_BYTES;
 
 mod chat;
 mod installer;
@@ -686,7 +688,7 @@ pub fn spawn_idle_reaper(
     ttl_seconds: IdleSeconds,
     shutdown: Arc<AtomicBool>,
     shutdown_notify: Arc<tokio::sync::Notify>,
-) {
+) -> tauri::async_runtime::JoinHandle<()> {
     let ttl = IdleSeconds::new(ttl_seconds.get()).as_duration();
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(5));
@@ -704,5 +706,5 @@ pub fn spawn_idle_reaper(
                 }
             }
         }
-    });
+    })
 }

@@ -169,7 +169,7 @@ def load_image_lab(path: Path) -> tuple[np.ndarray, np.ndarray, bool]:
 
 
 def soft_rolloff_highlights(
-    lightness: np.ndarray, knee: float = 95.0, ceiling: float = 100.0
+    lightness: np.ndarray, *, knee: float = 95.0, ceiling: float = 100.0
 ) -> np.ndarray:
     """Compress lightness values above ``knee`` smoothly toward ``ceiling``."""
     out = lightness.copy()

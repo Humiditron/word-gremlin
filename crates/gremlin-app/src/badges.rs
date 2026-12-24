@@ -11,13 +11,14 @@
 
 //! Event-driven external badge and radio state file watcher.
 
-use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
-use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 const STALE_BADGE_MS: u64 = 6 * 60 * 60 * 1000;

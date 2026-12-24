@@ -15,10 +15,12 @@
 //! The model is trained on single sentences, so long inputs are split on sentence boundaries and
 //! regrouped into chunks that fit `max_tokens`.
 
+use std::collections::{BTreeMap, HashSet};
+
+use anyhow::{Result, bail};
+
 use crate::pocket_tts::config::Config;
 use crate::pocket_tts::tokenizer::Tokenizer;
-use anyhow::{Result, bail};
-use std::collections::{BTreeMap, HashSet};
 
 pub trait TextTokenizer {
     fn encode(&self, text: &str) -> Result<Vec<u32>>;

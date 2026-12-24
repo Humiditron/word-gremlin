@@ -6,11 +6,15 @@ __all__ = [
     "AGNES_MODEL",
     "BLACK_PROMPT",
     "WHITE_PROMPT",
+    "AgnesImageItem",
+    "AgnesImageResponse",
+    "PreviewSpec",
     "build_strip_and_gif",
     "call_agnes_edit",
     "detect_mime",
     "load_agnes_api_key",
     "main",
+    "parse_agnes_image_payload",
     "parse_args",
     "rgba_to_gif_frame",
 ]
@@ -31,6 +35,7 @@ from pathlib import Path
 import numpy as np
 from extract import extract_alpha_two_pass
 from PIL import Image
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 AGNES_ENDPOINT = "https://apihub.agnes-ai.com/v1/images/generations"
 AGNES_MODEL = "agnes-image-2.5-flash"
@@ -55,6 +60,59 @@ class PreviewSpec:
     cell_w: int = 180
     cell_h: int = 320
     fps: int = 6
+
+
+class AgnesImageItem(BaseModel):
+    """Single image item returned by the Agnes image generation endpoint."""
+
+    model_config = ConfigDict(frozen=True)
+
+    b64_json: str | None = None
+    url: str | None = None
+
+
+class AgnesImageResponse(BaseModel):
+    """Validated top-level response payload from the Agnes image endpoint."""
+
+    model_config = ConfigDict(frozen=True)
+
+    data: list[AgnesImageItem] = Field(default_factory=list)
+
+
+def parse_agnes_image_payload(body: str, *, label: str) -> bytes:
+    """Validate an Agnes JSON response and decode or fetch its image bytes.
+
+    Args:
+        body: Raw UTF-8 JSON response body from the Agnes endpoint.
+        label: Short label included in error diagnostics.
+
+    Returns:
+        Decoded raw image bytes.
+
+    Raises:
+        RuntimeError: If JSON validation fails, fields are missing, or URL scheme is unsupported.
+    """
+    try:
+        parsed = AgnesImageResponse.model_validate_json(body)
+    except ValidationError as exc:
+        raise RuntimeError(
+            f"FAIL: {label} returned malformed JSON payload: {body[:400]}"
+        ) from exc
+
+    if not parsed.data:
+        raise RuntimeError(f"FAIL: {label} returned empty data array: {body[:400]}")
+
+    item = parsed.data[0]
+    if item.b64_json:
+        return base64.b64decode(item.b64_json)
+    if item.url:
+        if not item.url.startswith(("https://", "http://")):
+            raise RuntimeError(
+                f"FAIL: {label} returned unsupported URL scheme: {item.url}"
+            )
+        with urllib.request.urlopen(item.url, timeout=120) as dl:
+            return dl.read()
+    raise RuntimeError(f"FAIL: {label} missing b64_json and url: {body[:400]}")
 
 
 def _atomic_write_bytes(dst: Path, data: bytes) -> None:
@@ -178,21 +236,7 @@ def call_agnes_edit(
         err_body = exc.read().decode("utf-8", errors="replace")[:500]
         raise RuntimeError(f"FAIL: {label} HTTP {exc.code}: {err_body}") from exc
 
-    data = json.loads(body)
-    item = (data.get("data") or [{}])[0]
-    if item.get("b64_json"):
-        out_bytes = base64.b64decode(item["b64_json"])
-    elif item.get("url"):
-        dl_url = str(item["url"])
-        if not dl_url.startswith(("https://", "http://")):
-            raise RuntimeError(
-                f"FAIL: {label} returned unsupported URL scheme: {dl_url}"
-            )
-        with urllib.request.urlopen(dl_url, timeout=120) as dl:
-            out_bytes = dl.read()
-    else:
-        raise RuntimeError(f"FAIL: {label} missing b64_json and url: {body[:400]}")
-
+    out_bytes = parse_agnes_image_payload(body, label=label)
     elapsed_ms = round((time.perf_counter() - t0) * 1000)
     return out_bytes, elapsed_ms
 
@@ -439,6 +483,16 @@ def _process_state(
     print(f"PASS: [{state}] Preview GIF -> {gif_out}{extra}")
 
 
+def _count_pending_calls(jobs: list[tuple[str, list[Path]]], alphas_root: Path) -> int:
+    pending = 0
+    for st, fs in jobs:
+        state_dir = alphas_root / st
+        for fp in fs:
+            if not (state_dir / fp.name).is_file():
+                pending += 2
+    return pending
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run Agnes B&W matting across one or all states of a skin.
 
@@ -453,12 +507,7 @@ def main(argv: list[str] | None = None) -> int:
     skin_root = work_root / "src_skin" / args.skin_id
     jobs, total_calls = _collect_jobs(skin_root / "key_color" / "green", args)
     if args.skip_existing:
-        pending_calls = sum(
-            2
-            for st, fs in jobs
-            for fp in fs
-            if not (skin_root / "key_color" / "alphas" / st / fp.name).is_file()
-        )
+        pending_calls = _count_pending_calls(jobs, skin_root / "key_color" / "alphas")
     else:
         pending_calls = total_calls
 

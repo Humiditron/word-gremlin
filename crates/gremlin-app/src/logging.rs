@@ -11,14 +11,16 @@
 
 //! Structured logging initialization writing size-capped (`5 MiB`) rotating logs to `.word-gremlin/logs/`.
 
-use crate::config::resolve_data_dir;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, fmt};
+
+use crate::config::resolve_data_dir;
 
 /// Maximum size in bytes (`5 MiB`) before rotating `word-gremlin.log` to `word-gremlin.log.1`.
 pub const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;

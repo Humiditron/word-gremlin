@@ -382,7 +382,7 @@ export class BenchWidget implements PanelWidget {
     this.mdRows.push(cols);
     this.copyBtn.disabled = false;
 
-    if (detail) {
+    if (detail !== undefined && detail !== "") {
       const note = document.createElement("div");
       note.className = "bench-row-detail";
       const strong = document.createElement("strong");

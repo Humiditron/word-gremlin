@@ -11,17 +11,19 @@
 
 //! Mascot `.wgs` skin archive discovery, strict validation, and URI routing.
 
-use crate::expressive_tts::{SkinFxConfig, resolve_skin_fx_slot};
-#[cfg(test)]
-use crate::wgs::FLAG_HAS_EXPRESSIVE_VOICE;
-use crate::wgs::WgsArchive;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::expressive_tts::{SkinFxConfig, resolve_skin_fx_slot};
+#[cfg(test)]
+use crate::wgs::FLAG_HAS_EXPRESSIVE_VOICE;
+use crate::wgs::WgsArchive;
 
 fn collect_wgs_skin_ids(dir: &Path, ids: &mut Vec<String>) {
     let Ok(entries) = fs::read_dir(dir) else {

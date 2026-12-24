@@ -13,12 +13,6 @@
 //! Tauri IPC handlers for weather location settings, OpenStreetMap Nominatim geocoding,
 //! and background MET Norway (`api.met.no`) badge refreshes.
 
-use crate::AppState;
-#[cfg(test)]
-use crate::config::AppPaths;
-use crate::config::{AppConfig, resolve_data_dir};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -26,8 +20,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::Notify;
+
+use crate::AppState;
+#[cfg(test)]
+use crate::config::AppPaths;
+use crate::config::{AppConfig, resolve_data_dir};
 
 const NOMINATIM_ENDPOINT: &str = "https://nominatim.openstreetmap.org/search";
 const MET_FORECAST_ENDPOINT: &str = "https://api.met.no/weatherapi/locationforecast/2.0/compact";
@@ -474,7 +476,7 @@ pub fn spawn_weather_refresh_loop(
     app_handle: AppHandle,
     shutdown: Arc<AtomicBool>,
     shutdown_notify: Arc<Notify>,
-) {
+) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         // Brief startup delay so the overlay window paints before background network I/O.
         tokio::select! {
@@ -492,7 +494,7 @@ pub fn spawn_weather_refresh_loop(
                 () = shutdown_notify.notified() => break,
             }
         }
-    });
+    })
 }
 
 /// Returns the persisted weather settings snapshot.

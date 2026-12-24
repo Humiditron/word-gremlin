@@ -11,12 +11,14 @@
 
 //! Memory-mapped reader and strict validator for Word Gremlin Skin (`.wgs` v1) archives.
 
-use crate::skins::SkinError;
-use memmap2::Mmap;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+
+use memmap2::Mmap;
+
+use crate::skins::SkinError;
 
 pub const WGS_MAGIC: &[u8; 8] = b"WGSKIN\x00\x01";
 #[expect(dead_code, reason = "Part of the .wgs v1 binary format specification")]

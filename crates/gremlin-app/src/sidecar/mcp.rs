@@ -11,10 +11,6 @@
 
 //! Persistent stdio MCP session pool, tool discovery, and invocation.
 
-use crate::config::{AppConfig, McpConfig, resolve_data_dir, resolve_repo_root};
-use crate::sidecar::{SidecarError, SidecarSupervisor, silent_command};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -22,6 +18,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::config::{AppConfig, McpConfig, resolve_data_dir, resolve_repo_root};
+use crate::sidecar::{SidecarError, SidecarSupervisor, silent_command};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpToolInfo {
@@ -200,10 +202,9 @@ impl McpSessionPool {
             .sessions
             .lock()
             .map_err(|_| SidecarError::LockPoisoned("mcp_session_pool"))?;
-        Ok(map
-            .entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(None)))
-            .clone())
+        Ok(Arc::clone(
+            map.entry(key).or_insert_with(|| Arc::new(Mutex::new(None))),
+        ))
     }
 
     /// Sends a JSON-RPC request to a warm MCP child session, lazily spawning and

@@ -11,6 +11,15 @@
 
 //! Local Pocket TTS runtime manager and streaming WAV chunker.
 
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+
 use crate::config::{TtsConfig, resolve_data_dir};
 use crate::expressive_tts::manifest::VoiceManifest;
 use crate::expressive_tts::tags::strip_spoken_markdown;
@@ -24,13 +33,6 @@ use crate::pocket_tts::{
     TtsModel, VoiceState, get_default_voice_for_language, predefined_voice_names,
 };
 use crate::skins::{ExpressiveVoicePackBytes, SkinVoiceParams};
-use base64::Engine as _;
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtsVoiceOption {
@@ -759,7 +761,7 @@ impl TtsSupervisor {
         self.stop_active();
         let stop = Arc::new(AtomicBool::new(false));
         if let Ok(mut active) = self.active_stop.lock() {
-            *active = Some(stop.clone());
+            *active = Some(Arc::clone(&stop));
         }
 
         let mut guard = self

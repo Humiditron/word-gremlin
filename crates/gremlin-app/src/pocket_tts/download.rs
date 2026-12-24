@@ -13,15 +13,17 @@
 //! Hugging Face cache, shared with the Python package, and `http(s)://` URLs through
 //! `~/.cache/pocket_tts`.
 
-use crate::config::{resolve_data_dir, resolve_repo_root};
-use anyhow::{Context, Result};
-use hf_hub::progress::{DownloadEvent, FileStatus, ProgressEvent, ProgressHandler};
-use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use hf_hub::progress::{DownloadEvent, FileStatus, ProgressEvent, ProgressHandler};
+use sha2::{Digest, Sha256};
+
+use crate::config::{resolve_data_dir, resolve_repo_root};
 
 const DEFAULT_GGUF_RELEASE_HOST: &str = "github.com";
 const DEFAULT_GGUF_RELEASE_REPO: &str = "Humiditron/word-gremlin";
@@ -86,6 +88,10 @@ impl ProgressHandler for HfProgressBridge {
         let ProgressEvent::Download(dl) = event else {
             return;
         };
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "Only Progress, AggregateProgress, and Complete events drive download progress UI"
+        )]
         match dl {
             DownloadEvent::Progress { files } => {
                 let target = files
@@ -581,7 +587,10 @@ mod tests {
         use hf_hub::progress::FileProgress;
 
         let sink = Arc::new(RecordingSink::new());
-        let bridge = HfProgressBridge::with_sink("model.safetensors".to_string(), sink.clone());
+        let bridge = HfProgressBridge::with_sink(
+            "model.safetensors".to_string(),
+            Arc::clone(&sink) as Arc<dyn ProgressSink>,
+        );
 
         // Zero-byte progress event is ignored
         bridge.on_progress(&ProgressEvent::Download(DownloadEvent::Progress {

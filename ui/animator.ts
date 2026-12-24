@@ -191,7 +191,7 @@ export class SpriteAnimator {
   }
 
   public setState(nextState: GremlinState, oneShotNext?: GremlinState): void {
-    if (this.state === nextState && nextState !== "idle" && !oneShotNext) {
+    if (this.state === nextState && nextState !== "idle" && oneShotNext === undefined) {
       return;
     }
     this.state = nextState;
@@ -308,7 +308,7 @@ export class SpriteAnimator {
       this.frameIdx = 0;
       return;
     }
-    if (this.oneShotNext) {
+    if (this.oneShotNext !== null) {
       const next = this.oneShotNext;
       this.oneShotNext = null;
       this.setState(next);

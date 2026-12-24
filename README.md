@@ -4,24 +4,23 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 
 ## Quick Navigation
 
-* [Architecture & Capabilities](#architecture--capabilities)
+* [Capabilities](#capabilities)
 * [Privacy & Data Handling](#privacy--data-handling)
 * [Prerequisites & First-Time Setup](#prerequisites--first-time-setup)
 * [Running & Packaging](#running--packaging)
 * [Using Word Gremlin](#using-word-gremlin)
-* [Configuration & Docs](#configuration--docs)
-* [Verification](#verification)
+* [Documentation Map](#documentation-map)
 
 **External Resources & Project Docs:**
 * [llama.cpp Prebuilt Releases (`llama-server` — CPU / Vulkan / CUDA / ROCm / SYCL / OpenVINO)](https://github.com/ggml-org/llama.cpp/releases)
 * [Kyutai Pocket TTS Models (Hugging Face)](https://huggingface.co/kyutai/pocket-tts)
 * [OpenRouter (Free / Remote LLM Provider)](https://openrouter.ai/)
-* Docs: [REMEDIAL.md](docs/REMEDIAL.md) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md) · [ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md) · [AGENTS.md](AGENTS.md)
+* Docs: [REMEDIAL.md](docs/REMEDIAL.md) · [REMEDIAL.html](docs/REMEDIAL.html) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md) · [ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md) · [AGENTS.md](AGENTS.md)
 * Skin Authoring & GIMP Plug-ins: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
 
-## Architecture & Capabilities
+## Capabilities
 
-Word Gremlin runs **local-first** with zero telemetry:
+Word Gremlin runs **local-first** with zero telemetry (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module map and runtime invariants):
 
 1. **Tier 1 — Instant Deterministic Lookup (`< 2 ms`, Zero AI):**
    - Memory-mapped `fst` Levenshtein index (`assets/lexicon.fst` in dev; `.word-gremlin/lexicon.fst` in portable releases) built from an English frequency corpus.
@@ -122,36 +121,18 @@ Large binary assets (`dict.db.zst`, `lexicon.fst`, `assets/pocket_tts/`, standal
 
 ## Using Word Gremlin
 
-* **Passive Clipboard Check:** Copy any word or sentence (`Ctrl+C`). Word Gremlin inspects it in `< 15 ms` and opens the diff bubble when typos or grammar issues are found:
-  * **Accept Fix (`Ctrl+Shift+A`)** — Writes corrected text to the clipboard (and auto-pastes if enabled).
-  * **✨ Smart Fix** — Rewrites text using the active LLM provider.
-  * **🔊 Speak / ⏹ Stop** — Speaks the definition or corrected text via Pocket TTS.
-  * **+ Dict** — Adds the flagged word to `user_dictionary`.
-* **Chat & Settings:** Press **`Ctrl+Shift+Space`** (or double-click / right-click the mascot, or use the **System Tray** icon) to toggle the Chat Drawer, and click **⚙** to open Settings.
-  * *Note:* Because the local `llama-server` sidecar is lazy-loaded on demand (and unloaded when idle), **time to first reply is a little slow once first initialized** while the model loads and warms up; subsequent replies in the same session are much faster.
-* **Unload / Quit:** Use **Unload LLM** in Chat/Settings/Tray to stop `llama-server` while keeping deterministic spellcheck active, or **Quit** to exit cleanly.
+Copy any text (`Ctrl+C`) for instant offline spell/grammar checks in the Diff Bubble, press **`Ctrl+Shift+Space`** (or double-click the mascot) to open the Chat Drawer, and click **⚙** for Settings. For the full hotkey list, system tray menu, and troubleshooting, see [docs/REMEDIAL.md](docs/REMEDIAL.md#41-everyday-app-controls--system-tray) (or the illustrated [REMEDIAL.html](docs/REMEDIAL.html)). *(Note: because `llama-server` lazy-loads on demand, the first local reply warms up the model; subsequent replies in the same session are much faster.)*
 
-## Configuration & Docs
+## Documentation Map
 
-* [`config.default.json`](config.default.json) — Unified app, LLM, MCP, TTS, theme, and hotkey configuration.
-* [`mcp_servers.default.json`](mcp_servers.default.json) — Built-in and user-installed stdio MCP server registry.
-* [Remedial Handbook](docs/REMEDIAL.md) · [Configuration, Models & Tuning](docs/CONFIGURATION.md) · [Architecture Spec](docs/ARCHITECTURE.md) · [Repo Structure Spec](docs/specs/SPEC-REPO-001.md) · [Work Directory Spec](docs/specs/SPEC-WORK-001.md) · [`.wgs` Skin & Pipeline Spec](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [Issue Patterns](docs/ISSUE_PATTERNS.md) · [Release Notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md)
+Each document owns a single concern to avoid redundant copies:
 
-## Verification
-
-```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::cognitive_complexity
-cargo test --workspace
-npm test
-npm run check:ipc
-npm run lint
-npm run build
-ruff check scripts tests/python
-ruff format --check scripts tests/python
-ty check scripts tests/python
-pytest tests/python
-```
+* **Onboarding & Troubleshooting (`REM-SPEC-001`):** [docs/REMEDIAL.md](docs/REMEDIAL.md) · [docs/REMEDIAL.html](docs/REMEDIAL.html) (plain-English Windows setup, controls, defaults, and troubleshooting)
+* **Architecture & Repo Layout:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/decisions/](docs/decisions/) (ADRs) · [docs/ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md)
+* **Configuration & Defaults:** [`config.default.json`](config.default.json) · [`mcp_servers.default.json`](mcp_servers.default.json) · [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
+* **Skin Pipeline & Specs:** [docs/HOW_TO_FILET_MIGNON.md](docs/HOW_TO_FILET_MIGNON.md) · [scripts/skin_tools/README.md](scripts/skin_tools/README.md) · [docs/WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [docs/specs/SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [docs/specs/SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md)
+* **Verification Gates & Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md#required-local-gates) · [AGENTS.md](AGENTS.md)
+* **Release History:** [RELEASE_NOTES.md](RELEASE_NOTES.md) · [CHANGELOG.md](CHANGELOG.md)
 
 ## Acknowledgments & Attribution
 

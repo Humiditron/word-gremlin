@@ -2,10 +2,11 @@ import { ACTION_STATES, type ConfigHandlers, makeCollapsibleSection } from "./ui
 
 export class SpeedsSection {
   public readonly details: HTMLDetailsElement;
-  private speedsEl!: HTMLDivElement;
+  private readonly speedsEl: HTMLDivElement;
   private stateFpsMap: Record<string, number> = {};
+  private readonly fpsReqSeq = new Map<string, number>();
 
-  private handlers: ConfigHandlers;
+  private readonly handlers: ConfigHandlers;
 
   constructor(handlers: ConfigHandlers) {
     this.handlers = handlers;
@@ -19,17 +20,12 @@ export class SpeedsSection {
     body.appendChild(this.speedsEl);
   }
 
-  private fpsReqSeq = new Map<string, number>();
-
   public setStateFpsMap(map: Record<string, number>): void {
     this.stateFpsMap = { ...map };
     this.renderSpeedSliders();
   }
 
   private renderSpeedSliders(): void {
-    if (!this.speedsEl) {
-      return;
-    }
     this.speedsEl.innerHTML = "";
     for (const st of ACTION_STATES) {
       const row = document.createElement("div");

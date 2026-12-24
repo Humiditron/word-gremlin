@@ -285,7 +285,7 @@ def build_norm_compare_apng(
 
 
 def compute_opaque_bbox(
-    rgba: Image.Image, alpha_threshold: int = 128
+    rgba: Image.Image, *, alpha_threshold: int = 128
 ) -> tuple[int, int, int, int]:
     """Compute inclusive bounding box of pixels meeting ``alpha_threshold``."""
     arr = np.array(rgba, dtype=np.uint8)

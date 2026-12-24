@@ -87,7 +87,8 @@ export class GeneralSection {
     this.skinPickerBtnEl.className = "gremlin-select skin-picker-btn";
     this.skinPickerBtnEl.setAttribute("aria-haspopup", "listbox");
     this.skinPickerBtnEl.setAttribute("aria-expanded", "false");
-    this.skinPickerBtnEl.textContent = this.activeSkinId || "Select skin...";
+    this.skinPickerBtnEl.textContent =
+      this.activeSkinId !== "" ? this.activeSkinId : "Select skin...";
     this.skinPickerBtnEl.onclick = (ev) => {
       ev.stopPropagation();
       if (this.isSkinMenuOpen()) {
@@ -154,7 +155,7 @@ export class GeneralSection {
     this.sizeMetricEl.textContent = "100% (128×128px)";
 
     this.sizeSliderEl.oninput = () => {
-      if (!this.activeSkinId) {
+      if (this.activeSkinId === "") {
         return;
       }
       const val = Number(this.sizeSliderEl.value);
@@ -163,7 +164,7 @@ export class GeneralSection {
       void this.handlers.onSetSkinScale(this.activeSkinId, val, false);
     };
     this.sizeSliderEl.onchange = () => {
-      if (!this.activeSkinId) {
+      if (this.activeSkinId === "") {
         return;
       }
       const val = Number(this.sizeSliderEl.value);
@@ -215,7 +216,7 @@ export class GeneralSection {
   public getExtraHitRects(): { x: number; y: number; width: number; height: number }[] {
     const extra: { x: number; y: number; width: number; height: number }[] = [];
     for (const el of [this.skinPickerMenuEl, this.skinPreviewEl]) {
-      if (el && !el.classList.contains("hidden")) {
+      if (!el.classList.contains("hidden")) {
         const r = el.getBoundingClientRect();
         extra.push({ x: r.left, y: r.top, width: r.width, height: r.height });
       }
@@ -235,7 +236,7 @@ export class GeneralSection {
 
   public setActiveSkin(skinId: string): void {
     this.activeSkinId = skinId;
-    if (this.skinPickerBtnEl && skinId) {
+    if (skinId !== "") {
       this.skinPickerBtnEl.textContent = skinId;
     }
     this.renderSkinMenuOptions();
@@ -255,25 +256,17 @@ export class GeneralSection {
   }
 
   public setClipboardWatch(enabled: boolean): void {
-    if (this.clipWatchInput) {
-      this.clipWatchInput.checked = enabled;
-    }
+    this.clipWatchInput.checked = enabled;
   }
 
   public setAutoPaste(enabled: boolean): void {
-    if (this.autoPasteInput) {
-      this.autoPasteInput.checked = enabled;
-    }
+    this.autoPasteInput.checked = enabled;
   }
 
   public setBubbleAutoHide(seconds: number): void {
     const clamped = Math.max(0, Math.min(60, Math.round(seconds)));
-    if (this.hideSliderEl) {
-      this.hideSliderEl.value = String(clamped);
-    }
-    if (this.hideMetricEl) {
-      this.hideMetricEl.textContent = clamped === 0 ? "Off" : `${clamped}s`;
-    }
+    this.hideSliderEl.value = String(clamped);
+    this.hideMetricEl.textContent = clamped === 0 ? "Off" : `${clamped}s`;
   }
 
   public async refreshSkins(): Promise<void> {
@@ -284,9 +277,9 @@ export class GeneralSection {
         return;
       }
       this.skinList = skins;
-      if (this.skinPickerBtnEl && this.activeSkinId) {
+      if (this.activeSkinId !== "") {
         this.skinPickerBtnEl.textContent = this.activeSkinId;
-      } else if (this.skinPickerBtnEl && skins.length > 0) {
+      } else if (skins.length > 0) {
         this.skinPickerBtnEl.textContent = skins[0] ?? "";
       }
       this.renderSkinMenuOptions();
@@ -298,9 +291,6 @@ export class GeneralSection {
   }
 
   private syncSizeControls(): void {
-    if (!this.sizeSliderEl || !this.sizeMetricEl) {
-      return;
-    }
     const scale = this.skinScales[this.activeSkinId] ?? 1.0;
     const clamped = Math.max(0.1, Math.min(3.0, scale));
     this.sizeSliderEl.value = clamped.toFixed(2);
@@ -310,7 +300,7 @@ export class GeneralSection {
   }
 
   private isSkinMenuOpen(): boolean {
-    return Boolean(this.skinPickerMenuEl && !this.skinPickerMenuEl.classList.contains("hidden"));
+    return !this.skinPickerMenuEl.classList.contains("hidden");
   }
 
   private openSkinPicker(): void {
@@ -326,9 +316,6 @@ export class GeneralSection {
   }
 
   private renderSkinMenuOptions(): void {
-    if (!this.skinPickerMenuEl) {
-      return;
-    }
     this.skinPickerMenuEl.innerHTML = "";
     this.skinList.forEach((id, idx) => {
       const opt = document.createElement("button");
@@ -354,7 +341,9 @@ export class GeneralSection {
     const btnRect = this.skinPickerBtnEl.getBoundingClientRect();
     const menuW = Math.max(160, btnRect.width);
     const menuH =
-      this.skinPickerMenuEl.offsetHeight || Math.min(200, this.skinList.length * 28 + 8);
+      this.skinPickerMenuEl.offsetHeight > 0
+        ? this.skinPickerMenuEl.offsetHeight
+        : Math.min(200, this.skinList.length * 28 + 8);
     const left = Math.max(8, Math.min(btnRect.left, window.innerWidth - menuW - 8));
     let top = btnRect.bottom + 4;
     if (top + menuH > window.innerHeight - 8) {
@@ -367,8 +356,8 @@ export class GeneralSection {
 
   private positionSkinPreview(): void {
     const menuRect = this.skinPickerMenuEl.getBoundingClientRect();
-    const prevW = this.skinPreviewEl.offsetWidth || 168;
-    const prevH = this.skinPreviewEl.offsetHeight || 220;
+    const prevW = this.skinPreviewEl.offsetWidth > 0 ? this.skinPreviewEl.offsetWidth : 168;
+    const prevH = this.skinPreviewEl.offsetHeight > 0 ? this.skinPreviewEl.offsetHeight : 220;
     let left = menuRect.right + 8;
     if (left + prevW > window.innerWidth - 8) {
       left = Math.max(8, menuRect.left - prevW - 8);
@@ -404,9 +393,6 @@ export class GeneralSection {
       return;
     }
     const resolvedPreview = preview;
-    if (!resolvedPreview) {
-      return;
-    }
     let img = this.previewImageCache.get(skinId);
     if (!img) {
       try {

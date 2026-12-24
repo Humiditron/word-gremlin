@@ -31,6 +31,9 @@ unimplemented = "deny"
 unwrap_in_result = "deny"
 unwrap_used = "deny"
 wildcard_imports = "deny"
+multiple_unsafe_ops_per_block = "warn"
+clone_on_ref_ptr = "warn"
+wildcard_enum_match_arm = "warn"
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 cast_possible_truncation = "allow"

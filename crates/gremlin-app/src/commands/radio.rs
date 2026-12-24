@@ -11,21 +11,23 @@
 
 //! Tauri IPC handlers for Pandora radio playback, credentials, and external badges.
 
-use crate::AppState;
-use crate::badges::{ExternalBadge, read_active_badges};
-use crate::config::{AppConfig, resolve_data_dir};
-use crate::job_object::assign_child_to_daemon_job;
-use crate::sidecar::resolve_radio_mcp_binary;
-use gremlin_protocol::creds::{load_player_hash, resolve_credentials, save_player_hash};
-use gremlin_protocol::radio::{DaemonCommand, DaemonResponse, RadioPlayerState};
-use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+
+use gremlin_protocol::creds::{load_player_hash, resolve_credentials, save_player_hash};
+use gremlin_protocol::radio::{DaemonCommand, DaemonResponse, RadioPlayerState};
+use serde::{Deserialize, Serialize};
 use tauri::State;
+
+use crate::AppState;
+use crate::badges::{ExternalBadge, read_active_badges};
+use crate::config::{AppConfig, resolve_data_dir};
+use crate::job_object::assign_child_to_daemon_job;
+use crate::sidecar::resolve_radio_mcp_binary;
 
 /// Radio settings snapshot returned to the frontend Settings drawer.
 #[derive(Debug, Clone, Serialize, Deserialize)]

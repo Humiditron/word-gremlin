@@ -11,12 +11,13 @@
 
 //! End-to-end stdio JSON-RPC integration tests for `gremlin-mcp-tools`.
 
-use rusqlite::{Connection, params};
-use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
 
 #[expect(clippy::expect_used, reason = "Integration test setup helper")]
 fn temp_data_dir(name: &str) -> PathBuf {

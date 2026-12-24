@@ -12,11 +12,11 @@ import {
 
 function formatVoiceDisplayName(voiceId: string, voices: TtsVoiceOption[]): string {
   const clean = voiceId.trim();
-  if (!clean) {
+  if (clean === "") {
     return "default";
   }
   const match = voices.find((v) => v.name.toLowerCase() === clean.toLowerCase());
-  if (match?.label) {
+  if (match?.label !== undefined && match.label !== "") {
     return match.label.replace(/^★\s*/, "");
   }
   const lower = clean.toLowerCase();
@@ -345,10 +345,8 @@ export class TtsSection {
 
   public setTtsLoading(loading: boolean, message?: string): void {
     this.loading = loading;
-    if (this.ttsLoadBtnEl) {
-      this.ttsLoadBtnEl.disabled = loading;
-    }
-    if (loading && message && this.ttsStatusEl) {
+    this.ttsLoadBtnEl.disabled = loading;
+    if (loading && message !== undefined && message !== "") {
       this.ttsStatusEl.textContent = message;
     }
     if (!loading) {
@@ -358,9 +356,6 @@ export class TtsSection {
   }
 
   public setActiveSpeakId(id: string | null): void {
-    if (!this.ttsTestBtnEl) {
-      return;
-    }
     const active = id === "settings-test";
     this.ttsTestBtnEl.innerHTML = "";
     if (active) {
@@ -377,20 +372,14 @@ export class TtsSection {
   }
 
   private syncExpressiveControls(status: TtsStatus): void {
-    if (this.expressiveEnabledInput) {
-      const disabled = !status.expressive_supported;
-      this.expressiveEnabledInput.disabled = disabled;
-      this.expressiveEnabledInput.checked =
-        status.expressive_supported && status.expressive_enabled;
-      this.expressiveToggleLabelEl?.classList.toggle("disabled", disabled);
-      if (this.expressiveToggleLabelEl) {
-        this.expressiveToggleLabelEl.title = disabled
-          ? "Unavailable: selected voice does not support emotional prosody"
-          : "Toggle emotional prosody tags and steering for expressive voices";
-      }
-    }
-    if (!this.expressiveHintEl) {
-      return;
+    const disabled = !status.expressive_supported;
+    this.expressiveEnabledInput.disabled = disabled;
+    this.expressiveEnabledInput.checked = status.expressive_supported && status.expressive_enabled;
+    this.expressiveToggleLabelEl?.classList.toggle("disabled", disabled);
+    if (this.expressiveToggleLabelEl) {
+      this.expressiveToggleLabelEl.title = disabled
+        ? "Unavailable: selected voice does not support emotional prosody"
+        : "Toggle emotional prosody tags and steering for expressive voices";
     }
     if (!status.expressive_supported) {
       const isLite = status.effective_voice.toLowerCase().endsWith(":lt");
@@ -405,34 +394,26 @@ export class TtsSection {
     }
     const model = status.expressive_model ?? status.model;
     const stack = [status.expressive_steer_mode, status.expressive_hybrid_mode]
-      .filter(Boolean)
+      .filter((part): part is string => part !== null && part !== undefined && part !== "")
       .join(" + ");
-    this.expressiveHintEl.textContent = stack
-      ? `Emotional • ${model} (${stack})`
-      : `Emotional • ${model}`;
+    this.expressiveHintEl.textContent =
+      stack !== "" ? `Emotional • ${model} (${stack})` : `Emotional • ${model}`;
   }
 
   private syncQuantSelect(status: TtsStatus): void {
-    if (!this.quantSelectEl) {
-      return;
-    }
     const isExpressive = status.expressive_supported;
     this.quantSelectEl.disabled = !isExpressive;
-    this.quantRowEl?.classList.toggle("disabled", !isExpressive);
+    this.quantRowEl.classList.toggle("disabled", !isExpressive);
     if (!isExpressive) {
       this.quantSelectEl.value = "q8_0";
-      if (this.quantRowEl) {
-        this.quantRowEl.title =
-          "Fixed at Q8_0 for 18m-refl models (Q4_0 applies to 100m-v2 expressive voices)";
-      }
+      this.quantRowEl.title =
+        "Fixed at Q8_0 for 18m-refl models (Q4_0 applies to 100m-v2 expressive voices)";
       return;
     }
-    if (status.quant) {
+    if (status.quant !== "") {
       this.quantSelectEl.value = status.quant.toLowerCase().startsWith("q4") ? "q4_0" : "q8_0";
     }
-    if (this.quantRowEl) {
-      this.quantRowEl.title = "Quantization precision for expressive 100m-v2 models";
-    }
+    this.quantRowEl.title = "Quantization precision for expressive 100m-v2 models";
   }
 
   private syncQuantizationControls(status: TtsStatus): void {
@@ -475,10 +456,8 @@ export class TtsSection {
   private syncTuningSliders(status: TtsStatus): void {
     const isExpressive = status.expressive_supported;
     this.overrides = { ...status.overrides };
-    if (this.ttsResetBtnEl) {
-      const hasOverride = Object.values(this.overrides).some(Boolean);
-      this.ttsResetBtnEl.disabled = !hasOverride;
-    }
+    const hasOverride = Object.values(this.overrides).some(Boolean);
+    this.ttsResetBtnEl.disabled = !hasOverride;
 
     const spd = status.speed ?? 1.0;
     this.speedSlider.value = String(spd);
@@ -517,58 +496,55 @@ export class TtsSection {
   }
 
   private formatVoiceOptionLabel(v: TtsStatus["voices"][number]): string {
-    if (v.label) {
+    if (v.label !== undefined && v.label !== "") {
       return v.label;
     }
     if (v.language === "custom") {
       return `★ ${v.name} (custom)`;
     }
-    if (v.language) {
+    if (v.language !== "") {
       return `${v.name} (${v.language})`;
     }
     return v.name;
   }
 
   private syncVoiceSelect(status: TtsStatus): void {
-    if (this.ttsVoiceSelectEl) {
-      this.ttsVoiceSelectEl.innerHTML = "";
-      const defaultOpt = document.createElement("option");
-      defaultOpt.value = "";
-      defaultOpt.textContent = status.skin_default_voice
+    this.ttsVoiceSelectEl.innerHTML = "";
+    const defaultOpt = document.createElement("option");
+    defaultOpt.value = "";
+    defaultOpt.textContent =
+      status.skin_default_voice !== null &&
+      status.skin_default_voice !== undefined &&
+      status.skin_default_voice !== ""
         ? `(Skin default: ${formatVoiceDisplayName(status.skin_default_voice, status.voices)})`
         : "(Default voice)";
-      this.ttsVoiceSelectEl.appendChild(defaultOpt);
-      for (const v of status.voices) {
-        const opt = document.createElement("option");
-        opt.value = v.name;
-        opt.textContent = this.formatVoiceOptionLabel(v);
-        if (v.description) {
-          opt.title = v.description;
-        }
-        this.ttsVoiceSelectEl.appendChild(opt);
+    this.ttsVoiceSelectEl.appendChild(defaultOpt);
+    for (const v of status.voices) {
+      const opt = document.createElement("option");
+      opt.value = v.name;
+      opt.textContent = this.formatVoiceOptionLabel(v);
+      if (v.description !== "") {
+        opt.title = v.description;
       }
-      if (status.voice && !status.voices.some((v) => v.name === status.voice)) {
-        const customOpt = document.createElement("option");
-        customOpt.value = status.voice;
-        customOpt.textContent = status.voice;
-        this.ttsVoiceSelectEl.appendChild(customOpt);
-      }
-      this.ttsVoiceSelectEl.value = status.voice || "";
+      this.ttsVoiceSelectEl.appendChild(opt);
     }
-    if (this.ttsVoiceDescEl) {
-      const lookupName = status.effective_voice || status.voice || "";
-      const match = status.voices.find((v) => v.name.toLowerCase() === lookupName.toLowerCase());
-      const desc = match?.description?.trim() ?? "";
-      this.ttsVoiceDescEl.textContent = desc;
-      this.ttsVoiceDescEl.classList.toggle("hidden", desc.length === 0);
+    if (status.voice !== "" && !status.voices.some((v) => v.name === status.voice)) {
+      const customOpt = document.createElement("option");
+      customOpt.value = status.voice;
+      customOpt.textContent = status.voice;
+      this.ttsVoiceSelectEl.appendChild(customOpt);
     }
+    this.ttsVoiceSelectEl.value = status.voice;
+
+    const lookupName = status.effective_voice !== "" ? status.effective_voice : status.voice;
+    const match = status.voices.find((v) => v.name.toLowerCase() === lookupName.toLowerCase());
+    const desc = match?.description?.trim() ?? "";
+    this.ttsVoiceDescEl.textContent = desc;
+    this.ttsVoiceDescEl.classList.toggle("hidden", desc.length === 0);
   }
 
   private syncStatusText(status: TtsStatus, isLoading: boolean): void {
-    if (!this.ttsStatusEl) {
-      return;
-    }
-    if (status.error) {
+    if (status.error !== null && status.error !== undefined && status.error !== "") {
       this.ttsStatusEl.textContent = `Error: ${status.error}`;
       hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
       return;
@@ -587,20 +563,15 @@ export class TtsSection {
   }
 
   public setTtsStatus(status: TtsStatus): void {
-    const isLoading = Boolean(status.loading) || (this.loading && !status.loaded && !status.error);
+    const hasError = status.error !== null && status.error !== undefined && status.error !== "";
+    const isLoading = Boolean(status.loading) || (this.loading && !status.loaded && !hasError);
     this.loading = isLoading;
-    if (this.ttsLoadBtnEl) {
-      this.ttsLoadBtnEl.disabled = isLoading;
-    }
+    this.ttsLoadBtnEl.disabled = isLoading;
     this.syncBusyState();
-    if (this.ttsEnabledInput) {
-      this.ttsEnabledInput.checked = status.enabled;
-    }
-    if (this.ttsAutoSpeakInput) {
-      this.ttsAutoSpeakInput.checked = status.auto_speak;
-    }
+    this.ttsEnabledInput.checked = status.enabled;
+    this.ttsAutoSpeakInput.checked = status.auto_speak;
     this.syncExpressiveControls(status);
-    if (this.dspProfileSelectEl && status.dsp_profile) {
+    if (status.dsp_profile !== "") {
       this.dspProfileSelectEl.value = status.dsp_profile;
     }
     this.syncQuantizationControls(status);
@@ -610,9 +581,6 @@ export class TtsSection {
   }
 
   public updateTtsDownloadProgress(prog: TtsDownloadProgress): void {
-    if (!this.ttsStatusEl) {
-      return;
-    }
     if (prog.done) {
       this.ttsStatusEl.textContent = "Loading Pocket TTS...";
       hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
@@ -668,7 +636,7 @@ export class TtsSection {
         this.setTtsStatus(next);
       }
     } catch (err) {
-      if (seq === this.saveReqSeq && this.ttsStatusEl) {
+      if (seq === this.saveReqSeq) {
         this.ttsStatusEl.textContent = `TTS error: ${String(err)}`;
       }
     } finally {

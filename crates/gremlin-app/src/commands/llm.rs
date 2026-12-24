@@ -11,14 +11,16 @@
 
 //! Tauri IPC commands for LLM chat, sidecar control, and model downloads.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
 use crate::AppState;
 use crate::commands::tts::is_active_voice_expressive;
 use crate::config::{self, AppConfig, LlmConfig, OpenAiConfig};
 use crate::sidecar::{self, ChatReply, ModelProfileStatus, RemoteModelInfo, SidecarStatus};
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::Arc;
-use tauri::State;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteProviderDto {

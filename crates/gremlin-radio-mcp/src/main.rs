@@ -13,11 +13,6 @@
 
 #![forbid(unsafe_code)]
 
-use gremlin_protocol::creds;
-use gremlin_protocol::radio::{DaemonCommand, DaemonResponse, RadioPlayerState, StationEntry};
-use pandora::{PandoraClient, PandoraError, StationInfo, TrackInfo};
-use serde::Serialize;
-use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::env;
 use std::fs;
@@ -28,6 +23,12 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gremlin_protocol::creds;
+use gremlin_protocol::radio::{DaemonCommand, DaemonResponse, RadioPlayerState, StationEntry};
+use pandora::{PandoraClient, PandoraError, StationInfo, TrackInfo};
+use serde::Serialize;
+use serde_json::{Value, json};
 use thiserror::Error;
 use tracing_subscriber::EnvFilter;
 

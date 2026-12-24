@@ -51,3 +51,11 @@ include = [
 
 [tool.ty.overrides.rules]
 import-not-found = "ignore"
+
+[tool.pyright]
+pythonVersion = "3.14"
+venvPath = "."
+venv = ".venv"
+include = ["scripts/app_scripts", "scripts/skin_tools/scripts", "tests/python"]
+exclude = ["scripts/skin_tools/gimp_plugins", "work", "target", "dist", "node_modules"]
+extraPaths = ["scripts/skin_tools/scripts"]

@@ -12,7 +12,12 @@ export function logFrontendError(
   context: string,
   err: unknown,
 ): void {
-  const message = err instanceof Error ? err.stack || err.message : String(err);
+  const message =
+    err instanceof Error
+      ? err.stack !== undefined && err.stack !== ""
+        ? err.stack
+        : err.message
+      : String(err);
   if (level === "error") {
     console.error(`[word-gremlin] ${context}:`, err);
   } else if (level === "info") {

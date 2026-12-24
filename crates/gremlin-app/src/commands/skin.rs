@@ -11,13 +11,15 @@
 
 //! Tauri IPC commands for mascot skins, scaling, and panel positioning.
 
+use std::collections::HashMap;
+
+use tauri::State;
+
 use crate::AppState;
 use crate::config::{
     CycleSeconds, HueDegrees, MascotPosition, SaturationPercent, ThemeColorConfig, ValuePercent,
 };
 use crate::skins::{LoadedSkin, SkinPreview};
-use std::collections::HashMap;
-use tauri::State;
 
 /// Returns any non-fatal startup alert recorded during application initialization.
 #[tauri::command]

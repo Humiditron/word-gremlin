@@ -20,10 +20,10 @@ class ClampConfig:
 
 
 def build_alpha_lut(
+    *,
     low_threshold: int = 38,
     high_threshold: int = 204,
     gamma: float = 1.0,
-    *,
     hard_binary: bool = False,
 ) -> list[int]:
     """Build a 256-entry alpha lookup table snapping haze to 0 and solid to 255.
@@ -62,9 +62,9 @@ def build_alpha_lut(
 
 def clamp_rgba_u8_bytes(
     data: bytes | bytearray | memoryview,
+    *,
     low_threshold: int = 38,
     high_threshold: int = 204,
-    *,
     config: ClampConfig | None = None,
     zero_rgb_when_transparent: bool = True,
 ) -> bytearray:

@@ -11,6 +11,13 @@
 
 //! Offline `fst` + SQLite `dict.db` + `harper-core` lexical and grammar engine.
 
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
 use fst::{IntoStreamer, Map, Streamer, automaton::Levenshtein};
 use harper_core::{
     Dialect, DictWordMetadata, Document,
@@ -21,12 +28,6 @@ use harper_core::{
 use memmap2::Mmap;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 /// Errors returned by the offline lexical and grammar engine.
 #[derive(Debug, thiserror::Error)]
@@ -92,7 +93,7 @@ fn build_harper_state(user_words: &HashSet<String>) -> (Arc<MergedDictionary>, L
     }
 
     let merged = Arc::new(merged);
-    let linter = LintGroup::new_curated(merged.clone(), Dialect::American);
+    let linter = LintGroup::new_curated(Arc::clone(&merged), Dialect::American);
     (merged, linter)
 }
 

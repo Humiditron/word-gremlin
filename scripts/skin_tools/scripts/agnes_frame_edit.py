@@ -21,7 +21,7 @@ __all__ = [
     "AGNES_COST_USD",
     "BACKENDS",
     "DEFAULT_CLEANUP_PROMPT",
-    "ApiCredentials",
+    "APICredentials",
     "EditConfig",
     "FrameJob",
     "attach_paired_refs",
@@ -62,6 +62,7 @@ from agnes_bw_matte import (
     build_strip_and_gif,
     detect_mime,
     load_agnes_api_key,
+    parse_agnes_image_payload,
 )
 from alpha_clamp import build_alpha_lut, clamp_image
 from extract import extract_alpha_two_pass
@@ -91,7 +92,7 @@ DEFAULT_CLEANUP_PROMPT = (
 
 
 @dataclass(frozen=True, slots=True)
-class ApiCredentials:
+class APICredentials:
     """Resolved API keys needed for the selected backend."""
 
     gemini_key: str | None = None
@@ -386,21 +387,7 @@ def call_agnes_multi_edit(
         err_body = exc.read().decode("utf-8", errors="replace")[:500]
         raise RuntimeError(f"FAIL: {label} HTTP {exc.code}: {err_body}") from exc
 
-    data = json.loads(body)
-    item = (data.get("data") or [{}])[0]
-    if item.get("b64_json"):
-        out_bytes = base64.b64decode(item["b64_json"])
-    elif item.get("url"):
-        dl_url = str(item["url"])
-        if not dl_url.startswith(("https://", "http://")):
-            raise RuntimeError(
-                f"FAIL: {label} returned unsupported URL scheme: {dl_url}"
-            )
-        with urllib.request.urlopen(dl_url, timeout=120) as dl:
-            out_bytes = dl.read()
-    else:
-        raise RuntimeError(f"FAIL: {label} missing b64_json and url: {body[:400]}")
-
+    out_bytes = parse_agnes_image_payload(body, label=label)
     elapsed_ms = round((time.perf_counter() - t0) * 1000)
     return out_bytes, elapsed_ms
 
@@ -522,19 +509,19 @@ def _load_credentials(
     work_root: Path,
     *,
     white_only: bool = False,
-) -> ApiCredentials:
+) -> APICredentials:
     need_gemini = backend in ("hybrid", "banana")
     need_agnes = (
         (backend == "agnes") if white_only else (backend in ("hybrid", "agnes"))
     )
     gemini_key = load_gemini_api_key(work_root) if need_gemini else None
     agnes_key = load_agnes_api_key(work_root) if need_agnes else None
-    return ApiCredentials(gemini_key=gemini_key, agnes_key=agnes_key)
+    return APICredentials(gemini_key=gemini_key, agnes_key=agnes_key)
 
 
 def _dispatch_edit_call(
     model_name: str,
-    creds: ApiCredentials,
+    creds: APICredentials,
     images: list[bytes],
     *,
     prompt: str,
@@ -720,7 +707,7 @@ def _matte_and_clamp(
 
 
 def _process_single_job(
-    creds: ApiCredentials,
+    creds: APICredentials,
     job: FrameJob,
     *,
     ref_bytes: list[bytes],
@@ -1034,7 +1021,9 @@ def main(argv: list[str] | None = None) -> int:
     creds = _load_credentials(
         config.backend, args.work_root, white_only=config.white_only
     )
-    lut = build_alpha_lut(config.low, config.high, config.gamma)
+    lut = build_alpha_lut(
+        low_threshold=config.low, high_threshold=config.high, gamma=config.gamma
+    )
     ref_bytes = [flatten_rgba_to_png_bytes(ref) for ref in config.ref_paths]
 
     pending_count = sum(

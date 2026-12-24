@@ -11,10 +11,21 @@
 
 //! Clipboard polling watcher and OS paste automation.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+#[cfg(windows)]
+use std::sync::atomic::AtomicIsize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use arboard::Clipboard;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+
 use crate::lexical::{LexicalEngine, LexicalError, LexicalReport};
 #[cfg(windows)]
 use crate::win32_ffi::GetClipboardSequenceNumber;
-use arboard::Clipboard;
 
 /// Errors produced by clipboard monitoring and paste-fix operations.
 #[derive(Debug, thiserror::Error)]
@@ -33,15 +44,6 @@ pub enum ClipboardError {
     #[error(transparent)]
     Lexical(#[from] LexicalError),
 }
-use serde::Serialize;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-#[cfg(windows)]
-use std::sync::atomic::AtomicIsize;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ClipboardFindingEvent {
@@ -110,19 +112,18 @@ impl WindowHandle {
 #[cfg(windows)]
 fn foreground_external_hwnd() -> WindowHandle {
     use crate::win32_ffi::{GetForegroundWindow, GetWindowThreadProcessId};
-    // SAFETY: GetForegroundWindow and GetWindowThreadProcessId are standard Win32 user32 queries.
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd == 0 {
-            return WindowHandle::NONE;
-        }
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, &raw mut pid);
-        if pid == std::process::id() {
-            WindowHandle::NONE
-        } else {
-            WindowHandle::new(hwnd)
-        }
+    // SAFETY: GetForegroundWindow takes no pointers and returns the active HWND or 0.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd == 0 {
+        return WindowHandle::NONE;
+    }
+    let mut pid: u32 = 0;
+    // SAFETY: `pid` is a valid aligned stack u32 pointer for GetWindowThreadProcessId.
+    unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    if pid == std::process::id() {
+        WindowHandle::NONE
+    } else {
+        WindowHandle::new(hwnd)
     }
 }
 
@@ -340,6 +341,10 @@ pub fn restore_foreground_window(target_hwnd: WindowHandle) -> bool {
     if !target_hwnd.is_valid() {
         return false;
     }
+    #[expect(
+        clippy::multiple_unsafe_ops_per_block,
+        reason = "Sequential Win32 focus-restoration FFI calls sharing thread-input attachment state"
+    )]
     // SAFETY: Standard Win32 window focus queries and thread-input attachment with valid pointers.
     unsafe {
         if IsWindow(raw_hwnd) == 0 {
@@ -419,6 +424,10 @@ pub fn synthesize_ctrl_v(target_hwnd: WindowHandle) {
         VK_RBUTTON, VK_RWIN, VK_SHIFT, VK_V,
     };
     let raw_hwnd = target_hwnd.as_raw();
+    #[expect(
+        clippy::multiple_unsafe_ops_per_block,
+        reason = "Sequential Win32 key-state polling and SendInput Ctrl+V synthesis"
+    )]
     // SAFETY: Win32 window focus, key state, and SendInput calls with valid structs.
     unsafe {
         // Wait up to ~200ms for mouse buttons (e.g. from clicking Accept) to release before switching focus.
@@ -582,11 +591,10 @@ mod win_listener {
                 0
             }
             WM_CLOSE => {
-                // SAFETY: hwnd is our message-only clipboard listener window.
-                unsafe {
-                    let _ = RemoveClipboardFormatListener(hwnd);
-                    let _ = DestroyWindow(hwnd);
-                }
+                // SAFETY: hwnd is our registered message-only clipboard listener window.
+                let _ = unsafe { RemoveClipboardFormatListener(hwnd) };
+                // SAFETY: hwnd is owned by this thread and ready for destruction.
+                let _ = unsafe { DestroyWindow(hwnd) };
                 0
             }
             WM_DESTROY => {
@@ -624,6 +632,10 @@ mod win_listener {
         shutdown: Arc<AtomicBool>,
     ) {
         let class_name: Vec<u16> = "WordGremlinClipboardListener\0".encode_utf16().collect();
+        #[expect(
+            clippy::multiple_unsafe_ops_per_block,
+            reason = "Sequential Win32 message-only window registration and GetMessageW loop"
+        )]
         // SAFETY: Registers a message-only window class and runs a dedicated Win32 GetMessageW loop.
         unsafe {
             let h_instance = GetModuleHandleW(std::ptr::null());

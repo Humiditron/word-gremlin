@@ -66,7 +66,7 @@ export class RadioDeck {
     this.stationEl.title = "Switch Pandora station";
     this.stationEl.onchange = () => {
       const val = this.stationEl.value;
-      if (val) {
+      if (val !== "") {
         void this.callbacks.onControl?.("play_station", val);
       }
     };
@@ -154,7 +154,7 @@ export class RadioDeck {
   }
 
   public isPlaying(): boolean {
-    return Boolean(this.state?.active && this.state.playing && !this.state.paused);
+    return this.state?.active === true && this.state.playing && !this.state.paused;
   }
 
   public isVisible(): boolean {
@@ -162,7 +162,7 @@ export class RadioDeck {
   }
 
   private syncArtwork(artworkUrl?: string | null): void {
-    if (!artworkUrl) {
+    if (artworkUrl === null || artworkUrl === undefined || artworkUrl === "") {
       this.artEl.classList.add("hidden");
       this.artFallbackEl.classList.remove("hidden");
       return;
@@ -191,7 +191,7 @@ export class RadioDeck {
   }
 
   private syncAudioPlayback(state: RadioPlayerState): void {
-    if (state.track_seq !== this.lastTrackSeq && state.stream_url) {
+    if (state.track_seq !== this.lastTrackSeq && state.stream_url !== "") {
       this.lastTrackSeq = state.track_seq;
       this.audio.pause();
       this.audio.src = state.stream_url;
@@ -199,7 +199,7 @@ export class RadioDeck {
       this.scheduleTrackPlay(state);
       return;
     }
-    if (!this.audio.src) {
+    if (this.audio.src === "") {
       return;
     }
     if ((state.paused || this.squelched) && !this.audio.paused) {
@@ -250,10 +250,10 @@ export class RadioDeck {
     }
 
     this.el.classList.remove("hidden");
-    const trackText =
-      [state.title, state.artist].filter(Boolean).join(" • ") || "Pandora Ready • Press ▶";
-    this.titleEl.textContent = trackText;
-    this.titleEl.title = state.album ? `${trackText} (${state.album})` : trackText;
+    const trackText = [state.title, state.artist].filter((s) => s !== "").join(" • ");
+    const displayTrack = trackText !== "" ? trackText : "Pandora Ready • Press ▶";
+    this.titleEl.textContent = displayTrack;
+    this.titleEl.title = state.album !== "" ? `${displayTrack} (${state.album})` : displayTrack;
 
     this.syncArtwork(state.artwork_url);
     this.syncStations(state);
@@ -290,7 +290,7 @@ export class RadioDeck {
     if (
       this.state &&
       !this.state.paused &&
-      this.audio.src &&
+      this.audio.src !== "" &&
       this.audio.paused &&
       this.audio.readyState >= 2
     ) {
@@ -309,7 +309,7 @@ export class RadioDeck {
   }
 
   private updateTime(): void {
-    const cur = this.audio.currentTime || 0;
+    const cur = Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
     const dur =
       Number.isFinite(this.audio.duration) && this.audio.duration > 0
         ? this.audio.duration

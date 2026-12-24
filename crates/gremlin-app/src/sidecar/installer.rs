@@ -11,15 +11,17 @@
 
 //! GGUF model and `llama.cpp` sidecar binary installer.
 
-use crate::config::{resolve_data_dir, resolve_repo_root};
-use crate::sidecar::{SidecarError, SidecarSupervisor, validate_gguf_file};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
+
+use crate::config::{resolve_data_dir, resolve_repo_root};
+use crate::sidecar::{SidecarError, SidecarSupervisor, validate_gguf_file};
 
 const MAX_RELEASES_JSON_BYTES: usize = 4 * 1024 * 1024;
 

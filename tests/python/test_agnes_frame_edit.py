@@ -380,3 +380,24 @@ def test_attach_paired_refs_and_white_only_mode(
     )
     with pytest.raises(ValueError, match="Reference frame count mismatch"):
         afe.attach_paired_refs(jobs, ref_root)
+
+
+def test_parse_agnes_image_payload_validates_boundary() -> None:
+    """Agnes JSON boundary parser validates schema, decodes b64, and rejects bad URLs."""
+    import base64
+    import json
+
+    raw = b"fake-png-bytes"
+    valid_body = json.dumps({"data": [{"b64_json": base64.b64encode(raw).decode()}]})
+    assert afe.parse_agnes_image_payload(valid_body, label="test") == raw
+
+    with pytest.raises(RuntimeError, match="malformed JSON payload"):
+        afe.parse_agnes_image_payload("{not-json", label="test")
+
+    with pytest.raises(RuntimeError, match="empty data array"):
+        afe.parse_agnes_image_payload('{"data": []}', label="test")
+
+    with pytest.raises(RuntimeError, match="unsupported URL scheme"):
+        afe.parse_agnes_image_payload(
+            '{"data": [{"url": "file:///etc/passwd"}]}', label="test"
+        )

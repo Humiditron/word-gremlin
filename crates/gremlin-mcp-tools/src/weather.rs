@@ -17,12 +17,13 @@
 //! `User-Agent`, offline-first disk caching, explicit error propagation (no silent fallback),
 //! and atomic `.word-gremlin/badges/weather.json` updates.
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use thiserror::Error;
 
 /// TCP/TLS connect timeout for weather & geocoding HTTP requests.

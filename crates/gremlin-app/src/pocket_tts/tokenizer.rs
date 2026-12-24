@@ -12,9 +12,11 @@
 //! Port of `pocket_tts/modules/text_conditioner.py`: a `SentencePiece` `.model` or a Hugging Face
 //! `tokenizer.json`, picked from the config's `tokenizer` field or the file's suffix.
 
-use crate::pocket_tts::download::download_if_necessary;
-use anyhow::{Context, Result, bail};
 use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+
+use crate::pocket_tts::download::download_if_necessary;
 
 pub enum Tokenizer {
     SentencePiece(sentencepiece::SentencePieceProcessor),

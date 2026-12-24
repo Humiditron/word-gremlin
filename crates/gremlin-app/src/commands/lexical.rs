@@ -11,12 +11,14 @@
 
 //! Tauri IPC commands for spellcheck, auto-fix, and user dictionary.
 
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use tauri::{State, WebviewWindow};
+
 use crate::clipboard;
 use crate::lexical::LexicalReport;
 use crate::{AppState, HitRect, notify_hittest_update, track_worker_handle};
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use tauri::{State, WebviewWindow};
 
 /// Runs Tier 1 + Tier 2 lexical inspection on `text` and returns a spellcheck/grammar report.
 ///

@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
 use tauri::{
     AppHandle, Manager, PhysicalPosition, Position, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
@@ -573,11 +574,17 @@ pub fn open_tool_window(app: AppHandle, id: String) -> Result<(), String> {
     {
         st.last_rects.insert(label.clone(), rect);
     }
-    win.on_window_event(move |event| match event {
-        WindowEvent::Moved(pos) => handle_window_moved(&app_handle, &label, pos.x, pos.y),
-        WindowEvent::Resized(_) => handle_window_resized(&app_handle, &label),
-        WindowEvent::Destroyed => handle_window_destroyed(&label),
-        _ => {}
+    win.on_window_event(move |event| {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "Only window movement, resize, and destruction affect snap tracking"
+        )]
+        match event {
+            WindowEvent::Moved(pos) => handle_window_moved(&app_handle, &label, pos.x, pos.y),
+            WindowEvent::Resized(_) => handle_window_resized(&app_handle, &label),
+            WindowEvent::Destroyed => handle_window_destroyed(&label),
+            _ => {}
+        }
     });
 
     Ok(())

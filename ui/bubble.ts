@@ -48,8 +48,8 @@ export class DiffBubble {
       if (!this.dragging) {
         return;
       }
-      const w = this.el.offsetWidth || 340;
-      const h = this.el.offsetHeight || 200;
+      const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 340;
+      const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 200;
       const prevLeft = this.pinnedPos ? this.pinnedPos[0] : this.dragOrigLeft;
       const prevTop = this.pinnedPos ? this.pinnedPos[1] : this.dragOrigTop;
       let nextLeft = Math.round(
@@ -157,8 +157,8 @@ export class DiffBubble {
   }
 
   public anchorTo(mascotX: number, mascotY: number, stackAboveRect?: DOMRect | null): void {
-    const w = this.el.offsetWidth || 340;
-    const h = this.el.offsetHeight || 200;
+    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 340;
+    const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 200;
     const maxLeft = Math.max(8, window.innerWidth - w - 8);
     const maxTop = Math.max(8, window.innerHeight - h - 8);
 
@@ -242,7 +242,7 @@ export class DiffBubble {
     actions.className = "bubble-actions";
     const dismissBtn = document.createElement("button");
     dismissBtn.className = "gremlin-btn";
-    dismissBtn.textContent = opts?.fatal ? "Quit" : "Acknowledge";
+    dismissBtn.textContent = opts?.fatal === true ? "Quit" : "Acknowledge";
     dismissBtn.onclick = () => {
       if (opts?.onAcknowledge) {
         opts.onAcknowledge();
@@ -307,10 +307,10 @@ export class DiffBubble {
     for (const [idx, s] of structured.slice(0, 6).entries()) {
       const item = document.createElement("div");
       item.className = "dict-sense";
-      const domainBadge = s.domain ? `[${this.escapeHtml(s.domain)}] ` : "";
-      const posBadge = s.pos ? `(${this.escapeHtml(s.pos)}) ` : "";
+      const domainBadge = s.domain !== "" ? `[${this.escapeHtml(s.domain)}] ` : "";
+      const posBadge = s.pos !== "" ? `(${this.escapeHtml(s.pos)}) ` : "";
       item.innerHTML = `<span>${idx + 1}. ${posBadge}${domainBadge}${this.escapeHtml(s.gloss)}</span>`;
-      if (s.example) {
+      if (s.example !== "") {
         const ex = document.createElement("div");
         ex.className = "diff-issue-msg";
         ex.textContent = `"${s.example}"`;
@@ -327,7 +327,10 @@ export class DiffBubble {
   ): void {
     const title = document.createElement("div");
     title.className = "dict-title";
-    const headText = entry.hyphenation ? `${entry.word} (${entry.hyphenation})` : entry.word;
+    const headText =
+      entry.hyphenation !== null && entry.hyphenation !== undefined && entry.hyphenation !== ""
+        ? `${entry.word} (${entry.hyphenation})`
+        : entry.word;
     title.innerHTML = `<strong>${this.escapeHtml(headText)}</strong> <em>(${this.escapeHtml(entry.pos)})</em> ${this.escapeHtml(entry.ipa)}`;
     preview.appendChild(title);
 
@@ -336,13 +339,13 @@ export class DiffBubble {
     this.renderDictSenses(list, entry);
 
     const metaParts: string[] = [];
-    if (entry.synonyms) {
+    if (entry.synonyms !== "") {
       metaParts.push(`Syn: ${entry.synonyms}`);
     }
-    if (entry.antonyms) {
+    if (entry.antonyms !== null && entry.antonyms !== undefined && entry.antonyms !== "") {
       metaParts.push(`Ant: ${entry.antonyms}`);
     }
-    if (entry.etymology) {
+    if (entry.etymology !== null && entry.etymology !== undefined && entry.etymology !== "") {
       metaParts.push(`Origin: ${entry.etymology}`);
     }
     if (metaParts.length > 0) {
@@ -477,7 +480,7 @@ export class DiffBubble {
   ): string {
     const chars = Array.from(original);
     for (let i = issues.length - 1; i >= 0; i--) {
-      if (!enabled[i]) {
+      if (enabled[i] !== true) {
         continue;
       }
       const issue = issues[i];
@@ -508,7 +511,7 @@ export class DiffBubble {
       const spokenText = report.dict_entry
         ? `${report.dict_entry.word}. ${this.splitDefinitions(report.dict_entry.definition)[0] ?? ""}`
         : buildSelectedText();
-      if (!spokenText.trim()) {
+      if (spokenText.trim() === "") {
         return;
       }
       fireAndLog(onSpeak(spokenText, "bubble"), "bubble.onSpeak");
@@ -578,7 +581,7 @@ export class DiffBubble {
         const replacement = selectedText[idx] ?? "";
         preview.appendChild(
           this.createDiffFixToken(issue, isEnabled, replacement, () => {
-            enabled[idx] = !enabled[idx];
+            enabled[idx] = enabled[idx] !== true;
             renderDiffContent();
           }),
         );

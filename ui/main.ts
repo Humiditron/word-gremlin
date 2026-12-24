@@ -209,7 +209,7 @@ async function bootstrap(): Promise<void> {
     scheduleBuffer: (audioBuffer: AudioBuffer) => void,
   ): void => {
     updateSlowRenderMode(doneSnapshot);
-    if (gen === speakGeneration && deferredBuffers.length > 0 && !doneSnapshot?.cancelled) {
+    if (gen === speakGeneration && deferredBuffers.length > 0 && doneSnapshot?.cancelled !== true) {
       nextStartTime = ctx.currentTime + 0.015;
       for (const buf of deferredBuffers) {
         scheduleBuffer(buf);
@@ -300,10 +300,10 @@ async function bootstrap(): Promise<void> {
 
   const speakText = async (text: string, sourceId?: string): Promise<void> => {
     const clean = text.trim();
-    if (!clean) {
+    if (clean === "") {
       return;
     }
-    if (sourceId && activeSpeakId === sourceId) {
+    if (sourceId !== undefined && sourceId !== "" && activeSpeakId === sourceId) {
       stopStreamingAudio();
       return;
     }
@@ -389,7 +389,8 @@ async function bootstrap(): Promise<void> {
   const applyThemeColorMode = () => {
     stopHueCycle();
     if (themeColor.hue_cycle) {
-      const cycleSecs = Math.max(10, Math.min(600, themeColor.cycle_seconds || 360));
+      const rawCycle = themeColor.cycle_seconds > 0 ? themeColor.cycle_seconds : 360;
+      const cycleSecs = Math.max(10, Math.min(600, rawCycle));
       const rawStepMs = Math.round((cycleSecs * 1000) / 360);
       const stepMs = Math.max(50, rawStepMs);
       const hueStep = Math.max(1, Math.round((360 * stepMs) / (cycleSecs * 1000)));
@@ -464,7 +465,7 @@ async function bootstrap(): Promise<void> {
     const prevAnchor = animator.getBottomCenter();
     bubble.setOffset(...skin.manifest.anchors.bubble_offset);
 
-    if (skin.theme_css) {
+    if (skin.theme_css !== "") {
       if (!themeStyleEl) {
         themeStyleEl = document.createElement("style");
         themeStyleEl.id = "gremlin-skin-theme";
@@ -630,7 +631,7 @@ async function bootstrap(): Promise<void> {
 
   try {
     const startupAlert = await invoke<string | null>("get_startup_alert");
-    if (startupAlert) {
+    if (startupAlert !== null && startupAlert !== undefined && startupAlert !== "") {
       bubble.showAlert("Startup Preflight Failed", startupAlert, {
         fatal: true,
         onAcknowledge: () => fireAndLog(invoke("quit_app"), "quit_app"),

@@ -1,7 +1,5 @@
 """Unit tests for the zero-arg master video-to-skin script (build_skins.py)."""
 
-from __future__ import annotations
-
 import importlib.util
 import sys
 from pathlib import Path

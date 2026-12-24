@@ -12,11 +12,12 @@
 //! Loading pocket-tts safetensors weights into xn-ptts, whose names for them differ, and reading
 //! the voice states the Python package writes.
 
-use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
 
 const SPEAKER_SINK: &str = "flow_lm.condition_provider.conditioners.speaker_wavs.sink";
 

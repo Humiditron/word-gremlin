@@ -20,6 +20,7 @@ scripts/skin_tools/
 │   ├── align_frames.py             # Stage 3A: Per-State F1 ECC --self-align + global autocrop / ref align
 │   ├── alpha_clamp.py              # Stage 3B: Clamp alpha haze (38) & solidify interior body (204)
 │   ├── agnes_frame_edit.py         # Optional surgical single-frame edit + B&W matte + alpha clamp
+│   ├── make_contact_sheet.py       # Generate numbered video contact sheets & seed frame_picks.json
 │   ├── normalize_sprites.py        # Paired-cell Huber-IRLS affine CIELAB normalization
 │   ├── bayer_dither.py             # Ordered Bayer dithering (channel or palette; default 03b 12-bit)
 │   ├── pack_wgs.py                 # Validate & pack .wgs binary skin archive (--preset, --verify)
@@ -44,6 +45,7 @@ scripts/skin_tools/
 | [align_frames.py](scripts/align_frames.py) | Stage 3A | Per-State Frame-1 ECC `--self-align` + morphological global union autocrop (or `--ref-dir` lock) + onion-skin QA |
 | [alpha_clamp.py](scripts/alpha_clamp.py) | Stage 3B | Clamps alpha haze (`<=38 -> 0`) and solidifies interior body (`>=204 -> 255`) |
 | [agnes_frame_edit.py](scripts/agnes_frame_edit.py) | Surgical Edit | Selective single-frame edit (`--white-only` for proofing; full B&W matting required before promotion) |
+| [make_contact_sheet.py](scripts/make_contact_sheet.py) | Stage 2A QA | Renders numbered video contact sheets & seeds `frame_picks.json` without overwriting manual picks |
 | [normalize_sprites.py](scripts/normalize_sprites.py) | Pre-Pack Step 1 | Paired-cell Huber-IRLS affine CIELAB color/luminance normalization (`knee=95.0`) |
 | [bayer_dither.py](scripts/bayer_dither.py) | Pre-Pack Step 2 | Ordered Bayer dithering (default `presets/03b_chan_16_b8.json`: 12-bit `16/16/16`, `8x8` Bayer, `0.75` strength) |
 | [pack_wgs.py](scripts/pack_wgs.py) | Stage 5 | Runs ephemeral normalize + Bayer dither (`--preset`) and packs/verifies `assets/skins/<id>.wgs` |
@@ -52,7 +54,7 @@ scripts/skin_tools/
 
 ## Prerequisites & Environment
 
-- **Python 3.14+** with `pillow`, `numpy`, `opencv-python-headless`, `scikit-image` (plus `google-genai` / `requests` for generative scripts).
+- **Python 3.14+** with `pillow`, `numpy`, `opencv-python-headless`, `scikit-image`, `pydantic` (plus `google-genai` / `requests` for generative scripts).
 - **`ffmpeg` & `ffprobe`** on `PATH` (for frame extraction in `gemini_video_state.py` / `build_skins.py`).
 - **`work/.env`** containing `GEMINI_API_KEY` and `AGNES_API_KEY` (strictly file-loaded, never committed).
 

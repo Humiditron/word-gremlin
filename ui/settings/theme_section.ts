@@ -162,36 +162,16 @@ export class ThemeSection {
 
   public setThemeColor(settings: ThemeColorSettings): void {
     this.themeColorState = { ...settings };
-    if (this.hueCycleInput) {
-      this.hueCycleInput.checked = settings.hue_cycle;
-    }
-    if (this.customColorInput) {
-      this.customColorInput.checked = settings.custom_enabled;
-    }
-    if (this.hueSliderEl) {
-      this.hueSliderEl.value = String(settings.hue);
-    }
-    if (this.hueValEl) {
-      this.hueValEl.textContent = `${settings.hue}°`;
-    }
-    if (this.satSliderEl) {
-      this.satSliderEl.value = String(settings.saturation);
-    }
-    if (this.satValEl) {
-      this.satValEl.textContent = `${settings.saturation}%`;
-    }
-    if (this.valSliderEl) {
-      this.valSliderEl.value = String(settings.value);
-    }
-    if (this.valValEl) {
-      this.valValEl.textContent = `${settings.value}%`;
-    }
-    if (this.cycleSliderEl) {
-      this.cycleSliderEl.value = String(settings.cycle_seconds);
-    }
-    if (this.cycleValEl) {
-      this.cycleValEl.textContent = `${settings.cycle_seconds}s`;
-    }
+    this.hueCycleInput.checked = settings.hue_cycle;
+    this.customColorInput.checked = settings.custom_enabled;
+    this.hueSliderEl.value = String(settings.hue);
+    this.hueValEl.textContent = `${settings.hue}°`;
+    this.satSliderEl.value = String(settings.saturation);
+    this.satValEl.textContent = `${settings.saturation}%`;
+    this.valSliderEl.value = String(settings.value);
+    this.valValEl.textContent = `${settings.value}%`;
+    this.cycleSliderEl.value = String(settings.cycle_seconds);
+    this.cycleValEl.textContent = `${settings.cycle_seconds}s`;
     this.syncThemeSwatch();
   }
 
@@ -206,12 +186,8 @@ export class ThemeSection {
 
   private syncHueControlsOnly(): void {
     const h = this.themeColorState.hue;
-    if (this.hueSliderEl) {
-      this.hueSliderEl.value = String(h);
-    }
-    if (this.hueValEl) {
-      this.hueValEl.textContent = `${h}°`;
-    }
+    this.hueSliderEl.value = String(h);
+    this.hueValEl.textContent = `${h}°`;
     this.syncThemeSwatch();
   }
 
@@ -221,11 +197,7 @@ export class ThemeSection {
       this.themeColorState.saturation,
       this.themeColorState.value,
     );
-    if (this.colorSwatchEl) {
-      this.colorSwatchEl.style.backgroundColor = hex;
-    }
-    if (this.colorHexEl) {
-      this.colorHexEl.textContent = hex;
-    }
+    this.colorSwatchEl.style.backgroundColor = hex;
+    this.colorHexEl.textContent = hex;
   }
 }
