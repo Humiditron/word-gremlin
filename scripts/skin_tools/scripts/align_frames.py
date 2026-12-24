@@ -18,9 +18,11 @@ __all__ = [
     "AlignConfig",
     "AlignMetrics",
     "WarpLimits",
+    "align_self_per_state",
     "align_single_frame",
     "build_onion_skin",
     "compute_coarse_affine",
+    "compute_global_crop_box",
     "decompose_affine",
     "main",
     "parse_args",
@@ -29,8 +31,9 @@ __all__ = [
 ]
 
 import argparse
+import json
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import cv2
@@ -165,6 +168,16 @@ def decompose_affine(
     return sx, sy, math.degrees(rot_rad), shear, tx, ty
 
 
+def _denoise_mask(mask: np.ndarray) -> np.ndarray:
+    opened = (
+        cv2.morphologyEx(
+            mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), dtype=np.uint8)
+        )
+        > 0
+    )
+    return opened if bool(opened.any()) else mask
+
+
 def compute_coarse_affine(
     moving_mask: np.ndarray,
     ref_mask: np.ndarray,
@@ -187,8 +200,8 @@ def compute_coarse_affine(
     """
     mov_h, mov_w = moving_mask.shape
     ref_h, ref_w = ref_mask.shape
-    m_ys, m_xs = np.where(moving_mask)
-    r_ys, r_xs = np.where(ref_mask)
+    m_ys, m_xs = np.where(_denoise_mask(moving_mask))
+    r_ys, r_xs = np.where(_denoise_mask(ref_mask))
 
     if len(m_xs) == 0 or len(r_xs) == 0:
         sx = mov_w / float(ref_w)
@@ -543,6 +556,326 @@ def align_single_frame(
     )
 
 
+def _snap_even_span(lo: int, hi: int, limit: int) -> tuple[int, int]:
+    if (hi - lo) % 2 == 0:
+        return (lo, hi)
+    if hi < limit:
+        return (lo, hi + 1)
+    if lo > 0:
+        return (lo - 1, hi)
+    return (lo, hi - 1)
+
+
+def compute_global_crop_box(
+    warped_frames: dict[str, list[np.ndarray]],
+    *,
+    anchor_rgba: np.ndarray,
+    pad: int = 16,
+    alpha_thresh: int = 128,
+) -> tuple[int, int, int, int]:
+    """Compute a uniform, even-dimension global union crop box across all states.
+
+    Uses a 3x3 morphological opening on ``alpha >= alpha_thresh`` to ignore stray
+    1-2 px matte specks, expands by ``pad``, centers horizontally on the anchor
+    frame centroid (without clipping any foreground pixel), and snaps width and
+    height to even integers.
+
+    Args:
+        warped_frames: Mapping of ``state -> list[(H, W, 4) uint8 RGBA]``.
+        anchor_rgba: Reference anchor Frame 1 RGBA array.
+        pad: Pixel margin added around the foreground union.
+        alpha_thresh: Minimum alpha value treated as foreground.
+
+    Returns:
+        ``(x0, y0, x1, y1)`` inclusive-exclusive crop bounds.
+    """
+    h, w = anchor_rgba.shape[:2]
+    kernel = np.ones((3, 3), dtype=np.uint8)
+    union_mask = np.zeros((h, w), dtype=bool)
+    for frames in warped_frames.values():
+        for rgba in frames:
+            fg = (rgba[:, :, 3] >= alpha_thresh).astype(np.uint8)
+            union_mask |= cv2.morphologyEx(fg, cv2.MORPH_OPEN, kernel) > 0
+
+    ys, xs = np.nonzero(union_mask)
+    if xs.size == 0 or ys.size == 0:
+        return (0, 0, w - (w % 2), h - (h % 2))
+
+    x0 = max(0, int(xs.min()) - pad)
+    x1 = min(w, int(xs.max()) + 1 + pad)
+    y0 = max(0, int(ys.min()) - pad)
+    y1 = min(h, int(ys.max()) + 1 + pad)
+
+    _, anc_xs = np.nonzero(anchor_rgba[:, :, 3] >= alpha_thresh)
+    if anc_xs.size > 0:
+        cx = float(anc_xs.mean())
+        half_w = max(cx - x0, x1 - cx)
+        x0 = min(x0, max(0, math.floor(cx - half_w)))
+        x1 = max(x1, min(w, math.ceil(cx + half_w)))
+
+    x0, x1 = _snap_even_span(x0, x1, w)
+    y0, y1 = _snap_even_span(y0, y1, h)
+    return (x0, y0, x1, y1)
+
+
+def _load_rgba(path: Path) -> np.ndarray:
+    with Image.open(path) as im:
+        return np.asarray(im.convert("RGBA"), dtype=np.uint8)
+
+
+def _register_state_to_anchor(
+    state: str,
+    frames: list[np.ndarray],
+    anchor_bundle: tuple[np.ndarray, np.ndarray, np.ndarray],
+    *,
+    config: AlignConfig,
+) -> tuple[list[np.ndarray], AlignMetrics]:
+    ref_rgba, ref_mask, ref_feat = anchor_bundle
+    ref_h, ref_w = ref_rgba.shape[:2]
+    f1 = frames[0]
+    src_mask = _extract_fg_mask(f1, white_bg_thresh=config.white_bg_thresh)
+    src_feat = _build_feature_map(
+        f1, blur_sigma=config.blur_sigma, white_bg_thresh=config.white_bg_thresh
+    )
+    naive_scale = np.array(
+        [
+            [f1.shape[1] / float(ref_w), 0.0, 0.0],
+            [0.0, f1.shape[0] / float(ref_h), 0.0],
+        ],
+        dtype=np.float32,
+    )
+    naive_feat = cv2.warpAffine(
+        src_feat,
+        naive_scale,
+        (ref_w, ref_h),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0.0,
+    )
+    naive_mask = (
+        cv2.warpAffine(
+            src_mask.astype(np.uint8),
+            naive_scale,
+            (ref_w, ref_h),
+            flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=0,
+        )
+        > 0
+    )
+    iou_before = _compute_iou(ref_mask, naive_mask)
+    ncc_before = _compute_ncc(ref_feat, naive_feat)
+
+    coarse_warp = compute_coarse_affine(src_mask, ref_mask, uniform_scale=True)
+    best_warp, used_ecc = refine_ecc_affine(
+        src_feat, ref_feat, coarse_warp, config=config
+    )
+    warped = [
+        warp_rgba_premultiplied(rgba, best_warp, (ref_w, ref_h)) for rgba in frames
+    ]
+    ali_f1 = warped[0]
+    ali_mask = _extract_fg_mask(ali_f1, white_bg_thresh=config.white_bg_thresh)
+    ali_feat = _build_feature_map(
+        ali_f1, blur_sigma=config.blur_sigma, white_bg_thresh=config.white_bg_thresh
+    )
+    rel_3x3 = np.linalg.inv(
+        np.vstack([naive_scale.astype(np.float64), [0.0, 0.0, 1.0]])
+    ) @ np.vstack([best_warp.astype(np.float64), [0.0, 0.0, 1.0]])
+    sx, sy, rot_deg, shear, dx, dy = decompose_affine(rel_3x3[:2, :])
+    metrics = AlignMetrics(
+        state=state,
+        frame_name="1.png",
+        dx=-dx,
+        dy=-dy,
+        sx=1.0 / sx if sx > 1e-6 else 1.0,
+        sy=1.0 / sy if sy > 1e-6 else 1.0,
+        rot_deg=-rot_deg,
+        shear=-shear,
+        iou_before=iou_before,
+        iou_after=_compute_iou(ref_mask, ali_mask),
+        ncc_before=ncc_before,
+        ncc_after=_compute_ncc(ref_feat, ali_feat),
+        used_ecc=used_ecc,
+    )
+    return warped, metrics
+
+
+@dataclass(frozen=True, slots=True)
+class SelfAlignOptions:
+    """Options bundle for per-state Frame-1 self-alignment and autocrop."""
+
+    anchor_state: str = "idle"
+    pad: int = 16
+    onion_root: Path | None = None
+    config: AlignConfig = AlignConfig()
+
+
+def _save_self_align_qa(
+    f1_pairs: tuple[dict[str, np.ndarray], dict[str, np.ndarray]],
+    saved_paths: dict[str, list[Path]],
+    *,
+    metrics: list[AlignMetrics],
+    crop_box: tuple[int, int, int, int],
+    options: SelfAlignOptions,
+) -> None:
+    onion_root = options.onion_root
+    if onion_root is None:
+        return
+    raw_f1s, warped_f1s = f1_pairs
+    config = options.config
+    onion_root.mkdir(parents=True, exist_ok=True)
+    x0, y0, x1, y1 = crop_box
+    anc_crop = warped_f1s[options.anchor_state][y0:y1, x0:x1]
+    before_dir = onion_root / "f1_before"
+    after_dir = onion_root / "f1_after"
+    before_dir.mkdir(parents=True, exist_ok=True)
+    after_dir.mkdir(parents=True, exist_ok=True)
+
+    spec = PreviewSpec(cell_w=config.cell_w, cell_h=config.cell_h, fps=config.fps)
+    for st, paths in saved_paths.items():
+        raw_crop = raw_f1s[st][y0:y1, x0:x1]
+        ali_crop = warped_f1s[st][y0:y1, x0:x1]
+        if raw_crop.shape[:2] != anc_crop.shape[:2]:
+            raw_crop = cv2.resize(
+                raw_f1s[st],
+                (anc_crop.shape[1], anc_crop.shape[0]),
+                interpolation=cv2.INTER_AREA,
+            )
+        bef_rgb = build_onion_skin(
+            anc_crop, raw_crop, white_bg_thresh=config.white_bg_thresh
+        )
+        aft_rgb = build_onion_skin(
+            anc_crop, ali_crop, white_bg_thresh=config.white_bg_thresh
+        )
+        Image.fromarray(bef_rgb, mode="RGB").save(
+            before_dir / f"{st}.png", format="PNG", optimize=True
+        )
+        Image.fromarray(aft_rgb, mode="RGB").save(
+            after_dir / f"{st}.png", format="PNG", optimize=True
+        )
+        build_strip_and_gif(
+            paths,
+            onion_root / "png" / f"{st}_strip.png",
+            onion_root / "gif" / f"{st}.gif",
+            spec=spec,
+        )
+
+    report = {
+        "anchor_state": options.anchor_state,
+        "crop_box": {"x0": x0, "y0": y0, "x1": x1, "y1": y1},
+        "canvas": {"width": x1 - x0, "height": y1 - y0},
+        "states": [asdict(m) for m in metrics],
+    }
+    (onion_root / "align_metrics.json").write_text(
+        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def align_self_per_state(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    states: list[str],
+    options: SelfAlignOptions = SelfAlignOptions(),
+) -> tuple[list[AlignMetrics], tuple[int, int, int, int]]:
+    """Self-align every state to ``options.anchor_state`` Frame 1 and autocrop.
+
+    Computes one rigid affine ECC warp per state (Frame 1 -> anchor Frame 1),
+    applies that single warp uniformly to all frames in the state so in-state
+    pose motion is 100% preserved, and crops all states to a shared
+    even-dimension morphological union bounding box.
+
+    Args:
+        src_dir: Root containing ``<state>/f1..fN.png`` RGBA alphas.
+        dst_dir: Destination root where aligned ``<state>/1..N.png`` are written.
+        states: Ordered list of state folder names to process.
+        options: Anchor state, crop padding, QA directory, and ECC config.
+
+    Returns:
+        Tuple of ``(per_state_metrics, (x0, y0, x1, y1))``.
+    """
+    anchor_state = options.anchor_state
+    config = options.config
+    if anchor_state not in states:
+        raise ValueError(
+            f"FAIL: Anchor state '{anchor_state}' not present in states: {states}"
+        )
+
+    loaded: dict[str, list[np.ndarray]] = {}
+    for st in states:
+        pngs = sorted((src_dir / st).glob("*.png"), key=natural_frame_key)
+        if not pngs:
+            raise FileNotFoundError(f"FAIL: No PNGs in {src_dir / st}")
+        loaded[st] = [_load_rgba(p) for p in pngs]
+
+    ref_rgba = loaded[anchor_state][0]
+    ref_mask = _extract_fg_mask(ref_rgba, white_bg_thresh=config.white_bg_thresh)
+    ref_feat = _build_feature_map(
+        ref_rgba, blur_sigma=config.blur_sigma, white_bg_thresh=config.white_bg_thresh
+    )
+    anchor_bundle = (ref_rgba, ref_mask, ref_feat)
+
+    warped: dict[str, list[np.ndarray]] = {}
+    metrics: list[AlignMetrics] = []
+    for st in states:
+        if st == anchor_state:
+            warped[st] = loaded[st]
+            metrics.append(
+                AlignMetrics(
+                    state=st,
+                    frame_name="1.png",
+                    dx=0.0,
+                    dy=0.0,
+                    sx=1.0,
+                    sy=1.0,
+                    rot_deg=0.0,
+                    shear=0.0,
+                    iou_before=1.0,
+                    iou_after=1.0,
+                    ncc_before=1.0,
+                    ncc_after=1.0,
+                    used_ecc=False,
+                )
+            )
+            continue
+        st_warped, st_metrics = _register_state_to_anchor(
+            st, loaded[st], anchor_bundle, config=config
+        )
+        warped[st] = st_warped
+        metrics.append(st_metrics)
+
+    crop_box = compute_global_crop_box(warped, anchor_rgba=ref_rgba, pad=options.pad)
+    x0, y0, x1, y1 = crop_box
+    saved_paths: dict[str, list[Path]] = {}
+    for st in states:
+        st_out = dst_dir / st
+        st_out.mkdir(parents=True, exist_ok=True)
+        for old in st_out.glob("*.png"):
+            old.unlink()
+        out_list: list[Path] = []
+        for idx, rgba in enumerate(warped[st], start=1):
+            cropped = rgba[y0:y1, x0:x1]
+            dst_p = st_out / f"{idx}.png"
+            Image.fromarray(cropped, mode="RGBA").save(
+                dst_p, format="PNG", optimize=True
+            )
+            out_list.append(dst_p)
+        saved_paths[st] = out_list
+
+    if options.onion_root is not None and not config.skip_onion_skin:
+        _save_self_align_qa(
+            (
+                {st: loaded[st][0] for st in states},
+                {st: warped[st][0] for st in states},
+            ),
+            saved_paths,
+            metrics=metrics,
+            crop_box=crop_box,
+            options=options,
+        )
+    return metrics, crop_box
+
+
 def _resolve_states(
     src_dir: Path,
     states_arg: list[str] | None,
@@ -589,9 +922,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Input frames root to align (RGBA or white-background proof PNGs).",
     )
     parser.add_argument(
+        "--self-align",
+        action="store_true",
+        help=(
+            "Per-state Frame-1 ECC alignment to --anchor-state plus morphological "
+            "global union autocrop (no hand-tuned --ref-dir required)."
+        ),
+    )
+    parser.add_argument(
+        "--anchor-state",
+        default="idle",
+        help="Master reference state for --self-align (default: idle).",
+    )
+    parser.add_argument(
+        "--pad",
+        type=int,
+        default=16,
+        help="Global union autocrop padding in pixels for --self-align (default: 16).",
+    )
+    parser.add_argument(
         "--ref-dir",
         type=Path,
-        help="Hand-tuned reference exports root (default: work/src_skin/<skin>/assets/exports).",
+        help="Hand-tuned reference exports root (default: work/src_skin/<skin>/exports).",
     )
     parser.add_argument(
         "--output-dir",
@@ -629,6 +981,41 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _run_self_align_cli(
+    args: argparse.Namespace,
+    states: list[str],
+    *,
+    output_dir: Path,
+    options: SelfAlignOptions,
+) -> int:
+    print(
+        f"Self-aligning {len(states)} state(s) to {options.anchor_state}/f1 "
+        f"[{options.config.mode}, pad={options.pad}] -> {output_dir}"
+    )
+    metrics, crop_box = align_self_per_state(
+        args.src_dir, output_dir, states=states, options=options
+    )
+    for m in metrics:
+        tag = (
+            "ANCHOR"
+            if m.state == options.anchor_state
+            else ("ECC" if m.used_ecc else "COARSE")
+        )
+        print(
+            f"  [{tag:6s}] {m.state:8s} "
+            f"d=({m.dx:+5.1f},{m.dy:+5.1f}) s=({m.sx:.3f},{m.sy:.3f}) "
+            f"rot={m.rot_deg:+4.2f}deg "
+            f"F1 IoU {m.iou_before:.4f}->{m.iou_after:.4f} "
+            f"NCC {m.ncc_before:.4f}->{m.ncc_after:.4f}"
+        )
+    x0, y0, x1, y1 = crop_box
+    print(
+        f"OK: Self-aligned {len(metrics)} state(s), "
+        f"canvas={x1 - x0}x{y1 - y0} (crop={crop_box}) -> {output_dir}"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run mathematical auto-alignment and onion-skin QA across requested states.
 
@@ -641,14 +1028,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     skin_root = args.work_root / "src_skin" / args.skin
     ab_root = args.work_root / "ab_tests" / args.skin
-    ref_dir = args.ref_dir or (skin_root / "assets" / "exports")
+    ref_dir = args.ref_dir or (skin_root / "exports")
     output_dir = args.output_dir or (ab_root / "aligned")
     onion_root = ab_root / "align"
 
     if not args.src_dir.is_dir():
         raise FileNotFoundError(f"FAIL: Source directory not found: {args.src_dir}")
-    if not ref_dir.is_dir():
-        raise FileNotFoundError(f"FAIL: Reference directory not found: {ref_dir}")
 
     states = _resolve_states(args.src_dir, args.state, all_states=args.all_states)
     config = AlignConfig(
@@ -662,6 +1047,22 @@ def main(argv: list[str] | None = None) -> int:
         fps=args.fps,
         skip_onion_skin=args.skip_onion_skin,
     )
+
+    if args.self_align:
+        return _run_self_align_cli(
+            args,
+            states,
+            output_dir=output_dir,
+            options=SelfAlignOptions(
+                anchor_state=args.anchor_state,
+                pad=args.pad,
+                onion_root=onion_root,
+                config=config,
+            ),
+        )
+
+    if not ref_dir.is_dir():
+        raise FileNotFoundError(f"FAIL: Reference directory not found: {ref_dir}")
 
     spec = PreviewSpec(cell_w=config.cell_w, cell_h=config.cell_h, fps=config.fps)
     all_metrics: list[AlignMetrics] = []

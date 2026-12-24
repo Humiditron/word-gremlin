@@ -126,18 +126,21 @@ fn apply_owner_skin_fx(
     let owner_slot = owner_params.and_then(|p| p.skin_fx_slot);
     let owner_glitch = owner_params.and_then(|p| p.skin_fx_glitch);
     let owner_seed = owner_params.and_then(|p| p.skin_fx_seed);
+    let owner_pitch = owner_params.and_then(|p| p.skin_fx_pitch);
 
     match (base, owner_slot) {
         (Some(mut params), slot) => {
             params.skin_fx_slot = slot;
             params.skin_fx_glitch = if slot.is_some() { owner_glitch } else { None };
             params.skin_fx_seed = if slot.is_some() { owner_seed } else { None };
+            params.skin_fx_pitch = if slot.is_some() { owner_pitch } else { None };
             Some(params)
         }
         (None, Some(slot)) => Some(SkinVoiceParams {
             skin_fx_slot: Some(slot),
             skin_fx_glitch: owner_glitch,
             skin_fx_seed: owner_seed,
+            skin_fx_pitch: owner_pitch,
             ..SkinVoiceParams::default()
         }),
         (None, None) => None,

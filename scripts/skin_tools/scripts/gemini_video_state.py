@@ -537,8 +537,8 @@ def _build_jobs(
                 "frames": n_frames,
                 "duration_s": dur,
                 "est_cost_usd": est,
-                "video_out": str(skin_root / "assets" / "videos" / f"{st}_green.mp4"),
-                "frames_out": str(skin_root / "assets" / "key_color" / "green" / st),
+                "video_out": str(skin_root / "videos" / f"{st}_green.mp4"),
+                "frames_out": str(skin_root / "key_color" / "green" / st),
                 "prompt": build_state_prompt(st, dur, motion_override=args.motion),
             }
         )
@@ -701,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    meta_path = skin_root / "assets" / "videos" / "video_states_meta.json"
+    meta_path = skin_root / "videos" / "video_states_meta.json"
     if args.reextract_only:
         results = _run_reextract(jobs)
     else:

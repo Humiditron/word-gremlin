@@ -2,185 +2,151 @@
 
 ## Plain-Language Summary
 
-Turn raw character art into a verified `.wgs` desktop pet skin while keeping `work/` strictly compliant with [`SPEC-WORK-001`](specs/SPEC-WORK-001.md):
+Turn concept art (or existing green-screen state clips) into verified `.wgs` desktop pet skins while keeping `work/` strictly compliant with [`SPEC-WORK-001`](specs/SPEC-WORK-001.md) (`v3.0.0`):
 
-1. Author masters, videos, and B&W mattes under `work/src_skin/<skin_id>/`.
-2. Export clean, aligned, undithered `1..N.png` frames to `work/src_skin/<skin_id>/assets/exports/<state>/` and copy them to `work/staged/<skin_id>/sprites/<state>/`.
-3. Keep all ephemeral edits, proofs, alignment QA, and pre-pack scratch under `work/ab_tests/<skin_id>/`.
-4. Normalize (paired-cell affine CIELAB), apply 12-bit ordered Bayer dithering (`03b_chan_16_b8.json`), and pack directly to `assets/skins/<skin_id>.wgs`.
+1. **New skin authoring (Stages 0–2A):** Scaffold `work/src_skin/<skin_id>/` with `init_skin.py`, generate `masters/master_white.png` + `master_green.png` from `reference/` with `gemini_master.py`, and generate all 8 green-screen state clips into `videos/<state>_green.mp4` with `gemini_video_state.py`.
+2. **Automated video-to-skin build (`build_skins.py`, zero args):** Extracts keyframes, runs fresh Agnes two-pass B&W difference matting (`$0.00` free), self-aligns every state via Per-State Frame-1 ECC + global autocrop, clamps alpha (`38/204/1.0`), mirrors clean undithered frames into `work/staged/<skin_id>/sprites/`, and packs + verifies `assets/skins/<skin_id>.wgs` using paired-cell affine CIELAB normalization and 12-bit RGB444 Bayer dithering (`03b_chan_16_b8.json`).
+3. **Grandfathered skins:** `kitty` stays directly in `work/staged/kitty/` (and `assets/skins/kitty.wgs`) until its video clips are authored; `build_skins.py` automatically skips skins without `work/src_skin/<id>/videos/`.
+4. **Ephemeral QA:** All onion-skin alignment checks, surgical edits, and A/B proofs live under `work/ab_tests/<skin_id>/`.
 
-Every generative CLI prints a `--dry-run` receipt before spending credits, loads keys strictly from `work/.env` (never shell env vars), and halts on the first error without retrying (`AGENTS.md §2.1`).
+Every generative CLI supports `--dry-run`, loads API keys strictly from `work/.env` (never shell env vars), and halts on the first error with zero retry loops (`AGENTS.md §2.1`).
 
----
-
-## Turnkey CLI Recipes (Copy-Paste Ready)
+## Creating a Brand-New Skin (Stages 0–2A: Reference -> Masters -> Videos)
 
 Run all commands from the repository root (`C:\Users\Matt\Documents\GitHub\word-gremlin`).
 
-### Recipe A — Surgical Single-Frame Edit (`agnes_frame_edit.py`)
+### Stage 0 — Scaffold Workspace (`init_skin.py`)
 
-Targets only the specific frame(s) that need an anatomy or detail fix. Outputs and intermediates land in `work\ab_tests\<skin>\` (`edits_out\`, `edits_work\`, `previews\`), leaving `assets\exports\` untouched. Pass `--white-only` to proof Pass A (`$0.034` at `1K`) before matting.
+```powershell
+.\.venv\Scripts\python.exe scripts\skin_tools\scripts\init_skin.py <skin_id>
+```
+
+Drop your concept art or character sheet into `work\src_skin\<skin_id>\reference\`.
+
+### Stage 1 — Cel-Shaded Master (`gemini_master.py`)
+
+Ingests `work\src_skin\<skin_id>\reference\` and generates `masters\master_white.png`, `masters\master_green.png`, and `masters\master_meta.json`:
 
 ```powershell
 # 1. Dry-run first (0 API calls)
-.\.venv\Scripts\python.exe scripts\skin_tools\scripts\agnes_frame_edit.py `
-  --skin cybernetic `
-  --state fixed `
-  --frames 4 `
-  --backend banana `
-  --white-only `
-  --ref work\src_skin\cybernetic\assets\exports\fixed\1.png `
-  --prompt "Use Image 1 as the exact base frame. Only repair the neck collar and upper chest plate directly under the chin so the armor plating, seam lines, and shading match Image 2 cleanly. Do not change the head, face, eyes, expression, hair, pose, arms, hands, lower torso, waist cables, framing, or colors anywhere else. Place on a solid pure white hex 0xFFFFFF background." `
-  --dry-run
+.\.venv\Scripts\python.exe scripts\skin_tools\scripts\gemini_master.py <skin_id> `
+  --ref work\src_skin\<skin_id>\reference\ref.png --image-size 1K --aspect-ratio 9:16 --dry-run
 
 # 2. Live run (remove --dry-run after verifying cost and paths)
 ```
 
-- **Prompting rule:** Name only the exact region and target geometry to change. Never use catch-all prompts mentioning glow, limbs, or eyes across unrelated states.
-- **Promote when approved:** Copy verified frames into `work\src_skin\<skin>\assets\exports\<state>\` and `work\staged\<skin>\sprites\<state>\`.
+Visually inspect `masters\master_white.png` and `masters\master_green.png` before moving to Stage 2A.
 
-### Recipe B — Mathematical Auto-Alignment & Onion-Skin QA (`align_frames.py`)
+### Stage 2A — Green-Screen State Clips (`gemini_video_state.py`)
 
-Locks drifted or freshly matted frames (`RGBA` or white-background proofs) to hand-tuned `assets\exports\` geometry using silhouette bounding-box initialization + OpenCV affine ECC registration (`$0.00`). Writes aligned frames to `work\ab_tests\<skin>\aligned\` and magenta/cyan onion-skin QA strips & GIFs to `work\ab_tests\<skin>\align\`.
+Ingests `work\src_skin\<skin_id>\masters\master_green.png` and generates `720p` green-screen clips into `work\src_skin\<skin_id>\videos\<state>_green.mp4` (plus initial keyframes in `key_color\green\<state>\`):
+
+```powershell
+# 1. Dry-run all 8 states (idle, blink, sniff, smug, thinking, casting, fixed, drag)
+.\.venv\Scripts\python.exe scripts\skin_tools\scripts\gemini_video_state.py <skin_id> --all-states --dry-run
+
+# 2. Live run (or pass --state idle first to test one clip)
+.\.venv\Scripts\python.exe scripts\skin_tools\scripts\gemini_video_state.py <skin_id> --all-states
+```
+
+Before running `build_skins.py`, make sure `work\staged\<skin_id>\` contains `skin.json`, `theme.css`, and `voice\` (`voice_manifest.json` + `*.safetensors` from `pocket-steer`). If `skin.json` isn't there yet, `build_skins.py` still stages all `sprites\` cleanly and skips `.wgs` packing until metadata is ready.
+
+## The Three Master Scripts
+
+### 1. Build Videos -> Staged -> `.wgs` (`build_skins.py`, Zero Args)
+
+```powershell
+# 1. Inspect discovered skins & exact pending Agnes API calls (0 API calls)
+.\.venv\Scripts\python.exe scripts\app_scripts\build_skins.py --dry-run
+
+# 2. Run the full video-to-skin pipeline with zero arguments
+.\.venv\Scripts\python.exe scripts\app_scripts\build_skins.py
+```
+
+- **Agnes B&W matting is `$0.00` (free) and resumable by default:** Skips any frame whose `key_color\alphas\<state>\fN.png` already exists (`--skip-existing`). If an error occurs mid-run, fix it and re-run to pick up where it stopped.
+- **How `work\staged\<skin>\skin.json` connects to `build_skins.py` and `pack_wgs.py`:**
+  - *Not required to generate sprites:* If `skin.json` does not exist yet, `build_skins.py` uses default `STATE_SPECS` frame counts (`idle: 6, blink: 3, sniff: 4, smug: 5, thinking: 4, casting: 6, fixed: 5, drag: 2`), stages all `sprites\`, and skips only `.wgs` packing until metadata is added.
+  - *Per-skin frame-count overrides:* If `skin.json` exists, `build_skins.py` reads `states.<state>.frames` (for example, `gremlin`'s `"drag": { "frames": 4 }`). Changing a state's `frames` count automatically invalidates and re-extracts/re-mattes only that state while keeping all other states cached.
+  - *No manual dimensions needed:* `frame_width` and `frame_height` do **not** need to be known beforehand — `pack_wgs.py` measures the actual staged PNG dimensions and writes them into the packed `.wgs` `manifest.json`.
+  - *Required only at `.wgs` pack time:* `id`/`name`, `fps`, state `loop`/`next` transitions, `anchors` (`mascot_origin`, `bubble_offset`, `chat_offset`), and `persona` (`system_prompt`, `voice`, `voice_params`).
+- **Useful optional flags:** `--skin cybernetic` (target one skin), `--skip-pack` (stop after updating `work\staged\<skin>\sprites\`), `--pad 16` (autocrop padding), `--force-extract`, `--force-matte`.
+- **QA artifacts:** Check `work\ab_tests\<skin>\align\` for Frame-1 Before/After magenta/cyan onion-skins, per-state preview GIFs, and `align_metrics.json`.
+
+### 2. Build & Upload CI Assets (`pack_ci_assets.py` + `upload_ci_assets.ps1`)
+
+```powershell
+# Build release\ci-assets\ (skins.zip, dict.db.zst, lexicon.fst, pocket_tts.zip, SHA256SUMS.txt)
+.\.venv\Scripts\python.exe scripts\app_scripts\pack_ci_assets.py --skip-quantize
+
+# Preview staged upload list (dry run)
+.\scripts\app_scripts\upload_ci_assets.ps1 -DryRun
+
+# Upload to GitHub Release assets-v1 (--clobber)
+.\scripts\app_scripts\upload_ci_assets.ps1
+```
+
+- **What `--skip-quantize` does:** Skips Pocket TTS GGUF conversion (`model.safetensors` -> `model.q8.gguf` / `model.q4.gguf` via `ptts`) and requires pre-built `.gguf` files already on disk. Pass `--skip-quantize` whenever you are only rebuilding skins or dictionary assets so the script runs fast without checking TTS quantization. Omit it (or pass `--force-quantize`) only when updating Pocket TTS voice checkpoints.
+
+### 3. Build Portable App Release (`package_release.py`)
+
+```powershell
+.\.venv\Scripts\python.exe scripts\app_scripts\package_release.py --zip
+```
+
+## Individual Tool Recipes (When Needed)
+
+### Standalone Self-Alignment (`align_frames.py --self-align`)
+
+Registers Frame 1 of every state to `idle/f1` via OpenCV affine ECC, applies each state's single rigid premultiplied-alpha warp uniformly to all frames in that state (preserving 100% of in-state pose motion), and applies a morphological global union autocrop to a uniform even `(W, H)` canvas:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\skin_tools\scripts\align_frames.py `
   --skin cybernetic `
-  --src-dir work\src_skin\cybernetic\assets\key_color\alphas `
-  --all-states `
-  --keep-ref-names
+  --src-dir work\src_skin\cybernetic\key_color\alphas `
+  --output-dir work\src_skin\cybernetic\exports `
+  --self-align `
+  --all-states
 ```
 
-### Recipe C — Single-Command Pack, Verify & Release (`$0.00`, Zero Extra Dirs)
-
-Reads clean undithered frames from `work\staged\<skin>\sprites\`, runs `normalize_sprites.py` + `bayer_dither.py` inside an auto-cleaned OS temp directory, and writes directly to `assets\skins\<skin>.wgs`:
+### Standalone Pack & Verify (Grandfathered or Re-Staged Skins)
 
 ```powershell
-# 1. Normalize + Bayer 03b (12-bit 16/16/16 8x8) + pack into assets/skins/ (zero leftover dirs in work/)
 .\.venv\Scripts\python.exe scripts\skin_tools\scripts\pack_wgs.py `
-  work\staged\cybernetic assets\skins\cybernetic.wgs `
+  work\staged\kitty assets\skins\kitty.wgs `
   --preset scripts\skin_tools\presets\03b_chan_16_b8.json
 
-# 2. Verify archive integrity (CRC-32, IHDR, manifest, alignment)
-.\.venv\Scripts\python.exe scripts\skin_tools\scripts\pack_wgs.py `
-  --verify assets\skins\cybernetic.wgs
-
-# 3. Publish updated skins.zip to GitHub Release assets-v1 (for CI & tagged releases)
-.\.venv\Scripts\python.exe scripts\app_scripts\pack_ci_assets.py --skip-quantize
-gh release upload assets-v1 release\ci-assets\skins.zip release\ci-assets\SHA256SUMS.txt --clobber
-
-# 4. Or build a local portable release zip
-.\.venv\Scripts\python.exe scripts\app_scripts\package_release.py --zip
+.\.venv\Scripts\python.exe scripts\skin_tools\scripts\pack_wgs.py --verify assets\skins\kitty.wgs
 ```
 
-#### Batch Rebuild & Upload All Staged Skins (`work\staged\*`)
+### Surgical Single-Frame Edit (`agnes_frame_edit.py`)
 
-Recompiles every skin under `work\staged\`, verifies each `.wgs`, rebuilds `release\ci-assets\skins.zip` + `SHA256SUMS.txt`, and uploads to `assets-v1` in one shot:
+Targets only specific broken frames. Use `--white-only` strictly for fast `$0.034` visual proofing; always re-run full two-pass B&W matting (`--backend hybrid` or `--backend banana` without `--white-only`) before promoting any edited frame to `exports/` and `staged/`.
 
 ```powershell
-$ErrorActionPreference = "Stop"
-$py     = ".\.venv\Scripts\python.exe"
-$preset = "scripts\skin_tools\presets\03b_chan_16_b8.json"
-
-foreach ($s in (Get-ChildItem -Directory "work\staged" | Sort-Object Name)) {
-    $outWgs = "assets\skins\$($s.Name).wgs"
-    & $py scripts\skin_tools\scripts\pack_wgs.py $s.FullName $outWgs --preset $preset
-    if ($LASTEXITCODE -ne 0) { throw "pack_wgs failed for $($s.Name)" }
-    & $py scripts\skin_tools\scripts\pack_wgs.py --verify $outWgs
-    if ($LASTEXITCODE -ne 0) { throw "verify failed for $($s.Name)" }
-}
-
-& $py scripts\app_scripts\pack_ci_assets.py --skip-quantize
-if ($LASTEXITCODE -ne 0) { throw "pack_ci_assets failed" }
-
-gh release upload assets-v1 "release\ci-assets\skins.zip" "release\ci-assets\SHA256SUMS.txt" --clobber
+.\.venv\Scripts\python.exe scripts\skin_tools\scripts\agnes_frame_edit.py `
+  --skin cybernetic --state fixed --frames 4 --backend hybrid `
+  --ref work\src_skin\cybernetic\exports\fixed\1.png `
+  --prompt "Use Image 1 as the exact base frame. Only repair..." --dry-run
 ```
 
-### Recipe D — Visual A/B Proof Harness (`test_skin_pipeline.py`)
-
-Generates side-by-side normalized frames, alignment-proof GIFs, and preset comparison matrices under `work\ab_tests\<skin>\` from the clean undithered frames in `work\staged\<skin>\sprites\`:
+### Visual A/B Proof Harness (`test_skin_pipeline.py`)
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\skin_tools\scripts\test_skin_pipeline.py cybernetic `
   --skip-alpha-clamp --presets 00_norm_only,03b_chan_16_b8 --skip-wgs
 ```
 
----
-
-## Canonical Workspace Layout (`SPEC-WORK-001`)
+## Canonical Workspace Layout (`SPEC-WORK-001 v3.0.0`)
 
 | Directory | Purpose |
 | :--- | :--- |
-| `work/src_skin/<skin_id>/reference/` | Input concept art or character sheet |
-| `work/src_skin/<skin_id>/masters/` | `master_white.png`, `master_green.png`, `master_meta.json` |
-| `work/src_skin/<skin_id>/gimp/` | Manual GIMP 3 `.xcf` project files |
-| `work/src_skin/<skin_id>/assets/videos/` | Raw 720p green-screen `.mp4` clips per state |
-| `work/src_skin/<skin_id>/assets/key_color/{green,white,black,alphas}/` | Extracted green frames, B&W passes, and raw alpha mattes (`f1..fN.png`) |
-| `work/src_skin/<skin_id>/assets/previews/{gif,png}/` | Stage 2B/3 matting preview GIFs and glance strips |
-| `work/src_skin/<skin_id>/assets/exports/<state>/1..N.png` | Clean, aligned, undithered stage masters |
+| `work/archive/` | Cold backups of retired workspaces (`src_skin_legacy_2026-12-23.zip`) |
+| `work/src_skin/<skin_id>/reference/` | Concept art or character sheet (Stage 1 input) |
+| `work/src_skin/<skin_id>/masters/` | `master_white.png`, `master_green.png`, `master_meta.json` (Stage 1 output / Stage 2A input) |
+| `work/src_skin/<skin_id>/videos/` | Raw 720p green-screen `<state>_green.mp4` clips (Stage 2A output / `build_skins.py` input) |
+| `work/src_skin/<skin_id>/key_color/{green,white,black,alphas}/` | Extracted green frames, Agnes `#FFFFFF`/`#000000` passes, and true B&W RGBA mattes |
+| `work/src_skin/<skin_id>/previews/{gif,png}/` | Matting preview GIFs and glance strips |
+| `work/src_skin/<skin_id>/exports/<state>/1..N.png` | Auto-aligned, autocropped, clamped, undithered stage masters |
 | `work/staged/<skin_id>/` | Pack-ready `skin.json`, `theme.css`, `voice/`, and clean undithered `sprites/<state>/1..N.png` |
-| `work/ab_tests/<skin_id>/` | Ephemeral QA, `agnes_frame_edit.py` edits/proofs, `align_frames.py` outputs, and pre-pack scratch |
+| `work/ab_tests/<skin_id>/` | Ephemeral alignment onion-skins, A/B proofs, and surgical edits |
 | `assets/skins/<skin_id>.wgs` | Final hot-reloadable `.wgs` v1 binary archive |
-
-### Required Animation States & Prerequisites
-
-- Every `.wgs` skin requires all 8 states with **strictly uniform PNG dimensions** across every frame (e.g. `574x1024`): `idle`, `blink`, `sniff`, `smug`, `thinking`, `casting`, `fixed`, `drag`.
-- Store API keys in `work/.env` (gitignored): `GEMINI_API_KEY` and `AGNES_API_KEY`.
-
----
-
-## Full Stage-by-Stage Reference
-
-### Stage 0 — Scaffold Workspace (`init_skin.py`)
-
-```powershell
-.\.venv\Scripts\python.exe scripts\skin_tools\scripts\init_skin.py cybernetic
-```
-
-Drop reference art into `work\src_skin\cybernetic\reference\`.
-
-### Stage 1 — Cel-Shaded Master (`gemini_master.py`)
-
-```powershell
-.\.venv\Scripts\python.exe scripts\skin_tools\scripts\gemini_master.py cybernetic `
-  --ref work\src_skin\cybernetic\reference\ref.png --image-size 1K --aspect-ratio 9:16 --dry-run
-```
-
-### Stage 2A — Green-Screen State Clips (`gemini_video_state.py`)
-
-```powershell
-.\.venv\Scripts\python.exe scripts\skin_tools\scripts\gemini_video_state.py cybernetic --all-states --dry-run
-```
-
-### Stage 2B — Two-Pass B&W Matting (`agnes_bw_matte.py`)
-
-```powershell
-.\.venv\Scripts\python.exe scripts\skin_tools\scripts\agnes_bw_matte.py cybernetic --all-states --dry-run
-```
-
-Outputs land in `assets/key_color/alphas/<state>/` with previews in `assets/previews/{gif,png}/`.
-
-### Stage 3 — Alignment & Export (GIMP 3 or `align_frames.py`)
-
-- Use `scripts/skin_tools/gimp_plugins/` (`wg-alpha-level-clamp`, `wg-autocrop-center-groups`, `wg-export-layers-by-group`) to establish hand-tuned `assets/exports/<state>/1..N.png`.
-- Use `alpha_clamp.py` (`--low 38 --high 204 --gamma 1.0`) + `align_frames.py` to mathematically re-clamp and lock updated `alphas/` or edited frames to `assets/exports/` with zero geometric drift.
-
-### Stage 4 — Surgical Frame Editing (`agnes_frame_edit.py`)
-
-- `--backend hybrid` (default): `gemini-nano-banana-2.1` Pass A + `agnes-image-2.5-flash` Pass B.
-- `--backend banana`: Nano Banana 2.1 for both passes (`GEMINI_API_KEY` only).
-- `--white-only`: Pass A (`#FFFFFF`) only for fast visual proofing (`$0.034/frame` at `1K`).
-- `--ref <path>` / `--ref-dir <dir>`: explicit `Image 2+` visual references.
-- `--skip-existing`: resumes cleanly without overwriting already-edited files in `--output-dir`.
-
-### Stage 5 — Post-Process, Pack & Verify
-
-Run **Recipe C** (`pack_wgs.py --preset scripts\skin_tools\presets\03b_chan_16_b8.json` -> `pack_wgs.py --verify`) and **Recipe D** (`test_skin_pipeline.py`) for visual QA.
-
----
-
-## Troubleshooting & Guardrails
-
-- **IHDR dimension mismatch in `pack_wgs.py`:** Every frame across all 8 states must share exact `(width, height)`. Both `agnes_frame_edit.py` and `align_frames.py` lock outputs to exact reference dimensions.
-- **Double-dithering in `test_skin_pipeline.py`:** Never overwrite `work/staged/<skin>/sprites/` with Bayer-dithered frames; always pack with `pack_wgs.py --preset` so normalization and dithering run inside an auto-cleaned OS temp directory.
-- **API error mid-run:** Scripts halt immediately on the first HTTP/API error without retrying. Resume with `--skip-existing` after resolving the issue.

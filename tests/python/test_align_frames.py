@@ -138,9 +138,9 @@ def test_align_single_frame_supports_white_background_proofs(tmp_path: Path) -> 
 def test_main_cli_aligns_state_with_keep_ref_names(tmp_path: Path) -> None:
     """Verify CLI pairs f1.png<->1.png, renames when requested, and builds onion QA."""
     work_root = tmp_path / "work"
-    ref_dir = work_root / "src_skin" / "demo" / "assets" / "exports"
-    src_dir = work_root / "src_skin" / "demo" / "assets" / "matted"
-    out_dir = work_root / "src_skin" / "demo" / "assets" / "aligned"
+    ref_dir = work_root / "src_skin" / "demo" / "exports"
+    src_dir = work_root / "src_skin" / "demo" / "key_color" / "alphas"
+    out_dir = work_root / "ab_tests" / "demo" / "aligned"
     (ref_dir / "idle").mkdir(parents=True)
     (src_dir / "idle").mkdir(parents=True)
 
@@ -171,3 +171,77 @@ def test_main_cli_aligns_state_with_keep_ref_names(tmp_path: Path) -> None:
     assert (onion_dir / "frames" / "idle" / "1.png").is_file()
     assert (onion_dir / "png" / "idle_onion_strip.png").is_file()
     assert (onion_dir / "gif" / "idle_onion.gif").is_file()
+
+
+def test_self_align_recovers_state_drift_preserves_motion_and_autocrops(
+    tmp_path: Path,
+) -> None:
+    """Verify --self-align recovers F1 drift, preserves f2 motion, and crops evenly."""
+    work_root = tmp_path / "work"
+    src_dir = work_root / "src_skin" / "demo" / "key_color" / "alphas"
+    out_dir = work_root / "src_skin" / "demo" / "exports"
+    (src_dir / "idle").mkdir(parents=True)
+    (src_dir / "sniff").mkdir(parents=True)
+
+    base = _make_synthetic_character((140, 220))
+    # Add a 1px stray speck far from the character; morphological opening should drop it.
+    base_with_speck = base.copy()
+    base_with_speck[2, 2] = (255, 255, 255, 255)
+    Image.fromarray(base_with_speck, mode="RGBA").save(src_dir / "idle" / "f1.png")
+
+    # Sniff clip has global camera drift (+10, -8) + slight scale, AND f2 leans right (+12 px).
+    sniff_f1 = _apply_forward_warp(
+        base, dst_size=(140, 220), scale=1.04, rot_deg=0.8, shift=(10.0, -8.0)
+    )
+    sniff_f2_lean = _apply_forward_warp(
+        base, dst_size=(140, 220), scale=1.0, rot_deg=0.0, shift=(12.0, 0.0)
+    )
+    sniff_f2 = _apply_forward_warp(
+        sniff_f2_lean, dst_size=(140, 220), scale=1.04, rot_deg=0.8, shift=(10.0, -8.0)
+    )
+    Image.fromarray(sniff_f1, mode="RGBA").save(src_dir / "sniff" / "f1.png")
+    Image.fromarray(sniff_f2, mode="RGBA").save(src_dir / "sniff" / "f2.png")
+
+    rc = af.main(
+        [
+            "--skin",
+            "demo",
+            "--work-root",
+            str(work_root),
+            "--src-dir",
+            str(src_dir),
+            "--output-dir",
+            str(out_dir),
+            "--self-align",
+            "--all-states",
+            "--pad",
+            "8",
+        ]
+    )
+    assert rc == 0
+    idle_1 = np.asarray(Image.open(out_dir / "idle" / "1.png"), dtype=np.uint8)
+    sniff_1 = np.asarray(Image.open(out_dir / "sniff" / "1.png"), dtype=np.uint8)
+    sniff_2 = np.asarray(Image.open(out_dir / "sniff" / "2.png"), dtype=np.uint8)
+
+    # Identical even canvas dimensions across all states, tighter than raw 140x220.
+    assert idle_1.shape == sniff_1.shape == sniff_2.shape
+    h, w = idle_1.shape[:2]
+    assert w % 2 == 0
+    assert h % 2 == 0
+    assert h < 220
+
+    # Sniff F1 should lock tightly onto Idle F1.
+    iou_f1 = af._compute_iou(idle_1[:, :, 3] >= 128, sniff_1[:, :, 3] >= 128)
+    assert iou_f1 > 0.94
+
+    # Sniff F2 relative rightward lean (~+12 px vs F1) MUST be preserved, not erased.
+    cx_1 = float(np.nonzero(sniff_1[:, :, 3] >= 128)[1].mean())
+    cx_2 = float(np.nonzero(sniff_2[:, :, 3] >= 128)[1].mean())
+    assert 9.0 <= (cx_2 - cx_1) <= 15.0
+
+    # QA telemetry written under work/ab_tests/demo/align/.
+    qa_dir = work_root / "ab_tests" / "demo" / "align"
+    assert (qa_dir / "align_metrics.json").is_file()
+    assert (qa_dir / "f1_before" / "sniff.png").is_file()
+    assert (qa_dir / "f1_after" / "sniff.png").is_file()
+    assert (qa_dir / "gif" / "sniff.gif").is_file()

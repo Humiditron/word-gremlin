@@ -1,0 +1,547 @@
+#!/usr/bin/env python3
+r"""Master zero-arg video-to-skin pipeline for Word Gremlin.
+
+Discovers every skin under ``work/src_skin/<skin_id>/`` that contains
+``videos/<state>_green.mp4`` clips (leaving grandfathered skins such as
+``kitty`` untouched in ``work/staged/``) and runs the complete pipeline:
+
+  1. Extract smart keyframes from ``videos/<state>_green.mp4`` -> ``key_color/green/``
+  2. Agnes two-pass B&W difference matting -> ``key_color/{white,black,alphas}/``
+     (resumable via ``--skip-existing``, halts immediately on first API error)
+  3. Per-State Frame-1 ECC auto-alignment + morphological global autocrop
+     -> ``exports/<state>/1..N.png`` + onion-skin QA in ``work/ab_tests/<skin>/align/``
+  4. Vectorized alpha clamping (``low=38, high=204, gamma=1.0``) on ``exports/``
+  5. Mirror clean undithered ``exports/`` -> ``work/staged/<skin>/sprites/``
+  6. Pack & verify ``assets/skins/<skin>.wgs`` via ``pack_wgs.py --preset``
+     (ephemeral paired-cell affine CIELAB normalizer + 12-bit RGB444 Bayer dither)
+
+Run with zero arguments to build every video-backed skin::
+
+    .\\.venv\\Scripts\\python.exe scripts\\app_scripts\\build_skins.py
+"""
+
+__all__ = [
+    "DEFAULT_PRESET",
+    "REPO_ROOT",
+    "SKIN_TOOLS_DIR",
+    "STATE_ORDER",
+    "BuildConfig",
+    "SkinPlan",
+    "clamp_exports_tree",
+    "discover_video_skins",
+    "extract_skin_videos",
+    "main",
+    "mirror_exports_to_staged",
+    "parse_args",
+    "plan_skin_build",
+    "resolve_state_frame_counts",
+]
+
+import argparse
+import importlib
+import json
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SKIN_TOOLS_DIR = REPO_ROOT / "scripts" / "skin_tools" / "scripts"
+DEFAULT_PRESET = (
+    REPO_ROOT / "scripts" / "skin_tools" / "presets" / "03b_chan_16_b8.json"
+)
+STATE_ORDER = (
+    "idle",
+    "blink",
+    "sniff",
+    "smug",
+    "thinking",
+    "casting",
+    "fixed",
+    "drag",
+)
+AGNES_COST_PER_CALL_USD = 0.0
+
+
+def _load_skin_tool(name: str) -> Any:
+    if str(SKIN_TOOLS_DIR) not in sys.path:
+        sys.path.insert(0, str(SKIN_TOOLS_DIR))
+    return importlib.import_module(name)
+
+
+_alpha_clamp = _load_skin_tool("alpha_clamp")
+_gemini_video_state = _load_skin_tool("gemini_video_state")
+build_alpha_lut = _alpha_clamp.build_alpha_lut
+clamp_image = _alpha_clamp.clamp_image
+STATE_SPECS = _gemini_video_state.STATE_SPECS
+extract_smart_keyframes = _gemini_video_state.extract_smart_keyframes
+
+
+@dataclass(frozen=True, slots=True)
+class BuildConfig:
+    """Runtime options for the zero-arg master video-to-skin pipeline."""
+
+    work_root: Path
+    preset: Path = DEFAULT_PRESET
+    agnes_size: str = "1K"
+    pad: int = 16
+    low: int = 38
+    high: int = 204
+    gamma: float = 1.0
+    force_extract: bool = False
+    force_matte: bool = False
+    skip_pack: bool = False
+    dry_run: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SkinPlan:
+    """Pre-flight extraction and Agnes API call summary for one skin."""
+
+    skin_id: str
+    states: tuple[str, ...]
+    state_frame_counts: tuple[tuple[str, int], ...]
+    states_to_extract: tuple[str, ...]
+    total_frames: int
+    pending_matte_frames: int
+
+    @property
+    def pending_api_calls(self) -> int:
+        """Return exact Agnes API calls required (2 passes per pending frame)."""
+        return self.pending_matte_frames * 2
+
+    def frame_count(self, state: str) -> int:
+        """Return resolved frame count for ``state``."""
+        return dict(self.state_frame_counts)[state]
+
+
+def discover_video_skins(
+    work_root: Path,
+    *,
+    requested: list[str] | None = None,
+) -> list[str]:
+    """Return sorted skin IDs under ``work/src_skin/`` that have state videos.
+
+    Args:
+        work_root: Path to the repository ``work/`` directory.
+        requested: Optional explicit list of skin IDs to restrict discovery.
+
+    Returns:
+        Sorted list of skin directory names containing ``videos/*_green.mp4``.
+
+    Raises:
+        FileNotFoundError: If ``work/src_skin/`` or a requested skin is missing.
+    """
+    src_skin = work_root / "src_skin"
+    if not src_skin.is_dir():
+        raise FileNotFoundError(f"FAIL: src_skin directory not found: {src_skin}")
+
+    candidates = (
+        list(dict.fromkeys(requested))
+        if requested
+        else sorted(p.name for p in src_skin.iterdir() if p.is_dir())
+    )
+    found: list[str] = []
+    for skin_id in candidates:
+        vid_dir = src_skin / skin_id / "videos"
+        if not vid_dir.is_dir():
+            if requested:
+                raise FileNotFoundError(
+                    f"FAIL: Videos folder missing for '{skin_id}': {vid_dir}"
+                )
+            continue
+        if any((vid_dir / f"{st}_green.mp4").is_file() for st in STATE_ORDER):
+            found.append(skin_id)
+        elif requested:
+            raise FileNotFoundError(
+                f"FAIL: No canonical <state>_green.mp4 clips in {vid_dir}"
+            )
+    return found
+
+
+def resolve_state_frame_counts(
+    skin_id: str,
+    work_root: Path,
+    states: tuple[str, ...],
+) -> dict[str, int]:
+    """Resolve per-state frame counts from ``work/staged/<id>/skin.json`` or defaults.
+
+    Args:
+        skin_id: Skin folder name under ``work/src_skin/``.
+        work_root: Path to the repository ``work/`` directory.
+        states: Discovered state names.
+
+    Returns:
+        Mapping of ``state -> target_frame_count``.
+    """
+    skin_json = work_root / "staged" / skin_id / "skin.json"
+    staged_states: dict[str, Any] = {}
+    if skin_json.is_file():
+        manifest = json.loads(skin_json.read_text(encoding="utf-8"))
+        raw_states = manifest.get("states")
+        if isinstance(raw_states, dict):
+            staged_states = raw_states
+
+    counts: dict[str, int] = {}
+    for st in states:
+        entry = staged_states.get(st)
+        raw_n = entry.get("frames") if isinstance(entry, dict) else None
+        counts[st] = (
+            int(raw_n)
+            if isinstance(raw_n, int) and raw_n >= 1
+            else int(STATE_SPECS[st]["frames"])
+        )
+    return counts
+
+
+def _green_cache_matches(g_dir: Path, n_frames: int) -> bool:
+    if not g_dir.is_dir():
+        return False
+    existing = {p.name for p in g_dir.glob("f*.png")}
+    expected = {f"f{i}.png" for i in range(1, n_frames + 1)}
+    return existing == expected
+
+
+def plan_skin_build(skin_id: str, config: BuildConfig) -> SkinPlan:
+    """Inspect a skin's videos and cached frames to compute pending API spend.
+
+    Args:
+        skin_id: Skin folder name under ``work/src_skin/``.
+        config: Active pipeline configuration.
+
+    Returns:
+        ``SkinPlan`` with discovered states and pending extraction/matte counts.
+    """
+    skin_root = config.work_root / "src_skin" / skin_id
+    vid_dir = skin_root / "videos"
+    states = tuple(st for st in STATE_ORDER if (vid_dir / f"{st}_green.mp4").is_file())
+    if "idle" not in states:
+        raise FileNotFoundError(
+            f"FAIL: '{skin_id}' is missing required anchor video idle_green.mp4"
+        )
+
+    counts = resolve_state_frame_counts(skin_id, config.work_root, states)
+    to_extract: list[str] = []
+    total_frames = 0
+    pending_matte = 0
+    for st in states:
+        n_frames = counts[st]
+        total_frames += n_frames
+        g_dir = skin_root / "key_color" / "green" / st
+        needs_extract = config.force_extract or not _green_cache_matches(
+            g_dir, n_frames
+        )
+        if needs_extract:
+            to_extract.append(st)
+
+        a_dir = skin_root / "key_color" / "alphas" / st
+        for i in range(1, n_frames + 1):
+            if (
+                needs_extract
+                or config.force_matte
+                or not (a_dir / f"f{i}.png").is_file()
+            ):
+                pending_matte += 1
+
+    return SkinPlan(
+        skin_id=skin_id,
+        states=states,
+        state_frame_counts=tuple((st, counts[st]) for st in states),
+        states_to_extract=tuple(to_extract),
+        total_frames=total_frames,
+        pending_matte_frames=pending_matte,
+    )
+
+
+def extract_skin_videos(plan: SkinPlan, config: BuildConfig) -> None:
+    """Extract smart green-screen keyframes for any uncached or resized states.
+
+    When re-extracting a state (e.g. frame count changed in ``skin.json``), clears
+    stale ``key_color/{white,black,alphas}/<state>`` so Agnes mattes fresh frames.
+
+    Args:
+        plan: Pre-flight build plan for one skin.
+        config: Active pipeline configuration.
+    """
+    skin_root = config.work_root / "src_skin" / plan.skin_id
+    for st in plan.states_to_extract:
+        mp4_path = skin_root / "videos" / f"{st}_green.mp4"
+        out_dir = skin_root / "key_color" / "green" / st
+        for sub in ("white", "black", "alphas"):
+            stale = skin_root / "key_color" / sub / st
+            if stale.exists():
+                shutil.rmtree(stale)
+        n_frames = plan.frame_count(st)
+        extracted, _ = extract_smart_keyframes(mp4_path, out_dir, n_frames)
+        print(
+            f"  [extract] {plan.skin_id}/{st}: {len(extracted)} keyframes -> {out_dir}",
+            flush=True,
+        )
+
+
+def clamp_exports_tree(
+    exports_dir: Path,
+    *,
+    low: int = 38,
+    high: int = 204,
+    gamma: float = 1.0,
+) -> int:
+    """Apply vectorized alpha clamping in-place across ``exports/<state>/*.png``.
+
+    Args:
+        exports_dir: Root containing per-state aligned RGBA PNGs.
+        low: Alpha floor snapped to 0.
+        high: Alpha ceiling snapped to 255.
+        gamma: Mid-range ramp gamma.
+
+    Returns:
+        Number of PNG frames clamped.
+    """
+    lut = build_alpha_lut(low, high, gamma)
+    count = 0
+    for png in sorted(exports_dir.rglob("*.png")):
+        clamp_image(png, png, lut, zero_rgb_when_transparent=True)
+        count += 1
+    return count
+
+
+def mirror_exports_to_staged(
+    exports_dir: Path,
+    staged_sprites_dir: Path,
+    *,
+    states: tuple[str, ...],
+) -> int:
+    """Mirror clean undithered ``exports/<state>/*.png`` into ``staged/sprites/``.
+
+    Preserves ``skin.json``, ``theme.css``, and ``voice/`` in ``work/staged/<skin>/``.
+
+    Args:
+        exports_dir: Source ``work/src_skin/<skin>/exports`` directory.
+        staged_sprites_dir: Target ``work/staged/<skin>/sprites`` directory.
+        states: State directory names to mirror.
+
+    Returns:
+        Total number of PNG frames copied.
+    """
+    copied = 0
+    for st in states:
+        src_st = exports_dir / st
+        dst_st = staged_sprites_dir / st
+        if not src_st.is_dir():
+            raise FileNotFoundError(f"FAIL: Missing aligned state folder: {src_st}")
+        dst_st.mkdir(parents=True, exist_ok=True)
+        for old in dst_st.glob("*.png"):
+            old.unlink()
+        for png in sorted(src_st.glob("*.png")):
+            shutil.copy2(png, dst_st / png.name)
+            copied += 1
+    return copied
+
+
+def _run_subprocess(cmd: list[str], *, label: str) -> None:
+    print(f"  [{label}] {' '.join(cmd)}", flush=True)
+    proc = subprocess.run(cmd, cwd=REPO_ROOT, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"FAIL: {label} exited with code {proc.returncode}")
+
+
+def _build_one_skin(plan: SkinPlan, config: BuildConfig) -> None:
+    skin = plan.skin_id
+    skin_root = config.work_root / "src_skin" / skin
+    staged_root = config.work_root / "staged" / skin
+    exports_dir = skin_root / "exports"
+    py = sys.executable
+
+    print(
+        f"\n=== Building skin: {skin} ({len(plan.states)} states, {plan.total_frames} frames) ==="
+    )
+
+    # 1. Extract smart keyframes from green-screen videos
+    if plan.states_to_extract:
+        extract_skin_videos(plan, config)
+    else:
+        print(f"  [extract] {skin}: all {len(plan.states)} state(s) already cached.")
+
+    # 2. Agnes two-pass B&W matting (mandatory alpha backbone)
+    matte_cmd = [
+        py,
+        str(SKIN_TOOLS_DIR / "agnes_bw_matte.py"),
+        skin,
+        "--all-states",
+        "--size",
+        config.agnes_size,
+        "--work-root",
+        str(config.work_root),
+    ]
+    if not config.force_matte:
+        matte_cmd.append("--skip-existing")
+    _run_subprocess(matte_cmd, label="agnes-matte")
+
+    # 3. Per-State Frame-1 ECC auto-alignment + morphological global autocrop
+    align_cmd = [
+        py,
+        str(SKIN_TOOLS_DIR / "align_frames.py"),
+        "--skin",
+        skin,
+        "--src-dir",
+        str(skin_root / "key_color" / "alphas"),
+        "--output-dir",
+        str(exports_dir),
+        "--self-align",
+        "--all-states",
+        "--pad",
+        str(config.pad),
+        "--work-root",
+        str(config.work_root),
+    ]
+    _run_subprocess(align_cmd, label="self-align")
+
+    # 4. Vectorized alpha clamp (low=38, high=204, gamma=1.0)
+    clamped = clamp_exports_tree(
+        exports_dir, low=config.low, high=config.high, gamma=config.gamma
+    )
+    print(f"  [clamp  ] Clamped {clamped} frame(s) in {exports_dir}")
+
+    # 5. Mirror clean undithered exports -> work/staged/<skin>/sprites/
+    copied = mirror_exports_to_staged(
+        exports_dir, staged_root / "sprites", states=plan.states
+    )
+    print(f"  [stage  ] Mirrored {copied} frame(s) -> {staged_root / 'sprites'}")
+
+    # 6. Pack & verify .wgs via ephemeral normalize + 12-bit Bayer dither
+    if config.skip_pack:
+        print(f"  [pack   ] Skipped (--skip-pack). Staged ready at {staged_root}")
+        return
+    if not (staged_root / "skin.json").is_file():
+        print(
+            f"  [pack   ] NOTE: {staged_root / 'skin.json'} not found; "
+            "skipping .wgs pack until skin metadata/voice are staged."
+        )
+        return
+    wgs_out = REPO_ROOT / "assets" / "skins" / f"{skin}.wgs"
+    _run_subprocess(
+        [
+            py,
+            str(SKIN_TOOLS_DIR / "pack_wgs.py"),
+            str(staged_root),
+            str(wgs_out),
+            "--preset",
+            str(config.preset),
+        ],
+        label="pack-wgs",
+    )
+    _run_subprocess(
+        [py, str(SKIN_TOOLS_DIR / "pack_wgs.py"), "--verify", str(wgs_out)],
+        label="verify-wgs",
+    )
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse optional CLI overrides (zero args runs the full pipeline).
+
+    Args:
+        argv: Optional argument list overriding ``sys.argv``.
+
+    Returns:
+        Parsed argument namespace.
+    """
+    parser = argparse.ArgumentParser(
+        description=(
+            "Zero-arg master pipeline: convert work/src_skin/<id>/videos/*.mp4 "
+            "via Agnes B&W matting + Per-State F1 ECC auto-align + alpha clamp "
+            "into work/staged/<id>/sprites/ and packed assets/skins/<id>.wgs."
+        )
+    )
+    parser.add_argument(
+        "--skin",
+        action="append",
+        help="Optional skin ID filter (repeatable; default: all video-backed skins).",
+    )
+    parser.add_argument(
+        "--work-root",
+        type=Path,
+        default=REPO_ROOT / "work",
+        help="Work directory root (default: work/).",
+    )
+    parser.add_argument(
+        "--preset",
+        type=Path,
+        default=DEFAULT_PRESET,
+        help=f"Bayer dither preset JSON (default: {DEFAULT_PRESET.name}).",
+    )
+    parser.add_argument("--size", choices=("1K", "2K"), default="1K")
+    parser.add_argument("--pad", type=int, default=16)
+    parser.add_argument("--force-extract", action="store_true")
+    parser.add_argument("--force-matte", action="store_true")
+    parser.add_argument(
+        "--skip-pack",
+        action="store_true",
+        help="Stop after staging clean undithered sprites into work/staged/<id>/.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print discovered skins and exact pending Agnes API calls without running.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Execute the zero-arg video-to-skin master pipeline.
+
+    Args:
+        argv: Optional argument list overriding ``sys.argv``.
+
+    Returns:
+        Process exit code (``0`` on success).
+    """
+    args = parse_args(argv)
+    config = BuildConfig(
+        work_root=args.work_root.resolve(),
+        preset=args.preset.resolve(),
+        agnes_size=args.size,
+        pad=args.pad,
+        force_extract=args.force_extract,
+        force_matte=args.force_matte,
+        skip_pack=args.skip_pack,
+        dry_run=args.dry_run,
+    )
+    skins = discover_video_skins(config.work_root, requested=args.skin)
+    if not skins:
+        print("No video-backed skins found under work/src_skin/. Nothing to do.")
+        return 0
+
+    plans = [plan_skin_build(s, config) for s in skins]
+    total_calls = sum(p.pending_api_calls for p in plans)
+    print(f"Discovered {len(plans)} video-backed skin(s): {', '.join(skins)}")
+    for p in plans:
+        print(
+            f"  - {p.skin_id:12s}: {len(p.states)} states, {p.total_frames} frames | "
+            f"extract={len(p.states_to_extract)} state(s) | "
+            f"Agnes pending={p.pending_matte_frames}f ({p.pending_api_calls} calls, "
+            f"${AGNES_COST_PER_CALL_USD:.2f} free @ {config.agnes_size})"
+        )
+    print(
+        f"Total pending Agnes API calls: {total_calls} "
+        f"(${AGNES_COST_PER_CALL_USD:.2f} free @ {config.agnes_size})"
+    )
+
+    if config.dry_run:
+        print("DRY RUN: No files modified and zero API calls issued.")
+        return 0
+
+    for plan in plans:
+        _build_one_skin(plan, config)
+    print(f"\nPASS: Completed video-to-skin pipeline for {len(plans)} skin(s).")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        exit_code = main()
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1) from exc
+    raise SystemExit(exit_code)

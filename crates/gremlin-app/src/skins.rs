@@ -110,7 +110,8 @@ pub struct SkinVoiceParams {
     #[serde(default)]
     pub frames_after_eos: Option<usize>,
     /// Optional 1-based slot (`1..=32`) in the skin-only built-in character FX table.
-    /// Slot `1` = frozen `SPEC-DSP-PROTO-VOX-001` (`#3`) android voice-box processor.
+    /// Slot `1` = frozen `SPEC-DSP-PROTO-VOX-001` (`#3`) android voice-box processor;
+    /// Slot `2` = duration-preserving WSOLA + windowed-sinc pitch shift.
     #[serde(default)]
     pub skin_fx_slot: Option<u8>,
     /// Optional glitch probability override (`0.0..=1.0`) for Slot `1` (`Proto-VOX`).
@@ -119,6 +120,9 @@ pub struct SkinVoiceParams {
     /// Optional base PRNG seed override for Slot `1` (`Proto-VOX`).
     #[serde(default)]
     pub skin_fx_seed: Option<u64>,
+    /// Optional pitch multiplier override (`0.80..=1.25`) for Slot `2` (`PitchShift`).
+    #[serde(default)]
+    pub skin_fx_pitch: Option<f64>,
 }
 
 impl SkinVoiceParams {
@@ -132,6 +136,7 @@ impl SkinVoiceParams {
             slot,
             glitch_override: self.skin_fx_glitch,
             seed: self.skin_fx_seed,
+            pitch_ratio: self.skin_fx_pitch,
         })
     }
 }
@@ -336,6 +341,14 @@ fn validate_manifest_basics(manifest: &SkinManifest) -> Result<(), SkinError> {
         {
             return Err(SkinError::Validation(format!(
                 "Skin '{}': skin_fx_glitch must be finite and in 0.0..=1.0, got {glitch}",
+                manifest.id
+            )));
+        }
+        if let Some(pitch) = params.skin_fx_pitch
+            && (!pitch.is_finite() || !(0.80..=1.25).contains(&pitch))
+        {
+            return Err(SkinError::Validation(format!(
+                "Skin '{}': skin_fx_pitch must be finite and in 0.80..=1.25, got {pitch}",
                 manifest.id
             )));
         }
@@ -1142,10 +1155,16 @@ mod tests {
         };
 
         assert!(validate_manifest_basics(&make_manifest(Some(1), Some(0.14))).is_ok());
+        assert!(validate_manifest_basics(&make_manifest(Some(2), None)).is_ok());
         assert!(validate_manifest_basics(&make_manifest(None, None)).is_ok());
         assert!(validate_manifest_basics(&make_manifest(Some(0), None)).is_err());
-        assert!(validate_manifest_basics(&make_manifest(Some(2), None)).is_err());
+        assert!(validate_manifest_basics(&make_manifest(Some(3), None)).is_err());
         assert!(validate_manifest_basics(&make_manifest(Some(33), None)).is_err());
         assert!(validate_manifest_basics(&make_manifest(Some(1), Some(1.5))).is_err());
+        let mut bad_pitch = make_manifest(Some(2), None);
+        if let Some(params) = bad_pitch.persona.voice_params.as_mut() {
+            params.skin_fx_pitch = Some(1.5);
+        }
+        assert!(validate_manifest_basics(&bad_pitch).is_err());
     }
 }

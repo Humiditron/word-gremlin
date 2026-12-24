@@ -107,19 +107,10 @@ Large binary assets (`dict.db.zst`, `lexicon.fst`, `assets/pocket_tts/`, standal
      --title "Static Assets (assets-v1)" `
      --notes "Pre-built dictionary, FST lexicon, Pocket TTS metadata/embeddings, standalone on-demand GGUF weights, and .wgs skins."
    ```
-3. **Update one or more static assets later** (always re-run `pack_ci_assets.py` first so `SHA256SUMS.txt` stays in sync):
+3. **Update one or more static assets later** (always re-run `pack_ci_assets.py` first so `SHA256SUMS.txt` stays in sync; pass `--skip-quantize` when only updating skins or dictionary assets to skip Pocket TTS GGUF conversion):
    ```powershell
-   gh release upload assets-v1 `
-     "release/ci-assets/dict.db.zst" `
-     "release/ci-assets/lexicon.fst" `
-     "release/ci-assets/pocket_tts.zip" `
-     "release/ci-assets/skins.zip" `
-     "release/ci-assets/pocket_tts-english_18m_refl_2026-10-q8.gguf" `
-     "release/ci-assets/pocket_tts-english_18m_refl_2026-10-q4.gguf" `
-     "release/ci-assets/pocket_tts-english_2026-10-q8.gguf" `
-     "release/ci-assets/pocket_tts-english_2026-10-q4.gguf" `
-     "release/ci-assets/SHA256SUMS.txt" `
-     --clobber
+   .\.venv\Scripts\python.exe scripts\app_scripts\pack_ci_assets.py --skip-quantize
+   .\scripts\app_scripts\upload_ci_assets.ps1
    ```
 4. **Publish a Windows Portable Release via CI:**
    - Bump version manifests (`python scripts/app_scripts/bump_version.py <version>`), commit, and push a version tag:

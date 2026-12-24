@@ -101,17 +101,22 @@ word-gremlin/
 ├── scripts/
 │   ├── app_scripts/
 │   │   ├── build_dict_db.py
+│   │   ├── build_skins.py
 │   │   ├── bump_version.py
 │   │   ├── check_ipc_commands.mjs
 │   │   ├── ensure_dist.mjs
 │   │   ├── pack_ci_assets.py
-│   │   └── package_release.py
+│   │   ├── package_release.py
+│   │   └── upload_ci_assets.ps1
 │   └── skin_tools/
 ├── tests/
 │   ├── lifecycle.test.ts
 │   ├── snap_solver.test.ts
 │   ├── theme_color.test.ts
 │   └── python/
+│       ├── test_agnes_frame_edit.py
+│       ├── test_align_frames.py
+│       ├── test_build_skins.py
 │       └── test_scripts.py
 ├── assets/
 │   ├── splash.png                  # Git-tracked splash image

@@ -4,6 +4,21 @@ All notable changes to **Word Gremlin** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Zero-Arg Master Video-to-Skin Pipeline (`scripts/app_scripts/build_skins.py`, `tests/python/test_build_skins.py`):** Added an automatic end-to-end skin builder that discovers every video-backed skin in `work/src_skin/<id>/videos/`, extracts smart keyframes, runs resumable Agnes two-pass B&W matting (`$0.00` free), self-aligns and autocrops via `align_frames.py --self-align`, clamps alpha (`38/204/1.0`), mirrors clean undithered sprites into `work/staged/<id>/sprites/`, and packs + verifies `assets/skins/<id>.wgs`.
+- **Per-State Frame-1 ECC Self-Alignment & Global Autocrop (`scripts/skin_tools/scripts/align_frames.py`, `tests/python/test_align_frames.py`):** Added `--self-align` (`align_self_per_state`, `compute_global_crop_box`) to register Frame 1 of each state to `idle/f1`, apply each state's single rigid premultiplied-alpha warp uniformly (preserving 100% of in-state pose motion), crop all states to a shared even-dimension morphological union canvas, and emit F1 Before/After onion-skin QA + `align_metrics.json`.
+- **CI Asset Upload Helper (`scripts/app_scripts/upload_ci_assets.ps1`):** Added a zero-arg PowerShell companion script for `pack_ci_assets.py` that verifies `release/ci-assets/` + `SHA256SUMS.txt` and uploads to `assets-v1` with `--clobber` (supporting `-DryRun`).
+- **12-Bit RGB444 Bayer Dither Preset (`scripts/skin_tools/presets/03b_chan_16_b8.json`):** Added 12-bit (`16/16/16`, `8x8` Bayer, `0.75` strength) preset alongside `01b_chan_32_b8_soft.json` and `02b_chan_16_32_16_b8.json` as the new standard skin packing preset.
+- **Clickable 3x Action Demo Labels (`ui/{animator,main,panels,types}.ts`, `ui/settings/{speeds_section,ui_helpers}.ts`, `ui/styles.css`):** Turned each action speed slider label in Settings into a clickable button that demos the animation 3 times before returning to `idle`.
+
+### Changed
+- **Retooled Flat Skin Workspace (`SPEC-WORK-001 v3.0.0`, `scripts/skin_tools/scripts/{init_skin,gemini_video_state,agnes_bw_matte,agnes_frame_edit,align_frames}.py`, `docs/HOW_TO_FILET_MIGNON.md`, `work/README.md`):** Flattened `work/src_skin/<id>/` (removing `gimp/` and nested `assets/`), added `work/archive/` for legacy workspace backups, and added `--skip-existing` resumability to `agnes_bw_matte.py`.
+- **Paired-Cell Huber-IRLS Affine CIELAB Normalizer (`scripts/skin_tools/scripts/normalize_sprites.py`, `tests/python/test_scripts.py`):** Replaced bimodal median shift + unconditional `knee=85.0` highlight rolloff with paired-cell Huber-IRLS affine CIELAB matching (`knee=95.0, ceiling=100.0`).
+
+### Fixed
+- **CI Python OpenCV & Scikit-Image Dependencies (`.github/workflows/ci.yml`):** Installed `opencv-python-headless` and `scikit-image` in the Python test job to resolve `cv2` import failures in CI.
+- **Speck-Resilient Coarse Alignment (`scripts/skin_tools/scripts/align_frames.py`):** Added 3x3 morphological opening inside `compute_coarse_affine` so isolated 1–2 px matte specks cannot distort coarse bounding-box scale initialization.
+
 ## [0.1.6] - 2026-12-23
 
 ### Added

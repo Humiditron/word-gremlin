@@ -931,7 +931,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--source-dir",
         type=Path,
-        help="Source frames root (default: work/src_skin/<skin>/assets/exports).",
+        help="Source frames root (default: work/src_skin/<skin>/exports).",
     )
     parser.add_argument(
         "--output-dir",
@@ -978,7 +978,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     skin_root = args.work_root / "src_skin" / args.skin
     ab_root = args.work_root / "ab_tests" / args.skin
-    source_dir = args.source_dir or (skin_root / "assets" / "exports")
+    source_dir = args.source_dir or (skin_root / "exports")
+    if args.white_only:
+        print(
+            "NOTE: --white-only produces visual proofing PNGs only. "
+            "Re-run full two-pass B&W matting before promoting any frame to exports/staged."
+        )
     output_dir = (
         source_dir if args.in_place else (args.output_dir or (ab_root / "edits_out"))
     )

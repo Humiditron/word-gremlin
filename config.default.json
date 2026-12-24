@@ -21,10 +21,10 @@
     "sniff": 4
   },
   "skin_scales": {
-    "gremlin": 0.2,
-    "sourCherry": 0.3,
-    "kitty": 0.32,
-    "cybernetic": 0.35
+    "gremlin": 0.17,
+    "sourCherry": 0.15,
+    "kitty": 0.33,
+    "cybernetic": 0.16
   },
   "hotkey": "CommandOrControl+Shift+Space",
   "accept_hotkey": "CommandOrControl+Shift+A",

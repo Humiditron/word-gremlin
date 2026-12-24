@@ -158,7 +158,7 @@ def test_main_hybrid_default_dry_run_and_mocked_execution(
 ) -> None:
     """Verify default hybrid backend routes Pass A to Banana and Pass B to Agnes."""
     work_root = tmp_path / "work"
-    exports = work_root / "src_skin" / "demo" / "assets" / "exports"
+    exports = work_root / "src_skin" / "demo" / "exports"
     _make_rgba_png(exports / "idle" / "1.png", (10, 16), (0, 0, 0, 0))
     _make_rgba_png(exports / "idle" / "2.png", (10, 16), (255, 0, 0, 255))
 
@@ -250,7 +250,7 @@ def test_main_full_banana_backend_skips_agnes_key(
 ) -> None:
     """Verify --backend banana runs both passes on Banana without AGNES_API_KEY."""
     work_root = tmp_path / "work"
-    exports = work_root / "src_skin" / "demo" / "assets" / "exports"
+    exports = work_root / "src_skin" / "demo" / "exports"
     _make_rgba_png(exports / "idle" / "1.png", (10, 16), (255, 0, 0, 255))
 
     white_png = _make_fake_matte(255)

@@ -13,15 +13,14 @@ SKIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 SUBDIRS = (
     "reference",
     "masters",
-    "gimp",
-    "assets/videos",
-    "assets/key_color/green",
-    "assets/key_color/white",
-    "assets/key_color/black",
-    "assets/key_color/alphas",
-    "assets/previews/gif",
-    "assets/previews/png",
-    "assets/exports",
+    "videos",
+    "key_color/green",
+    "key_color/white",
+    "key_color/black",
+    "key_color/alphas",
+    "previews/gif",
+    "previews/png",
+    "exports",
 )
 
 

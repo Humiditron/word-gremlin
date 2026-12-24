@@ -301,13 +301,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "skin_id", help="Skin identifier under work/src_skin/<skin_id>/"
     )
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument(
-        "--state", help="Single state under assets/key_color/green/<state>/"
-    )
+    group.add_argument("--state", help="Single state under key_color/green/<state>/")
     group.add_argument(
         "--all-states",
         action="store_true",
-        help="Process every state folder in assets/key_color/green/",
+        help="Process every state folder in key_color/green/",
     )
     parser.add_argument(
         "--size",
@@ -336,6 +334,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Skip saving single-row glance strip PNG (GIF only)",
     )
     parser.add_argument("--work-root", type=Path, default=default_work_root)
+    parser.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="Skip frames whose key_color/alphas/<state>/fN.png already exists (resumable)",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -381,16 +384,21 @@ def _process_state(
     frames: list[Path],
     args: argparse.Namespace,
 ) -> None:
-    w_dir = skin_root / "assets" / "key_color" / "white" / state
-    b_dir = skin_root / "assets" / "key_color" / "black" / state
-    a_dir = skin_root / "assets" / "key_color" / "alphas" / state
+    w_dir = skin_root / "key_color" / "white" / state
+    b_dir = skin_root / "key_color" / "black" / state
+    a_dir = skin_root / "key_color" / "alphas" / state
     for directory in (w_dir, b_dir, a_dir):
-        if directory.exists():
+        if not args.skip_existing and directory.exists():
             shutil.rmtree(directory)
         directory.mkdir(parents=True, exist_ok=True)
 
     alpha_paths: list[Path] = []
     for fp in frames:
+        a_out = a_dir / fp.name
+        if args.skip_existing and a_out.is_file():
+            print(f"  [{state}/{fp.name}] Skipped (existing alpha)", flush=True)
+            alpha_paths.append(a_out)
+            continue
         g_bytes = fp.read_bytes()
         w_bytes, w_ms = call_agnes_edit(
             api_key,
@@ -418,15 +426,12 @@ def _process_state(
             flush=True,
         )
 
-        a_out = a_dir / fp.name
         extract_alpha_two_pass(w_out, b_out, a_out)
         alpha_paths.append(a_out)
 
-    gif_out = skin_root / "assets" / "previews" / "gif" / f"{state}.gif"
+    gif_out = skin_root / "previews" / "gif" / f"{state}.gif"
     strip_out = (
-        None
-        if args.no_strip
-        else skin_root / "assets" / "previews" / "png" / f"{state}_strip.png"
+        None if args.no_strip else skin_root / "previews" / "png" / f"{state}_strip.png"
     )
     spec = PreviewSpec(cell_w=args.cell_width, cell_h=args.cell_height, fps=args.fps)
     build_strip_and_gif(alpha_paths, strip_out, gif_out, spec=spec)
@@ -446,9 +451,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     work_root = args.work_root.resolve()
     skin_root = work_root / "src_skin" / args.skin_id
-    jobs, total_calls = _collect_jobs(
-        skin_root / "assets" / "key_color" / "green", args
-    )
+    jobs, total_calls = _collect_jobs(skin_root / "key_color" / "green", args)
+    if args.skip_existing:
+        pending_calls = sum(
+            2
+            for st, fs in jobs
+            for fp in fs
+            if not (skin_root / "key_color" / "alphas" / st / fp.name).is_file()
+        )
+    else:
+        pending_calls = total_calls
 
     if args.dry_run:
         print(
@@ -459,7 +471,9 @@ def main(argv: list[str] | None = None) -> int:
                     "size": args.size,
                     "ratio": args.ratio,
                     "style": "none (raw passthrough)",
-                    "call_count": total_calls,
+                    "skip_existing": args.skip_existing,
+                    "call_count": pending_calls,
+                    "total_possible_calls": total_calls,
                     "estimated_cost_usd": 0.0,
                     "states": {st: [str(p) for p in fs] for st, fs in jobs},
                     "prompts": {
@@ -468,20 +482,12 @@ def main(argv: list[str] | None = None) -> int:
                     },
                     "outputs": {
                         st: {
-                            "alphas_dir": str(
-                                skin_root / "assets" / "key_color" / "alphas" / st
-                            ),
-                            "gif": str(
-                                skin_root / "assets" / "previews" / "gif" / f"{st}.gif"
-                            ),
+                            "alphas_dir": str(skin_root / "key_color" / "alphas" / st),
+                            "gif": str(skin_root / "previews" / "gif" / f"{st}.gif"),
                             "strip": None
                             if args.no_strip
                             else str(
-                                skin_root
-                                / "assets"
-                                / "previews"
-                                / "png"
-                                / f"{st}_strip.png"
+                                skin_root / "previews" / "png" / f"{st}_strip.png"
                             ),
                         }
                         for st, _ in jobs
