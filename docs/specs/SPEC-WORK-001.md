@@ -85,17 +85,18 @@ work/                                          # [GITIGNORED] Local production w
 │   ├── reference/                             # Optional concept / character sheet
 │   ├── masters/                               # Optional master_white.png, master_green.png, master_meta.json
 │   ├── videos/                                # Source of truth: <state>_green.mp4 (8 states)
+│   ├── frame_picks.json                       # Optional per-state exact 0-based frame indices (1..=32)
 │   ├── key_color/
-│   │   ├── green/<state>/                     # Extracted green-screen frames (f1..fN.png)
+│   │   ├── green/<state>/                     # Extracted green-screen frames (f1..fN.png + .extracted_frames.json)
 │   │   ├── white/<state>/                     # Agnes Pass A (#FFFFFF) mattes
 │   │   ├── black/<state>/                     # Agnes Pass B (#000000) mattes
 │   │   └── alphas/<state>/                    # True two-pass B&W straight-RGBA mattes
 │   ├── previews/
 │   │   ├── gif/                               # Animated state previews (<state>.gif)
-│   │   └── png/                               # State contact strips (<state>_strip.png)
+│   │   └── png/                               # State strips (<state>_strip.png) & contact sheets (<state>_contact_sheet.png)
 │   └── exports/<state>/                       # Auto-aligned, autocropped, clamped, undithered 1..N.png
 ├── staged/<skin_id>/                          # Pack-ready master (zero scratch allowed; kitty grandfathered)
-│   ├── skin.json                              # Metadata, persona, state map
+│   ├── skin.json                              # Behavioral metadata, anchors, persona, state transitions (no sizes/counts)
 │   ├── theme.css                              # --gremlin-* CSS tokens
 │   ├── voice/                                 # Staged from pocket-steer (*.safetensors, voice_manifest.json)
 │   └── sprites/<state>/                       # Clean, aligned, clamped, undithered 1..N.png
@@ -260,13 +261,14 @@ def init_skin(skin_id: str, work_root: Path) -> Path:
 | `fixed` | `5` | `false` | `idle` |
 | `drag` | `2` | `true` | — |
 
-> **Per-Skin Frame Overrides & `skin.json` Contract:** `build_skins.py` reads `states.<state>.frames` from `work/staged/<id>/skin.json` when present (e.g., `gremlin` overrides `drag` to `4`) and falls back to the table defaults above if `skin.json` is absent. A frame-count mismatch against `key_color/green/<state>/` invalidates and re-extracts/re-mattes only that state. `skin.json` is **not** required to generate or stage sprites (packing is skipped cleanly until metadata is added), and `frame_width`/`frame_height` are auto-measured from staged PNGs by `pack_wgs.py` at pack time.
+> **Exact Frame Picking (`frame_picks.json`) & `skin.json` Contract:** When `work/src_skin/<id>/frame_picks.json` lists a state (e.g., `"drag": [19, 28, 37, 46]`), its index list (`1..=32` frames, arbitrary order) is the authoritative frame count and extraction plan for that state — overriding `STATE_SPECS` defaults. Editing a state's indices invalidates `.extracted_frames.json` and re-extracts/re-mattes only that state. `work/staged/<id>/skin.json` holds only behavioral/identity metadata (`id`, `name`, `author`, `fps`, `states` `loop`/`next`, `anchors`, `persona`) and is only required at `.wgs` pack time; `pack_wgs.py` auto-computes `frame_width`, `frame_height`, and `states.<state>.frames` directly from the staged PNGs when writing the archive `manifest.json`.
 
 ### Appendix B — Authoritative Tool Script I/O Map
 
 | Script | Reads From | Writes To |
 | :--- | :--- | :--- |
-| `scripts/app_scripts/build_skins.py` | `work/src_skin/<id>/videos/`, optional `work/staged/<id>/skin.json` | `key_color/`, `exports/`, `work/staged/<id>/sprites/`, `assets/skins/<id>.wgs` |
+| `scripts/app_scripts/build_skins.py` | `work/src_skin/<id>/videos/`, optional `frame_picks.json` & `work/staged/<id>/skin.json` | `key_color/`, `exports/`, `work/staged/<id>/sprites/`, `assets/skins/<id>.wgs` |
+| `scripts/skin_tools/scripts/make_contact_sheet.py` | `work/src_skin/<id>/videos/`, optional `frame_picks.json` | `work/src_skin/<id>/frame_picks.json`, `previews/png/<state>_contact_sheet.png` |
 | `scripts/skin_tools/scripts/init_skin.py` | CLI `skin_id` | `work/src_skin/<id>/**` |
 | `scripts/skin_tools/scripts/gemini_master.py` | `work/src_skin/<id>/reference/` | `work/src_skin/<id>/masters/` |
 | `scripts/skin_tools/scripts/gemini_video_state.py` | `work/src_skin/<id>/masters/master_green.png` | `videos/`, `key_color/green/<state>/` |

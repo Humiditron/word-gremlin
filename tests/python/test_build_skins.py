@@ -164,3 +164,129 @@ def test_plan_skin_build_honors_staged_skin_json_frame_counts(tmp_path: Path) ->
     assert plan.states_to_extract == ("drag",)
     assert plan.pending_matte_frames == 4
     assert plan.pending_api_calls == 8
+
+
+def _write_test_mp4(path: Path, n_frames: int = 12) -> None:
+    import cv2
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fourcc = cv2.VideoWriter.fourcc(*"mp4v")
+    writer = cv2.VideoWriter(str(path), fourcc, 12.0, (64, 64))
+    if not writer.isOpened():
+        raise RuntimeError(f"Could not open VideoWriter for {path}")
+    try:
+        for i in range(n_frames):
+            frame = np.full((64, 64, 3), (i * 20 % 256, 200, 30), dtype=np.uint8)
+            cv2.putText(
+                frame,
+                str(i),
+                (8, 42),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1.0,
+                (255, 255, 255),
+                2,
+            )
+            writer.write(frame)
+    finally:
+        writer.release()
+
+
+def test_frame_picks_invalidates_only_modified_state(tmp_path: Path) -> None:
+    """Verify editing frame_picks.json re-extracts only the state whose indices changed."""
+    work_root = tmp_path / "work"
+    skin_root = work_root / "src_skin" / "gremlin"
+    staged_dir = work_root / "staged" / "gremlin"
+    staged_dir.mkdir(parents=True)
+    (staged_dir / "skin.json").write_text(
+        '{"id": "gremlin", "states": {"idle": {"frames": 2}, "drag": {"frames": 4}}}\n',
+        encoding="utf-8",
+    )
+    _touch_video(skin_root / "videos" / "idle_green.mp4")
+    _touch_video(skin_root / "videos" / "drag_green.mp4")
+
+    # Both states cached with matching stamps initially.
+    for st, idxs in (("idle", [0, 5]), ("drag", [0, 18, 36, 56])):
+        g_dir = skin_root / "key_color" / "green" / st
+        a_dir = skin_root / "key_color" / "alphas" / st
+        for slot in range(1, len(idxs) + 1):
+            _write_rgba(g_dir / f"f{slot}.png", (0, 255, 0, 255))
+            _write_rgba(a_dir / f"f{slot}.png", (10, 20, 30, 255))
+        (g_dir / ".extracted_frames.json").write_text(
+            f'{{"indices": {idxs}}}\n', encoding="utf-8"
+        )
+
+    # Change ONLY drag in frame_picks.json.
+    (skin_root / "frame_picks.json").write_text(
+        '{"idle": [0, 5], "drag": [19, 28, 37, 46]}\n', encoding="utf-8"
+    )
+    plan = bs.plan_skin_build("gremlin", bs.BuildConfig(work_root=work_root))
+    assert plan.states_to_extract == ("drag",)
+    assert plan.picks_for("drag") == (19, 28, 37, 46)
+    assert plan.pending_matte_frames == 4
+
+
+def test_frame_picks_drives_frame_count_without_skin_json(tmp_path: Path) -> None:
+    """Verify frame_picks.json length overrides defaults/skin.json and enforces 1..=32."""
+    import pytest
+
+    work_root = tmp_path / "work"
+    skin_root = work_root / "src_skin" / "gremlin"
+    _touch_video(skin_root / "videos" / "idle_green.mp4")
+    _touch_video(skin_root / "videos" / "drag_green.mp4")
+    (skin_root / "frame_picks.json").write_text(
+        '{"idle": [0, 10, 20], "drag": [10, 18, 26, 34, 42, 50]}\n',
+        encoding="utf-8",
+    )
+    plan = bs.plan_skin_build("gremlin", bs.BuildConfig(work_root=work_root))
+    assert plan.frame_count("idle") == 3
+    assert plan.frame_count("drag") == 6
+    assert plan.total_frames == 9
+
+    (skin_root / "frame_picks.json").write_text('{"idle": []}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="1\\.\\.=32"):
+        bs.plan_skin_build("gremlin", bs.BuildConfig(work_root=work_root))
+
+
+def test_extract_exact_keyframes_and_contact_sheet(tmp_path: Path) -> None:
+    """Verify exact-index extraction writes ordered PNGs + stamp and contact sheet seeds config."""
+    import importlib
+    import json
+
+    skin_tools_dir = REPO_ROOT / "scripts" / "skin_tools" / "scripts"
+    if str(skin_tools_dir) not in sys.path:
+        sys.path.insert(0, str(skin_tools_dir))
+    gvs: Any = importlib.import_module("gemini_video_state")
+    mcs: Any = importlib.import_module("make_contact_sheet")
+
+    work_root = tmp_path / "work"
+    skin_root = work_root / "src_skin" / "demo"
+    staged_dir = work_root / "staged" / "demo"
+    staged_dir.mkdir(parents=True)
+    (staged_dir / "skin.json").write_text(
+        '{"id": "demo", "states": {"idle": {"frames": 3}, "drag": {"frames": 4}}}\n',
+        encoding="utf-8",
+    )
+    _write_test_mp4(skin_root / "videos" / "idle_green.mp4", n_frames=12)
+    _write_test_mp4(skin_root / "videos" / "drag_green.mp4", n_frames=12)
+
+    # Pre-seed custom drag pick (including repeated index for ping-pong test).
+    cfg_path = skin_root / "frame_picks.json"
+    cfg_path.write_text('{"drag": [2, 5, 8, 5]}\n', encoding="utf-8")
+
+    written_cfg, sheets = mcs.process_skin("demo", work_root)
+    assert written_cfg == cfg_path
+    assert len(sheets) == 2
+    assert all(p.is_file() for p in sheets)
+
+    merged = json.loads(cfg_path.read_text(encoding="utf-8"))
+    # Custom drag pick preserved; idle auto-seeded with 3 smart picks.
+    assert merged["drag"] == [2, 5, 8, 5]
+    assert len(merged["idle"]) == 3
+
+    out_dir = skin_root / "key_color" / "green" / "drag"
+    extracted = gvs.extract_exact_keyframes(
+        skin_root / "videos" / "drag_green.mp4", out_dir, [2, 5, 8, 5]
+    )
+    assert [p.name for p in extracted] == ["f1.png", "f2.png", "f3.png", "f4.png"]
+    stamp = json.loads((out_dir / ".extracted_frames.json").read_text(encoding="utf-8"))
+    assert stamp == {"indices": [2, 5, 8, 5]}

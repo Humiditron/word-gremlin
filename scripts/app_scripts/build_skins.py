@@ -22,6 +22,7 @@ Run with zero arguments to build every video-backed skin::
 
 __all__ = [
     "DEFAULT_PRESET",
+    "FRAME_PICKS_FILENAME",
     "REPO_ROOT",
     "SKIN_TOOLS_DIR",
     "STATE_ORDER",
@@ -30,6 +31,7 @@ __all__ = [
     "clamp_exports_tree",
     "discover_video_skins",
     "extract_skin_videos",
+    "load_frame_picks",
     "main",
     "mirror_exports_to_staged",
     "parse_args",
@@ -63,6 +65,7 @@ STATE_ORDER = (
     "drag",
 )
 AGNES_COST_PER_CALL_USD = 0.0
+FRAME_PICKS_FILENAME = "frame_picks.json"
 
 
 def _load_skin_tool(name: str) -> Any:
@@ -75,7 +78,9 @@ _alpha_clamp = _load_skin_tool("alpha_clamp")
 _gemini_video_state = _load_skin_tool("gemini_video_state")
 build_alpha_lut = _alpha_clamp.build_alpha_lut
 clamp_image = _alpha_clamp.clamp_image
+EXTRACTED_STAMP_NAME = _gemini_video_state.EXTRACTED_STAMP_NAME
 STATE_SPECS = _gemini_video_state.STATE_SPECS
+extract_exact_keyframes = _gemini_video_state.extract_exact_keyframes
 extract_smart_keyframes = _gemini_video_state.extract_smart_keyframes
 
 
@@ -106,6 +111,7 @@ class SkinPlan:
     states_to_extract: tuple[str, ...]
     total_frames: int
     pending_matte_frames: int
+    state_frame_picks: tuple[tuple[str, tuple[int, ...]], ...] = ()
 
     @property
     def pending_api_calls(self) -> int:
@@ -115,6 +121,10 @@ class SkinPlan:
     def frame_count(self, state: str) -> int:
         """Return resolved frame count for ``state``."""
         return dict(self.state_frame_counts)[state]
+
+    def picks_for(self, state: str) -> tuple[int, ...] | None:
+        """Return explicit 0-based frame indices for ``state``, or ``None``."""
+        return dict(self.state_frame_picks).get(state)
 
 
 def discover_video_skins(
@@ -179,7 +189,7 @@ def resolve_state_frame_counts(
     skin_json = work_root / "staged" / skin_id / "skin.json"
     staged_states: dict[str, Any] = {}
     if skin_json.is_file():
-        manifest = json.loads(skin_json.read_text(encoding="utf-8"))
+        manifest = json.loads(skin_json.read_text(encoding="utf-8-sig"))
         raw_states = manifest.get("states")
         if isinstance(raw_states, dict):
             staged_states = raw_states
@@ -196,12 +206,88 @@ def resolve_state_frame_counts(
     return counts
 
 
-def _green_cache_matches(g_dir: Path, n_frames: int) -> bool:
+def _parse_pick_list(state: str, raw: Any) -> tuple[int, ...]:
+    if not isinstance(raw, list) or not (1 <= len(raw) <= 32):
+        raise ValueError(
+            f"FAIL: frame_picks.json[{state!r}] must contain 1..=32 frame indices"
+        )
+    parsed: list[int] = []
+    for val in raw:
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            raise ValueError(
+                f"FAIL: frame_picks.json[{state!r}] contains invalid frame index: "
+                f"{val!r}"
+            )
+        parsed.append(val)
+    return tuple(parsed)
+
+
+def load_frame_picks(
+    skin_root: Path,
+    states: tuple[str, ...],
+) -> dict[str, tuple[int, ...]]:
+    """Load optional exact-frame overrides from ``work/src_skin/<id>/frame_picks.json``.
+
+    When a state is listed in ``frame_picks.json``, its list length becomes the
+    authoritative frame count for that state (1..=32 frames), overriding both
+    ``skin.json`` and ``STATE_SPECS`` defaults.
+
+    Args:
+        skin_root: Skin source root ``work/src_skin/<skin_id>/``.
+        states: Discovered state names.
+
+    Returns:
+        Mapping of ``state -> ordered 0-based frame indices`` for configured states.
+
+    Raises:
+        TypeError: If the JSON root is not an object.
+        ValueError: If any state entry has invalid indices or count outside 1..=32.
+    """
+    cfg_path = skin_root / FRAME_PICKS_FILENAME
+    if not cfg_path.is_file():
+        return {}
+    payload = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(payload, dict):
+        raise TypeError(f"FAIL: {cfg_path} must be a JSON object mapping state -> list")
+
+    picks: dict[str, tuple[int, ...]] = {}
+    for st in states:
+        if st in payload:
+            picks[st] = _parse_pick_list(st, payload[st])
+    return picks
+
+
+def _read_extract_stamp(g_dir: Path) -> tuple[int, ...] | None:
+    stamp_path = g_dir / EXTRACTED_STAMP_NAME
+    if not stamp_path.is_file():
+        return None
+    try:
+        data = json.loads(stamp_path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError:
+        return None
+    raw = data.get("indices") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        return None
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in raw):
+        return None
+    return tuple(raw)
+
+
+def _green_cache_matches(
+    g_dir: Path,
+    n_frames: int,
+    *,
+    expected_picks: tuple[int, ...] | None = None,
+) -> bool:
     if not g_dir.is_dir():
         return False
     existing = {p.name for p in g_dir.glob("f*.png")}
     expected = {f"f{i}.png" for i in range(1, n_frames + 1)}
-    return existing == expected
+    if existing != expected:
+        return False
+    if expected_picks is not None:
+        return _read_extract_stamp(g_dir) == expected_picks
+    return True
 
 
 def plan_skin_build(skin_id: str, config: BuildConfig) -> SkinPlan:
@@ -223,6 +309,9 @@ def plan_skin_build(skin_id: str, config: BuildConfig) -> SkinPlan:
         )
 
     counts = resolve_state_frame_counts(skin_id, config.work_root, states)
+    picks = load_frame_picks(skin_root, states)
+    for st, idx_tuple in picks.items():
+        counts[st] = len(idx_tuple)
     to_extract: list[str] = []
     total_frames = 0
     pending_matte = 0
@@ -231,7 +320,7 @@ def plan_skin_build(skin_id: str, config: BuildConfig) -> SkinPlan:
         total_frames += n_frames
         g_dir = skin_root / "key_color" / "green" / st
         needs_extract = config.force_extract or not _green_cache_matches(
-            g_dir, n_frames
+            g_dir, n_frames, expected_picks=picks.get(st)
         )
         if needs_extract:
             to_extract.append(st)
@@ -252,14 +341,16 @@ def plan_skin_build(skin_id: str, config: BuildConfig) -> SkinPlan:
         states_to_extract=tuple(to_extract),
         total_frames=total_frames,
         pending_matte_frames=pending_matte,
+        state_frame_picks=tuple((st, picks[st]) for st in states if st in picks),
     )
 
 
 def extract_skin_videos(plan: SkinPlan, config: BuildConfig) -> None:
-    """Extract smart green-screen keyframes for any uncached or resized states.
+    """Extract green-screen keyframes for any uncached, resized, or repicked states.
 
-    When re-extracting a state (e.g. frame count changed in ``skin.json``), clears
-    stale ``key_color/{white,black,alphas}/<state>`` so Agnes mattes fresh frames.
+    Honors exact 0-based frame indices in ``frame_picks.json`` when present and
+    falls back to smart keyframe extraction otherwise. Clears stale
+    ``key_color/{white,black,alphas}/<state>`` whenever a state is re-extracted.
 
     Args:
         plan: Pre-flight build plan for one skin.
@@ -273,10 +364,17 @@ def extract_skin_videos(plan: SkinPlan, config: BuildConfig) -> None:
             stale = skin_root / "key_color" / sub / st
             if stale.exists():
                 shutil.rmtree(stale)
-        n_frames = plan.frame_count(st)
-        extracted, _ = extract_smart_keyframes(mp4_path, out_dir, n_frames)
+        picks = plan.picks_for(st)
+        if picks is not None:
+            extracted = extract_exact_keyframes(mp4_path, out_dir, picks)
+            mode = f"exact {list(picks)}"
+        else:
+            n_frames = plan.frame_count(st)
+            extracted, _ = extract_smart_keyframes(mp4_path, out_dir, n_frames)
+            mode = "smart"
         print(
-            f"  [extract] {plan.skin_id}/{st}: {len(extracted)} keyframes -> {out_dir}",
+            f"  [extract] {plan.skin_id}/{st}: {len(extracted)} keyframes "
+            f"({mode}) -> {out_dir}",
             flush=True,
         )
 
@@ -393,6 +491,8 @@ def _build_one_skin(plan: SkinPlan, config: BuildConfig) -> None:
         "--all-states",
         "--pad",
         str(config.pad),
+        "--videos-dir",
+        str(skin_root / "videos"),
         "--work-root",
         str(config.work_root),
     ]

@@ -64,11 +64,18 @@ Before running `build_skins.py`, make sure `work\staged\<skin_id>\` contains `sk
 ```
 
 - **Agnes B&W matting is `$0.00` (free) and resumable by default:** Skips any frame whose `key_color\alphas\<state>\fN.png` already exists (`--skip-existing`). If an error occurs mid-run, fix it and re-run to pick up where it stopped.
-- **How `work\staged\<skin>\skin.json` connects to `build_skins.py` and `pack_wgs.py`:**
-  - *Not required to generate sprites:* If `skin.json` does not exist yet, `build_skins.py` uses default `STATE_SPECS` frame counts (`idle: 6, blink: 3, sniff: 4, smug: 5, thinking: 4, casting: 6, fixed: 5, drag: 2`), stages all `sprites\`, and skips only `.wgs` packing until metadata is added.
-  - *Per-skin frame-count overrides:* If `skin.json` exists, `build_skins.py` reads `states.<state>.frames` (for example, `gremlin`'s `"drag": { "frames": 4 }`). Changing a state's `frames` count automatically invalidates and re-extracts/re-mattes only that state while keeping all other states cached.
-  - *No manual dimensions needed:* `frame_width` and `frame_height` do **not** need to be known beforehand — `pack_wgs.py` measures the actual staged PNG dimensions and writes them into the packed `.wgs` `manifest.json`.
-  - *Required only at `.wgs` pack time:* `id`/`name`, `fps`, state `loop`/`next` transitions, `anchors` (`mascot_origin`, `bubble_offset`, `chat_offset`), and `persona` (`system_prompt`, `voice`, `voice_params`).
+- **Exact Frame Picking (`make_contact_sheet.py` + `frame_picks.json`):**
+  ```powershell
+  # Dump default picks into work\src_skin\<skin>\frame_picks.json + render numbered contact sheets
+  .\.venv\Scripts\python.exe scripts\skin_tools\scripts\make_contact_sheet.py --skin gremlin
+  # Single state only (or pass --config-only to dump defaults without PNGs)
+  .\.venv\Scripts\python.exe scripts\skin_tools\scripts\make_contact_sheet.py --skin gremlin --state drag
+  ```
+  Open `work\src_skin\<skin>\previews\png\<state>_contact_sheet.png` (**orange** border = smart default, **green** border = custom pick), edit the 0-based frame numbers in `work\src_skin\<skin>\frame_picks.json` (1..=32 frames, any order including repeated indices for ping-pong loops), and re-run `build_skins.py --skin <skin>`. Only the state(s) whose indices changed are re-extracted and re-matted.
+- **Clean separation between `frame_picks.json`, `skin.json`, and packed `manifest.json`:**
+  - *`work\src_skin\<skin>\frame_picks.json` (authoring input):* Authoritative frame count and exact 0-based indices per state (overrides `STATE_SPECS` defaults when present; omitted states use smart extraction).
+  - *`work\staged\<skin>\skin.json` (authoring input, required only at `.wgs` pack time):* Behavioral and identity metadata only — `id`, `name`, `author`, `fps`, `states` (`loop`/`next`), `anchors` (`mascot_origin`, `bubble_offset`, `chat_offset`), and `persona` (`system_prompt`, `voice`, `voice_params`). Do **not** include `schema_version`, `frame_width`, `frame_height`, `sheet`, or `frames`.
+  - *`manifest.json` inside `assets\skins\<skin>.wgs` (auto-generated output):* `pack_wgs.py` measures `frame_width`, `frame_height`, and `states.<state>.frames` directly from the staged PNGs at pack time.
 - **Useful optional flags:** `--skin cybernetic` (target one skin), `--skip-pack` (stop after updating `work\staged\<skin>\sprites\`), `--pad 16` (autocrop padding), `--force-extract`, `--force-matte`.
 - **QA artifacts:** Check `work\ab_tests\<skin>\align\` for Frame-1 Before/After magenta/cyan onion-skins, per-state preview GIFs, and `align_metrics.json`.
 
@@ -144,9 +151,10 @@ Targets only specific broken frames. Use `--white-only` strictly for fast `$0.03
 | `work/src_skin/<skin_id>/reference/` | Concept art or character sheet (Stage 1 input) |
 | `work/src_skin/<skin_id>/masters/` | `master_white.png`, `master_green.png`, `master_meta.json` (Stage 1 output / Stage 2A input) |
 | `work/src_skin/<skin_id>/videos/` | Raw 720p green-screen `<state>_green.mp4` clips (Stage 2A output / `build_skins.py` input) |
-| `work/src_skin/<skin_id>/key_color/{green,white,black,alphas}/` | Extracted green frames, Agnes `#FFFFFF`/`#000000` passes, and true B&W RGBA mattes |
-| `work/src_skin/<skin_id>/previews/{gif,png}/` | Matting preview GIFs and glance strips |
+| `work/src_skin/<skin_id>/frame_picks.json` | Optional per-state exact 0-based frame indices (1..=32; seeded by `make_contact_sheet.py`, authoritative in `build_skins.py`) |
+| `work/src_skin/<skin_id>/key_color/{green,white,black,alphas}/` | Extracted green frames (`f1..fN.png` + `.extracted_frames.json`), Agnes `#FFFFFF`/`#000000` passes, and true B&W RGBA mattes |
+| `work/src_skin/<skin_id>/previews/{gif,png}/` | Matting preview GIFs, glance strips, and numbered `<state>_contact_sheet.png` pickers |
 | `work/src_skin/<skin_id>/exports/<state>/1..N.png` | Auto-aligned, autocropped, clamped, undithered stage masters |
-| `work/staged/<skin_id>/` | Pack-ready `skin.json`, `theme.css`, `voice/`, and clean undithered `sprites/<state>/1..N.png` |
+| `work/staged/<skin_id>/` | Pack-ready `skin.json` (behavioral metadata only), `theme.css`, `voice/`, and clean undithered `sprites/<state>/1..N.png` |
 | `work/ab_tests/<skin_id>/` | Ephemeral alignment onion-skins, A/B proofs, and surgical edits |
 | `assets/skins/<skin_id>.wgs` | Final hot-reloadable `.wgs` v1 binary archive |

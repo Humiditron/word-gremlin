@@ -623,16 +623,38 @@ def _load_rgba(path: Path) -> np.ndarray:
         return np.asarray(im.convert("RGBA"), dtype=np.uint8)
 
 
+def _load_video_frame0_rgba(mp4_path: Path, target_wh: tuple[int, int]) -> np.ndarray:
+    cap = cv2.VideoCapture(str(mp4_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"FAIL: cv2.VideoCapture could not open {mp4_path}")
+    try:
+        ok, bgr = cap.read()
+    finally:
+        cap.release()
+    if not ok or bgr is None:
+        raise RuntimeError(f"FAIL: Could not decode frame 0 from {mp4_path}")
+    if (bgr.shape[1], bgr.shape[0]) != target_wh:
+        bgr = cv2.resize(bgr, target_wh, interpolation=cv2.INTER_AREA)
+    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    r = rgb[:, :, 0].astype(np.int16)
+    g = rgb[:, :, 1].astype(np.int16)
+    b = rgb[:, :, 2].astype(np.int16)
+    is_green = (g > 110) & ((g - np.maximum(r, b)) > 35)
+    alpha = np.where(is_green, 0, 255).astype(np.uint8)
+    return np.dstack([rgb, alpha])
+
+
 def _register_state_to_anchor(
     state: str,
     frames: list[np.ndarray],
     anchor_bundle: tuple[np.ndarray, np.ndarray, np.ndarray],
     *,
     config: AlignConfig,
+    reg_frame: np.ndarray | None = None,
 ) -> tuple[list[np.ndarray], AlignMetrics]:
     ref_rgba, ref_mask, ref_feat = anchor_bundle
     ref_h, ref_w = ref_rgba.shape[:2]
-    f1 = frames[0]
+    f1 = reg_frame if reg_frame is not None else frames[0]
     src_mask = _extract_fg_mask(f1, white_bg_thresh=config.white_bg_thresh)
     src_feat = _build_feature_map(
         f1, blur_sigma=config.blur_sigma, white_bg_thresh=config.white_bg_thresh
@@ -673,7 +695,11 @@ def _register_state_to_anchor(
     warped = [
         warp_rgba_premultiplied(rgba, best_warp, (ref_w, ref_h)) for rgba in frames
     ]
-    ali_f1 = warped[0]
+    ali_f1 = (
+        warp_rgba_premultiplied(f1, best_warp, (ref_w, ref_h))
+        if reg_frame is not None
+        else warped[0]
+    )
     ali_mask = _extract_fg_mask(ali_f1, white_bg_thresh=config.white_bg_thresh)
     ali_feat = _build_feature_map(
         ali_f1, blur_sigma=config.blur_sigma, white_bg_thresh=config.white_bg_thresh
@@ -707,6 +733,7 @@ class SelfAlignOptions:
     anchor_state: str = "idle"
     pad: int = 16
     onion_root: Path | None = None
+    videos_dir: Path | None = None
     config: AlignConfig = AlignConfig()
 
 
@@ -771,6 +798,17 @@ def _save_self_align_qa(
     )
 
 
+def _optional_video_f0(
+    videos_dir: Path | None, state: str, sample_rgba: np.ndarray
+) -> np.ndarray | None:
+    if videos_dir is None:
+        return None
+    mp4 = videos_dir / f"{state}_green.mp4"
+    if not mp4.is_file():
+        return None
+    return _load_video_frame0_rgba(mp4, (sample_rgba.shape[1], sample_rgba.shape[0]))
+
+
 def align_self_per_state(
     src_dir: Path,
     dst_dir: Path,
@@ -808,7 +846,11 @@ def align_self_per_state(
             raise FileNotFoundError(f"FAIL: No PNGs in {src_dir / st}")
         loaded[st] = [_load_rgba(p) for p in pngs]
 
-    ref_rgba = loaded[anchor_state][0]
+    anchor_alpha_f1 = loaded[anchor_state][0]
+    anchor_vid_f0 = _optional_video_f0(
+        options.videos_dir, anchor_state, anchor_alpha_f1
+    )
+    ref_rgba = anchor_vid_f0 if anchor_vid_f0 is not None else anchor_alpha_f1
     ref_mask = _extract_fg_mask(ref_rgba, white_bg_thresh=config.white_bg_thresh)
     ref_feat = _build_feature_map(
         ref_rgba, blur_sigma=config.blur_sigma, white_bg_thresh=config.white_bg_thresh
@@ -838,13 +880,20 @@ def align_self_per_state(
                 )
             )
             continue
+        reg_frame = (
+            _optional_video_f0(options.videos_dir, st, loaded[st][0])
+            if anchor_vid_f0 is not None
+            else None
+        )
         st_warped, st_metrics = _register_state_to_anchor(
-            st, loaded[st], anchor_bundle, config=config
+            st, loaded[st], anchor_bundle, config=config, reg_frame=reg_frame
         )
         warped[st] = st_warped
         metrics.append(st_metrics)
 
-    crop_box = compute_global_crop_box(warped, anchor_rgba=ref_rgba, pad=options.pad)
+    crop_box = compute_global_crop_box(
+        warped, anchor_rgba=anchor_alpha_f1, pad=options.pad
+    )
     x0, y0, x1, y1 = crop_box
     saved_paths: dict[str, list[Path]] = {}
     for st in states:
@@ -971,6 +1020,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-rot-deg", type=float, default=6.0)
     parser.add_argument("--max-shear", type=float, default=0.08)
     parser.add_argument("--work-root", type=Path, default=default_work)
+    parser.add_argument(
+        "--videos-dir",
+        type=Path,
+        default=None,
+        help="Optional <state>_green.mp4 folder to register on real video frame 0 (discarded after use).",
+    )
     parser.add_argument("--fps", type=int, default=6)
     parser.add_argument(
         "--keep-ref-names",
@@ -1057,6 +1112,7 @@ def main(argv: list[str] | None = None) -> int:
                 anchor_state=args.anchor_state,
                 pad=args.pad,
                 onion_root=onion_root,
+                videos_dir=args.videos_dir,
                 config=config,
             ),
         )

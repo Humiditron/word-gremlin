@@ -4,14 +4,17 @@
 __all__ = [
     "API_VERSION",
     "COST_PER_SEC",
+    "EXTRACTED_STAMP_NAME",
     "MODEL_ID",
     "STATE_SPECS",
     "build_state_prompt",
+    "extract_exact_keyframes",
     "extract_smart_keyframes",
     "load_gemini_api_key",
     "main",
     "parse_args",
     "probe_video",
+    "select_smart_keyframe_indices",
 ]
 
 import argparse
@@ -32,6 +35,7 @@ import numpy as np
 MODEL_ID = "gemini-omni-1.2-flash"
 API_VERSION = "v1beta"
 COST_PER_SEC = {"360p": 0.023, "720p": 0.070, "1080p": 0.104}
+EXTRACTED_STAMP_NAME = ".extracted_frames.json"
 
 # Positive-only state prompts: avoid negative words that trigger diffusion tokens.
 STATE_SPECS: dict[str, dict[str, Any]] = {
@@ -361,6 +365,123 @@ def _write_selected_frames(
     return extracted, selected_meta
 
 
+def _write_extract_stamp(out_dir: Path, indices: list[int]) -> None:
+    stamp_path = out_dir / EXTRACTED_STAMP_NAME
+    stamp_path.write_text(
+        json.dumps({"indices": [int(i) for i in indices]}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _compute_video_selection(
+    mp4_path: Path, num_frames: int
+) -> tuple[list[int], int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    if num_frames < 1:
+        raise ValueError(f"FAIL: num_frames must be >= 1 (got {num_frames})")
+    sharpness, smalls = _scan_video_metrics(mp4_path)
+    action_delta = np.mean(np.abs(smalls - smalls[0]), axis=(1, 2, 3))
+    step_motion = np.zeros(len(sharpness), dtype=np.float64)
+    if len(sharpness) > 1:
+        step_motion[1:] = np.mean(np.abs(smalls[1:] - smalls[:-1]), axis=(1, 2, 3))
+    cum_motion = np.cumsum(step_motion)
+    cum_norm = cum_motion / max(float(cum_motion[-1]), 1e-6)
+    selected_indices, climax_idx = _select_climax_and_buckets(
+        sharpness, action_delta, cum_norm, num_frames=num_frames
+    )
+    return selected_indices, climax_idx, (sharpness, action_delta, cum_norm, smalls)
+
+
+def select_smart_keyframe_indices(
+    mp4_path: Path,
+    num_frames: int,
+) -> tuple[list[int], int]:
+    """Compute smart-selected 0-based frame indices without writing PNGs.
+
+    Args:
+        mp4_path: Source MP4 video path.
+        num_frames: Number of keyframes to select (must be >= 1).
+
+    Returns:
+        Tuple of ``(selected_indices, climax_idx)``.
+
+    Raises:
+        ValueError: If ``num_frames`` is less than 1.
+        RuntimeError: If decoding fails.
+    """
+    selected_indices, climax_idx, _ = _compute_video_selection(mp4_path, num_frames)
+    return selected_indices, climax_idx
+
+
+def _capture_video_frames(mp4_path: Path, needed: set[int]) -> dict[int, np.ndarray]:
+    captured: dict[int, np.ndarray] = {}
+    cap = cv2.VideoCapture(str(mp4_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"FAIL: cv2.VideoCapture could not open {mp4_path}")
+    idx = 0
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if idx in needed:
+                captured[idx] = frame.copy()
+            idx += 1
+    finally:
+        cap.release()
+
+    missing = [i for i in sorted(needed) if i not in captured]
+    if missing:
+        raise RuntimeError(
+            f"FAIL: Frame index(es) {missing} out of range for {mp4_path} "
+            f"(total frames: {idx})"
+        )
+    return captured
+
+
+def extract_exact_keyframes(
+    mp4_path: Path,
+    out_dir: Path,
+    frame_indices: list[int] | tuple[int, ...],
+) -> list[Path]:
+    """Extract exact 0-based frame indices from a video in playback order.
+
+    Supports arbitrary ordering (including repeated indices for ping-pong loops).
+    Writes ``f1.png .. fN.png`` and ``.extracted_frames.json`` inside ``out_dir``.
+
+    Args:
+        mp4_path: Source MP4 video path.
+        out_dir: Output directory for ``f1.png .. fN.png``.
+        frame_indices: Ordered 0-based frame indices to extract.
+
+    Returns:
+        List of written PNG paths in playback order.
+
+    Raises:
+        ValueError: If ``frame_indices`` is empty or contains negative indices.
+        RuntimeError: If decoding fails or any index exceeds video length.
+    """
+    indices = [int(i) for i in frame_indices]
+    if not indices:
+        raise ValueError("FAIL: frame_indices must be non-empty.")
+    if any(i < 0 for i in indices):
+        raise ValueError(f"FAIL: frame_indices must be >= 0 (got {indices})")
+
+    captured = _capture_video_frames(mp4_path, set(indices))
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    extracted: list[Path] = []
+    for slot, fidx in enumerate(indices, start=1):
+        out_path = out_dir / f"f{slot}.png"
+        if not cv2.imwrite(str(out_path), captured[fidx]):
+            raise RuntimeError(f"FAIL: cv2.imwrite failed writing {out_path}")
+        extracted.append(out_path)
+
+    _write_extract_stamp(out_dir, indices)
+    return extracted
+
+
 def extract_smart_keyframes(
     mp4_path: Path,
     out_dir: Path,
@@ -380,32 +501,22 @@ def extract_smart_keyframes(
         ValueError: If ``num_frames`` is less than 1.
         RuntimeError: If decoding fails or extracted count differs from requested.
     """
-    if num_frames < 1:
-        raise ValueError(f"FAIL: num_frames must be >= 1 (got {num_frames})")
-
-    sharpness, smalls = _scan_video_metrics(mp4_path)
-    action_delta = np.mean(np.abs(smalls - smalls[0]), axis=(1, 2, 3))
-    step_motion = np.zeros(len(sharpness), dtype=np.float64)
-    if len(sharpness) > 1:
-        step_motion[1:] = np.mean(np.abs(smalls[1:] - smalls[:-1]), axis=(1, 2, 3))
-    cum_motion = np.cumsum(step_motion)
-    cum_norm = cum_motion / max(float(cum_motion[-1]), 1e-6)
-
-    selected_indices, climax_idx = _select_climax_and_buckets(
-        sharpness, action_delta, cum_norm, num_frames=num_frames
+    selected_indices, climax_idx, metrics = _compute_video_selection(
+        mp4_path, num_frames
     )
     extracted, selected_meta = _write_selected_frames(
         mp4_path,
         out_dir,
         selected_indices,
         climax_idx=climax_idx,
-        metrics=(sharpness, action_delta, cum_norm, smalls),
+        metrics=metrics,
     )
     if len(extracted) != num_frames:
         raise RuntimeError(
             f"FAIL: Expected {num_frames} extracted frames, got {len(extracted)} "
             f"in {out_dir}"
         )
+    _write_extract_stamp(out_dir, selected_indices)
     return extracted, selected_meta
 
 
