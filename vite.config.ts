@@ -44,7 +44,6 @@ export default defineConfig({
       input: {
         main: fileURLToPath(new URL("./ui/index.html", import.meta.url)),
         panels: fileURLToPath(new URL("./ui/panels.html", import.meta.url)),
-        tool_window: fileURLToPath(new URL("./ui/tool_window.html", import.meta.url)),
       },
     },
   },

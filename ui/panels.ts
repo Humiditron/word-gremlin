@@ -178,11 +178,15 @@ async function bootstrapPanels(): Promise<void> {
   };
 
   const ensureTabMounted = async (tab: WorkbenchTab): Promise<void> => {
-    if (tab === "proofread" && !proofreadMounted) {
-      proofreadMounted = true;
-      await mountLazyWidget(proofreadWidget, workbench.getPane("proofread"), () => {
-        workbench.setActiveTab("chat");
-      });
+    if (tab === "proofread") {
+      if (!proofreadMounted) {
+        proofreadMounted = true;
+        await mountLazyWidget(proofreadWidget, workbench.getPane("proofread"), () => {
+          workbench.setActiveTab("chat");
+        });
+      } else {
+        await proofreadWidget.refreshConfig();
+      }
     } else if (tab === "bench" && !benchMounted) {
       benchMounted = true;
       await mountLazyWidget(benchWidget, workbench.getPane("bench"), () => {
@@ -221,16 +225,6 @@ async function bootstrapPanels(): Promise<void> {
     onOpenRadioSettings: () => {
       workbench.open("settings");
       configDrawer.openCategory("connections");
-    },
-    onPopOutTab: (tab) => {
-      if (tab === "proofread") {
-        fireAndLog(
-          invoke("open_proofread_window", { payload: null, detached: true }),
-          "popout-proofread",
-        );
-      } else {
-        fireAndLog(invoke("open_tool_window", { widgetId: "benchmark" }), "popout-bench");
-      }
     },
     onToggleAbout: () => {
       configDrawer.toggleAbout();
@@ -684,9 +678,9 @@ async function bootstrapPanels(): Promise<void> {
   workbench.mountAboutOverlay(configDrawer.getAboutOverlayEl());
 
   const getDynamicBounds = () => ({
-    minW: 400,
+    minW: workbench.getActiveTab() === "chat" ? 320 : 600,
     minH: 360,
-    maxW: Math.max(400, Math.floor(window.innerWidth * 0.94)),
+    maxW: Math.max(600, Math.floor(window.innerWidth * 0.94)),
     maxH: Math.max(360, Math.floor(window.innerHeight * 0.92)),
   });
 

@@ -43,9 +43,6 @@ pub const SM_YVIRTUALSCREEN: i32 = 77;
 pub const SM_CXVIRTUALSCREEN: i32 = 78;
 pub const SM_CYVIRTUALSCREEN: i32 = 79;
 
-pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-pub const DWMWCP_ROUND: u32 = 2;
-
 // ---------------------------------------------------------------------------
 // Hooks and synchronization constants
 // ---------------------------------------------------------------------------
@@ -331,40 +328,6 @@ pub struct OPENFILENAMEW {
 unsafe extern "system" {
     pub fn GetOpenFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
     pub fn GetSaveFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
-}
-
-// ---------------------------------------------------------------------------
-// dwmapi.dll — Native Windows 11 Rounded Corners for Frameless Tool Windows
-// ---------------------------------------------------------------------------
-
-// SAFETY: Signature matches the documented Win32 dwmapi.dll C ABI on Windows.
-#[link(name = "dwmapi")]
-unsafe extern "system" {
-    pub fn DwmSetWindowAttribute(
-        hwnd: isize,
-        dw_attribute: u32,
-        pv_attribute: *const c_void,
-        cb_attribute: u32,
-    ) -> i32;
-}
-
-/// Requests native Windows 11 rounded corners (`DWMWCP_ROUND`) on a frameless top-level window.
-/// Harmless no-op on Windows 10 or non-DWM surfaces.
-pub fn apply_rounded_corners(hwnd: isize) {
-    if hwnd == 0 {
-        return;
-    }
-    let pref = DWMWCP_ROUND;
-    let size = u32::try_from(std::mem::size_of::<u32>()).unwrap_or(4);
-    // SAFETY: `pref` is a valid stack-allocated `u32` whose byte length matches `size`, and `hwnd` is non-null.
-    let _ = unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&raw const pref).cast::<c_void>(),
-            size,
-        )
-    };
 }
 
 fn encode_utf16_z(s: &str) -> Vec<u16> {

@@ -836,8 +836,6 @@ fn main() {
             commands::weather::get_weather_settings,
             commands::weather::save_weather_settings,
             commands::weather::lookup_weather_location,
-            commands::windows::open_tool_window,
-            commands::windows::detach_tool_window_bonds,
             commands::proofread::open_proofread_window,
             commands::proofread::proofread_take_launch_payload,
             commands::proofread::proofread_get_settings,

@@ -25,7 +25,6 @@ export interface WorkbenchHandlers {
   onTabChange?: (tab: WorkbenchTab) => void;
   onRadioToggle?: () => void;
   onOpenRadioSettings?: () => void;
-  onPopOutTab?: (tab: "proofread" | "bench") => void;
   onToggleAbout?: () => void;
   onQuitApp?: () => void;
 }
@@ -37,7 +36,10 @@ const TAB_TITLES: Readonly<Record<WorkbenchTab, string>> = {
   settings: "Settings",
 };
 
-const DEFAULT_WIDTH = 780;
+const DEFAULT_CHAT_WIDTH = 420;
+const DEFAULT_WIDE_WIDTH = 840;
+const MIN_CHAT_WIDTH = 320;
+const MIN_WIDE_WIDTH = 640;
 const DEFAULT_HEIGHT = 560;
 
 /**
@@ -55,7 +57,6 @@ export class WorkbenchShell {
   private dragging = false;
 
   private readonly breadcrumbEl: HTMLElement;
-  private readonly popOutBtn: HTMLButtonElement;
   private readonly navButtons = new Map<WorkbenchTab, HTMLButtonElement>();
   private readonly panes = new Map<WorkbenchTab, HTMLElement>();
 
@@ -81,16 +82,15 @@ export class WorkbenchShell {
     this.handlers = handlers;
     this.el.innerHTML = "";
     this.el.classList.add("wb-host");
-    this.el.style.width = `${DEFAULT_WIDTH}px`;
+    this.el.style.width = `${DEFAULT_CHAT_WIDTH}px`;
     this.el.style.height = `${DEFAULT_HEIGHT}px`;
 
     const shell = document.createElement("div");
     shell.className = "wb-shell";
 
-    const { titlebarEl, breadcrumbEl, popOutBtn, quitBtn, closeBtn } = this.buildTitlebar();
+    const { titlebarEl, breadcrumbEl, quitBtn, closeBtn } = this.buildTitlebar();
     this.breadcrumbEl = breadcrumbEl;
-    this.popOutBtn = popOutBtn;
-    this.bindDrag(titlebarEl, [popOutBtn, quitBtn, closeBtn]);
+    this.bindDrag(titlebarEl, [quitBtn, closeBtn]);
     shell.appendChild(titlebarEl);
 
     const mainRow = document.createElement("div");
@@ -233,11 +233,37 @@ export class WorkbenchShell {
     return this.activeTab;
   }
 
+  private scaleWidthForTabTransition(prevTab: WorkbenchTab, nextTab: WorkbenchTab): void {
+    const wasCompact = prevTab === "chat";
+    const isCompact = nextTab === "chat";
+    if (wasCompact === isCompact) {
+      return;
+    }
+    const parsedWidth = Number.parseFloat(this.el.style.width);
+    const fallbackWidth = wasCompact ? DEFAULT_CHAT_WIDTH : DEFAULT_WIDE_WIDTH;
+    const curW =
+      this.el.offsetWidth > 0
+        ? this.el.offsetWidth
+        : Number.isFinite(parsedWidth) && parsedWidth > 0
+          ? parsedWidth
+          : fallbackWidth;
+    const maxW = Math.max(MIN_WIDE_WIDTH, Math.floor(window.innerWidth * 0.94));
+    const nextW = isCompact
+      ? Math.min(maxW, Math.max(MIN_CHAT_WIDTH, Math.round(curW / 2)))
+      : Math.min(maxW, Math.max(MIN_WIDE_WIDTH, Math.round(curW * 2)));
+    this.el.style.width = `${nextW}px`;
+    if (this.pinnedPos) {
+      this.setPosition(this.pinnedPos[0], this.pinnedPos[1]);
+    }
+  }
+
   public setActiveTab(tab: WorkbenchTab): void {
     if (this.activeTab === tab) {
       return;
     }
+    const prevTab = this.activeTab;
     this.activeTab = tab;
+    this.scaleWidthForTabTransition(prevTab, tab);
     this.syncTabChrome();
     this.handlers.onTabChange?.(tab);
     this.handlers.onLayoutChange?.();
@@ -252,8 +278,13 @@ export class WorkbenchShell {
   }
 
   public open(tab?: WorkbenchTab): void {
-    if (tab !== undefined) {
+    if (tab !== undefined && tab !== this.activeTab) {
+      const prevTab = this.activeTab;
       this.activeTab = tab;
+      this.scaleWidthForTabTransition(prevTab, tab);
+      this.syncTabChrome();
+      this.handlers.onTabChange?.(tab);
+    } else if (tab !== undefined) {
       this.syncTabChrome();
       this.handlers.onTabChange?.(tab);
     }
@@ -281,7 +312,8 @@ export class WorkbenchShell {
   }
 
   public setPosition(x: number, y: number): void {
-    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : DEFAULT_WIDTH;
+    const fallbackW = this.activeTab === "chat" ? DEFAULT_CHAT_WIDTH : DEFAULT_WIDE_WIDTH;
+    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : fallbackW;
     const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : DEFAULT_HEIGHT;
     const clampedX = Math.max(8, Math.min(Math.round(x), Math.max(8, window.innerWidth - w - 8)));
     const clampedY = Math.max(8, Math.min(Math.round(y), Math.max(8, window.innerHeight - h - 8)));
@@ -301,7 +333,8 @@ export class WorkbenchShell {
     if (!this.isVisible()) {
       return;
     }
-    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : DEFAULT_WIDTH;
+    const fallbackW = this.activeTab === "chat" ? DEFAULT_CHAT_WIDTH : DEFAULT_WIDE_WIDTH;
+    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : fallbackW;
     const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : DEFAULT_HEIGHT;
     const idealLeft = mascotX - w - 24;
     const left = idealLeft >= 16 ? idealLeft : Math.min(window.innerWidth - w - 16, mascotX + 132);
@@ -312,7 +345,6 @@ export class WorkbenchShell {
   private buildTitlebar(): {
     titlebarEl: HTMLElement;
     breadcrumbEl: HTMLElement;
-    popOutBtn: HTMLButtonElement;
     quitBtn: HTMLButtonElement;
     closeBtn: HTMLButtonElement;
   } {
@@ -346,18 +378,6 @@ export class WorkbenchShell {
     const ctrls = document.createElement("div");
     ctrls.className = "wb-title-ctrls";
 
-    const popOutBtn = document.createElement("button");
-    popOutBtn.type = "button";
-    popOutBtn.className = "wg-win-ctrl hidden";
-    popOutBtn.title = "Pop out into separate window";
-    popOutBtn.setAttribute("aria-label", "Pop out into separate window");
-    popOutBtn.appendChild(Icons.popOut(12));
-    popOutBtn.onclick = () => {
-      if (this.activeTab === "proofread" || this.activeTab === "bench") {
-        this.handlers.onPopOutTab?.(this.activeTab);
-      }
-    };
-
     const quitBtn = document.createElement("button");
     quitBtn.type = "button";
     quitBtn.className = "wg-win-ctrl wg-win-ctrl-quit";
@@ -374,13 +394,12 @@ export class WorkbenchShell {
     closeBtn.appendChild(Icons.close(12));
     closeBtn.onclick = () => this.close();
 
-    ctrls.appendChild(popOutBtn);
     ctrls.appendChild(quitBtn);
     ctrls.appendChild(closeBtn);
 
     titlebarEl.appendChild(left);
     titlebarEl.appendChild(ctrls);
-    return { titlebarEl, breadcrumbEl, popOutBtn, quitBtn, closeBtn };
+    return { titlebarEl, breadcrumbEl, quitBtn, closeBtn };
   }
 
   private buildRail(): {
@@ -595,8 +614,6 @@ export class WorkbenchShell {
 
   private syncTabChrome(): void {
     this.breadcrumbEl.textContent = TAB_TITLES[this.activeTab];
-    const canPopOut = this.activeTab === "proofread" || this.activeTab === "bench";
-    this.popOutBtn.classList.toggle("hidden", !canPopOut);
 
     for (const [tab, btn] of this.navButtons.entries()) {
       const isActive = tab === this.activeTab;

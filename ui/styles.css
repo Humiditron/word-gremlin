@@ -1999,6 +1999,13 @@ button.wg-win-ctrl-close:hover:not(:disabled) {
   border-color: var(--gremlin-accent);
 }
 
+.wg-pr-custom-use {
+  flex: 0 0 auto;
+  min-height: 24px;
+  padding: 2px 10px;
+  border-radius: 5px;
+}
+
 
 .bench-btn {
   display: inline-flex;

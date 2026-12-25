@@ -322,12 +322,6 @@ pub fn decision_assets_base_url() -> String {
     )
 }
 
-/// Returns the canonical inner ZIP archive filename for `model_id` inside `decision_models.zip`.
-#[must_use]
-pub fn decision_bundle_asset_name(model_id: &str) -> String {
-    format!("decision-{model_id}.zip")
-}
-
 /// Returns the `assets-v1` download URL for the consolidated `decision_models.zip` chunk.
 #[must_use]
 pub fn decision_models_bundle_release_url() -> String {
@@ -335,16 +329,6 @@ pub fn decision_models_bundle_release_url() -> String {
         "{}/{}",
         decision_assets_base_url(),
         DECISION_MODELS_BUNDLE_ASSET
-    )
-}
-
-/// Returns the `assets-v1` download URL for `model_id`'s pre-packaged ZIP bundle.
-#[must_use]
-pub fn decision_bundle_release_url(model_id: &str) -> String {
-    format!(
-        "{}/{}",
-        decision_assets_base_url(),
-        decision_bundle_asset_name(model_id)
     )
 }
 
@@ -1053,15 +1037,7 @@ mod tests {
 
     #[test]
     fn release_asset_names_and_urls_format_cleanly() {
-        assert_eq!(
-            decision_bundle_asset_name("safedecide-140m"),
-            "decision-safedecide-140m.zip"
-        );
         assert!(decision_models_bundle_release_url().ends_with("/decision_models.zip"));
-        assert!(decision_bundle_release_url("bekko-68m").ends_with("/decision-bekko-68m.zip"));
-        assert!(
-            decision_bundle_release_url("decima-small").ends_with("/decision-decima-small.zip")
-        );
     }
 
     #[test]

@@ -294,6 +294,16 @@ export class ProofreadSection {
   }
 
   private async saveSmartRanking(next: SmartRankingConfig): Promise<void> {
+    const selected = this.models.find((m) => m.id === next.model_id);
+    if (!next.enabled) {
+      setStatusWithSpinner(this.statusEl, "Unloading Smart Ranking model...", true);
+    } else if (selected?.downloaded === true) {
+      setStatusWithSpinner(this.statusEl, `Loading ${selected.label}...`, true);
+    } else {
+      this.statusEl.textContent = `Selected ${selected?.label ?? next.model_id} (click Fetch to download).`;
+    }
+    this.smartEnabledToggle.disabled = true;
+    this.modelSelectEl.disabled = true;
     try {
       const saved = await invoke<SmartRankingConfig>("proofread_set_smart_ranking", {
         config: next,
@@ -302,8 +312,19 @@ export class ProofreadSection {
         this.config = { ...this.config, smart_ranking: saved };
       }
       this.syncUi();
+      if (!saved.enabled) {
+        this.statusEl.textContent = "Smart Ranking off (model unloaded, 0 B RAM).";
+      } else if (selected?.downloaded === true) {
+        this.statusEl.textContent = `Loaded ${selected.label} (active).`;
+      } else {
+        this.statusEl.textContent = `Smart Ranking on — click Fetch to download ${selected?.label ?? saved.model_id}.`;
+      }
     } catch (err) {
-      this.statusEl.textContent = `Smart Ranking save failed: ${String(err)}`;
+      this.statusEl.textContent = `Smart Ranking update failed: ${String(err)}`;
+      this.syncUi();
+    } finally {
+      this.smartEnabledToggle.disabled = false;
+      this.modelSelectEl.disabled = false;
     }
   }
 

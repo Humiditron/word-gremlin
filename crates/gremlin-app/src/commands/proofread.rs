@@ -22,7 +22,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::AppState;
 use crate::clipboard::synthesize_ctrl_v;
-use crate::commands::windows::open_tool_window_sync;
 use crate::config::{
     ProofreadConfig, resolve_data_dir, resolve_onnx_runtime_dir, resolve_onnx_runtime_dll_path,
 };
@@ -34,7 +33,7 @@ use crate::proofread::{
     download_decision_model, ensure_onnx_runtime_installed, import_custom_decision_model,
     list_decision_models, model_dir_for, pack_chunks, parse_and_anchor_issues, parse_wgb_file,
     poll_orphans_on_startup, resolve_model_kind, resolve_orphan, run_pass1, sha256_hex,
-    stage_wgb_backup,
+    stage_wgb_backup, validate_onnx_bundle,
 };
 
 const PASS2_SYSTEM_PROMPT: &str = "You are a strict copy-editor. Inspect ONLY the provided text \
@@ -115,11 +114,15 @@ pub struct ProofreadApplyRequest {
     pub force_overwrite: bool,
 }
 
-/// Opens or focuses the Proofread Review window (docked or detached) with an optional [`ProofreadLaunchPayload`].
-fn open_proofread_window_mode(
+/// Opens or focuses Proofread Studio inside the main workbench window and delivers an optional
+/// [`ProofreadLaunchPayload`].
+///
+/// # Errors
+///
+/// Returns an error if the main workbench (`panels`) window is unavailable.
+pub fn open_proofread_window_internal(
     app: &AppHandle,
     payload: Option<ProofreadLaunchPayload>,
-    detached: bool,
 ) -> Result<(), String> {
     if let Some(ref launch) = payload
         && let Some(state) = app.try_state::<AppState>()
@@ -128,34 +131,15 @@ fn open_proofread_window_mode(
         *slot = Some(launch.clone());
     }
 
-    if !detached && let Some(panels_win) = app.get_webview_window("panels") {
-        let _ = panels_win.show();
-        let _ = app.emit("proofread:open-docked", payload);
-        return Ok(());
-    }
-
-    let already_open = app.get_webview_window("proofread").is_some();
-    open_tool_window_sync(app, "proofread")?;
-
-    if already_open && let Some(launch) = payload {
-        let _ = app.emit("proofread:launch", launch);
-    }
+    let panels_win = app
+        .get_webview_window("panels")
+        .ok_or_else(|| "Workbench window is unavailable".to_string())?;
+    let _ = panels_win.show();
+    let _ = app.emit("proofread:open-docked", payload);
     Ok(())
 }
 
-/// Opens or focuses the Proofread Review window and delivers an optional [`ProofreadLaunchPayload`].
-///
-/// # Errors
-///
-/// Returns an error if the window fails to spawn or focus.
-pub fn open_proofread_window_internal(
-    app: &AppHandle,
-    payload: Option<ProofreadLaunchPayload>,
-) -> Result<(), String> {
-    open_proofread_window_mode(app, payload, false)
-}
-
-/// Spawns opening or focusing the Proofread Review dialog on Tauri's async runtime.
+/// Spawns opening or focusing Proofread Studio on Tauri's async runtime.
 ///
 /// Safe to invoke from synchronous UI/hotkey callbacks on Windows without deadlocking `WebView2`.
 pub fn spawn_proofread_window(app: AppHandle, payload: Option<ProofreadLaunchPayload>) {
@@ -164,18 +148,17 @@ pub fn spawn_proofread_window(app: AppHandle, payload: Option<ProofreadLaunchPay
     });
 }
 
-/// Opens or focuses the Proofread Review dialog window with an optional launch payload.
+/// Opens or focuses Proofread Studio inside the main workbench window with an optional launch payload.
 ///
 /// # Errors
 ///
-/// Returns an error if the window cannot be created or focused.
+/// Returns an error if the workbench window cannot be focused.
 #[tauri::command]
 pub async fn open_proofread_window(
     app: AppHandle,
     payload: Option<ProofreadLaunchPayload>,
-    detached: Option<bool>,
 ) -> Result<(), String> {
-    open_proofread_window_mode(&app, payload, detached.unwrap_or(false))
+    open_proofread_window_internal(&app, payload)
 }
 
 /// Consumes any pending [`ProofreadLaunchPayload`] staged before the Proofread window mounted.
@@ -389,13 +372,14 @@ pub async fn proofread_smart_rank(
     .map_err(|err| format!("Smart Ranking worker join error: {err}"))?
 }
 
-/// Updates Tier 1.5 Smart Ranking settings, unloading ONNX memory immediately if disabled or swapped.
+/// Updates Tier 1.5 Smart Ranking settings, deterministically unloading ONNX memory when
+/// disabled and eagerly reloading the selected model when enabled and installed on disk.
 ///
 /// # Errors
 ///
-/// Returns an error if the config mutex is poisoned.
+/// Returns an error if the config mutex is poisoned or loading an installed decision model fails.
 #[tauri::command]
-pub fn proofread_set_smart_ranking(
+pub async fn proofread_set_smart_ranking(
     state: State<'_, AppState>,
     config: SmartRankingConfig,
 ) -> Result<SmartRankingConfig, String> {
@@ -411,9 +395,47 @@ pub fn proofread_set_smart_ranking(
         (cfg.proofread.smart_ranking.clone(), must_unload)
     };
 
-    if must_unload && let Ok(mut session) = state.proofread.lock() {
-        session.decision_runtime.unload();
+    if !saved.enabled {
+        if let Ok(mut session) = state.proofread.lock() {
+            session.decision_runtime.unload();
+        }
+        tracing::info!("Unloaded Tier 1.5 decision model (Smart Ranking disabled)");
+        return Ok(saved);
     }
+
+    let proofread = Arc::clone(&state.proofread);
+    let model_id = saved.model_id.clone();
+    let kind = resolve_model_kind(&model_id);
+    let models_root = decision_models_root(&resolve_data_dir());
+    let model_dir = model_dir_for(&models_root, &model_id).ok();
+
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let mut session = proofread
+            .lock()
+            .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+        if must_unload {
+            session.decision_runtime.unload();
+        }
+        let (Some(kind), Some(dir)) = (kind, model_dir) else {
+            return Ok(());
+        };
+        if validate_onnx_bundle(&dir).is_err() {
+            tracing::info!(
+                %model_id,
+                "Tier 1.5 Smart Ranking enabled, but model bundle is not downloaded yet"
+            );
+            return Ok(());
+        }
+        session
+            .decision_runtime
+            .load_from_dir(&model_id, kind, &dir)
+            .map_err(|err| format!("Failed to load decision model '{model_id}': {err}"))?;
+        tracing::info!(%model_id, "Loaded Tier 1.5 decision model");
+        Ok(())
+    })
+    .await
+    .map_err(|err| format!("Smart Ranking reload worker join error: {err}"))??;
+
     Ok(saved)
 }
 

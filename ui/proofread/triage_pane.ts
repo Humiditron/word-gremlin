@@ -309,7 +309,7 @@ export class TriagePane {
 
     const useCustomBtn = document.createElement("button");
     useCustomBtn.type = "button";
-    useCustomBtn.className = "wg-btn wg-btn-chip";
+    useCustomBtn.className = "wg-btn wg-btn-ghost wg-pr-custom-use";
     useCustomBtn.textContent = "Use";
 
     const commitCustom = () => {

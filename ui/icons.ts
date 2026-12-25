@@ -157,12 +157,6 @@ export const Icons = {
   chat: (size = 15) =>
     strokeSvgIcon(["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"], size, 1.6),
   bench: (size = 15) => strokeSvgIcon(["M18 20V10", "M12 20V4", "M6 20v-6"], size, 1.6),
-  popOut: (size = 12) =>
-    strokeSvgIcon(
-      ["M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6", "M15 3h6v6", "M10 14L21 3"],
-      size,
-      1.6,
-    ),
   spinner: (size = 12) => blocksShuffleSpinner(size),
   proofread: (size = 13) =>
     strokeSvgIcon(

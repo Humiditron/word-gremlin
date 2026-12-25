@@ -50,7 +50,7 @@ export class ProofreadWidget implements PanelWidget {
   private rootEl!: HTMLDivElement;
   private sourceBadgeEl!: HTMLSpanElement;
   private telemetryEl!: HTMLSpanElement;
-  private smartBadgeEl!: HTMLSpanElement;
+  private smartBadgeEl!: HTMLButtonElement;
   private deepPassBtn!: HTMLButtonElement;
   private progressWrapEl!: HTMLDivElement;
   private progressFillEl!: HTMLDivElement;
@@ -84,6 +84,7 @@ export class ProofreadWidget implements PanelWidget {
 
   private pass1Running = false;
   private smartRankingRunning = false;
+  private smartTogglePending = false;
   private smartRankSummary: {
     evaluated: number;
     reranked: number;
@@ -236,8 +237,10 @@ export class ProofreadWidget implements PanelWidget {
     const tbRight = document.createElement("div");
     tbRight.className = "wg-pr-toolbar-group";
 
-    this.smartBadgeEl = document.createElement("span");
-    this.smartBadgeEl.className = "wg-pr-badge hidden";
+    this.smartBadgeEl = document.createElement("button");
+    this.smartBadgeEl.type = "button";
+    this.smartBadgeEl.className = "wb-pill-toggle";
+    this.smartBadgeEl.onclick = () => void this.toggleSmartRanking();
 
     this.deepPassBtn = document.createElement("button");
     this.deepPassBtn.type = "button";
@@ -724,8 +727,6 @@ export class ProofreadWidget implements PanelWidget {
     this.wgbStaged = false;
     this.smartRankSummary = null;
     this.readStartLine = 1;
-    this.smartBadgeEl.textContent = "";
-    this.smartBadgeEl.classList.add("hidden");
     this.hideProgress();
     this.ctx?.setBusy(false);
     this.render();
@@ -1319,45 +1320,110 @@ export class ProofreadWidget implements PanelWidget {
     return "Empty";
   }
 
+  public async refreshConfig(): Promise<void> {
+    try {
+      this.config = await invoke<ProofreadConfig>("proofread_get_settings");
+      this.renderSmartRankBadge();
+    } catch (err) {
+      logIpcError("proofread_get_settings", err);
+    }
+  }
+
+  private async toggleSmartRanking(): Promise<void> {
+    if (this.smartTogglePending || this.smartRankingRunning) {
+      return;
+    }
+    if (!this.config) {
+      await this.refreshConfig();
+    }
+    if (!this.config) {
+      return;
+    }
+    const nextEnabled = !this.config.smart_ranking.enabled;
+    this.smartTogglePending = true;
+    this.clearError();
+    this.renderSmartRankBadge();
+    try {
+      const saved = await invoke<ProofreadConfig["smart_ranking"]>("proofread_set_smart_ranking", {
+        config: { ...this.config.smart_ranking, enabled: nextEnabled },
+      });
+      this.config = { ...this.config, smart_ranking: saved };
+      this.smartTogglePending = false;
+      if (saved.enabled) {
+        this.smartRankSummary = null;
+        this.renderSmartRankBadge();
+        if (this.report && this.report.issues.length > 0) {
+          await this.runSmartRanking(this.report);
+        }
+      } else {
+        this.smartRankSummary = null;
+        this.renderSmartRankBadge();
+        if (this.text.trim() !== "") {
+          await this.runPass1();
+        }
+      }
+    } catch (err) {
+      this.smartTogglePending = false;
+      this.showError(`Smart Rank toggle failed: ${String(err)}`);
+      this.renderSmartRankBadge();
+    }
+  }
+
   private renderSmartRankBadge(): void {
     const enabled = Boolean(this.config?.smart_ranking.enabled);
-    if (!enabled) {
-      this.smartBadgeEl.classList.add("hidden");
+    const modelId = this.config?.smart_ranking.model_id ?? "decima-small";
+    this.smartBadgeEl.innerHTML = "";
+    this.smartBadgeEl.setAttribute("aria-pressed", String(enabled));
+    this.smartBadgeEl.disabled = this.smartTogglePending || this.smartRankingRunning;
+
+    if (this.smartTogglePending) {
+      this.smartBadgeEl.className = "wb-pill-toggle wg-busy-inline";
+      this.smartBadgeEl.appendChild(Icons.spinner(10));
+      this.smartBadgeEl.appendChild(
+        document.createTextNode(enabled ? "Unloading Smart Rank..." : "Loading Smart Rank..."),
+      );
+      this.smartBadgeEl.title = "Updating Tier 1.5 Smart Ranking model";
       return;
     }
 
-    const modelId = this.config?.smart_ranking.model_id ?? "decima";
-    this.smartBadgeEl.classList.remove("hidden");
-
     if (this.smartRankingRunning) {
-      this.smartBadgeEl.innerHTML = "";
-      this.smartBadgeEl.className = "wg-pr-badge wg-busy-inline";
+      this.smartBadgeEl.className = "wb-pill-toggle active wg-busy-inline";
       this.smartBadgeEl.appendChild(Icons.spinner(10));
       this.smartBadgeEl.appendChild(document.createTextNode("Smart Ranking..."));
       this.smartBadgeEl.title = `Running Smart Rank (${modelId})`;
       return;
     }
 
+    const dot = document.createElement("span");
+    dot.className = "wb-pill-dot";
+    this.smartBadgeEl.appendChild(dot);
+
+    if (!enabled) {
+      this.smartBadgeEl.className = "wb-pill-toggle";
+      this.smartBadgeEl.appendChild(document.createTextNode("Smart Rank: Off"));
+      this.smartBadgeEl.title = `Click to enable Tier 1.5 Smart Rank (${modelId})`;
+      return;
+    }
+
     const summary = this.smartRankSummary;
     if (!summary) {
-      this.smartBadgeEl.className = "wg-pr-badge";
-      this.smartBadgeEl.textContent = `Smart Rank: ${modelId} (idle)`;
-      this.smartBadgeEl.title = `Smart Rank (${modelId}) enabled — click Re-check to score candidates`;
+      this.smartBadgeEl.className = "wb-pill-toggle active";
+      this.smartBadgeEl.appendChild(document.createTextNode(`Smart Rank: ${modelId}`));
+      this.smartBadgeEl.title = `Smart Rank (${modelId}) enabled — click to disable and unload`;
       return;
     }
 
     if (summary.error !== null) {
-      this.smartBadgeEl.className = "wg-pr-badge wg-pr-badge-danger";
-      this.smartBadgeEl.textContent = `Smart Rank: ${modelId} (failed)`;
-      this.smartBadgeEl.title = summary.error;
+      this.smartBadgeEl.className = "wb-pill-toggle active wg-pr-badge-danger";
+      this.smartBadgeEl.appendChild(document.createTextNode(`Smart Rank: ${modelId} (failed)`));
+      this.smartBadgeEl.title = `${summary.error} — click to disable`;
       return;
     }
 
-    const suffix = `${summary.reranked}/${summary.evaluated} • ${summary.elapsedMs} ms`;
-    this.smartBadgeEl.className =
-      summary.reranked > 0 ? "wg-pr-badge wg-pr-badge-smart_ranked" : "wg-pr-badge";
-    this.smartBadgeEl.textContent = `Smart Rank: ${modelId} (${suffix})`;
-    this.smartBadgeEl.title = `Smart Rank (${modelId}) evaluated ${summary.evaluated} multi-option issue(s), re-ranked ${summary.reranked} in ${summary.elapsedMs} ms`;
+    const suffix = `${summary.reranked}/${summary.evaluated} · ${summary.elapsedMs}ms`;
+    this.smartBadgeEl.className = "wb-pill-toggle active";
+    this.smartBadgeEl.appendChild(document.createTextNode(`Smart Rank: ${modelId} (${suffix})`));
+    this.smartBadgeEl.title = `Smart Rank (${modelId}) evaluated ${summary.evaluated} issue(s), re-ranked ${summary.reranked} in ${summary.elapsedMs} ms — click to disable and unload`;
   }
 
   private renderHeaderStatus(): void {
