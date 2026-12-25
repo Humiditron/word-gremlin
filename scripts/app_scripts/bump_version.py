@@ -14,12 +14,11 @@ __all__ = [
 
 import argparse
 import json
-import os
 import re
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
+
+from _app_common import REPO_ROOT, atomic_write_text, run_captured
 
 SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 CARGO_PKG_VERSION_RE = re.compile(
@@ -47,16 +46,7 @@ def run_cmd(cmd: list[str], cwd: Path) -> None:
     Raises:
         RuntimeError: If the command returns a non-zero exit code.
     """
-    completed = subprocess.run(
-        cmd, cwd=cwd, capture_output=True, text=True, check=False
-    )
-    if completed.returncode != 0:
-        detail = (
-            completed.stderr.strip()
-            or completed.stdout.strip()
-            or f"exit code {completed.returncode}"
-        )
-        raise RuntimeError(f"Command failed ({' '.join(cmd)}): {detail}")
+    run_captured(cmd, cwd)
 
 
 def parse_semver(raw: str) -> tuple[int, int, int]:
@@ -97,33 +87,6 @@ def compute_next_version(current: str, target: str) -> str:
         return f"{major + 1}.0.0"
     n_major, n_minor, n_patch = parse_semver(target)
     return f"{n_major}.{n_minor}.{n_patch}"
-
-
-def atomic_write_text(path: Path, content: str) -> None:
-    """Write UTF-8 LF text atomically via a sibling temporary file.
-
-    Args:
-        path: Destination file path.
-        content: Text content to write.
-    """
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="\n",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(content)
-            tmp_path = Path(tmp.name)
-        os.replace(tmp_path, path)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
 
 
 def update_json_version(path: Path, new_version: str, *, dry_run: bool) -> str:
@@ -238,6 +201,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Bump kind ('patch', 'minor', 'major') or explicit semver ('0.1.5' / 'v0.1.5').",
     )
     parser.add_argument(
+        "--print-next",
+        action="store_true",
+        help="Print only the computed next X.Y.Z version and exit without modifying files.",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print planned version changes without writing files.",
@@ -265,15 +233,17 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Run the version bump CLI.
+
+    Args:
+        argv: Optional CLI argument list (defaults to ``sys.argv[1:]``).
 
     Returns:
         Process exit code (0 on success, 1 on failure).
     """
-    args = _build_parser().parse_args()
-    repo_root = Path(__file__).resolve().parents[2]
-    pkg_json = repo_root / "package.json"
+    args = _build_parser().parse_args(argv)
+    pkg_json = REPO_ROOT / "package.json"
     if not pkg_json.is_file():
         print(f"ALERT: Missing {pkg_json}", file=sys.stderr)
         return 1
@@ -283,17 +253,20 @@ def main() -> int:
             json.loads(pkg_json.read_text(encoding="utf-8"))["version"]
         )
         new_version = compute_next_version(current_version, args.target)
+        if args.print_next:
+            print(new_version)
+            return 0
         suffix = " (dry-run)" if args.dry_run else ""
         print(f"Version bump: {current_version} -> {new_version}{suffix}")
         _apply_version_updates(
-            repo_root,
+            REPO_ROOT,
             new_version,
             dry_run=args.dry_run,
             skip_lockfile=args.skip_lockfile,
         )
         if not args.dry_run:
             _run_git_actions(
-                repo_root,
+                REPO_ROOT,
                 new_version,
                 commit=args.commit,
                 tag=args.tag,

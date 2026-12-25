@@ -17,13 +17,28 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
+use crate::config::{AppConfig, OpenAiConfig};
 use crate::expressive_tts::{
     PROSODY_SYSTEM_PROMPT_ADDENDUM, sanitize_truncated_reply, strip_emotion_tags,
 };
 use crate::sidecar::{
-    ChatReply, LlmReplyMetrics, RemoteModelInfo, RoutedToolCall, SidecarError, SidecarSupervisor,
-    ToolCallRecord, log_tool_call, make_tool_record,
+    ChatReply, LlmHttpResponse, LlmReplyMetrics, RemoteModelInfo, RoutedToolCall, SidecarError,
+    SidecarSupervisor, ToolCallRecord, log_tool_call, make_tool_record,
 };
+
+#[derive(Clone, Copy)]
+struct ChatTurnOptions {
+    allow_tools: bool,
+    expressive_prosody: bool,
+    bench_mode: bool,
+    max_tokens: u32,
+}
+
+struct ToolLoopState {
+    used_mcp_tools: bool,
+    recorded_calls: Vec<ToolCallRecord>,
+    messages: Vec<Value>,
+}
 
 impl SidecarSupervisor {
     /// Rewrites or fixes `text` using the configured LLM provider with tool calling disabled.
@@ -132,44 +147,11 @@ impl SidecarSupervisor {
         bench_mode: bool,
     ) -> Result<ChatReply, SidecarError> {
         let cfg = self.config_snapshot()?;
-        if allow_tools
-            && cfg.mcp.enabled
-            && let Some((tool_name, args)) = parse_direct_tool_intent(prompt)
-            && cfg.mcp.is_tool_enabled(&tool_name)
+        if let Some(reply) = self
+            .try_direct_tool_reply(&cfg, prompt, allow_tools)
+            .await?
         {
-            let t0 = Instant::now();
-            let allow_web = self.is_allow_web();
-            let res = self
-                .mcp_executor
-                .invoke_direct(&tool_name, &args, allow_web)
-                .await;
-            let rec = make_tool_record(
-                "direct_router",
-                &tool_name,
-                &args,
-                t0.elapsed().as_millis(),
-                &res,
-            );
-            log_tool_call(&rec);
-            let out = res?;
-            if allow_tools
-                && self.is_persist_context()
-                && let Ok(mut hist) = self.chat_history.lock()
-            {
-                hist.push((prompt.to_string(), out.clone()));
-                if hist.len() > 3 {
-                    let excess = hist.len() - 3;
-                    hist.drain(0..excess);
-                }
-            }
-            return Ok(ChatReply {
-                content: out,
-                tts_content: None,
-                used_mcp_tools: true,
-                tool_calls: vec![rec],
-                resolved_model: None,
-                metrics: None,
-            });
+            return Ok(reply);
         }
 
         self.ensure_started().await?;
@@ -191,6 +173,12 @@ impl SidecarSupervisor {
             None => cfg.llm.max_tokens.clamp(128, 8192),
         };
         let max_tokens = min_max_tokens.map_or(base_max_tokens, |floor| base_max_tokens.max(floor));
+        let opts = ChatTurnOptions {
+            allow_tools,
+            expressive_prosody,
+            bench_mode,
+            max_tokens,
+        };
 
         let (tools_schema, tool_routes, tool_summaries) = if allow_tools && cfg.mcp.enabled {
             self.mcp_executor.discover_tools(&cfg).await?
@@ -198,8 +186,121 @@ impl SidecarSupervisor {
             (Value::Null, HashMap::new(), Vec::new())
         };
 
+        let mut loop_state = ToolLoopState {
+            used_mcp_tools: false,
+            recorded_calls: Vec::new(),
+            messages: self.build_initial_chat_messages(
+                &cfg,
+                remote_cfg.is_some(),
+                (prompt, system_prompt),
+                opts,
+                &tool_summaries,
+            ),
+        };
+        let has_tools = tools_schema.as_array().is_some_and(|a| !a.is_empty());
+        let empty_headers = HashMap::new();
+        let extra_headers = remote_cfg.map_or(&empty_headers, |(_, r)| &r.extra_headers);
+
+        for turn in 0..5 {
+            tracing::debug!(turn, "Starting LLM chat turn");
+            let turn_tools = (turn < 4 && has_tools).then_some(&tools_schema);
+            let body =
+                build_chat_turn_body(&cfg, remote_cfg, &loop_state.messages, opts, turn_tools);
+
+            let resp = self
+                .llm_transport
+                .post_json(&url, remote_auth.as_deref(), extra_headers, &body)
+                .await?;
+            let val = parse_chat_turn_response(resp, remote_cfg.map(|(p, _)| p))?;
+            self.touch_activity();
+
+            let msg = &val["choices"][0]["message"];
+            let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
+
+            if tool_calls.is_empty() {
+                return self.finalize_chat_reply(&val, prompt, opts, loop_state);
+            }
+
+            loop_state.used_mcp_tools = true;
+            loop_state.messages.push(msg.clone());
+            self.execute_llm_tool_calls(&tool_calls, &tool_routes, turn, &mut loop_state)
+                .await?;
+        }
+
+        Err(SidecarError::Mcp(
+            "Exceeded maximum MCP tool call turns".to_string(),
+        ))
+    }
+
+    async fn try_direct_tool_reply(
+        &self,
+        cfg: &AppConfig,
+        prompt: &str,
+        allow_tools: bool,
+    ) -> Result<Option<ChatReply>, SidecarError> {
+        if !(allow_tools && cfg.mcp.enabled) {
+            return Ok(None);
+        }
+        let Some((tool_name, args)) = parse_direct_tool_intent(prompt) else {
+            return Ok(None);
+        };
+        if !cfg.mcp.is_tool_enabled(&tool_name) {
+            return Ok(None);
+        }
+
+        let t0 = Instant::now();
+        let allow_web = self.is_allow_web();
+        let res = self
+            .mcp_executor
+            .invoke_direct(&tool_name, &args, allow_web)
+            .await;
+        let rec = make_tool_record(
+            "direct_router",
+            &tool_name,
+            &args,
+            t0.elapsed().as_millis(),
+            &res,
+        );
+        log_tool_call(&rec);
+        let out = res?;
+        self.append_chat_history(allow_tools, prompt, out.clone());
+        Ok(Some(ChatReply {
+            content: out,
+            tts_content: None,
+            used_mcp_tools: true,
+            tool_calls: vec![rec],
+            resolved_model: None,
+            metrics: None,
+        }))
+    }
+
+    fn append_chat_history(&self, allow_tools: bool, prompt: &str, reply: String) {
+        if allow_tools
+            && self.is_persist_context()
+            && let Ok(mut hist) = self.chat_history.lock()
+        {
+            hist.push((prompt.to_string(), reply));
+            if hist.len() > 3 {
+                let excess = hist.len() - 3;
+                hist.drain(0..excess);
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Assembles initial system/history/user prompt messages from active chat turn context"
+    )]
+    fn build_initial_chat_messages(
+        &self,
+        cfg: &AppConfig,
+        is_remote: bool,
+        (prompt, system_prompt): (&str, &str),
+        opts: ChatTurnOptions,
+        tool_summaries: &[(String, String)],
+    ) -> Vec<Value> {
         let mut full_system_prompt = system_prompt.trim().to_string();
-        if allow_tools && !tool_summaries.is_empty() {
+        if opts.allow_tools && !tool_summaries.is_empty() {
             let tool_list = tool_summaries
                 .iter()
                 .map(|(name, desc)| format!("- {name}: {desc}"))
@@ -210,279 +311,130 @@ impl SidecarSupervisor {
                 "\n\nAvailable MCP tools (call them when helpful):\n{tool_list}"
             );
         }
-        if expressive_prosody {
+        if opts.expressive_prosody {
             full_system_prompt.push_str(PROSODY_SYSTEM_PROMPT_ADDENDUM);
         }
 
         let mut messages = vec![json!({ "role": "system", "content": full_system_prompt })];
-        if allow_tools
+        if opts.allow_tools
             && self.is_persist_context()
             && let Ok(hist) = self.chat_history.lock()
         {
-            // Estimate prompt token budget (~3 chars/token) and drop oldest turns if needed
-            // so accumulated chat history never overflows local llama-server n_ctx.
-            let prompt_budget_tokens = if remote_cfg.is_none() {
+            let prompt_budget_tokens = if is_remote {
+                16_384
+            } else {
                 cfg.llm
                     .ctx_size
                     .max(8192)
-                    .saturating_sub(max_tokens)
+                    .saturating_sub(opts.max_tokens)
                     .max(1024) as usize
-            } else {
-                16_384
             };
             let fixed_chars = full_system_prompt.len() + prompt.len() + 1200;
             let max_hist_chars = prompt_budget_tokens
                 .saturating_mul(3)
                 .saturating_sub(fixed_chars);
-            let mut kept: Vec<(&str, &str)> = Vec::new();
-            let mut used_chars = 0usize;
-            for (u, a) in hist.iter().rev() {
-                let pair_chars = u.len() + a.len() + 32;
-                if used_chars + pair_chars > max_hist_chars {
-                    break;
-                }
-                used_chars += pair_chars;
-                kept.push((u.as_str(), a.as_str()));
-            }
-            for (u, a) in kept.into_iter().rev() {
-                messages.push(json!({ "role": "user", "content": u }));
-                if expressive_prosody || !a.contains("[<") {
-                    messages.push(json!({ "role": "assistant", "content": a }));
-                } else {
-                    let stripped = strip_emotion_tags(a);
-                    messages.push(json!({ "role": "assistant", "content": stripped }));
-                }
-            }
+            append_bounded_history(
+                &hist,
+                max_hist_chars,
+                opts.expressive_prosody,
+                &mut messages,
+            );
         }
         messages.push(json!({ "role": "user", "content": prompt }));
+        messages
+    }
 
-        let mut used_mcp_tools = false;
-        let mut recorded_calls: Vec<ToolCallRecord> = Vec::new();
-        let has_tools = tools_schema.as_array().is_some_and(|a| !a.is_empty());
-
-        let (temperature, top_p, top_k) = match remote_cfg {
-            Some((_, remote)) => (
-                remote.temperature.clamp(0.0, 2.0),
-                remote.top_p.clamp(0.05, 1.0),
-                remote.top_k.clamp(1, 200),
-            ),
-            None => (
-                cfg.llm.temperature.clamp(0.0, 2.0),
-                cfg.llm.top_p.clamp(0.05, 1.0),
-                cfg.llm.top_k.clamp(1, 200),
-            ),
-        };
-
-        for turn in 0..5 {
-            tracing::debug!(turn, "Starting LLM chat turn");
-            let mut body = json!({
-                "messages": messages
-            });
-            if let Some((prov_name, remote)) = remote_cfg {
-                body["model"] = json!(remote.model);
-                body["max_tokens"] = json!(max_tokens);
-                if !is_sampling_omitted(prov_name, &remote.model) {
-                    let eff_temp = if allow_tools || prov_name == "gemini" {
-                        temperature
-                    } else {
-                        0.1
-                    };
-                    body["temperature"] = json!(eff_temp);
-                    body["top_p"] = json!(top_p);
-                    // OpenRouter and Agnes AI support top_k; Gemini's OpenAI-compat layer rejects top_k
-                    if matches!(prov_name, "openrouter" | "agnes") {
-                        body["top_k"] = json!(top_k);
-                    }
-                }
+    fn finalize_chat_reply(
+        &self,
+        val: &Value,
+        prompt: &str,
+        opts: ChatTurnOptions,
+        loop_state: ToolLoopState,
+    ) -> Result<ChatReply, SidecarError> {
+        let msg = &val["choices"][0]["message"];
+        let raw_content = extract_message_content(msg);
+        if raw_content.is_empty() && val["choices"][0]["finish_reason"].as_str() == Some("length") {
+            return Err(SidecarError::Http(format!(
+                "Model exhausted max_tokens ({}) before producing visible output (likely during reasoning). Increase max_tokens in Settings -> LLM & Models.",
+                opts.max_tokens
+            )));
+        }
+        let (display_content, tts_content, history_content) = if opts.expressive_prosody {
+            let sanitized = sanitize_truncated_reply(&raw_content);
+            let clean = strip_emotion_tags(&sanitized);
+            if sanitized.is_empty() {
+                (raw_content.clone(), None, raw_content)
             } else {
-                let model_lc = cfg.llm.model_filename.to_ascii_lowercase();
-                let repeat_penalty = local_model_repeat_penalty(&model_lc);
-                body["temperature"] = json!(if allow_tools { temperature } else { 0.1 });
-                body["top_p"] = json!(top_p);
-                body["top_k"] = json!(top_k);
-                body["repeat_penalty"] = json!(repeat_penalty);
-                body["max_tokens"] = json!(max_tokens);
-                if !cfg.llm.thinking_enabled
-                    || bench_mode
-                    || should_disable_local_thinking(&model_lc, allow_tools)
-                {
-                    body["chat_template_kwargs"] = json!({ "enable_thinking": false });
-                }
+                (clean, Some(sanitized.clone()), sanitized)
             }
+        } else if raw_content.contains("[<") {
+            let clean = strip_emotion_tags(&raw_content);
+            (clean.clone(), None, clean)
+        } else {
+            (raw_content.clone(), None, raw_content)
+        };
+        self.append_chat_history(opts.allow_tools, prompt, history_content);
+        Ok(ChatReply {
+            content: display_content,
+            tts_content,
+            used_mcp_tools: loop_state.used_mcp_tools,
+            tool_calls: loop_state.recorded_calls,
+            resolved_model: val["model"].as_str().map(String::from),
+            metrics: extract_reply_metrics(val),
+        })
+    }
 
-            if turn < 4 && has_tools {
-                body["tools"] = tools_schema.clone();
-                body["tool_choice"] = json!("auto");
-            }
+    async fn execute_llm_tool_calls(
+        &self,
+        tool_calls: &[Value],
+        tool_routes: &HashMap<String, (String, Vec<String>)>,
+        turn: usize,
+        loop_state: &mut ToolLoopState,
+    ) -> Result<(), SidecarError> {
+        for (idx, tc) in tool_calls.iter().enumerate() {
+            let call_id = tc["id"]
+                .as_str()
+                .map_or_else(|| format!("call_{}", idx + 1), String::from);
+            let fn_name = tc["function"]["name"].as_str().unwrap_or("");
+            let parsed_args = parse_tool_call_arguments(fn_name, &tc["function"]["arguments"])?;
+            validate_tool_call_args(fn_name, &parsed_args)?;
 
-            let empty_headers = HashMap::new();
-            let extra_headers = remote_cfg.map_or(&empty_headers, |(_, r)| &r.extra_headers);
-            let resp = self
-                .llm_transport
-                .post_json(&url, remote_auth.as_deref(), extra_headers, &body)
-                .await?;
-
-            let status = resp.status;
-            if !status.is_success() {
-                let txt = resp.body;
-                if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                    let wait_hint = resp
-                        .retry_after
-                        .map(|r| format!(" (retry after: {r})"))
-                        .unwrap_or_default();
-                    return Err(SidecarError::Http(format!(
-                        "Rate limit reached (HTTP 429){wait_hint}: {txt}"
-                    )));
-                }
-                if status == reqwest::StatusCode::NOT_FOUND
-                    && remote_cfg.is_some_and(|(p, _)| p == "openrouter")
-                    && txt.to_ascii_lowercase().contains("data policy")
-                    && !txt.to_ascii_lowercase().contains("guardrail")
-                {
-                    return Err(SidecarError::Http(format!(
-                        "OpenRouter 404 data-policy error: {txt}. Enable free-model prompt policy at https://openrouter.ai/settings/privacy"
-                    )));
-                }
-                return Err(SidecarError::Http(format!(
-                    "LLM endpoint returned {status}: {txt}"
-                )));
-            }
-
-            let content_type = resp.content_type;
-            let raw_body = resp.body;
-            if raw_body.trim().is_empty() {
-                return Err(SidecarError::Http(format!(
-                    "LLM endpoint returned empty response body (HTTP {status}, content-type={content_type})"
-                )));
-            }
-            let val: Value = serde_json::from_str(&raw_body).map_err(|e| {
-                let preview: String = raw_body.trim().chars().take(240).collect();
-                SidecarError::Json(format!(
-                    "Invalid JSON from LLM endpoint (HTTP {status}, content-type={content_type}, {} bytes): {e}. Preview: {preview}",
-                    raw_body.len()
+            let (cmd, args) = tool_routes.get(fn_name).ok_or_else(|| {
+                SidecarError::Mcp(format!(
+                    "LLM requested unknown or disabled MCP tool '{fn_name}'"
                 ))
             })?;
-            self.touch_activity();
-
-            let resolved_model = val["model"].as_str().map(String::from);
-            let reply_metrics = extract_reply_metrics(&val);
-            let msg = &val["choices"][0]["message"];
-            let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
-
-            if tool_calls.is_empty() {
-                let raw_content = extract_message_content(msg);
-                if raw_content.is_empty()
-                    && val["choices"][0]["finish_reason"].as_str() == Some("length")
-                {
-                    return Err(SidecarError::Http(format!(
-                        "Model exhausted max_tokens ({max_tokens}) before producing visible output (likely during reasoning). Increase max_tokens in Settings -> LLM & Models."
-                    )));
-                }
-                let (display_content, tts_content, history_content) = if expressive_prosody {
-                    let sanitized = sanitize_truncated_reply(&raw_content);
-                    let clean = strip_emotion_tags(&sanitized);
-                    if sanitized.is_empty() {
-                        (raw_content.clone(), None, raw_content)
-                    } else {
-                        (clean, Some(sanitized.clone()), sanitized)
-                    }
-                } else if raw_content.contains("[<") {
-                    let clean = strip_emotion_tags(&raw_content);
-                    (clean.clone(), None, clean)
-                } else {
-                    (raw_content.clone(), None, raw_content)
-                };
-                if allow_tools
-                    && self.is_persist_context()
-                    && let Ok(mut hist) = self.chat_history.lock()
-                {
-                    hist.push((prompt.to_string(), history_content));
-                    if hist.len() > 3 {
-                        let excess = hist.len() - 3;
-                        hist.drain(0..excess);
-                    }
-                }
-                return Ok(ChatReply {
-                    content: display_content,
-                    tts_content,
-                    used_mcp_tools,
-                    tool_calls: recorded_calls,
-                    resolved_model,
-                    metrics: reply_metrics,
-                });
-            }
-
-            used_mcp_tools = true;
-            messages.push(msg.clone());
-
-            for (idx, tc) in tool_calls.iter().enumerate() {
-                let call_id = tc["id"]
-                    .as_str()
-                    .map_or_else(|| format!("call_{}", idx + 1), String::from);
-                let fn_name = tc["function"]["name"].as_str().unwrap_or("");
-                let parsed_args: Value = match &tc["function"]["arguments"] {
-                    Value::String(raw_args) => {
-                        let trimmed = raw_args.trim();
-                        if trimmed.is_empty() {
-                            json!({})
-                        } else {
-                            serde_json::from_str(trimmed).map_err(|e| {
-                                SidecarError::Json(format!(
-                                    "LLM emitted invalid JSON arguments for tool '{fn_name}': {e}"
-                                ))
-                            })?
-                        }
-                    }
-                    Value::Object(_) => tc["function"]["arguments"].clone(),
-                    Value::Null => json!({}),
-                    other @ (Value::Bool(_) | Value::Number(_) | Value::Array(_)) => {
-                        return Err(SidecarError::InvalidInput(format!(
-                            "LLM emitted unexpected arguments type for tool '{fn_name}': {other}"
-                        )));
-                    }
-                };
-                validate_tool_call_args(fn_name, &parsed_args)?;
-
-                let (cmd, args) = tool_routes.get(fn_name).ok_or_else(|| {
-                    SidecarError::Mcp(format!(
-                        "LLM requested unknown or disabled MCP tool '{fn_name}'"
-                    ))
-                })?;
-                let t0 = Instant::now();
-                let res = self
-                    .mcp_executor
-                    .invoke_routed(RoutedToolCall {
-                        cmd: cmd.clone(),
-                        cmd_args: args.clone(),
-                        tool_name: fn_name.to_string(),
-                        tool_args: parsed_args.clone(),
-                        turn,
-                    })
-                    .await;
-                let rec = make_tool_record(
-                    "llm_tool_call",
-                    fn_name,
-                    &parsed_args,
-                    t0.elapsed().as_millis(),
-                    &res,
-                );
-                log_tool_call(&rec);
-                recorded_calls.push(rec);
-                let tool_output = match res {
-                    Ok(out) => out,
-                    Err(err_msg) => format!("Tool error: {err_msg}"),
-                };
-                messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "content": tool_output
-                }));
-            }
+            let t0 = Instant::now();
+            let res = self
+                .mcp_executor
+                .invoke_routed(RoutedToolCall {
+                    cmd: cmd.clone(),
+                    cmd_args: args.clone(),
+                    tool_name: fn_name.to_string(),
+                    tool_args: parsed_args.clone(),
+                    turn,
+                })
+                .await;
+            let rec = make_tool_record(
+                "llm_tool_call",
+                fn_name,
+                &parsed_args,
+                t0.elapsed().as_millis(),
+                &res,
+            );
+            log_tool_call(&rec);
+            loop_state.recorded_calls.push(rec);
+            let tool_output = match res {
+                Ok(out) => out,
+                Err(err_msg) => format!("Tool error: {err_msg}"),
+            };
+            loop_state.messages.push(json!({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": tool_output
+            }));
         }
-
-        Err(SidecarError::Mcp(
-            "Exceeded maximum MCP tool call turns".to_string(),
-        ))
+        Ok(())
     }
 
     /// Fetches available models from a remote OpenAI-compatible `provider` endpoint.
@@ -549,6 +501,132 @@ impl SidecarSupervisor {
         let val: Value = serde_json::from_str(&resp.body)
             .map_err(|e| SidecarError::Json(format!("Invalid JSON from {url}: {e}")))?;
         parse_remote_models_json(&val, &clean_provider, free_only, chat_only)
+    }
+}
+
+/// Appends the newest chat history turns that fit within `max_hist_chars` (~3 chars/token)
+/// so accumulated context never overflows local `llama-server` `n_ctx`.
+fn append_bounded_history(
+    hist: &[(String, String)],
+    max_hist_chars: usize,
+    expressive_prosody: bool,
+    messages: &mut Vec<Value>,
+) {
+    let mut kept: Vec<(&str, &str)> = Vec::new();
+    let mut used_chars = 0usize;
+    for (u, a) in hist.iter().rev() {
+        let pair_chars = u.len() + a.len() + 32;
+        if used_chars + pair_chars > max_hist_chars {
+            break;
+        }
+        used_chars += pair_chars;
+        kept.push((u.as_str(), a.as_str()));
+    }
+    for (u, a) in kept.into_iter().rev() {
+        messages.push(json!({ "role": "user", "content": u }));
+        if expressive_prosody || !a.contains("[<") {
+            messages.push(json!({ "role": "assistant", "content": a }));
+        } else {
+            let stripped = strip_emotion_tags(a);
+            messages.push(json!({ "role": "assistant", "content": stripped }));
+        }
+    }
+}
+
+fn build_chat_turn_body(
+    cfg: &AppConfig,
+    remote_cfg: Option<(&str, &OpenAiConfig)>,
+    messages: &[Value],
+    opts: ChatTurnOptions,
+    tools_schema: Option<&Value>,
+) -> Value {
+    let mut body = if let Some((provider, remote)) = remote_cfg {
+        let mut payload = json!({
+            "model": remote.model,
+            "messages": messages,
+            "max_tokens": opts.max_tokens,
+        });
+        if !is_sampling_omitted(provider, &remote.model) {
+            payload["temperature"] = json!(0.3);
+        }
+        payload
+    } else {
+        let model_lc = cfg.llm.model_filename.to_ascii_lowercase();
+        let mut payload = json!({
+            "model": cfg.llm.model_filename,
+            "messages": messages,
+            "max_tokens": opts.max_tokens,
+            "temperature": 0.7,
+            "top_p": 0.9,
+            "top_k": 40,
+            "repeat_penalty": local_model_repeat_penalty(&model_lc),
+        });
+        if opts.bench_mode || should_disable_local_thinking(&model_lc, opts.allow_tools) {
+            payload["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        }
+        payload
+    };
+    if let Some(schema) = tools_schema {
+        body["tools"] = schema.clone();
+        body["tool_choice"] = json!("auto");
+    }
+    body
+}
+
+fn parse_chat_turn_response(
+    resp: LlmHttpResponse,
+    remote_provider: Option<&str>,
+) -> Result<Value, SidecarError> {
+    if !resp.status.is_success() {
+        if resp.status.as_u16() == 429 {
+            let retry_hint = resp
+                .retry_after
+                .as_deref()
+                .map_or_else(String::new, |s| format!(" (retry after: {s}s)"));
+            return Err(SidecarError::Http(format!(
+                "LLM rate limited (HTTP 429){retry_hint}: {}",
+                resp.body
+            )));
+        }
+        if resp.status.as_u16() == 404
+            && remote_provider.is_some_and(|p| p.eq_ignore_ascii_case("openrouter"))
+            && resp.body.to_ascii_lowercase().contains("data policy")
+        {
+            return Err(SidecarError::Http(format!(
+                "OpenRouter rejected the model due to data policy settings. Adjust your privacy settings at https://openrouter.ai/settings/privacy or pick another model. Details: {}",
+                resp.body
+            )));
+        }
+        return Err(SidecarError::Http(format!(
+            "LLM endpoint returned {}: {}",
+            resp.status, resp.body
+        )));
+    }
+    if resp.body.trim().is_empty() {
+        return Err(SidecarError::Http(
+            "LLM endpoint returned an empty response body".to_string(),
+        ));
+    }
+    serde_json::from_str::<Value>(&resp.body).map_err(|e| {
+        let preview: String = resp.body.chars().take(240).collect();
+        SidecarError::Json(format!(
+            "Invalid JSON from LLM endpoint (content-type: {}, {e}): {preview}",
+            resp.content_type
+        ))
+    })
+}
+
+fn parse_tool_call_arguments(fn_name: &str, raw: &Value) -> Result<Value, SidecarError> {
+    match raw {
+        Value::String(s) if s.trim().is_empty() => Ok(json!({})),
+        Value::String(s) => serde_json::from_str::<Value>(s).map_err(|e| {
+            SidecarError::Mcp(format!("Invalid JSON arguments for tool '{fn_name}': {e}"))
+        }),
+        Value::Object(_) => Ok(raw.clone()),
+        Value::Null => Ok(json!({})),
+        Value::Bool(_) | Value::Number(_) | Value::Array(_) => Err(SidecarError::Mcp(format!(
+            "Unexpected argument type for tool '{fn_name}'"
+        ))),
     }
 }
 

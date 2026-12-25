@@ -25,7 +25,6 @@ __all__ = [
 ]
 
 import argparse
-import hashlib
 import json
 import shutil
 import subprocess
@@ -34,8 +33,9 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+from _app_common import REPO_ROOT, ZSTD_MAGIC, atomic_write_text, sha256_file
+from fetch_decision_assets import sync_decision_models
+
 GGUF_HASH_MANIFEST = ".gguf_hashes.json"
 GGUF_CONVERTER_FLAGS = ("--force-bf16", "--no-mimi-encoder")
 GGUF_CHECKPOINTS = (
@@ -61,15 +61,6 @@ MIN_ONNX_FILE_BYTES = 64
 LEXICAL_CHUNK_ZIP = "lexical.zip"
 POCKET_TTS_BUNDLE_ZIP = "pocket_tts_bundle.zip"
 DECISION_MODELS_CHUNK_ZIP = "decision_models.zip"
-
-
-def sha256_file(path: Path) -> str:
-    """Compute the lowercase hexadecimal SHA-256 digest of a file."""
-    hasher = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
 
 
 def _resolve_ptts_manifest(repo_root: Path) -> Path:
@@ -110,11 +101,7 @@ def _load_gguf_hash_cache(cache_path: Path) -> dict[str, dict[str, object]]:
 def _save_gguf_hash_cache(
     cache_path: Path, cache: dict[str, dict[str, object]]
 ) -> None:
-    tmp_path = cache_path.with_name(f".{cache_path.name}.tmp")
-    tmp_path.write_text(
-        json.dumps(cache, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    tmp_path.replace(cache_path)
+    atomic_write_text(cache_path, json.dumps(cache, indent=2, sort_keys=True) + "\n")
 
 
 def _invoke_quantize(cmd: list[str], *, repo_root: Path, label: str) -> None:
@@ -185,6 +172,14 @@ def ensure_pocket_tts_ggufs(
     and converter flags match ``.gguf_hashes.json`` and whose target GGUFs exist
     with matching digests. Fails loudly if a required GGUF is missing and its
     source ``model.safetensors`` is not present.
+
+    Args:
+        tts_dir: Source ``assets/pocket_tts`` directory.
+        repo_root: Repository root used to resolve the pinned ``ptts`` crate.
+        force: When True, rebuild GGUF checkpoints even on SHA-256 cache match.
+
+    Raises:
+        FileNotFoundError: If a required GGUF and its source safetensors are missing.
     """
     cache_path = tts_dir / GGUF_HASH_MANIFEST
     cache = _load_gguf_hash_cache(cache_path)
@@ -260,11 +255,20 @@ def pack_pocket_tts_zip(
 ) -> Path:
     """Pack ``assets/pocket_tts`` metadata, tokenizers, and voice embeddings into a ZIP.
 
-    Builds ``model.q8.gguf`` and ``model.q4.gguf`` from ``model.safetensors``
-    when needed (skipping on SHA-256 hash match), but excludes both ``*.gguf``
-    and ``model.safetensors`` checkpoints from ``pocket_tts.zip`` so the
-    release bundle stays lightweight and the app fetches only the selected GGUF
-    on startup/boot.
+    Excludes both ``*.gguf`` and ``model.safetensors`` checkpoints so the
+    release bundle stays lightweight and the app fetches only the selected GGUF.
+
+    Args:
+        tts_dir: Source ``assets/pocket_tts`` directory.
+        dst_zip: Output ZIP path to write atomically.
+        quantize: When True, build missing or stale GGUF checkpoints first.
+        force_quantize: When True, force GGUF re-quantization.
+
+    Returns:
+        Path to the written ``dst_zip`` archive.
+
+    Raises:
+        FileNotFoundError: If ``tts_dir`` or a required metadata file is missing.
     """
     if not tts_dir.is_dir():
         raise FileNotFoundError(f"Missing Pocket TTS directory: {tts_dir}")
@@ -299,7 +303,18 @@ def pack_pocket_tts_zip(
 
 
 def stage_standalone_tts_ggufs(tts_dir: Path, out_dir: Path) -> list[Path]:
-    """Copy the standalone Pocket TTS GGUF checkpoints into ``out_dir`` for on-demand fetch."""
+    """Copy standalone Pocket TTS GGUF checkpoints into ``out_dir`` for on-demand fetch.
+
+    Args:
+        tts_dir: Source ``assets/pocket_tts`` directory.
+        out_dir: Staging directory for flattened GGUF artifacts.
+
+    Returns:
+        List of staged GGUF file paths.
+
+    Raises:
+        FileNotFoundError: If any expected GGUF checkpoint is missing.
+    """
     staged: list[Path] = []
     for checkpoint_rel in GGUF_CHECKPOINTS:
         for quant_arg, filename in GGUF_QUANT_TARGETS:
@@ -318,8 +333,15 @@ def stage_standalone_tts_ggufs(tts_dir: Path, out_dir: Path) -> list[Path]:
 def pack_skins_zip(skins_dir: Path, dst_zip: Path) -> Path:
     """Pack ``assets/skins/*.wgs`` into a store-only (uncompressed) ZIP archive.
 
-    ``.wgs`` archives are already Zstd-compressed with 64-byte-aligned raw
-    ``.safetensors`` payloads, so ``ZIP_STORED`` avoids double-compression.
+    Args:
+        skins_dir: Source ``assets/skins`` directory containing ``.wgs`` archives.
+        dst_zip: Output ZIP path to write atomically.
+
+    Returns:
+        Path to the written ``dst_zip`` archive.
+
+    Raises:
+        FileNotFoundError: If ``skins_dir`` is missing or contains no ``.wgs`` files.
     """
     if not skins_dir.is_dir():
         raise FileNotFoundError(f"Missing skins directory: {skins_dir}")
@@ -403,9 +425,12 @@ def pack_decision_model_zip(model_dir: Path, dst_zip: Path) -> Path:
 def stage_decision_assets(decision_dir: Path, out_dir: Path) -> list[Path]:
     """Stage optional Tier 1.5 ONNX decision model ZIP bundles into ``out_dir``.
 
-    Returns an empty list when ``decision_dir`` does not exist so minimal asset
-    builds without local ONNX bundles continue to succeed. Does not stage
-    ``onnxruntime.dll`` (fetched directly from upstream ``microsoft/onnxruntime``).
+    Args:
+        decision_dir: Source ``assets/decision_models`` directory.
+        out_dir: Staging directory for per-model ZIP archives.
+
+    Returns:
+        List of staged decision-model ZIP paths (empty when ``decision_dir`` is absent).
     """
     if not decision_dir.is_dir():
         return []
@@ -509,7 +534,17 @@ def stage_ci_assets(
     quantize: bool = True,
     force_quantize: bool = False,
 ) -> list[tuple[str, str, int]]:
-    """Stage zero-compression release chunks (``lexical.zip``, ``pocket_tts_bundle.zip``, ``skins.zip``, optional ``decision_models.zip``) and ``assets.sha256``."""
+    """Stage zero-compression release chunks and ``assets.sha256``.
+
+    Args:
+        assets_dir: Source ``assets/`` directory.
+        out_dir: Output staging directory (typically ``release/ci-assets``).
+        quantize: When True, build missing or stale Pocket TTS GGUFs first.
+        force_quantize: When True, force GGUF re-quantization.
+
+    Returns:
+        List of ``(filename, sha256_hex, size_bytes)`` rows written to ``assets.sha256``.
+    """
     src_zst, src_fst, src_phon = _validate_lexical_sources(assets_dir)
     src_tts = assets_dir / "pocket_tts"
     src_skins = assets_dir / "skins"
@@ -600,15 +635,41 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip GGUF conversion and require pre-built model.q8.gguf / model.q4.gguf files.",
     )
+    parser.add_argument(
+        "--sync-decision-models",
+        action="store_true",
+        help="Sync local Tier 1.5 ONNX decision model repos into assets/decision_models/ before staging.",
+    )
+    parser.add_argument(
+        "--decision-models-src",
+        type=Path,
+        default=REPO_ROOT.parent,
+        help="Parent directory containing cloned decision model repos (used with --sync-decision-models).",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point for staging CI release assets."""
+    """Entry point for staging CI release assets.
+
+    Args:
+        argv: Optional CLI argument list (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        Process exit code (0 on success, 1 on failure).
+    """
     args = _build_parser().parse_args(argv)
+    assets_dir = args.assets_dir.resolve()
     try:
+        if args.sync_decision_models:
+            synced = sync_decision_models(
+                args.decision_models_src.resolve(),
+                assets_dir / DECISION_MODELS_DIR_NAME,
+            )
+            if synced:
+                print(f"Synced decision models: {', '.join(synced)}")
         rows = stage_ci_assets(
-            args.assets_dir.resolve(),
+            assets_dir,
             args.out_dir.resolve(),
             quantize=not args.skip_quantize,
             force_quantize=args.force_quantize,

@@ -3,27 +3,28 @@ import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_he
 
 export class ThemeSection {
   public readonly details: HTMLDetailsElement;
-  public readonly glowDetails: HTMLDetailsElement;
   public readonly transparencyDetails: HTMLDetailsElement;
 
-  private hueCycleInput!: HTMLInputElement;
   private customColorInput!: HTMLInputElement;
+  private borderGlowCustomInput!: HTMLInputElement;
+  private syncThemeGlowInput!: HTMLInputElement;
+  private hueCycleInput!: HTMLInputElement;
+  private borderGlowInput!: HTMLInputElement;
+
+  private cycleSliderEl!: HTMLInputElement;
+  private cycleValEl!: HTMLElement;
   private hueSliderEl!: HTMLInputElement;
   private hueValEl!: HTMLElement;
   private satSliderEl!: HTMLInputElement;
   private satValEl!: HTMLElement;
   private valSliderEl!: HTMLInputElement;
   private valValEl!: HTMLElement;
-  private cycleSliderEl!: HTMLInputElement;
-  private cycleValEl!: HTMLElement;
 
-  private borderGlowInput!: HTMLInputElement;
-  private borderGlowCustomInput!: HTMLInputElement;
-  private borderGlowCycleInput!: HTMLInputElement;
-  private glowCycleSliderEl!: HTMLInputElement;
-  private glowCycleValEl!: HTMLElement;
+  private glowHueRowEl!: HTMLElement;
   private glowHueSliderEl!: HTMLInputElement;
   private glowHueValEl!: HTMLElement;
+  private glowIntensitySliderEl!: HTMLInputElement;
+  private glowIntensityValEl!: HTMLElement;
 
   private transparencyInput!: HTMLInputElement;
   private opacitySliderEl!: HTMLInputElement;
@@ -38,19 +39,20 @@ export class ThemeSection {
     cycle_seconds: 20,
     border_glow_enabled: false,
     border_glow_custom: false,
+    sync_theme_glow: true,
     border_glow_hue: 199,
+    border_glow_intensity: 100,
     border_glow_cycle: false,
     border_glow_cycle_seconds: 20,
     transparency_enabled: false,
     window_opacity: 85,
   };
-  private saveReqSeq = 0;
 
   private handlers: ConfigHandlers;
 
   constructor(handlers: ConfigHandlers) {
     this.handlers = handlers;
-    const { details, body } = makeCollapsibleSection("Theme & Colors", true, () => {
+    const { details, body } = makeCollapsibleSection("Colors & Border Glow", true, () => {
       if (this.details.open) {
         this.syncHueControlsOnly();
       }
@@ -58,12 +60,6 @@ export class ThemeSection {
     });
     this.details = details;
     this.build(body);
-
-    const glow = makeCollapsibleSection("Window Border Glow", true, () => {
-      this.handlers.onLayoutChange?.();
-    });
-    this.glowDetails = glow.details;
-    this.buildGlow(glow.body);
 
     const transparency = makeCollapsibleSection("Window Transparency", true, () => {
       this.handlers.onLayoutChange?.();
@@ -81,7 +77,7 @@ export class ThemeSection {
     val: number,
     unit: string,
     onInputVal: (n: number) => void,
-  ): [HTMLInputElement, HTMLElement] {
+  ): { row: HTMLElement; slider: HTMLInputElement; valEl: HTMLElement } {
     const row = document.createElement("div");
     row.className = "theme-slider-row";
     const lbl = document.createElement("span");
@@ -109,27 +105,52 @@ export class ThemeSection {
     row.appendChild(slider);
     row.appendChild(valEl);
     parent.appendChild(row);
-    return [slider, valEl];
+    return { row, slider, valEl };
+  }
+
+  private syncGlowSliderState(): void {
+    const glowHueDisabled =
+      this.themeColorState.sync_theme_glow || !this.themeColorState.border_glow_custom;
+    this.glowHueSliderEl.disabled = glowHueDisabled;
+    this.glowHueRowEl.classList.toggle("disabled", glowHueDisabled);
   }
 
   private async commitToggle(patch: Partial<ThemeColorSettings>): Promise<void> {
-    const reqId = ++this.saveReqSeq;
     this.themeColorState = { ...this.themeColorState, ...patch };
+    this.syncGlowSliderState();
     await this.handlers.onSaveThemeColor({ ...this.themeColorState }, true);
-    if (reqId !== this.saveReqSeq) {
-      return;
-    }
   }
 
   private build(colorSec: HTMLDivElement): void {
-    this.hueCycleInput = makeToggle(colorSec, "HSV Hue Cycle", async (v) => {
-      await this.commitToggle({ hue_cycle: v });
-    });
-    this.customColorInput = makeToggle(colorSec, "Custom Color Override", async (v) => {
+    this.customColorInput = makeToggle(colorSec, "Custom Hue", async (v) => {
       await this.commitToggle({ custom_enabled: v });
     });
+    this.borderGlowCustomInput = makeToggle(colorSec, "Custom Glow Hue", async (v) => {
+      const patch: Partial<ThemeColorSettings> = v
+        ? { border_glow_custom: true, sync_theme_glow: false }
+        : { border_glow_custom: false };
+      if (v) {
+        this.syncThemeGlowInput.checked = false;
+      }
+      await this.commitToggle(patch);
+    });
+    this.syncThemeGlowInput = makeToggle(colorSec, "Sync Hue (Theme + Glow)", async (v) => {
+      const patch: Partial<ThemeColorSettings> = v
+        ? { sync_theme_glow: true, border_glow_custom: false }
+        : { sync_theme_glow: false };
+      if (v) {
+        this.borderGlowCustomInput.checked = false;
+      }
+      await this.commitToggle(patch);
+    });
+    this.hueCycleInput = makeToggle(colorSec, "Cycle Color", async (v) => {
+      await this.commitToggle({ hue_cycle: v, border_glow_cycle: v });
+    });
+    this.borderGlowInput = makeToggle(colorSec, "Border Glow", async (v) => {
+      await this.commitToggle({ border_glow_enabled: v });
+    });
 
-    [this.cycleSliderEl, this.cycleValEl] = this.makeSlider(
+    const cycle = this.makeSlider(
       colorSec,
       "Cycle",
       10,
@@ -139,21 +160,19 @@ export class ThemeSection {
       "s",
       (n) => {
         this.themeColorState.cycle_seconds = n;
+        this.themeColorState.border_glow_cycle_seconds = n;
       },
     );
-    [this.hueSliderEl, this.hueValEl] = this.makeSlider(
-      colorSec,
-      "Hue",
-      0,
-      359,
-      1,
-      this.themeColorState.hue,
-      "°",
-      (n) => {
-        this.themeColorState.hue = n;
-      },
-    );
-    [this.satSliderEl, this.satValEl] = this.makeSlider(
+    this.cycleSliderEl = cycle.slider;
+    this.cycleValEl = cycle.valEl;
+
+    const hue = this.makeSlider(colorSec, "Hue", 0, 359, 1, this.themeColorState.hue, "°", (n) => {
+      this.themeColorState.hue = n;
+    });
+    this.hueSliderEl = hue.slider;
+    this.hueValEl = hue.valEl;
+
+    const sat = this.makeSlider(
       colorSec,
       "Sat",
       0,
@@ -165,7 +184,10 @@ export class ThemeSection {
         this.themeColorState.saturation = n;
       },
     );
-    [this.valSliderEl, this.valValEl] = this.makeSlider(
+    this.satSliderEl = sat.slider;
+    this.satValEl = sat.valEl;
+
+    const val = this.makeSlider(
       colorSec,
       "Val",
       20,
@@ -177,44 +199,12 @@ export class ThemeSection {
         this.themeColorState.value = n;
       },
     );
-  }
+    this.valSliderEl = val.slider;
+    this.valValEl = val.valEl;
 
-  private buildGlow(glowSec: HTMLDivElement): void {
-    this.borderGlowInput = makeToggle(glowSec, "Window Border Glow", async (v) => {
-      await this.commitToggle({ border_glow_enabled: v });
-    });
-    this.borderGlowCustomInput = makeToggle(
-      glowSec,
-      "Custom Glow Hue (off matches theme)",
-      async (v) => {
-        await this.commitToggle({ border_glow_custom: v });
-      },
-    );
-    this.borderGlowCycleInput = makeToggle(glowSec, "Custom Glow Hue Cycle", async (v) => {
-      const patch: Partial<ThemeColorSettings> = v
-        ? { border_glow_cycle: true, border_glow_custom: true }
-        : { border_glow_cycle: false };
-      if (v) {
-        this.borderGlowCustomInput.checked = true;
-      }
-      await this.commitToggle(patch);
-    });
-
-    [this.glowCycleSliderEl, this.glowCycleValEl] = this.makeSlider(
-      glowSec,
-      "Cycle",
-      10,
-      600,
-      5,
-      this.themeColorState.border_glow_cycle_seconds,
-      "s",
-      (n) => {
-        this.themeColorState.border_glow_cycle_seconds = n;
-      },
-    );
-    [this.glowHueSliderEl, this.glowHueValEl] = this.makeSlider(
-      glowSec,
-      "Hue",
+    const glowHue = this.makeSlider(
+      colorSec,
+      "Glow Hue",
       0,
       359,
       1,
@@ -224,6 +214,26 @@ export class ThemeSection {
         this.themeColorState.border_glow_hue = n;
       },
     );
+    this.glowHueRowEl = glowHue.row;
+    this.glowHueSliderEl = glowHue.slider;
+    this.glowHueValEl = glowHue.valEl;
+
+    const glowIntensity = this.makeSlider(
+      colorSec,
+      "Intensity",
+      10,
+      200,
+      5,
+      this.themeColorState.border_glow_intensity,
+      "%",
+      (n) => {
+        this.themeColorState.border_glow_intensity = n;
+      },
+    );
+    this.glowIntensitySliderEl = glowIntensity.slider;
+    this.glowIntensityValEl = glowIntensity.valEl;
+
+    this.syncGlowSliderState();
   }
 
   private buildTransparency(transSec: HTMLDivElement): void {
@@ -231,7 +241,7 @@ export class ThemeSection {
       await this.commitToggle({ transparency_enabled: v });
     });
 
-    [this.opacitySliderEl, this.opacityValEl] = this.makeSlider(
+    const opacity = this.makeSlider(
       transSec,
       "Opacity",
       35,
@@ -243,32 +253,36 @@ export class ThemeSection {
         this.themeColorState.window_opacity = n;
       },
     );
+    this.opacitySliderEl = opacity.slider;
+    this.opacityValEl = opacity.valEl;
   }
 
   public setThemeColor(settings: ThemeColorSettings): void {
     this.themeColorState = { ...settings };
-    this.hueCycleInput.checked = settings.hue_cycle;
     this.customColorInput.checked = settings.custom_enabled;
+    this.borderGlowCustomInput.checked = settings.border_glow_custom && !settings.sync_theme_glow;
+    this.syncThemeGlowInput.checked = settings.sync_theme_glow;
+    this.hueCycleInput.checked = settings.hue_cycle;
+    this.borderGlowInput.checked = settings.border_glow_enabled;
+
+    this.cycleSliderEl.value = String(settings.cycle_seconds);
+    this.cycleValEl.textContent = `${settings.cycle_seconds}s`;
     this.hueSliderEl.value = String(settings.hue);
     this.hueValEl.textContent = `${settings.hue}°`;
     this.satSliderEl.value = String(settings.saturation);
     this.satValEl.textContent = `${settings.saturation}%`;
     this.valSliderEl.value = String(settings.value);
     this.valValEl.textContent = `${settings.value}%`;
-    this.cycleSliderEl.value = String(settings.cycle_seconds);
-    this.cycleValEl.textContent = `${settings.cycle_seconds}s`;
 
-    this.borderGlowInput.checked = settings.border_glow_enabled;
-    this.borderGlowCustomInput.checked = settings.border_glow_custom;
-    this.borderGlowCycleInput.checked = settings.border_glow_cycle;
-    this.glowCycleSliderEl.value = String(settings.border_glow_cycle_seconds);
-    this.glowCycleValEl.textContent = `${settings.border_glow_cycle_seconds}s`;
     this.glowHueSliderEl.value = String(settings.border_glow_hue);
     this.glowHueValEl.textContent = `${settings.border_glow_hue}°`;
+    this.glowIntensitySliderEl.value = String(settings.border_glow_intensity);
+    this.glowIntensityValEl.textContent = `${settings.border_glow_intensity}%`;
 
     this.transparencyInput.checked = settings.transparency_enabled;
     this.opacitySliderEl.value = String(settings.window_opacity);
     this.opacityValEl.textContent = `${settings.window_opacity}%`;
+    this.syncGlowSliderState();
   }
 
   public syncLiveHue(_hue: number): void {}

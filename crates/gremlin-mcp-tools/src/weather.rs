@@ -1014,57 +1014,21 @@ pub async fn tool_geocode_place(
     serde_json::to_string_pretty(&payload).map_err(|e| WeatherError::ApiDecode(e.to_string()))
 }
 
-/// Executes the `get_current_weather` MCP tool via MET Norway and refreshes
-/// `.word-gremlin/badges/weather.json`.
-///
-/// # Errors
-///
-/// Returns [`WeatherError`] on disabled web access, missing/invalid coordinates, or API failure.
-pub async fn tool_get_current_weather(
-    data_dir: &Path,
-    allow_web: bool,
-    args: &Value,
-) -> Result<String, WeatherError> {
-    if !allow_web {
-        return Err(WeatherError::WebDisabled);
-    }
-    let (lat, lon, place, unit) = resolve_location_and_unit(data_dir, args)?;
+struct ParsedCurrentWeather<'a> {
+    payload: Value,
+    temp_rounded: i64,
+    symbol_code: &'a str,
+    forecast_3day_json: Vec<Value>,
+}
 
-    let cache_key = format!("current:{}:{}", grid_key(lat, lon), unit.as_str());
-    let now_s = unix_now_s()?;
-    let mut cache = read_disk_cache(data_dir);
-    let existing = cache.entries.get(&cache_key).cloned();
-    if let Some(rec) = &existing
-        && check_freshness(rec, now_s, CACHE_TTL_CURRENT_S) == CacheFreshness::Fresh
-    {
-        write_cached_badge(data_dir, &place, unit, rec, false);
-        let mut out = rec.payload.clone();
-        out["stale"] = Value::Bool(false);
-        out["fetched_at_unix_s"] = json!(rec.fetched_at_unix_s);
-        return serde_json::to_string_pretty(&out)
-            .map_err(|e| WeatherError::ApiDecode(e.to_string()));
-    }
-
-    let client = build_http_client()?;
-    let endpoints = Endpoints::default();
-    let params = vec![
-        ("lat", format_met_coord(lat)),
-        ("lon", format_met_coord(lon)),
-    ];
-
-    let raw = match fetch_bounded_json(&client, &endpoints.forecast, &params).await {
-        Ok(val) => val,
-        Err(err) => {
-            if let Some(rec) = &existing {
-                write_cached_badge(data_dir, &place, unit, rec, true);
-            }
-            return Err(WeatherError::HttpTransport(format_stale_error_payload(
-                &err,
-                existing.as_ref(),
-            )));
-        }
-    };
-
+fn parse_current_weather_payload<'a>(
+    raw: &'a Value,
+    coords: (f64, f64),
+    place: &str,
+    unit: TemperatureUnit,
+    now_s: u64,
+) -> Result<ParsedCurrentWeather<'a>, WeatherError> {
+    let (lat, lon) = coords;
     let timeseries = raw
         .get("properties")
         .and_then(|p| p.get("timeseries"))
@@ -1130,28 +1094,88 @@ pub async fn tool_get_current_weather(
         "forecast_3day": forecast_3day_json,
         "attribution": ATTRIBUTION_TEXT,
     });
+    Ok(ParsedCurrentWeather {
+        payload,
+        temp_rounded: temp.round() as i64,
+        symbol_code,
+        forecast_3day_json,
+    })
+}
 
+/// Executes the `get_current_weather` MCP tool via MET Norway and refreshes
+/// `.word-gremlin/badges/weather.json`.
+///
+/// # Errors
+///
+/// Returns [`WeatherError`] on disabled web access, missing/invalid coordinates, or API failure.
+pub async fn tool_get_current_weather(
+    data_dir: &Path,
+    allow_web: bool,
+    args: &Value,
+) -> Result<String, WeatherError> {
+    if !allow_web {
+        return Err(WeatherError::WebDisabled);
+    }
+    let (lat, lon, place, unit) = resolve_location_and_unit(data_dir, args)?;
+
+    let cache_key = format!("current:{}:{}", grid_key(lat, lon), unit.as_str());
+    let now_s = unix_now_s()?;
+    let mut cache = read_disk_cache(data_dir);
+    let existing = cache.entries.get(&cache_key).cloned();
+    if let Some(rec) = &existing
+        && check_freshness(rec, now_s, CACHE_TTL_CURRENT_S) == CacheFreshness::Fresh
+    {
+        write_cached_badge(data_dir, &place, unit, rec, false);
+        let mut out = rec.payload.clone();
+        out["stale"] = Value::Bool(false);
+        out["fetched_at_unix_s"] = json!(rec.fetched_at_unix_s);
+        return serde_json::to_string_pretty(&out)
+            .map_err(|e| WeatherError::ApiDecode(e.to_string()));
+    }
+
+    let client = build_http_client()?;
+    let endpoints = Endpoints::default();
+    let params = vec![
+        ("lat", format_met_coord(lat)),
+        ("lon", format_met_coord(lon)),
+    ];
+
+    let raw = match fetch_bounded_json(&client, &endpoints.forecast, &params).await {
+        Ok(val) => val,
+        Err(err) => {
+            if let Some(rec) = &existing {
+                write_cached_badge(data_dir, &place, unit, rec, true);
+            }
+            return Err(WeatherError::HttpTransport(format_stale_error_payload(
+                &err,
+                existing.as_ref(),
+            )));
+        }
+    };
+
+    let parsed = parse_current_weather_payload(&raw, (lat, lon), &place, unit, now_s)?;
     cache.entries.insert(
         cache_key,
         CacheRecord {
             fetched_at_unix_s: now_s,
-            payload: payload.clone(),
+            payload: parsed.payload.clone(),
         },
     );
     let _ = save_disk_cache(data_dir, &cache);
 
     let badge = build_weather_badge_json(&WeatherBadgeInput {
         place: &place,
-        temp_rounded: temp.round() as i64,
-        symbol_code,
+        temp_rounded: parsed.temp_rounded,
+        symbol_code: parsed.symbol_code,
         unit,
         fetched_at_unix_s: now_s,
         stale: false,
-        forecast_3day: &forecast_3day_json,
+        forecast_3day: &parsed.forecast_3day_json,
     });
     let _ = write_atomic_json(&badge_file_path(data_dir), &badge);
 
-    serde_json::to_string_pretty(&payload).map_err(|e| WeatherError::ApiDecode(e.to_string()))
+    serde_json::to_string_pretty(&parsed.payload)
+        .map_err(|e| WeatherError::ApiDecode(e.to_string()))
 }
 
 /// Executes the `get_forecast` MCP tool (`mode: "hourly" | "daily"`) via MET Norway.

@@ -4,7 +4,7 @@ declare const __BUILD_DATE__: string;
 
 import { Icons } from "../icons";
 import { logIpcError } from "../ipc_errors";
-import { DisposableBag } from "../lifecycle";
+import { DisposableBag, ScopedTimer } from "../lifecycle";
 import type {
   LlmSettings,
   McpOverview,
@@ -40,8 +40,8 @@ interface CategoryDef {
 
 export class ConfigDrawer {
   private scrolling = false;
-  private scrollIdleTimer: number | null = null;
   private readonly bag = new DisposableBag();
+  private readonly scrollIdleTimer = new ScopedTimer(this.bag);
   private aboutOverlayEl!: HTMLElement;
   private aboutTitleEl: HTMLElement | null = null;
   private currentVersion = "";
@@ -76,10 +76,6 @@ export class ConfigDrawer {
   }
 
   public dispose(): void {
-    if (this.scrollIdleTimer !== null) {
-      window.clearTimeout(this.scrollIdleTimer);
-      this.scrollIdleTimer = null;
-    }
     this.bag.dispose();
   }
 
@@ -262,11 +258,7 @@ export class ConfigDrawer {
         id: "theme",
         label: "Theme & Colors",
         subtitle: "Accent palette, window border glow, and transparency effects.",
-        sections: () => [
-          this.themeSection.details,
-          this.themeSection.glowDetails,
-          this.themeSection.transparencyDetails,
-        ],
+        sections: () => [this.themeSection.details, this.themeSection.transparencyDetails],
       },
       {
         id: "models",
@@ -326,13 +318,9 @@ export class ConfigDrawer {
       () => {
         this.scrolling = true;
         this.generalSection.closeSkinPicker(false);
-        if (this.scrollIdleTimer !== null) {
-          window.clearTimeout(this.scrollIdleTimer);
-        }
-        this.scrollIdleTimer = window.setTimeout(() => {
+        this.scrollIdleTimer.schedule(180, () => {
           this.scrolling = false;
-          this.scrollIdleTimer = null;
-        }, 180);
+        });
       },
       { passive: true },
     );
@@ -443,28 +431,32 @@ export class ConfigDrawer {
     list.className = "about-list";
     const credits: Array<[string, string]> = [
       [
-        "Kyutai Labs (Pocket TTS)",
-        "Offline neural speech weights (CC BY 4.0) & Rust inference (MIT) via xn-ptts / xn.",
+        "Tauri v2, Vite 8 & markdown-it-ts",
+        "Desktop shell & global shortcuts (MIT/Apache-2.0), frontend bundler (MIT), and chat Markdown renderer (MIT).",
       ],
       [
-        "pianobar (libpiano)",
-        "Pandora radio protocol & Blowfish-ECB reference ported to pure Rust (MIT).",
+        "Harper, BurntSushi fst, rusqlite & Kaikki.org",
+        "Offline English grammar (Apache-2.0), FST indexes (Unlicense/MIT), embedded SQLite (MIT), and Wiktionary corpus (CC BY-SA 4.0).",
       ],
       [
-        "Kaikki.org & English Wiktionary",
-        "Dictionary & lexicon corpus via wiktextract (CC BY-SA 4.0).",
+        "pyke ort, ONNX Runtime & Hugging Face (tokenizers, hf-hub, safetensors)",
+        "Opt-in Stage 3 neural context ranking and tokenization (MIT / Apache-2.0).",
       ],
       [
-        "Google & Google DeepMind Developers",
-        "Thank you to the engineers & researchers behind Gemini and the developer tools that made building Word Gremlin possible.",
+        "Kyutai Labs (Pocket TTS), xn-ptts, xn, SentencePiece & Symphonia",
+        "Offline neural speech weights (CC BY 4.0), Rust inference (MIT/Apache-2.0), tokenization (Apache-2.0), and audio decoding (MPL-2.0).",
       ],
       [
-        "MET Norway (api.met.no) & OpenStreetMap Nominatim",
-        "Global weather forecasts (CC BY 4.0) and optional ZIP/city geocoding (ODbL).",
+        "Tokio, Serde, Reqwest, Rayon, arboard, notify, memmap2, zstd & mimalloc",
+        "Async runtime, serialization, HTTP/TLS, parallelism, clipboard, watchers, mmap, compression, and allocator (MIT / Apache-2.0 / BSD-3-Clause / CC0-1.0).",
       ],
       [
-        "Agnes AI, Harper, llama.cpp, Tauri & GIMP 3",
-        "1K B&W mattes, offline grammar, local LLM runtime, desktop shell, and sprite tooling.",
+        "llama.cpp, pianobar, MET Norway & OpenStreetMap Nominatim",
+        "Optional local LLM runtime (MIT), Pandora radio reference (MIT), weather forecasts (CC BY 4.0), and geocoding (ODbL).",
+      ],
+      [
+        "Google, Google DeepMind, Agnes AI, GIMP 3, ffmpeg & Python Tooling",
+        "Gemini & Antigravity engineering tools, 1K B&W mattes, and Pillow / NumPy / OpenCV / scikit-image / Pydantic / Ruff sprite & release tooling.",
       ],
     ];
     for (const [name, detail] of credits) {

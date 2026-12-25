@@ -429,6 +429,72 @@ def build_onion_skin(
     return np.clip(np.rint(canvas), 0, 255).astype(np.uint8)
 
 
+def _compute_naive_baseline(
+    src_feat: np.ndarray,
+    src_mask: np.ndarray,
+    *,
+    ref_feat: np.ndarray,
+    ref_mask: np.ndarray,
+) -> tuple[np.ndarray, float, float]:
+    ref_h, ref_w = ref_mask.shape[:2]
+    src_h, src_w = src_mask.shape[:2]
+    naive_scale = np.array(
+        [[src_w / float(ref_w), 0.0, 0.0], [0.0, src_h / float(ref_h), 0.0]],
+        dtype=np.float32,
+    )
+    naive_feat = cv2.warpAffine(
+        src_feat,
+        naive_scale,
+        (ref_w, ref_h),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0.0,
+    )
+    naive_mask = (
+        cv2.warpAffine(
+            src_mask.astype(np.uint8),
+            naive_scale,
+            (ref_w, ref_h),
+            flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=0,
+        )
+        > 0
+    )
+    return (
+        naive_scale,
+        _compute_iou(ref_mask, naive_mask),
+        _compute_ncc(ref_feat, naive_feat),
+    )
+
+
+def _save_aligned_outputs(
+    aligned_rgba: np.ndarray,
+    ref_rgba: np.ndarray,
+    paths: tuple[Path, Path | None],
+    *,
+    is_white_proof: bool,
+    config: AlignConfig,
+) -> None:
+    dst_path, onion_path = paths
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    out_img = (
+        Image.fromarray(aligned_rgba[:, :, :3], mode="RGB")
+        if is_white_proof
+        else Image.fromarray(aligned_rgba, mode="RGBA")
+    )
+    out_img.save(dst_path, format="PNG", optimize=True)
+
+    if onion_path is not None and not config.skip_onion_skin:
+        onion_path.parent.mkdir(parents=True, exist_ok=True)
+        onion_rgb = build_onion_skin(
+            ref_rgba, aligned_rgba, white_bg_thresh=config.white_bg_thresh
+        )
+        Image.fromarray(onion_rgb, mode="RGB").save(
+            onion_path, format="PNG", optimize=True
+        )
+
+
 def align_single_frame(
     src_path: Path,
     ref_path: Path,
@@ -455,7 +521,6 @@ def align_single_frame(
 
     ref_h, ref_w = ref_rgba.shape[:2]
     is_white_proof = int(src_rgba[:, :, 3].min()) >= 250
-
     src_mask = _extract_fg_mask(src_rgba, white_bg_thresh=config.white_bg_thresh)
     ref_mask = _extract_fg_mask(ref_rgba, white_bg_thresh=config.white_bg_thresh)
     src_feat = _build_feature_map(
@@ -465,46 +530,16 @@ def align_single_frame(
         ref_rgba, blur_sigma=config.blur_sigma, white_bg_thresh=config.white_bg_thresh
     )
 
-    # Baseline: naive canvas resize without alignment.
-    naive_scale = np.array(
-        [
-            [src_rgba.shape[1] / float(ref_w), 0.0, 0.0],
-            [0.0, src_rgba.shape[0] / float(ref_h), 0.0],
-        ],
-        dtype=np.float32,
+    naive_scale, iou_before, ncc_before = _compute_naive_baseline(
+        src_feat, src_mask, ref_feat=ref_feat, ref_mask=ref_mask
     )
-    naive_feat = cv2.warpAffine(
-        src_feat,
-        naive_scale,
-        (ref_w, ref_h),
-        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=0.0,
-    )
-    naive_mask = (
-        cv2.warpAffine(
-            src_mask.astype(np.uint8),
-            naive_scale,
-            (ref_w, ref_h),
-            flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=0,
-        )
-        > 0
-    )
-    iou_before = _compute_iou(ref_mask, naive_mask)
-    ncc_before = _compute_ncc(ref_feat, naive_feat)
-
     coarse_warp = compute_coarse_affine(src_mask, ref_mask, uniform_scale=True)
     best_warp, used_ecc = refine_ecc_affine(
         src_feat, ref_feat, coarse_warp, config=config
     )
 
     aligned_rgba = warp_rgba_premultiplied(
-        src_rgba,
-        best_warp,
-        (ref_w, ref_h),
-        opaque_white_bg=is_white_proof,
+        src_rgba, best_warp, (ref_w, ref_h), opaque_white_bg=is_white_proof
     )
     aligned_mask = _extract_fg_mask(
         aligned_rgba, white_bg_thresh=config.white_bg_thresh
@@ -514,27 +549,14 @@ def align_single_frame(
         blur_sigma=config.blur_sigma,
         white_bg_thresh=config.white_bg_thresh,
     )
-    iou_after = _compute_iou(ref_mask, aligned_mask)
-    ncc_after = _compute_ncc(ref_feat, aligned_feat)
-
-    dst_path.parent.mkdir(parents=True, exist_ok=True)
-    out_img = (
-        Image.fromarray(aligned_rgba[:, :, :3], mode="RGB")
-        if is_white_proof
-        else Image.fromarray(aligned_rgba, mode="RGBA")
+    _save_aligned_outputs(
+        aligned_rgba,
+        ref_rgba,
+        (dst_path, onion_path),
+        is_white_proof=is_white_proof,
+        config=config,
     )
-    out_img.save(dst_path, format="PNG", optimize=True)
 
-    if onion_path is not None and not config.skip_onion_skin:
-        onion_path.parent.mkdir(parents=True, exist_ok=True)
-        onion_rgb = build_onion_skin(
-            ref_rgba, aligned_rgba, white_bg_thresh=config.white_bg_thresh
-        )
-        Image.fromarray(onion_rgb, mode="RGB").save(
-            onion_path, format="PNG", optimize=True
-        )
-
-    # Express shift/scale relative to naive canvas fit for intuitive logging.
     rel_3x3 = np.linalg.inv(
         np.vstack([naive_scale.astype(np.float64), [0.0, 0.0, 1.0]])
     ) @ np.vstack([best_warp.astype(np.float64), [0.0, 0.0, 1.0]])
@@ -549,9 +571,9 @@ def align_single_frame(
         rot_deg=-rot_deg,
         shear=-shear,
         iou_before=iou_before,
-        iou_after=iou_after,
+        iou_after=_compute_iou(ref_mask, aligned_mask),
         ncc_before=ncc_before,
-        ncc_after=ncc_after,
+        ncc_after=_compute_ncc(ref_feat, aligned_feat),
         used_ecc=used_ecc,
     )
 

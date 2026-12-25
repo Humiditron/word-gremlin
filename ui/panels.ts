@@ -3,18 +3,13 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./workbench/workbench.css";
 import { ChatDrawer } from "./chat";
-import { fireAndLog, logIpcError } from "./ipc_errors";
+import { fireAndLog, logIpcError, optionalIpc } from "./ipc_errors";
 import { DisposableBag } from "./lifecycle";
 import { ProofreadWidget } from "./proofread/proofread_widget";
 import type { ProofreadLaunchPayload } from "./proofread/types";
 import { BenchWidget } from "./settings/bench_widget";
 import { ConfigDrawer } from "./settings/drawer";
-import {
-  applyThemeColorVars,
-  applyWindowEffects,
-  clearThemeColorVars,
-  glowHueToHex,
-} from "./theme_color";
+import { ThemeColorController } from "./theme_color";
 import type {
   ChatReply,
   ExternalBadge,
@@ -75,10 +70,11 @@ function getElementRect(el: HTMLElement): Rect {
 function createEmbeddedWidgetContext(onClose: () => void): WindowHostContext {
   return {
     mode: "docked",
-    close: async () => {
+    close: () => {
       onClose();
+      return Promise.resolve();
     },
-    setTitle: async () => undefined,
+    setTitle: () => Promise.resolve(),
     setBusy: () => undefined,
   };
 }
@@ -115,16 +111,15 @@ async function bootstrapPanels(): Promise<void> {
     cycle_seconds: 20,
     border_glow_enabled: false,
     border_glow_custom: false,
+    sync_theme_glow: true,
     border_glow_hue: 199,
+    border_glow_intensity: 100,
     border_glow_cycle: false,
     border_glow_cycle_seconds: 20,
     transparency_enabled: false,
     window_opacity: 85,
   };
-  let liveCycleHue = 199;
-  let hueCycleTimer: number | null = null;
-  let liveGlowHue = 199;
-  let glowCycleTimer: number | null = null;
+
   let themeStyleEl: HTMLStyleElement | null = null;
 
   let hitSyncRaf: number | null = null;
@@ -243,82 +238,16 @@ async function bootstrapPanels(): Promise<void> {
     onToggleAbout: () => {
       configDrawer.toggleAbout();
     },
-    onQuitApp: async () => invoke<void>("quit_app"),
+    onQuitApp: () => {
+      fireAndLog(invoke<void>("quit_app"), "quit_app");
+    },
   });
 
-  const stopHueCycle = (): void => {
-    if (hueCycleTimer !== null) {
-      window.clearInterval(hueCycleTimer);
-      hueCycleTimer = null;
-    }
-    if (glowCycleTimer !== null) {
-      window.clearInterval(glowCycleTimer);
-      glowCycleTimer = null;
-    }
-  };
-
-  const applyWindowGlowAndTransparency = (): void => {
-    const glowCustomActive = themeColor.border_glow_enabled && themeColor.border_glow_custom;
-    if (glowCustomActive && themeColor.border_glow_cycle) {
-      const rawGlowCycle =
-        themeColor.border_glow_cycle_seconds > 0 ? themeColor.border_glow_cycle_seconds : 20;
-      const glowCycleSecs = Math.max(10, Math.min(600, rawGlowCycle));
-      const glowStepMs = Math.max(50, Math.round((glowCycleSecs * 1000) / 360));
-      const glowHueStep = Math.max(1, Math.round((360 * glowStepMs) / (glowCycleSecs * 1000)));
-      liveGlowHue = ((Math.round(themeColor.border_glow_hue) % 360) + 360) % 360;
-      applyWindowEffects({
-        borderGlowEnabled: true,
-        borderGlowColor: glowHueToHex(liveGlowHue),
-        transparencyEnabled: themeColor.transparency_enabled,
-        windowOpacity: themeColor.window_opacity,
-      });
-      glowCycleTimer = window.setInterval(() => {
-        if (mascotHidden || !workbench.isVisible() || configDrawer.isScrollingActive()) {
-          return;
-        }
-        liveGlowHue = (liveGlowHue + glowHueStep) % 360;
-        applyWindowEffects({
-          borderGlowEnabled: true,
-          borderGlowColor: glowHueToHex(liveGlowHue),
-          transparencyEnabled: themeColor.transparency_enabled,
-          windowOpacity: themeColor.window_opacity,
-        });
-      }, glowStepMs);
-      return;
-    }
-    applyWindowEffects({
-      borderGlowEnabled: themeColor.border_glow_enabled,
-      borderGlowColor: glowCustomActive ? glowHueToHex(themeColor.border_glow_hue) : null,
-      transparencyEnabled: themeColor.transparency_enabled,
-      windowOpacity: themeColor.window_opacity,
-    });
-  };
-
-  const applyThemeColorMode = (): void => {
-    stopHueCycle();
-    if (themeColor.hue_cycle) {
-      const rawCycle = themeColor.cycle_seconds > 0 ? themeColor.cycle_seconds : 360;
-      const cycleSecs = Math.max(10, Math.min(600, rawCycle));
-      const stepMs = Math.max(50, Math.round((cycleSecs * 1000) / 360));
-      const hueStep = Math.max(1, Math.round((360 * stepMs) / (cycleSecs * 1000)));
-      liveCycleHue = ((Math.round(themeColor.hue) % 360) + 360) % 360;
-      applyThemeColorVars(liveCycleHue, themeColor.saturation, themeColor.value);
-      configDrawer.syncLiveHue(liveCycleHue);
-      hueCycleTimer = window.setInterval(() => {
-        if (mascotHidden || !workbench.isVisible() || configDrawer.isScrollingActive()) {
-          return;
-        }
-        liveCycleHue = (liveCycleHue + hueStep) % 360;
-        applyThemeColorVars(liveCycleHue, themeColor.saturation, themeColor.value);
-        configDrawer.syncLiveHue(liveCycleHue);
-      }, stepMs);
-    } else if (themeColor.custom_enabled) {
-      applyThemeColorVars(themeColor.hue, themeColor.saturation, themeColor.value);
-    } else {
-      clearThemeColorVars();
-    }
-    applyWindowGlowAndTransparency();
-  };
+  const themeController = new ThemeColorController({
+    shouldSkipTick: () =>
+      mascotHidden || !workbench.isVisible() || configDrawer.isScrollingActive(),
+    onLiveHue: (hue) => configDrawer.syncLiveHue(hue),
+  });
 
   const warmupTtsInBackground = async (currentStatus: TtsStatus): Promise<void> => {
     if (ttsWarming || !currentStatus.enabled || currentStatus.loaded || currentStatus.loading) {
@@ -391,8 +320,9 @@ async function bootstrapPanels(): Promise<void> {
       }
     },
     onRefreshStatus: async () => invoke<SidecarStatus>("sidecar_status"),
-    onToggleConfig: async () => {
+    onToggleConfig: () => {
       workbench.open("settings");
+      return Promise.resolve();
     },
     onQuitApp: async () => invoke<void>("quit_app"),
     onRadioControl: async (action, value) =>
@@ -607,14 +537,14 @@ async function bootstrapPanels(): Promise<void> {
       },
       onSaveThemeColor: async (settings, persist) => {
         themeColor = settings;
-        applyThemeColorMode();
+        themeController.apply(themeColor);
         emitToMain({ type: "theme-color", themeColor });
         if (persist) {
           try {
             themeColor = await invoke<ThemeColorSettings>("save_theme_color", {
               settings,
             });
-            applyThemeColorMode();
+            themeController.apply(themeColor);
             emitToMain({ type: "theme-color", themeColor });
           } catch (err) {
             emitToMain({
@@ -767,7 +697,7 @@ async function bootstrapPanels(): Promise<void> {
     void proofreadWidget.dispose();
     void benchWidget.dispose();
   });
-  bag.add(() => stopHueCycle());
+  bag.add(() => themeController.dispose());
   window.addEventListener("beforeunload", () => bag.dispose(), { once: true });
 
   const observer = new MutationObserver(() => syncHitRegions());
@@ -808,13 +738,13 @@ async function bootstrapPanels(): Promise<void> {
       invoke<boolean>("get_auto_paste"),
       invoke<number>("get_bubble_auto_hide"),
       invoke<boolean>("get_allow_web"),
-      invoke<McpOverview>("get_mcp_overview").catch(() => null),
+      optionalIpc(invoke<McpOverview>("get_mcp_overview"), "get_mcp_overview"),
       invoke<LlmSettings>("get_llm_settings"),
       invoke<ModelProfileStatus[]>("list_model_profiles"),
       invoke<TtsStatus>("get_tts_status"),
-      invoke<RadioSettings>("get_radio_settings").catch(() => null),
-      invoke<RadioPlayerState>("get_radio_state").catch(() => null),
-      invoke<WeatherSettings>("get_weather_settings").catch(() => null),
+      optionalIpc(invoke<RadioSettings>("get_radio_settings"), "get_radio_settings"),
+      optionalIpc(invoke<RadioPlayerState>("get_radio_state"), "get_radio_state"),
+      optionalIpc(invoke<WeatherSettings>("get_weather_settings"), "get_weather_settings"),
       invoke<ThemeColorSettings>("get_theme_color"),
     ]);
 
@@ -858,7 +788,7 @@ async function bootstrapPanels(): Promise<void> {
     }
     themeColor = loadedThemeColor;
     configDrawer.setThemeColor(themeColor);
-    applyThemeColorMode();
+    themeController.apply(themeColor);
     await chat.refreshStatus();
   } catch (err) {
     emitToMain({ type: "bubble-alert", title: "Panels Init Failed", message: String(err) });
@@ -929,8 +859,30 @@ async function bootstrapPanels(): Promise<void> {
   );
 
   bag.add(
+    await listen<void>("gremlin://open-about", () => {
+      mascotHidden = false;
+      workbench.open("settings");
+      workbench.anchorTo(mascotOrigin[0], mascotOrigin[1]);
+      configDrawer.showAbout();
+      focusWorkbench();
+    }),
+  );
+
+  bag.add(
     await listen<boolean>("gremlin://clipboard-watch-changed", (ev) => {
       configDrawer.setClipboardWatch(ev.payload);
+    }),
+  );
+
+  bag.add(
+    await listen<boolean>("gremlin://auto-paste-changed", (ev) => {
+      configDrawer.setAutoPaste(ev.payload);
+    }),
+  );
+
+  bag.add(
+    await listen<number>("gremlin://bubble-auto-hide-changed", (ev) => {
+      configDrawer.setBubbleAutoHide(ev.payload);
     }),
   );
 

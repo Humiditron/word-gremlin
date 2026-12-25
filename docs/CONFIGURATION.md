@@ -28,6 +28,7 @@ Default settings live in the immutable [`config.default.json`](../config.default
 | `skin_scales` | `Record<string, number>` | `{ gremlin: 0.2, sourCherry: 0.3, kitty: 0.32, cybernetic: 0.35 }` | Per-skin display scale multiplier (`0.1`–`3.0`). |
 | `hotkey` | `string` | `"CommandOrControl+Shift+Space"` | Global hotkey to toggle the Chat / HUD drawer. |
 | `accept_hotkey` | `string` | `"CommandOrControl+Shift+A"` | Global hotkey to accept the active diff-bubble suggestion. |
+| `hotkeys_enabled` | `bool` | `true` | Registers global keyboard shortcuts (`hotkey`, `accept_hotkey`, `proofread.hotkey`); toggleable from the system tray. |
 | `clipboard_watch` | `bool` | `true` | Enables deterministic local clipboard watching. |
 | `auto_paste_on_accept` | `bool` | `false` | Synthesizes `Ctrl+V` into the source window after accepting a fix. |
 | `bubble_auto_hide_seconds` | `number` | `0` | Auto-hide delay for the diff bubble (`0` = off, max `60`). |

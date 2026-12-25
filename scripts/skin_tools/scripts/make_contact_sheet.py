@@ -323,7 +323,14 @@ def _discover_skins(work_root: Path, requested: list[str] | None) -> list[str]:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parse CLI arguments for contact-sheet generation and config seeding."""
+    """Parse CLI arguments for contact-sheet generation and config seeding.
+
+    Args:
+        argv: Optional CLI argument list (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        Parsed argument namespace.
+    """
     parser = argparse.ArgumentParser(
         description=(
             "Generate numbered contact sheets from <state>_green.mp4 clips and "
@@ -364,7 +371,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run contact-sheet generation and ``frame_picks.json`` seeding."""
+    """Run contact-sheet generation and ``frame_picks.json`` seeding.
+
+    Args:
+        argv: Optional CLI argument list (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        Process exit code (0 on success).
+    """
     args = parse_args(argv)
     skins = _discover_skins(args.work_root, args.skin)
     if not skins:

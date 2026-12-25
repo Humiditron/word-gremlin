@@ -1,10 +1,10 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:     phonetic.rs                           ||
-||  Abstract: Double-Metaphone & QWERTY scoring.    ||
-||  Date:     12/24/2026                            ||
-||  Author:   Humiditron and Gemini                 ||
+||  File:       phonetic.rs                         ||
+||  Abstract:   Double-Metaphone & QWERTY scoring.  ||
+||  Date:       12/24/2026                          ||
+||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */
@@ -287,78 +287,126 @@ fn osa_distance_heap(a: &str, b: &str) -> usize {
     prev[m]
 }
 
-const fn qwerty_coords(ch: u8) -> Option<(i8, i8)> {
+const fn qwerty_coords(ch: u8) -> Option<(f64, f64)> {
+    // Physical ANSI QWERTY row stagger: Q-row = 0.0, A-row = +0.25u, Z-row = +0.75u.
     match ch.to_ascii_lowercase() {
-        b'q' => Some((0, 0)),
-        b'w' => Some((1, 0)),
-        b'e' => Some((2, 0)),
-        b'r' => Some((3, 0)),
-        b't' => Some((4, 0)),
-        b'y' => Some((5, 0)),
-        b'u' => Some((6, 0)),
-        b'i' => Some((7, 0)),
-        b'o' => Some((8, 0)),
-        b'p' => Some((9, 0)),
-        b'a' => Some((0, 1)),
-        b's' => Some((1, 1)),
-        b'd' => Some((2, 1)),
-        b'f' => Some((3, 1)),
-        b'g' => Some((4, 1)),
-        b'h' => Some((5, 1)),
-        b'j' => Some((6, 1)),
-        b'k' => Some((7, 1)),
-        b'l' => Some((8, 1)),
-        b'z' => Some((0, 2)),
-        b'x' => Some((1, 2)),
-        b'c' => Some((2, 2)),
-        b'v' => Some((3, 2)),
-        b'b' => Some((4, 2)),
-        b'n' => Some((5, 2)),
-        b'm' => Some((6, 2)),
+        b'q' => Some((0.0, 0.0)),
+        b'w' => Some((1.0, 0.0)),
+        b'e' => Some((2.0, 0.0)),
+        b'r' => Some((3.0, 0.0)),
+        b't' => Some((4.0, 0.0)),
+        b'y' => Some((5.0, 0.0)),
+        b'u' => Some((6.0, 0.0)),
+        b'i' => Some((7.0, 0.0)),
+        b'o' => Some((8.0, 0.0)),
+        b'p' => Some((9.0, 0.0)),
+        b'a' => Some((0.25, 1.0)),
+        b's' => Some((1.25, 1.0)),
+        b'd' => Some((2.25, 1.0)),
+        b'f' => Some((3.25, 1.0)),
+        b'g' => Some((4.25, 1.0)),
+        b'h' => Some((5.25, 1.0)),
+        b'j' => Some((6.25, 1.0)),
+        b'k' => Some((7.25, 1.0)),
+        b'l' => Some((8.25, 1.0)),
+        b'z' => Some((0.75, 2.0)),
+        b'x' => Some((1.75, 2.0)),
+        b'c' => Some((2.75, 2.0)),
+        b'v' => Some((3.75, 2.0)),
+        b'b' => Some((4.75, 2.0)),
+        b'n' => Some((5.75, 2.0)),
+        b'm' => Some((6.75, 2.0)),
         _ => None,
     }
 }
 
-/// Compute a normalized QWERTY keyboard distance penalty in `[0.0, 1.0]` for aligned
-/// character mismatches between `query` and `candidate`.
+fn qwerty_sub_cost(a: u8, b: u8) -> f64 {
+    let al = a.to_ascii_lowercase();
+    let bl = b.to_ascii_lowercase();
+    if al == bl {
+        return 0.0;
+    }
+    match (qwerty_coords(al), qwerty_coords(bl)) {
+        (Some((x1, y1)), Some((x2, y2))) => {
+            let dist = (x1 - x2).hypot(y1 - y2);
+            if dist <= 1.25 {
+                0.40
+            } else if dist <= 2.25 {
+                0.70
+            } else {
+                1.0
+            }
+        }
+        _ => 1.0,
+    }
+}
+
+/// Compute alignment-aware QWERTY-weighted Optimal String Alignment (OSA) edit distance.
 ///
-/// Adjacent key slips (for example `a` vs `s`) produce low penalties (`~0.14`), while distant
-/// key mismatches approach `1.0`.
-///
-/// # Returns
-///
-/// Average normalized keyboard penalty across mismatched positions, or `0.0` if no mismatches.
+/// Uses physical ANSI row stagger so adjacent-key substitutions cost `0.40`, near-key
+/// substitutions cost `0.70`, adjacent transpositions cost `0.55`, doubled-letter
+/// insertions/deletions cost `0.85`, and unrelated edits cost `1.0`. Because weights are
+/// evaluated inside DP alignment, insertions and deletions do not misalign trailing letters.
 #[must_use]
-pub fn qwerty_adj_penalty(query: &str, candidate: &str) -> f64 {
+pub fn qwerty_osa_distance(query: &str, candidate: &str) -> f64 {
     let qb = query.as_bytes();
     let cb = candidate.as_bytes();
-    let shared = qb.len().min(cb.len());
-    let mut sum = 0.0f64;
-    let mut mismatches = 0usize;
+    let n = qb.len();
+    let m = cb.len();
+    if n == 0 {
+        return m as f64;
+    }
+    if m == 0 {
+        return n as f64;
+    }
 
-    for i in 0..shared {
-        let a = qb[i].to_ascii_lowercase();
-        let b = cb[i].to_ascii_lowercase();
-        if a == b {
-            continue;
-        }
-        mismatches += 1;
-        let dist = match (qwerty_coords(a), qwerty_coords(b)) {
-            (Some((x1, y1)), Some((x2, y2))) => {
-                let dx = f64::from(x1 - x2);
-                let dy = f64::from(y1 - y2);
-                (dx.hypot(dy) / 7.0).min(1.0)
+    let cols = m + 1;
+    let mut prev2 = vec![0.0f64; cols];
+    let mut prev: Vec<f64> = (0..cols).map(|j| j as f64).collect();
+    let mut curr = vec![0.0f64; cols];
+
+    for i in 1..=n {
+        curr[0] = i as f64;
+        let a_i = qb[i - 1].to_ascii_lowercase();
+        let a_prev = (i > 1).then(|| qb[i - 2].to_ascii_lowercase());
+        for j in 1..=m {
+            let b_j = cb[j - 1].to_ascii_lowercase();
+            let b_prev = (j > 1).then(|| cb[j - 2].to_ascii_lowercase());
+
+            let del_cost = if a_prev == Some(a_i) { 0.85 } else { 1.0 };
+            let ins_cost = if b_prev == Some(b_j) { 0.85 } else { 1.0 };
+            let sub_cost = qwerty_sub_cost(a_i, b_j);
+
+            let mut best = (prev[j] + del_cost)
+                .min(curr[j - 1] + ins_cost)
+                .min(prev[j - 1] + sub_cost);
+            if i > 1
+                && j > 1
+                && a_i == cb[j - 2].to_ascii_lowercase()
+                && qb[i - 2].to_ascii_lowercase() == b_j
+            {
+                best = best.min(prev2[j - 2] + 0.55);
             }
-            _ => 1.0,
-        };
-        sum += dist;
+            curr[j] = best;
+        }
+        std::mem::swap(&mut prev2, &mut prev);
+        std::mem::swap(&mut prev, &mut curr);
     }
+    prev[m]
+}
 
-    if mismatches == 0 {
-        0.0
-    } else {
-        sum / (mismatches as f64)
+/// Compute an alignment-aware normalized QWERTY keyboard penalty in `[0.0, 1.0]`.
+///
+/// Defined as `qwerty_osa_distance(query, candidate) / osa_distance(query, candidate)` so
+/// adjacent-key slips yield `~0.40`, transpositions yield `~0.55`, and distant substitutions
+/// approach `1.0`, without false misalignment on insertions or deletions.
+#[must_use]
+pub fn qwerty_adj_penalty(query: &str, candidate: &str) -> f64 {
+    let ed = osa_distance(query, candidate);
+    if ed == 0 {
+        return 0.0;
     }
+    (qwerty_osa_distance(query, candidate) / (ed as f64)).clamp(0.0, 1.0)
 }
 
 /// Apply the letter-casing style of `query` (`UPPER`, `Title`, or `lower`) onto `candidate`.
@@ -423,6 +471,26 @@ mod tests {
         let near = qwerty_adj_penalty("teh", "teg");
         let far = qwerty_adj_penalty("teh", "teq");
         assert!(near < far, "near={near} far={far}");
+        assert!((qwerty_osa_distance("teh", "teg") - 0.40).abs() < 1e-6);
+        assert!((qwerty_osa_distance("teh", "teq") - 1.00).abs() < 1e-6);
+    }
+
+    #[test]
+    fn qwerty_osa_handles_stagger_transpositions_and_insertions_without_misalignment() {
+        // Physical ANSI stagger: `f` (3.25, 1.0) and `v` (3.75, 2.0) -> dist 1.12 <= 1.25 -> 0.40
+        assert!((qwerty_osa_distance("fast", "vast") - 0.40).abs() < 1e-6);
+        // Adjacent transposition: `teh` -> `the` costs 0.55
+        assert!((qwerty_osa_distance("teh", "the") - 0.55).abs() < 1e-6);
+        // Doubled-letter omission does not misalign trailing letters
+        let doubled = qwerty_osa_distance("accomodate", "accommodate");
+        assert!((doubled - 0.85).abs() < 1e-6, "doubled={doubled}");
+        // Combined omission + adjacent slip (`s` for `a`) beats omission + distant slip (`p` for `a`)
+        let omit_plus_adj = qwerty_osa_distance("accomodste", "accommodate");
+        let omit_plus_far = qwerty_osa_distance("accomodpte", "accommodate");
+        assert!(
+            omit_plus_adj < omit_plus_far,
+            "omit_plus_adj={omit_plus_adj} omit_plus_far={omit_plus_far}"
+        );
     }
 
     #[test]

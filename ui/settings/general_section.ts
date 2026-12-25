@@ -1,5 +1,5 @@
 import { logIpcError } from "../ipc_errors";
-import { DisposableBag } from "../lifecycle";
+import { DisposableBag, LatestRequestGate } from "../lifecycle";
 import type { SkinPreview } from "../types";
 import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
 
@@ -24,8 +24,8 @@ export class GeneralSection {
   private nativeWidth = 128;
   private nativeHeight = 128;
   private highlightedSkinIdx = -1;
-  private previewReqSeq = 0;
-  private skinsReqSeq = 0;
+  private readonly previewGate = new LatestRequestGate();
+  private readonly skinsGate = new LatestRequestGate();
   private previewCache = new Map<string, SkinPreview>();
   private previewImageCache = new Map<string, HTMLImageElement>();
   private bodyEl: HTMLDivElement;
@@ -270,10 +270,10 @@ export class GeneralSection {
   }
 
   public async refreshSkins(): Promise<void> {
-    const reqId = ++this.skinsReqSeq;
+    const reqId = this.skinsGate.next();
     try {
       const skins = await this.handlers.onListSkins();
-      if (reqId !== this.skinsReqSeq) {
+      if (!this.skinsGate.isCurrent(reqId)) {
         return;
       }
       this.skinList = skins;
@@ -284,7 +284,7 @@ export class GeneralSection {
       }
       this.renderSkinMenuOptions();
     } catch (err) {
-      if (reqId === this.skinsReqSeq) {
+      if (this.skinsGate.isCurrent(reqId)) {
         logIpcError("refreshSkins", err);
       }
     }
@@ -379,17 +379,18 @@ export class GeneralSection {
     if (skinId === undefined) {
       return;
     }
-    const reqId = ++this.previewReqSeq;
+    const reqId = this.previewGate.next();
     let preview = this.previewCache.get(skinId);
     if (!preview) {
       try {
         preview = await this.handlers.onGetSkinPreview(skinId);
         this.previewCache.set(skinId, preview);
-      } catch {
+      } catch (err) {
+        logIpcError(`get_skin_preview(${skinId})`, err);
         return;
       }
     }
-    if (reqId !== this.previewReqSeq || !this.isSkinMenuOpen()) {
+    if (!this.previewGate.isCurrent(reqId) || !this.isSkinMenuOpen()) {
       return;
     }
     const resolvedPreview = preview;
@@ -409,7 +410,7 @@ export class GeneralSection {
         return;
       }
     }
-    if (reqId !== this.previewReqSeq || !this.isSkinMenuOpen()) {
+    if (!this.previewGate.isCurrent(reqId) || !this.isSkinMenuOpen()) {
       return;
     }
     const scale = Math.min(1.0, 148 / preview.frame_width, 168 / preview.frame_height);

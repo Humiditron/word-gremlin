@@ -1,6 +1,7 @@
 /** @fileoverview Left-pane document view (Edit / Diff / Preview), clickable line-number gutter, and Read Aloud control. */
 
 import { Icons } from "../icons";
+import { ScopedTimer } from "../lifecycle";
 import {
   type BlockOverride,
   type DocPaneMode,
@@ -35,6 +36,11 @@ interface ByteLine {
   lineNum: number;
   startByte: number;
   endByte: number;
+}
+
+function parseCssPx(value: string, fallback = 0): number {
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
 }
 
 function countNewlinesBefore(bytes: Uint8Array, limit: number): number {
@@ -84,7 +90,7 @@ export class DocPane {
   private currentMode: DocPaneMode = "diff";
   private currentReadStartLine = 1;
   private editDirty = false;
-  private editDebounceTimer: number | null = null;
+  private readonly editDebounceTimer = new ScopedTimer();
   private handlers: DocPaneHandlers;
 
   constructor(handlers: DocPaneHandlers) {
@@ -202,21 +208,16 @@ export class DocPane {
   }
 
   private clearEditDebounce(): void {
-    if (this.editDebounceTimer !== null) {
-      window.clearTimeout(this.editDebounceTimer);
-      this.editDebounceTimer = null;
-    }
+    this.editDebounceTimer.clear();
   }
 
   private scheduleDebouncedCommit(): void {
-    this.clearEditDebounce();
-    this.editDebounceTimer = window.setTimeout(() => {
-      this.editDebounceTimer = null;
+    this.editDebounceTimer.schedule(500, () => {
       if (this.currentMode === "edit" && this.editDirty) {
         this.editDirty = false;
         this.handlers.onEditCommit(this.editorEl.value);
       }
-    }, 500);
+    });
   }
 
   public switchMode(nextMode: DocPaneMode): void {
@@ -310,14 +311,14 @@ export class DocPane {
   private renderEditGutter(text: string, readStartLine: number): void {
     const lines = text.split("\n");
     const style = window.getComputedStyle(this.editorEl);
-    const padLeft = Number.parseFloat(style.paddingLeft) || 0;
-    const padRight = Number.parseFloat(style.paddingRight) || 0;
-    const padTop = Number.parseFloat(style.paddingTop) || 0;
-    const padBottom = Number.parseFloat(style.paddingBottom) || 0;
-    const borderTop = Number.parseFloat(style.borderTopWidth) || 0;
-    const borderBottom = Number.parseFloat(style.borderBottomWidth) || 0;
+    const padLeft = parseCssPx(style.paddingLeft);
+    const padRight = parseCssPx(style.paddingRight);
+    const padTop = parseCssPx(style.paddingTop);
+    const padBottom = parseCssPx(style.paddingBottom);
+    const borderTop = parseCssPx(style.borderTopWidth);
+    const borderBottom = parseCssPx(style.borderBottomWidth);
     const contentWidth = Math.max(40, this.editorEl.clientWidth - padLeft - padRight);
-    const lineHeightPx = Number.parseFloat(style.lineHeight) || 20.15;
+    const lineHeightPx = parseCssPx(style.lineHeight, 20.15);
 
     this.editGutterEl.style.paddingTop = `${padTop + borderTop}px`;
     this.editGutterEl.style.paddingBottom = `${padBottom + borderBottom}px`;

@@ -75,3 +75,62 @@ export class DisposableBag {
     this.cleanups.length = 0;
   }
 }
+
+/**
+ * Monotonic sequence gate for async request pipelines.
+ *
+ * Call `next()` before launching an async operation and check `isCurrent(token)`
+ * after every `await` (and inside `finally`) so superseded out-of-order responses
+ * never overwrite fresher UI state or clear active loading indicators.
+ */
+export class LatestRequestGate {
+  private seq = 0;
+
+  public next(): number {
+    this.seq += 1;
+    return this.seq;
+  }
+
+  public isCurrent(token: number): boolean {
+    return token === this.seq;
+  }
+
+  public invalidate(): void {
+    this.seq += 1;
+  }
+}
+
+/**
+ * Single-slot cancellable timer that replaces manual nullable timeout IDs and
+ * guarantees teardown when optionally bound to a `DisposableBag`.
+ */
+export class ScopedTimer {
+  private timerId: ReturnType<typeof globalThis.setTimeout> | null = null;
+
+  constructor(bag?: DisposableBag) {
+    bag?.add(() => this.clear());
+  }
+
+  public schedule(delayMs: number, callback: () => void): void {
+    this.clear();
+    this.timerId = globalThis.setTimeout(() => {
+      this.timerId = null;
+      callback();
+    }, delayMs);
+  }
+
+  public clear(): void {
+    if (this.timerId !== null) {
+      globalThis.clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+  }
+
+  public isActive(): boolean {
+    return this.timerId !== null;
+  }
+
+  public dispose(): void {
+    this.clear();
+  }
+}

@@ -1,10 +1,10 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:     wgb.rs                                ||
-||  Abstract: .wgb backup, patcher & crash recover. ||
-||  Date:     12/24/2026                            ||
-||  Author:   Humiditron and Gemini                 ||
+||  File:       wgb.rs                              ||
+||  Abstract:   .wgb backup, patcher & recovery.    ||
+||  Date:       12/24/2026                          ||
+||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */

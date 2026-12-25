@@ -15,18 +15,19 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 * [llama.cpp Prebuilt Releases (`llama-server` — CPU / Vulkan / CUDA / ROCm / SYCL / OpenVINO)](https://github.com/ggml-org/llama.cpp/releases)
 * [Kyutai Pocket TTS Models (Hugging Face)](https://huggingface.co/kyutai/pocket-tts)
 * [OpenRouter (Free / Remote LLM Provider)](https://openrouter.ai/)
-* Docs: [REMEDIAL.md](docs/REMEDIAL.md) · [REMEDIAL.html](docs/REMEDIAL.html) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md) · [ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md) · [AGENTS.md](AGENTS.md)
+* Docs: [REMEDIAL.md](docs/REMEDIAL.md) · [REMEDIAL.html](docs/REMEDIAL.html) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [SPEC-WG-PROOF-001.md](docs/specs/SPEC-WG-PROOF-001.md) · [SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md) · [ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md) · [AGENTS.md](AGENTS.md)
 * Skin Authoring & GIMP Plug-ins: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
 
 ## Capabilities
 
 Word Gremlin runs **local-first** with zero telemetry (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module map and runtime invariants):
 
-1. **Tier 1 — Instant Deterministic Lookup (`< 2 ms`, Zero AI):**
-   - Memory-mapped `fst` Levenshtein index (`assets/lexicon.fst` in dev; `.word-gremlin/lexicon.fst` in portable releases) built from an English frequency corpus.
-   - Persistent SQLite dictionary (`assets/dict.db` in dev; `.word-gremlin/dict.db` auto-inflated from `dict.db.zst` in portable releases) built from [Kaikki.org](https://kaikki.org/) English Wiktionary data (CC BY-SA 4.0) plus a `user_dictionary` table for custom words.
-2. **Tier 2 — Offline Grammar & Multi-Word Linter (`< 10 ms`, Zero AI):**
-   - `harper-core` offline English grammar and spelling engine, paired with a noise/code filter that ignores URLs, file paths, JSON, and source code snippets.
+1. **Tier 1 — Four-Stage Spellchecking & Instant Lookup (`< 2 ms`, Zero AI by Default):**
+   - Memory-mapped `fst` indexes (`lexicon.fst` + Double-Metaphone `phonetic.fst`), staggered ANSI QWERTY-weighted OSA edit distance, split-word recovery, and a persistent SQLite dictionary (`dict.db`, auto-inflated from `dict.db.zst` in portable releases) built from [Kaikki.org](https://kaikki.org/) English Wiktionary data (CC BY-SA 4.0) with `entries.short_gloss` and a `user_dictionary` table.
+   - Stage 2 Early-Exit Margin Gate bypasses neural inference on clear single-edit typos; optional Stage 3 glossed ONNX context ranking (`proofread.smart_ranking.enabled`, `0 B` retained when disabled) fuses log-space scores into 3-tier `AutoCorrect` / `Suggest` / `Retain` decisions.
+2. **Tier 2 — Offline Grammar & Proofread Studio (`Ctrl+Shift+P`):**
+   - `harper-core` offline English grammar and spelling engine with a format-agnostic prose-vs-code confidence grader that skips URLs, file paths, JSON, and source code.
+   - Unified floating Workbench (`Edit` / `Diff` / `Preview`, Triage Deck with inline Custom Write-In, Pocket TTS Read Aloud, `.wgb` atomic crash recovery, clipboard auto-escalation `> 250 chars`, and cancellable paragraph-gated LLM Deep Pass).
 3. **Tier 3 — Lazy Local LLM or Remote Provider + Dynamic MCP Tool Calling:**
    - **Local Sidecar (`llama-server`):** Starts on demand (`127.0.0.1:8088`) and automatically unloads after `idle_unload_seconds` (default `300s`). Supports in-app installation of `vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, and `openvino` backends from `ggml-org/llama.cpp` releases (Windows primary, with Linux/macOS asset matching).
    - **Remote Providers:** OpenAI-compatible routing for `openrouter`, `agnes`, and `gemini` (Google AI Studio) with live `/v1/models` browsing and per-model parameter intelligence.
@@ -41,7 +42,7 @@ Word Gremlin runs **local-first** with zero telemetry (see [docs/ARCHITECTURE.md
 6. **Theme-Synced Overlay, `.wgs` v1 Skins, Weather Pill & Live HSV Hue Cycling:**
    - Skins are distributed as single-file, memory-mapped `.wgs` v1 archives (`assets/skins/*.wgs`) served over the `wgs://` custom protocol with strict header, alignment, and CRC-32 validation.
    - Optional **MET Norway** weather pill cycles inside the chat-header marquee with monochrome SVG icons, an attached top-expanding 3-day forecast hood, and automatic startup + 15-minute background refresh.
-   - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 20`) and customizable in **Settings → Theme & Colors**.
+   - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 60`) and customizable in **Settings → Theme & Colors**.
 
 ## Privacy & Data Handling
 
@@ -59,7 +60,7 @@ Ensure **Rust 1.92+** (Edition 2024: `cargo`, `rustc`), **Node.js 24 LTS** (`npm
    ```powershell
    npm install
    ```
-2. **Build the local SQLite dictionary (`dict.db`) and FST lexicon index (`lexicon.fst`):**
+2. **Build the local SQLite dictionary (`dict.db`, `dict.db.zst`) and FST indexes (`lexicon.fst`, `phonetic.fst`):**
    ```powershell
    python scripts/app_scripts/build_dict_db.py --out-dir assets
    ```
@@ -85,43 +86,13 @@ python scripts/app_scripts/package_release.py
 Pass `--zip` to also generate `release/WordGremlin-v<version>-Portable.zip` and its matching `.sha256` checksum sidecar (`release/WordGremlin-v<version>-Portable.zip.sha256`), or `--include-model` to bundle the configured `.gguf` model. Release packaging automatically resets window coordinates, strips API keys, and enables `clipboard_watch` and `mcp.enabled` (with `hue_cycle`, `allow_web`, `tts.enabled`, and `auto_speak` defaulting to `false`).
 
 ### Hosting Static Assets (`assets-v1`) & Automated Windows Releases
-Large binary assets (`dict.db.zst`, `lexicon.fst`, `assets/pocket_tts/`, standalone Pocket TTS GGUF weights, and `assets/skins/*.wgs`) are gitignored and hosted outside Git history on the dedicated **`assets-v1`** GitHub Release. The [Windows Portable Release workflow](.github/workflows/release.yml) downloads the static bundle (`dict.db.zst`, `lexicon.fst`, `pocket_tts.zip` metadata/tokenizers/voice embeddings, and `skins.zip`), verifies their SHA-256 digests against `assets.sha256`, builds the app, and publishes a lightweight portable `.zip` without bundled model checkpoints—the app downloads only the selected Pocket TTS GGUF (`q8_0` or `q4_0`) on startup/selection.
+Large binary assets are gitignored and hosted outside Git history on the dedicated **`assets-v1`** GitHub Release as chunked archives (`lexical.zip`, `pocket_tts_bundle.zip`, `skins.zip`, optional `decision_models.zip`, and `assets.sha256`). The [Windows Portable Release workflow](.github/workflows/release.yml) downloads and SHA-256-verifies these bundles, builds the app, and publishes a lightweight portable `.zip` without bundled model checkpoints—the app fetches only the selected Pocket TTS GGUF (`q8_0` or `q4_0`) on startup/selection.
 
-1. **Stage the `assets-v1` upload bundle locally** (auto-quantizes `model.q8.gguf` and `model.q4.gguf` from local `model.safetensors` with SHA-256 hash-skip, packs `pocket_tts.zip` without model checkpoints, copies the 4 standalone `pocket_tts-*.gguf` files, packs `skins.zip`, and writes `assets.sha256` in `release/ci-assets/`):
-   ```powershell
-   python scripts/app_scripts/pack_ci_assets.py
-   ```
-2. **Create the `assets-v1` release (first time only):**
-   ```powershell
-   gh release create assets-v1 `
-     "release/ci-assets/dict.db.zst" `
-     "release/ci-assets/lexicon.fst" `
-     "release/ci-assets/pocket_tts.zip" `
-     "release/ci-assets/skins.zip" `
-     "release/ci-assets/pocket_tts-english_18m_refl_2026-10-q8.gguf" `
-     "release/ci-assets/pocket_tts-english_18m_refl_2026-10-q4.gguf" `
-     "release/ci-assets/pocket_tts-english_2026-10-q8.gguf" `
-     "release/ci-assets/pocket_tts-english_2026-10-q4.gguf" `
-     "release/ci-assets/assets.sha256" `
-     --title "Static Assets (assets-v1)" `
-     --notes "Pre-built dictionary, FST lexicon, Pocket TTS metadata/embeddings, standalone on-demand GGUF weights, and .wgs skins."
-   ```
-3. **Update one or more static assets later** (always re-run `pack_ci_assets.py` first so `assets.sha256` stays in sync; pass `--skip-quantize` when only updating skins or dictionary assets to skip Pocket TTS GGUF conversion):
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\app_scripts\pack_ci_assets.py --skip-quantize
-   .\scripts\app_scripts\upload_ci_assets.ps1
-   ```
-4. **Publish a Windows Portable Release via CI:**
-   - Bump version manifests (`python scripts/app_scripts/bump_version.py <version>`), commit, and push a version tag:
-     ```powershell
-     git tag v0.1.6
-     git push origin v0.1.6
-     ```
-   - Or trigger **Actions → Release (Windows Portable) → Run workflow** for a manual dry-run that uploads the portable `.zip` as a workflow artifact without creating a GitHub Release.
+For the canonical from-scratch asset rebuild, turnkey `assets-v1` sync, and automated release workflow (`cut_release.ps1` / `upload_ci_assets.ps1 -Pack -IfChanged`), see [CONTRIBUTING.md](CONTRIBUTING.md#from-scratch-asset-build--release-workflow). You can also trigger **Actions → Release (Windows Portable) → Run workflow** for a manual dry-run.
 
 ## Using Word Gremlin
 
-Copy any text (`Ctrl+C`) for instant offline spell/grammar checks in the Diff Bubble, press **`Ctrl+Shift+Space`** (or double-click the mascot) to open the Chat Drawer, and click **⚙** for Settings. For the full hotkey list, system tray menu, and troubleshooting, see [docs/REMEDIAL.md](docs/REMEDIAL.md#41-everyday-app-controls--system-tray) (or the illustrated [REMEDIAL.html](docs/REMEDIAL.html)). *(Note: because `llama-server` lazy-loads on demand, the first local reply warms up the model; subsequent replies in the same session are much faster.)*
+Copy any text (`Ctrl+C`) for instant offline spell/grammar checks in the Diff Bubble, press **`Ctrl+Shift+Space`** (or double-click the mascot) to open the Chat Drawer, press **`Ctrl+Shift+P`** to open Proofread Studio, and click **⚙** for Settings. For the full hotkey list, system tray menu, and troubleshooting, see [docs/REMEDIAL.md](docs/REMEDIAL.md#41-everyday-app-controls--system-tray) (or the illustrated [REMEDIAL.html](docs/REMEDIAL.html)). *(Note: because `llama-server` lazy-loads on demand, the first local reply warms up the model; subsequent replies in the same session are much faster.)*
 
 ## Documentation Map
 
@@ -130,20 +101,23 @@ Each document owns a single concern to avoid redundant copies:
 * **Onboarding & Troubleshooting (`REM-SPEC-001`):** [docs/REMEDIAL.md](docs/REMEDIAL.md) · [docs/REMEDIAL.html](docs/REMEDIAL.html) (plain-English Windows setup, controls, defaults, and troubleshooting)
 * **Architecture & Repo Layout:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/decisions/](docs/decisions/) (ADRs) · [docs/ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md)
 * **Configuration & Defaults:** [`config.default.json`](config.default.json) · [`mcp_servers.default.json`](mcp_servers.default.json) · [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
-* **Skin Pipeline & Specs:** [docs/HOW_TO_FILET_MIGNON.md](docs/HOW_TO_FILET_MIGNON.md) · [scripts/skin_tools/README.md](scripts/skin_tools/README.md) · [docs/WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [docs/specs/SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [docs/specs/SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md)
+* **Skin Pipeline & Specs:** [docs/HOW_TO_FILET_MIGNON.md](docs/HOW_TO_FILET_MIGNON.md) · [scripts/skin_tools/README.md](scripts/skin_tools/README.md) · [docs/WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [docs/specs/SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [docs/specs/SPEC-WG-PROOF-001.md](docs/specs/SPEC-WG-PROOF-001.md) · [docs/specs/SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md)
 * **Verification Gates & Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md#required-local-gates) · [AGENTS.md](AGENTS.md)
 * **Release History:** [RELEASE_NOTES.md](RELEASE_NOTES.md) · [CHANGELOG.md](CHANGELOG.md)
 
 ## Acknowledgments & Attribution
 
-* **Dictionary & Lexicon Data:** Compiled from [Kaikki.org](https://kaikki.org/) English Wiktionary JSONL (`tatuylonen/wiktextract`), licensed under **CC BY-SA 4.0** (separate from the MIT-licensed source code).
-* **Skin Art & Animation Pipeline:** Pixel-art skins (`assets/skins/*.wgs`) authored by Humiditron using **Google Gemini** (`gemini-nano-banana-2.1`, `gemini-omni-1.2-flash`), **Agnes AI** (`Agnes 2.5 Flash`), **GIMP 3**, `ffmpeg`, Pillow, and NumPy.
-* **Google & Google DeepMind Developers:** Thank you to the engineers and researchers behind Gemini, Antigravity, and the developer tools used to build Word Gremlin.
-* **Offline Neural TTS:** [Kyutai Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (`english_18m_refl_2026-10` and `100m-v2`, **CC BY 4.0** weights / **MIT** inference) via [`Humiditron/xn-ptts`](https://github.com/Humiditron/xn-ptts) (fork of `gradium-ai/xn-ptts`) & [`LaurentMazare/xn`](https://github.com/LaurentMazare/xn).
-* **Offline Grammar & Linting:** [Harper (`harper-core`)](https://github.com/automattic/harper) (**Apache-2.0**).
+Word Gremlin stands on the shoulders of an extraordinary open-source ecosystem—thank you to every maintainer and contributor behind these projects:
+
+* **Desktop Shell & Frontend:** [Tauri v2](https://github.com/tauri-apps/tauri) (`MIT OR Apache-2.0`), [Vite 8 / Rolldown](https://github.com/vitejs/vite) (`MIT`), [TypeScript](https://github.com/microsoft/TypeScript) (`Apache-2.0`), [`markdown-it-ts`](https://github.com/Simon-He95/markdown-it-ts) (`MIT`), and [Biome](https://github.com/biomejs/biome) / [Oxlint](https://github.com/oxc-project/oxc) / [ESLint](https://github.com/eslint/eslint) (`MIT / Apache-2.0`).
+* **Dictionary, Spellcheck & Offline Grammar:** [Kaikki.org](https://kaikki.org/) English Wiktionary JSONL via [`tatuylonen/wiktextract`](https://github.com/tatuylonen/wiktextract) (**CC BY-SA 4.0**, separate from MIT source code), [Harper (`harper-core`)](https://github.com/automattic/harper) (**Apache-2.0**), [BurntSushi `fst`](https://github.com/BurntSushi/fst) (**Unlicense/MIT**), and [`rusqlite`](https://github.com/rusqlite/rusqlite) / [SQLite](https://www.sqlite.org/) (**MIT** / Public Domain).
+* **Opt-In Neural Ranking & Tokenization:** [pyke `ort`](https://github.com/pykeio/ort) (**MIT OR Apache-2.0**), [Microsoft ONNX Runtime](https://github.com/microsoft/onnxruntime) (**MIT**), Hugging Face [`tokenizers`](https://github.com/huggingface/tokenizers), [`hf-hub`](https://github.com/huggingface/hf-hub), and [`safetensors`](https://github.com/huggingface/safetensors) (**Apache-2.0**).
+* **Offline Neural TTS & Audio:** [Kyutai Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (`english_18m_refl_2026-10` and `100m-v2`, **CC BY 4.0** weights / **MIT** inference) via [`Humiditron/xn-ptts`](https://github.com/Humiditron/xn-ptts) (fork of [`gradium-ai/xn-ptts`](https://github.com/gradium-ai/xn-ptts), **MIT OR Apache-2.0**) & [`LaurentMazare/xn`](https://github.com/LaurentMazare/xn) (**MIT OR Apache-2.0**), [Google SentencePiece](https://github.com/google/sentencepiece) (**Apache-2.0**), and [Symphonia](https://github.com/pdeljanov/Symphonia) (**MPL-2.0**).
+* **Core Rust Infrastructure:** [Tokio](https://github.com/tokio-rs/tokio) & [`tracing`](https://github.com/tokio-rs/tracing) (**MIT**), [Serde](https://github.com/serde-rs/serde) (**MIT OR Apache-2.0**), [Reqwest](https://github.com/seanmonstar/reqwest) & [Rustls](https://github.com/rustls/rustls) (**MIT OR Apache-2.0**), [Rayon](https://github.com/rayon-rs/rayon) (**MIT OR Apache-2.0**), [`arboard`](https://github.com/1Password/arboard) (**MIT OR Apache-2.0**), [`notify`](https://github.com/notify-rs/notify) (**CC0-1.0**), [`memmap2`](https://github.com/RazrFalcon/memmap2-rs) (**MIT OR Apache-2.0**), [`zstd-rs`](https://github.com/gyscos/zstd-rs) (**BSD-3-Clause / MIT**), [`zip`](https://github.com/zip-rs/zip) (**MIT**), [Microsoft `mimalloc`](https://github.com/microsoft/mimalloc) (**MIT**), and [`thiserror`](https://github.com/dtolnay/thiserror) / [`anyhow`](https://github.com/dtolnay/anyhow) (**MIT OR Apache-2.0**).
 * **Local LLM Runtime (Optional):** [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (**MIT**).
 * **Pandora Radio Protocol (`crates/gremlin-radio-mcp`):** Pure-Rust port of the `libpiano` Pandora JSON API and Blowfish-ECB C implementation from [`pianobar`](https://codeberg.org/purplesym/pianobar) (**MIT**).
 * **Weather & Geocoding (Optional):** [MET Norway (`api.met.no`)](https://api.met.no/) global weather forecasts (**CC BY 4.0**) and [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/) ZIP/city geocoding (**ODbL**).
+* **AI, Skin Art & Build Tooling:** Thank you to **Google & Google DeepMind** (Gemini & Antigravity), **Agnes AI** (`Agnes 2.5 Flash`), [GIMP 3](https://www.gimp.org/), [`ffmpeg`](https://ffmpeg.org/), [Pillow](https://github.com/python-pillow/Pillow), [NumPy](https://github.com/numpy/numpy), [OpenCV](https://github.com/opencv/opencv), [scikit-image](https://github.com/scikit-image/scikit-image), [Pydantic](https://github.com/pydantic/pydantic), and [Ruff](https://github.com/astral-sh/ruff).
 * **Full License & Dependency Notices:** See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Contributors

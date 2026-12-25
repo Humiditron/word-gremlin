@@ -1,5 +1,5 @@
 import { Icons } from "../icons";
-import { DisposableBag } from "../lifecycle";
+import { DisposableBag, ScopedTimer } from "../lifecycle";
 
 export type WorkbenchTab = "chat" | "proofread" | "bench" | "settings";
 
@@ -63,7 +63,7 @@ export class WorkbenchShell {
   private readonly radioTileBtn: HTMLButtonElement;
   private readonly radioPopoverEl: HTMLElement;
   private readonly radioMiniTrackBtn: HTMLButtonElement;
-  private radioHideTimer: number | null = null;
+  private readonly radioHideTimer = new ScopedTimer(this.bag);
   private radioPinned = false;
   private radioActive = false;
   private radioHovered = false;
@@ -140,10 +140,6 @@ export class WorkbenchShell {
   }
 
   public dispose(): void {
-    if (this.radioHideTimer !== null) {
-      window.clearTimeout(this.radioHideTimer);
-      this.radioHideTimer = null;
-    }
     this.bag.dispose();
   }
 
@@ -597,10 +593,7 @@ export class WorkbenchShell {
     if (!this.radioActive) {
       return;
     }
-    if (this.radioHideTimer !== null) {
-      window.clearTimeout(this.radioHideTimer);
-      this.radioHideTimer = null;
-    }
+    this.radioHideTimer.clear();
     this.radioPopoverEl.classList.remove("hidden");
   }
 
@@ -608,21 +601,14 @@ export class WorkbenchShell {
     if (this.radioPinned) {
       return;
     }
-    if (this.radioHideTimer !== null) {
-      window.clearTimeout(this.radioHideTimer);
-    }
-    this.radioHideTimer = window.setTimeout(() => {
-      this.radioHideTimer = null;
+    this.radioHideTimer.schedule(220, () => {
       this.radioPopoverEl.classList.add("hidden");
-    }, 220);
+    });
   }
 
   private hideRadioPopoverImmediate(): void {
     this.radioPinned = false;
-    if (this.radioHideTimer !== null) {
-      window.clearTimeout(this.radioHideTimer);
-      this.radioHideTimer = null;
-    }
+    this.radioHideTimer.clear();
     this.radioPopoverEl.classList.add("hidden");
   }
 
@@ -640,17 +626,16 @@ export class WorkbenchShell {
   }
 
   private bindGlobalShortcuts(): void {
-    this.bag.listen(window, "keydown", (ev: Event) => {
-      const kev = ev as KeyboardEvent;
+    this.bag.listen(window, "keydown", (kev) => {
       if (kev.key === "Escape" && this.radioPinned) {
         this.hideRadioPopoverImmediate();
       }
     });
-    this.bag.listen(window, "pointerdown", (ev: Event) => {
+    this.bag.listen(window, "pointerdown", (ev) => {
       if (!this.radioPinned) {
         return;
       }
-      const target = ev.target as Node | null;
+      const target = ev.target instanceof Node ? ev.target : null;
       if (
         target &&
         !this.radioPopoverEl.contains(target) &&
@@ -691,12 +676,11 @@ export class WorkbenchShell {
       this.handlers.onLayoutChange?.();
     };
 
-    this.bag.listen(handleEl, "mousedown", (ev: Event) => {
-      const mev = ev as MouseEvent;
+    this.bag.listen(handleEl, "mousedown", (mev) => {
       if (mev.button !== 0) {
         return;
       }
-      const target = mev.target as Node | null;
+      const target = mev.target instanceof Node ? mev.target : null;
       if (target && ignoreEls.some((el) => el.contains(target))) {
         return;
       }
@@ -708,8 +692,8 @@ export class WorkbenchShell {
       origLeft = rect.left;
       origTop = rect.top;
       this.handlers.onLayoutChange?.();
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
+      window.addEventListener("mousemove", onMove, { signal: this.bag.signal });
+      window.addEventListener("mouseup", onUp, { signal: this.bag.signal });
     });
   }
 }

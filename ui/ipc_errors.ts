@@ -46,3 +46,14 @@ export function fireAndLog(maybePromise: unknown, op: string): void {
     void maybePromise.catch((err: unknown) => logIpcError(op, err));
   }
 }
+
+/**
+ * Resolves an optional IPC call to `null` on failure while logging the
+ * underlying error so degraded startup never masks broken commands.
+ */
+export function optionalIpc<T>(promise: Promise<T>, op: string): Promise<T | null> {
+  return promise.catch((err: unknown) => {
+    logIpcError(op, err);
+    return null;
+  });
+}

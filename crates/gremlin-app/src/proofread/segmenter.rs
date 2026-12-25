@@ -1,10 +1,10 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:     segmenter.rs                          ||
-||  Abstract: Paragraph splitter & prose grader.    ||
-||  Date:     12/24/2026                            ||
-||  Author:   Humiditron and Gemini                 ||
+||  File:       segmenter.rs                        ||
+||  Abstract:   Paragraph splitter & prose grader.  ||
+||  Date:       12/24/2026                          ||
+||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */

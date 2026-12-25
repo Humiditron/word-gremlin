@@ -9,7 +9,7 @@ function readPackageVersion(): string | undefined {
     readFileSync(new URL("./package.json", import.meta.url), "utf-8"),
   );
   if (typeof raw === "object" && raw !== null && "version" in raw) {
-    const { version } = raw as { version?: unknown };
+    const version: unknown = Reflect.get(raw, "version");
     return typeof version === "string" && version.trim().length > 0 ? version.trim() : undefined;
   }
   return undefined;

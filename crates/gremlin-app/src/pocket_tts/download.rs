@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 use crate::config::{resolve_data_dir, resolve_repo_root};
+use crate::part_file::PartFileGuard;
 
 /// Zero-compression chunk archive containing `pocket_tts.zip` and all `pocket_tts-*.gguf` weights.
 pub const POCKET_TTS_BUNDLE_ASSET: &str = "pocket_tts_bundle.zip";
@@ -333,16 +334,11 @@ pub fn parse_release_gguf_entry_rel_path(entry_name: &str) -> Option<String> {
     let rest = entry_name.strip_prefix("pocket_tts-")?;
     let (ckpt, gguf_name) = if let Some(ckpt) = rest.strip_suffix("-q8.gguf") {
         (ckpt, WeightQuant::Q80.gguf_filename())
-    } else if let Some(ckpt) = rest.strip_suffix("-q4.gguf") {
-        (ckpt, WeightQuant::Q40.gguf_filename())
     } else {
-        return None;
+        let ckpt = rest.strip_suffix("-q4.gguf")?;
+        (ckpt, WeightQuant::Q40.gguf_filename())
     };
-    if ckpt.is_empty()
-        || ckpt.contains('/')
-        || ckpt.contains('\\')
-        || ckpt.contains("..")
-    {
+    if ckpt.is_empty() || ckpt.contains('/') || ckpt.contains('\\') || ckpt.contains("..") {
         return None;
     }
     Some(format!("languages/{ckpt}/{gguf_name}"))
@@ -414,6 +410,40 @@ fn stream_zip_chunk_to_file(
     Ok(())
 }
 
+fn write_verified_gguf_entry(
+    entry: &mut impl Read,
+    entry_name: &str,
+    part_path: &Path,
+    buf: &mut [u8],
+) -> Result<()> {
+    let mut out = std::fs::File::create(part_path)
+        .with_context(|| format!("cannot create {}", part_path.display()))?;
+    let mut header = [0u8; 4];
+    let mut header_len = 0usize;
+    loop {
+        let n = entry.read(buf)?;
+        if n == 0 {
+            break;
+        }
+        if header_len < GGUF_MAGIC.len() {
+            let take = (GGUF_MAGIC.len() - header_len).min(n);
+            header[header_len..header_len + take].copy_from_slice(&buf[..take]);
+            header_len += take;
+            if header_len == GGUF_MAGIC.len() && &header != GGUF_MAGIC {
+                anyhow::bail!(
+                    "Bundle entry '{entry_name}' is not a valid GGUF binary (bad magic header)"
+                );
+            }
+        }
+        out.write_all(&buf[..n])?;
+    }
+    if header_len < GGUF_MAGIC.len() {
+        anyhow::bail!("Bundle entry '{entry_name}' is truncated");
+    }
+    out.flush()?;
+    Ok(())
+}
+
 fn extract_ggufs_from_bundle_zip(zip_path: &Path, pocket_tts_root: &Path) -> Result<usize> {
     let file = std::fs::File::open(zip_path)
         .with_context(|| format!("cannot open {}", zip_path.display()))?;
@@ -439,39 +469,9 @@ fn extract_ggufs_from_bundle_zip(zip_path: &Path, pocket_tts_root: &Path) -> Res
         }
         let part_path = dest.with_extension("gguf.part");
         let _ = std::fs::remove_file(&part_path);
-        let extract_result = (|| -> Result<()> {
-            let mut out = std::fs::File::create(&part_path)
-                .with_context(|| format!("cannot create {}", part_path.display()))?;
-            let mut header = [0u8; 4];
-            let mut header_len = 0usize;
-            loop {
-                let n = entry.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                if header_len < GGUF_MAGIC.len() {
-                    let take = (GGUF_MAGIC.len() - header_len).min(n);
-                    header[header_len..header_len + take].copy_from_slice(&buf[..take]);
-                    header_len += take;
-                    if header_len == GGUF_MAGIC.len() && &header != GGUF_MAGIC {
-                        anyhow::bail!(
-                            "Bundle entry '{}' is not a valid GGUF binary (bad magic header)",
-                            entry.name()
-                        );
-                    }
-                }
-                out.write_all(&buf[..n])?;
-            }
-            if header_len < GGUF_MAGIC.len() {
-                anyhow::bail!("Bundle entry '{}' is truncated", entry.name());
-            }
-            out.flush()?;
-            Ok(())
-        })();
-        if let Err(err) = extract_result {
-            let _ = std::fs::remove_file(&part_path);
-            return Err(err);
-        }
+        let mut part_guard = PartFileGuard::new(part_path.clone());
+        let entry_name = entry.name().to_string();
+        write_verified_gguf_entry(&mut entry, &entry_name, &part_path, &mut buf)?;
         if dest.exists() {
             let _ = std::fs::remove_file(&dest);
         }
@@ -482,6 +482,7 @@ fn extract_ggufs_from_bundle_zip(zip_path: &Path, pocket_tts_root: &Path) -> Res
                 dest.display()
             )
         })?;
+        part_guard.defuse();
         extracted += 1;
     }
 
@@ -503,12 +504,9 @@ fn download_tts_bundle_and_extract(url: &str, pocket_tts_root: &Path) -> Result<
 
     let part_path = pocket_tts_root.join(".pocket_tts_bundle.zip.part");
     let _ = std::fs::remove_file(&part_path);
-    let result = (|| -> Result<usize> {
-        stream_zip_chunk_to_file(response, &part_path, POCKET_TTS_BUNDLE_ASSET)?;
-        extract_ggufs_from_bundle_zip(&part_path, pocket_tts_root)
-    })();
-    let _ = std::fs::remove_file(&part_path);
-    result
+    let _part_guard = PartFileGuard::new(part_path.clone());
+    stream_zip_chunk_to_file(response, &part_path, POCKET_TTS_BUNDLE_ASSET)?;
+    extract_ggufs_from_bundle_zip(&part_path, pocket_tts_root)
 }
 
 /// Resolves the local Pocket TTS GGUF checkpoint matching `quant`, or downloads
@@ -847,12 +845,16 @@ mod tests {
             let file = std::fs::File::create(&bundle_zip).expect("create bundle");
             let mut writer = zip::ZipWriter::new(file);
             let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-            writer.start_file("pocket_tts.zip", opts).expect("start inner");
+            writer
+                .start_file("pocket_tts.zip", opts)
+                .expect("start inner");
             writer.write_all(b"PK\x03\x04inner").expect("write inner");
             writer
                 .start_file("pocket_tts-english_18m_refl_2026-10-q8.gguf", opts)
                 .expect("start q8");
-            writer.write_all(b"GGUF\x03\x00\x00\x00payload").expect("write q8");
+            writer
+                .write_all(b"GGUF\x03\x00\x00\x00payload")
+                .expect("write q8");
             writer.finish().expect("finish bundle");
         }
 

@@ -17,8 +17,8 @@ use tauri::State;
 
 use crate::AppState;
 use crate::config::{
-    CycleSeconds, HueDegrees, MascotPosition, SaturationPercent, ThemeColorConfig, ValuePercent,
-    WindowOpacityPercent,
+    CycleSeconds, GlowIntensityPercent, HueDegrees, MascotPosition, SaturationPercent,
+    ThemeColorConfig, ValuePercent, WindowOpacityPercent,
 };
 use crate::skins::{LoadedSkin, SkinPreview};
 
@@ -242,7 +242,9 @@ pub async fn save_theme_color(
         cycle_seconds: CycleSeconds::new(settings.cycle_seconds.get()),
         border_glow_enabled: settings.border_glow_enabled,
         border_glow_custom: settings.border_glow_custom,
+        sync_theme_glow: settings.sync_theme_glow,
         border_glow_hue: HueDegrees::new(settings.border_glow_hue.get()),
+        border_glow_intensity: GlowIntensityPercent::new(settings.border_glow_intensity.get()),
         border_glow_cycle: settings.border_glow_cycle,
         border_glow_cycle_seconds: CycleSeconds::new(settings.border_glow_cycle_seconds.get()),
         transparency_enabled: settings.transparency_enabled,

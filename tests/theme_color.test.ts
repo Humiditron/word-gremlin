@@ -7,6 +7,7 @@ import {
   deriveThemePalette,
   glowHueToHex,
   hsvToHex,
+  ThemeColorController,
 } from "../ui/theme_color.ts";
 
 const HEX_RE = /^#[0-9a-f]{6}$/;
@@ -114,28 +115,33 @@ describe("theme_color", () => {
         applyWindowEffects({
           borderGlowEnabled: true,
           borderGlowColor: cyan,
+          borderGlowIntensity: 140,
           transparencyEnabled: true,
           windowOpacity: 72,
         });
         assert.equal(attrs.get("data-border-glow"), "on");
         assert.equal(props.get("--wb-glow-color"), cyan);
+        assert.equal(props.get("--wb-glow-intensity"), "1.40");
         assert.equal(attrs.get("data-window-transparency"), "on");
         assert.equal(props.get("--wb-window-alpha"), "72%");
 
-        // Solid theme-matched glow clears custom override and clamps low opacity to 35%
+        // Solid theme-matched glow clears custom override and clamps low opacity/intensity
         applyWindowEffects({
           borderGlowEnabled: true,
           borderGlowColor: null,
+          borderGlowIntensity: 0,
           transparencyEnabled: true,
           windowOpacity: 10,
         });
         assert.equal(attrs.get("data-border-glow"), "on");
         assert.equal(props.has("--wb-glow-color"), false);
+        assert.equal(props.get("--wb-glow-intensity"), "0.10");
         assert.equal(props.get("--wb-window-alpha"), "35%");
 
         applyWindowEffects({
           borderGlowEnabled: false,
           borderGlowColor: null,
+          borderGlowIntensity: 100,
           transparencyEnabled: false,
           windowOpacity: 85,
         });
@@ -143,6 +149,87 @@ describe("theme_color", () => {
         assert.equal(attrs.has("data-window-transparency"), false);
         assert.equal(props.size, 0);
       } finally {
+        if (prevDoc === undefined) {
+          delete (globalThis as { document?: unknown }).document;
+        } else {
+          (globalThis as { document?: unknown }).document = prevDoc;
+        }
+      }
+    });
+  });
+
+  describe("ThemeColorController", () => {
+    it("applies custom, default, and hue-cycle modes and cleans up timers on dispose", () => {
+      const props = new Map<string, string>();
+      const attrs = new Map<string, string>();
+      const prevDoc = (globalThis as { document?: unknown }).document;
+      (globalThis as { document?: unknown }).document = {
+        documentElement: {
+          setAttribute(name: string, val: string) {
+            attrs.set(name, val);
+          },
+          removeAttribute(name: string) {
+            attrs.delete(name);
+          },
+          style: {
+            setProperty(name: string, val: string) {
+              props.set(name, val);
+            },
+            removeProperty(name: string) {
+              props.delete(name);
+            },
+          },
+        },
+      };
+
+      const liveHues: number[] = [];
+      const ctrl = new ThemeColorController({
+        shouldSkipTick: () => true,
+        onLiveHue: (hue) => liveHues.push(hue),
+      });
+      try {
+        ctrl.apply({
+          hue_cycle: true,
+          custom_enabled: false,
+          hue: 120,
+          saturation: 78,
+          value: 90,
+          cycle_seconds: 20,
+          border_glow_enabled: true,
+          border_glow_custom: true,
+          sync_theme_glow: false,
+          border_glow_hue: 240,
+          border_glow_intensity: 100,
+          border_glow_cycle: true,
+          border_glow_cycle_seconds: 20,
+          transparency_enabled: true,
+          window_opacity: 80,
+        });
+        assert.deepEqual(liveHues, [120]);
+        assert.equal(attrs.get("data-border-glow"), "on");
+        assert.equal(props.get("--wb-window-alpha"), "80%");
+
+        ctrl.apply({
+          hue_cycle: false,
+          custom_enabled: false,
+          hue: 120,
+          saturation: 78,
+          value: 90,
+          cycle_seconds: 20,
+          border_glow_enabled: false,
+          border_glow_custom: false,
+          sync_theme_glow: true,
+          border_glow_hue: 240,
+          border_glow_intensity: 100,
+          border_glow_cycle: false,
+          border_glow_cycle_seconds: 20,
+          transparency_enabled: false,
+          window_opacity: 85,
+        });
+        assert.equal(props.has("--gremlin-bg"), false);
+        assert.equal(attrs.has("data-border-glow"), false);
+      } finally {
+        ctrl.dispose();
         if (prevDoc === undefined) {
           delete (globalThis as { document?: unknown }).document;
         } else {

@@ -215,7 +215,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point for staging Tier 1.5 ONNX decision models into assets/decision_models/."""
+    """Entry point for staging Tier 1.5 ONNX decision models into ``assets/decision_models/``.
+
+    Args:
+        argv: Optional CLI argument list (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        Process exit code (0 on success, 1 on failure).
+    """
     args = _build_parser().parse_args(argv)
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)

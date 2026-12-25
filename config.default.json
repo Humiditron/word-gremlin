@@ -28,6 +28,7 @@
   },
   "hotkey": "CommandOrControl+Shift+Space",
   "accept_hotkey": "CommandOrControl+Shift+A",
+  "hotkeys_enabled": true,
   "clipboard_watch": true,
   "auto_paste_on_accept": false,
   "bubble_auto_hide_seconds": 0,

@@ -28,7 +28,6 @@ import hashlib
 import importlib
 import json
 import os
-import re
 import shutil
 import struct
 import subprocess
@@ -40,6 +39,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from _skin_common import natural_frame_key
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 MAGIC = b"WGSKIN\x00\x01"
 HEADER_SIZE = 32
@@ -75,7 +77,6 @@ REQUIRED_STATES = (
 
 FORBIDDEN_CSS_TOKENS = ("http://", "https://", "//", "<script", "javascript:")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-_NUM_RE = re.compile(r"(\d+)")
 
 AssetTuple = tuple[str, int, bytes, bool]
 
@@ -93,12 +94,18 @@ class TocEntry:
     uncompressed_size: int
 
 
-def natural_frame_key(path: Path) -> tuple[int, str]:
-    """Sort frame filenames numerically when digits are present."""
-    match = _NUM_RE.search(path.stem)
-    if match:
-        return (int(match.group(1)), path.name)
-    return (sys.maxsize, path.name)
+class SkinManifestInput(BaseModel):
+    """Validated input schema for source ``manifest.json`` / ``skin.json`` files."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str | None = None
+    name: str | None = None
+    author: str | None = None
+    fps: int = Field(default=8, ge=1, le=60)
+    states: dict[str, Any]
+    anchors: dict[str, Any]
+    persona: dict[str, Any]
 
 
 def parse_png_ihdr(data: bytes, label: str) -> tuple[int, int, int]:
@@ -133,7 +140,14 @@ def parse_png_ihdr(data: bytes, label: str) -> tuple[int, int, int]:
 
 
 def validate_theme_css(css_text: str) -> None:
-    """Reject external URLs or script references in skin CSS."""
+    """Reject external URLs or script references in skin CSS.
+
+    Args:
+        css_text: Raw ``theme.css`` stylesheet text.
+
+    Raises:
+        ValueError: If any forbidden URL or script token is present.
+    """
     lower = css_text.lower()
     for token in FORBIDDEN_CSS_TOKENS:
         if token in lower:
@@ -192,7 +206,14 @@ def compress_zstd(raw: bytes, *, threads: int = 0) -> bytes:
 
 
 def decompress_zstd(compressed: bytes) -> bytes:
-    """Decompress Zstd bytes via ``compression.zstd``, ``zstandard``, or CLI."""
+    """Decompress Zstd bytes via ``compression.zstd``, ``zstandard``, or CLI.
+
+    Args:
+        compressed: Zstd-compressed byte payload.
+
+    Returns:
+        Decompressed raw bytes.
+    """
     try:
         from compression import zstd as std_zstd
 
@@ -227,7 +248,14 @@ def decompress_zstd(compressed: bytes) -> bytes:
 
 
 def validate_virtual_path(path: str) -> None:
-    """Validate that an archive virtual path is safe and within 256 UTF-8 bytes."""
+    """Validate that an archive virtual path is safe and within 256 UTF-8 bytes.
+
+    Args:
+        path: POSIX-style archive entry path.
+
+    Raises:
+        ValueError: If the path is empty, too long, absolute, or traverses parents.
+    """
     if not path or len(path.encode("utf-8")) > 256:
         raise ValueError(f"Invalid virtual path length: '{path}'")
     if path.startswith("/") or "\\" in path or ":" in path or ".." in path.split("/"):
@@ -235,7 +263,14 @@ def validate_virtual_path(path: str) -> None:
 
 
 def resolve_manifest_path(skin_dir: Path) -> Path:
-    """Locate ``manifest.json`` or legacy ``skin.json`` in ``skin_dir``."""
+    """Locate ``manifest.json`` or legacy ``skin.json`` in ``skin_dir``.
+
+    Args:
+        skin_dir: Root directory of the skin source tree.
+
+    Returns:
+        Path to the discovered manifest file.
+    """
     for name in ("manifest.json", "skin.json"):
         candidate = skin_dir / name
         if candidate.is_file():
@@ -244,7 +279,15 @@ def resolve_manifest_path(skin_dir: Path) -> Path:
 
 
 def resolve_frames_root(skin_dir: Path, frames_dir: Path | None) -> Path:
-    """Locate the directory containing per-state PNG subdirectories."""
+    """Locate the directory containing per-state PNG subdirectories.
+
+    Args:
+        skin_dir: Root directory of the skin source tree.
+        frames_dir: Optional explicit override directory for frame folders.
+
+    Returns:
+        Path to the resolved frames root directory.
+    """
     if frames_dir is not None:
         if not frames_dir.is_dir():
             raise NotADirectoryError(f"Frames directory not found: {frames_dir}")
@@ -256,7 +299,14 @@ def resolve_frames_root(skin_dir: Path, frames_dir: Path | None) -> Path:
 
 
 def sha256_bytes(data: bytes) -> str:
-    """Return lowercase hex SHA-256 digest of ``data``."""
+    """Return lowercase hex SHA-256 digest of ``data``.
+
+    Args:
+        data: Input byte payload.
+
+    Returns:
+        Lowercase 64-character hexadecimal SHA-256 digest.
+    """
     return hashlib.sha256(data).hexdigest()
 
 
@@ -347,7 +397,14 @@ def _read_voice_pack_zip(source: Path) -> tuple[bytes, dict[str, bytes]]:
 
 
 def load_verified_voice_pack(source: Path) -> list[AssetTuple]:
-    """Load and SHA-256 verify an expressive voice pack from a directory or zip."""
+    """Load and SHA-256 verify an expressive voice pack from a directory or zip.
+
+    Args:
+        source: Path to a voice-pack directory or ``.zip`` bundle.
+
+    Returns:
+        List of verified ``(vpath, kind, raw_bytes, allow_compress)`` asset tuples.
+    """
     if not source.exists():
         raise FileNotFoundError(f"Voice pack not found: {source}")
     if source.is_dir():
@@ -382,7 +439,15 @@ def load_verified_voice_pack(source: Path) -> list[AssetTuple]:
 def verify_expressive_voice_entries(
     wgs_path: Path, decoded: dict[str, bytes]
 ) -> tuple[bool, bool]:
-    """Verify bundled expressive voice manifest and SHA-256 digests."""
+    """Verify bundled expressive voice manifest and SHA-256 digests.
+
+    Args:
+        wgs_path: Archive path used in diagnostic messages.
+        decoded: Mapping of archive virtual paths to decompressed bytes.
+
+    Returns:
+        Tuple of ``(has_expressive_voice, has_fallback_18m)``.
+    """
     if "voice/voice_manifest.json" not in decoded:
         return False, False
     vm = json.loads(decoded["voice/voice_manifest.json"].decode("utf-8"))
@@ -430,7 +495,17 @@ def write_wgs_archive(
     *,
     codec_name: str = "zstd",
 ) -> tuple[int, int, int]:
-    """Write a 64-byte-aligned ``.wgs`` archive with header and EOF TOC."""
+    """Write a 64-byte-aligned ``.wgs`` archive with header and EOF TOC.
+
+    Args:
+        output_wgs: Destination ``.wgs`` file path.
+        flags: Archive feature flag bitmask.
+        assets: Ordered list of ``(vpath, kind, raw_bytes, allow_compress)`` tuples.
+        codec_name: Compression codec (``"zstd"`` or ``"raw"``).
+
+    Returns:
+        Tuple of ``(entry_count, raw_total_bytes, archive_file_bytes)``.
+    """
     use_zstd = codec_name == "zstd"
     output_wgs.parent.mkdir(parents=True, exist_ok=True)
     toc_entries: list[TocEntry] = []
@@ -499,7 +574,14 @@ def write_wgs_archive(
 
 
 def read_wgs_entries(wgs_path: Path) -> tuple[int, list[AssetTuple]]:
-    """Decode all entries from an existing ``.wgs`` archive for repacking."""
+    """Decode all entries from an existing ``.wgs`` archive for repacking.
+
+    Args:
+        wgs_path: Path to an existing ``.wgs`` archive.
+
+    Returns:
+        Tuple of ``(flags, assets)`` with all entries decompressed.
+    """
     data = wgs_path.read_bytes()
     magic, flags, entry_count, toc_offset, _toc_len = struct.unpack(
         "<8sIIQQ", data[:HEADER_SIZE]
@@ -530,7 +612,17 @@ def inject_voice_pack_into_wgs(
     *,
     codec_name: str = "zstd",
 ) -> dict[str, Any]:
-    """Repack an existing ``.wgs`` archive, replacing its optional voice bundle."""
+    """Repack an existing ``.wgs`` archive, replacing its optional voice bundle.
+
+    Args:
+        input_wgs: Source ``.wgs`` archive path.
+        output_wgs: Destination ``.wgs`` archive path.
+        voice_pack: Directory or ``.zip`` containing the verified expressive voice pack.
+        codec_name: Compression codec (``"zstd"`` or ``"raw"``).
+
+    Returns:
+        Summary dictionary containing skin metadata and archive byte counts.
+    """
     verify_wgs(input_wgs)
     old_flags, old_assets = read_wgs_entries(input_wgs)
     voice_assets = load_verified_voice_pack(voice_pack)
@@ -575,7 +667,15 @@ def inject_voice_pack_into_wgs(
 
 
 def resolve_voice_file(skin_dir: Path, skin_id: str) -> Path | None:
-    """Locate an optional standalone ``.safetensors`` voice file for a skin."""
+    """Locate an optional standalone ``.safetensors`` voice file for a skin.
+
+    Args:
+        skin_dir: Root directory of the skin source tree.
+        skin_id: Canonical skin identifier used to disambiguate filenames.
+
+    Returns:
+        Path to the standalone voice file, or ``None`` if absent.
+    """
     direct = skin_dir / "voice.safetensors"
     if direct.is_file():
         return direct
@@ -744,23 +844,34 @@ def pack_wgs(
     frames_dir: Path | None = None,
     voice_pack: Path | None = None,
 ) -> dict[str, Any]:
-    """Validate ``skin_dir``, pack into ``output_wgs``, and return summary metrics."""
+    """Validate ``skin_dir``, pack into ``output_wgs``, and return summary metrics.
+
+    Args:
+        skin_dir: Root directory containing manifest, frames, and optional assets.
+        output_wgs: Destination ``.wgs`` archive path.
+        codec_name: Compression codec (``"zstd"`` or ``"raw"``).
+        frames_dir: Optional explicit override directory for state frame folders.
+        voice_pack: Optional expressive voice pack directory or ``.zip``.
+
+    Returns:
+        Summary dictionary containing skin metadata and archive byte counts.
+    """
     if not skin_dir.is_dir():
         raise NotADirectoryError(f"Skin directory not found: {skin_dir}")
 
     manifest_src_path = resolve_manifest_path(skin_dir)
-    raw_manifest = json.loads(manifest_src_path.read_text(encoding="utf-8"))
-    skin_id = str(raw_manifest.get("id") or skin_dir.name).strip()
+    try:
+        parsed_manifest = SkinManifestInput.model_validate_json(
+            manifest_src_path.read_text(encoding="utf-8")
+        )
+    except ValidationError as exc:
+        raise ValueError(f"Invalid skin manifest {manifest_src_path}: {exc}") from exc
+
+    skin_id = (parsed_manifest.id or skin_dir.name).strip()
     if not skin_id or any(ch in skin_id for ch in ("/", "\\", "..")):
         raise ValueError(f"Invalid skin id: '{skin_id}'")
 
-    fps = int(raw_manifest.get("fps", 8))
-    if not (1 <= fps <= 60):
-        raise ValueError(f"Skin fps {fps} must be in 1..=60")
-
-    states_in = raw_manifest.get("states")
-    if not isinstance(states_in, dict):
-        raise TypeError(f"{manifest_src_path} missing 'states' object")
+    states_in = parsed_manifest.states
     for req in REQUIRED_STATES:
         if req not in states_in:
             raise ValueError(
@@ -780,17 +891,17 @@ def pack_wgs(
     manifest_v2 = {
         "schema_version": 2,
         "id": skin_id,
-        "name": str(raw_manifest.get("name") or skin_id),
-        "author": str(raw_manifest.get("author") or "Word Gremlin Core"),
+        "name": parsed_manifest.name or skin_id,
+        "author": parsed_manifest.author or "Word Gremlin Core",
         "frame_width": frame_w,
         "frame_height": frame_h,
-        "fps": fps,
+        "fps": parsed_manifest.fps,
         "voice_bundled": voice_bytes is not None,
         "expressive_voice_bundled": bool(expressive_assets),
         "theme_path": "theme.css" if theme_bytes is not None else None,
         "states": normalized_states,
-        "anchors": raw_manifest["anchors"],
-        "persona": raw_manifest["persona"],
+        "anchors": parsed_manifest.anchors,
+        "persona": parsed_manifest.persona,
     }
     manifest_bytes = (json.dumps(manifest_v2, indent=2) + "\n").encode("utf-8")
 
@@ -949,7 +1060,14 @@ def _verify_manifest_frames(
 
 
 def verify_wgs(wgs_path: Path) -> dict[str, Any]:
-    """Strictly verify a ``.wgs`` archive header, TOC, alignment, CRC-32, and manifest."""
+    """Strictly verify a ``.wgs`` archive header, TOC, alignment, CRC-32, and manifest.
+
+    Args:
+        wgs_path: Path to the ``.wgs`` archive to verify.
+
+    Returns:
+        Verification summary dictionary with skin metadata and entry counts.
+    """
     if not wgs_path.is_file():
         raise FileNotFoundError(f"WGS archive not found: {wgs_path}")
     data = wgs_path.read_bytes()

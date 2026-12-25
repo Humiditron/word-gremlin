@@ -20,17 +20,17 @@ __all__ = [
 import argparse
 import base64
 import json
-import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
+from _skin_common import atomic_write_bytes as _atomic_write_bytes
+from _skin_common import load_gemini_api_key
 
 MODEL_ID = "gemini-omni-1.2-flash"
 API_VERSION = "v1beta"
@@ -113,59 +113,6 @@ STATE_SPECS: dict[str, dict[str, Any]] = {
         ),
     },
 }
-
-
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(data)
-            tmp_path = Path(tmp.name)
-        os.replace(tmp_path, path)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def load_gemini_api_key(work_root: Path) -> str:
-    """Load ``GEMINI_API_KEY`` strictly from ``work_root/.env`` (never ``os.environ``).
-
-    Args:
-        work_root: Base ``work/`` directory containing the ``.env`` file.
-
-    Returns:
-        Non-empty API key string.
-
-    Raises:
-        FileNotFoundError: If ``work_root/.env`` is missing.
-        ValueError: If ``GEMINI_API_KEY`` is missing or empty in ``.env``.
-    """
-    env_path = work_root / ".env"
-    if not env_path.is_file():
-        raise FileNotFoundError(
-            f"FAIL: {env_path} not found (keys are loaded strictly from work/.env)."
-        )
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].strip()
-        if "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        if key.strip() == "GEMINI_API_KEY":
-            cleaned = val.strip().strip('"').strip("'")
-            if cleaned:
-                return cleaned
-    raise ValueError(f"FAIL: GEMINI_API_KEY missing or empty in {env_path}.")
 
 
 def build_state_prompt(

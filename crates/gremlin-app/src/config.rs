@@ -202,6 +202,31 @@ impl ValuePercent {
     }
 }
 
+/// Validated border glow intensity percentage (`10..=200`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GlowIntensityPercent(u8);
+
+impl GlowIntensityPercent {
+    /// Clamps `intensity` to `10..=200`.
+    #[must_use]
+    pub const fn new(intensity: u8) -> Self {
+        if intensity < 10 {
+            Self(10)
+        } else if intensity > 200 {
+            Self(200)
+        } else {
+            Self(intensity)
+        }
+    }
+
+    /// Returns the underlying glow intensity percentage.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
 /// Validated window opacity percentage (`35..=100`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -321,6 +346,14 @@ const fn default_window_opacity() -> WindowOpacityPercent {
     WindowOpacityPercent::new(85)
 }
 
+const fn default_glow_intensity() -> GlowIntensityPercent {
+    GlowIntensityPercent::new(100)
+}
+
+const fn default_sync_theme_glow() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThemeColorConfig {
     #[serde(default)]
@@ -339,8 +372,12 @@ pub struct ThemeColorConfig {
     pub border_glow_enabled: bool,
     #[serde(default)]
     pub border_glow_custom: bool,
+    #[serde(default = "default_sync_theme_glow")]
+    pub sync_theme_glow: bool,
     #[serde(default = "default_theme_hue")]
     pub border_glow_hue: HueDegrees,
+    #[serde(default = "default_glow_intensity")]
+    pub border_glow_intensity: GlowIntensityPercent,
     #[serde(default)]
     pub border_glow_cycle: bool,
     #[serde(default = "default_theme_cycle_seconds")]
@@ -362,7 +399,9 @@ impl Default for ThemeColorConfig {
             cycle_seconds: default_theme_cycle_seconds(),
             border_glow_enabled: false,
             border_glow_custom: false,
+            sync_theme_glow: default_sync_theme_glow(),
             border_glow_hue: default_theme_hue(),
+            border_glow_intensity: default_glow_intensity(),
             border_glow_cycle: false,
             border_glow_cycle_seconds: default_theme_cycle_seconds(),
             transparency_enabled: false,
@@ -929,6 +968,8 @@ pub struct AppConfig {
     pub hotkey: String,
     #[serde(default = "default_accept_hotkey")]
     pub accept_hotkey: String,
+    #[serde(default = "default_true")]
+    pub hotkeys_enabled: bool,
     pub clipboard_watch: bool,
     pub auto_paste_on_accept: bool,
     #[serde(default)]

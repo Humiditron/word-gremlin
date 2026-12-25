@@ -1,33 +1,28 @@
-# Word Gremlin v0.1.6 Release Notes
+# Word Gremlin v1.0.0 Release Notes
 
-**Word Gremlin v0.1.6** switches Pocket TTS to **GGUF-only (`Q8_0` / `Q4_0`)** on-demand model downloads, ships a zero-arg video-to-skin build pipeline with clickable 3× animation previews in Settings, completes a full-stack 18-pillar code audit across Rust, TypeScript, and Python, and introduces the paired `REM-SPEC-001` operator handbook.
+**Word Gremlin v1.0.0** is the first major release, introducing the **Four-Stage Spellchecking & Context-Aware Ranking Pipeline**, **Proofread Studio** inside the unified floating **Workbench Shell** (`Ctrl+Shift+P`), unified zero-emoji profile-themed UI chrome, turnkey release and CI asset automation, and a full-stack 18-pillar code audit across Rust, TypeScript, Python, and PowerShell.
 
-For exhaustive technical changes, see [`CHANGELOG.md`](CHANGELOG.md#016---2026-12-23).
+For exhaustive technical changes, see [`CHANGELOG.md`](CHANGELOG.md#100---2026-12-25).
 
 ## New
 
-- **On-Demand Pocket TTS GGUF Downloads:** On startup or when switching between `18m-refl` (`LT`), `100m-v2` (`HQ`), `q8_0`, and `q4_0`, Word Gremlin fetches only the selected GGUF checkpoint from `assets-v1` (with live download progress, `GGUF` magic-header validation, and atomic `.gguf.part` writes).
-- **Zero-Arg Video-to-Skin Pipeline & ECC Self-Alignment:** `scripts/app_scripts/build_skins.py` automates keyframe extraction, resumable Agnes B&W matting, per-state Frame-1 ECC self-alignment (`align_frames.py --self-align`), alpha clamping, 12-bit RGB444 Bayer dithering, and `.wgs` packing.
-- **Clickable 3× Action Demo Labels:** Clicking any animation speed label in **Settings → Animation Speeds** previews that mascot action three times before returning to `idle`.
-- **Illustrated `REM-SPEC-001` Operator Handbook:** Added [`docs/REMEDIAL.html`](docs/REMEDIAL.html) (zero-JS visual companion with 3 inline SVG diagrams) paired 1:1 with [`docs/REMEDIAL.md`](docs/REMEDIAL.md).
+- **Four-Stage Spellchecking & Opt-In Context Ranking:** Combines Double-Metaphone phonetic indexing (`phonetic.fst`), staggered ANSI QWERTY-weighted OSA edit distance, split-word recovery (`alot` → `a lot`), `entries.short_gloss` dictionary definitions, a Stage 2 Early-Exit Margin Gate, optional Stage 3 glossed ONNX context ranking (`proofread.smart_ranking.enabled`, `0 B` retained when off), and Stage 4 log-space score fusion (`AutoCorrect` / `Suggest` / `Retain`).
+- **Proofread Studio & Unified Workbench Shell (`Ctrl+Shift+P`):** Consolidates Chat, Proofread Studio (`Edit` / `Diff` / `Preview`, Triage Deck with inline Custom Write-In, Pocket TTS Read Aloud, drag-and-drop, Save As, Apply & Save / Apply & Copy), Bench, and Settings into a single floating Workbench with format-agnostic prose-vs-code grading, cancellable paragraph-gated LLM Deep Pass, clipboard auto-escalation (`> 250 chars`), and `.wgb` atomic crash recovery.
+- **Profile-Themed Chrome & Busy-State Feedback:** Standardized monochrome SVG controls, profile-bound `--gremlin-*` buttons/progress bars, inline Custom Write-In in the quick-fix bubble, and the `blocks-shuffle-3` animated SVG spinner.
 
 ## Improved
 
-- **Much Smaller Portable Releases:** Portable bundles and `pocket_tts.zip` (`~62.5 MiB`) now contain only metadata, tokenizers, license, and `.safetensors` voice embeddings—no bundled `model.safetensors` or `*.gguf` weights.
-- **Full-Stack Quality & Lifecycle Hardening:** Resolved all new Clippy ratchets, 200 strict TypeScript boolean-expression diagnostics, and Python 3.14 boundary-parsing/timeout checks across the workspace, and tracked background async `JoinHandle`s in `AppState` for clean shutdown.
-- **Single-Source-of-Truth Documentation:** Deduplicated overlapping docs across `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `docs/`, and `.agents/`.
+- **Full-Stack Quality, Concurrency & Lifecycle Hardening:** Completed strict-plus TypeScript/Vite 8, Rust Edition 2024 (`PartFileGuard` RAII downloads, `JoinSet` async task supervision, explicit Clippy ratchets), and Python 3.14 / PowerShell (`_app_common.py`, `_skin_common.py`, Pydantic v2 manifest boundaries) audits with zero lint or type-check errors.
+- **Turnkey CI Asset & Release Automation:** `upload_ci_assets.ps1 -Pack -IfChanged` (with optional `-SyncDecisionModels`) now backs both `cut_release.ps1` and `.githooks/pre-push` as a single checksum-gated asset pipeline.
 
 ## Upgrade Notes
 
-- **Hosting `assets-v1`:** Run `python scripts/app_scripts/pack_ci_assets.py` (or `--skip-quantize` when only updating skins/dictionary) and upload via `.\scripts\app_scripts\upload_ci_assets.ps1`.
-- **`tts.quant` Setting:** Valid values are strictly `"q8_0"` (default) and `"q4_0"` (`"f32"` has been removed).
+- **Static `assets-v1` Bundles:** CI releases now consume chunked archives (`lexical.zip`, `pocket_tts_bundle.zip`, `skins.zip`, optional `decision_models.zip`, and `assets.sha256`). See [CONTRIBUTING.md](CONTRIBUTING.md#from-scratch-asset-build--release-workflow) for the turnkey sync and release commands.
+- **Smart Ranking Default:** Stage 3 ONNX context ranking is strictly opt-in (`proofread.smart_ranking.enabled: false` by default) and retains zero memory when disabled.
 
-## Supported Artifacts & Verification
+## Supported Artifacts
 
-- **Portable Windows Release:** Built via `python scripts/app_scripts/package_release.py --zip` or `.github/workflows/release.yml` (`release/WordGremlin-v0.1.6-Portable.zip` + `.sha256` sidecar).
-- **Verified Local Gates:** Rust (`cargo fmt`, `clippy -D warnings`, `170/170` tests), TypeScript (`biome`, `oxlint`, `tsc --noEmit`, `eslint`, `vite build`, `24/24` tests, `66/66` IPC commands), and Python (`ruff`, `ty`, `pyright`, `27/27` tests).
-
----
+- **Portable Windows Release:** Built via `python scripts/app_scripts/package_release.py --zip` or `.github/workflows/release.yml` (`release/WordGremlin-v1.0.0-Portable.zip` + `.sha256` sidecar).
 
 ## Contributors
 - **Humiditron**

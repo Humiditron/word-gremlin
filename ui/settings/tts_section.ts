@@ -1,3 +1,4 @@
+import { LatestRequestGate } from "../lifecycle";
 import type { TtsDownloadProgress, TtsParamOverrides, TtsStatus, TtsVoiceOption } from "../types";
 import {
   type ConfigHandlers,
@@ -72,7 +73,7 @@ export class TtsSection {
     eos_threshold: false,
   };
   private bodyEl: HTMLDivElement;
-  private saveReqSeq = 0;
+  private readonly saveGate = new LatestRequestGate();
   private loading = false;
   private saving = false;
 
@@ -583,20 +584,20 @@ export class TtsSection {
   }
 
   private async persistTtsSettings(): Promise<void> {
-    const seq = ++this.saveReqSeq;
+    const seq = this.saveGate.next();
     this.saving = true;
     this.syncBusyState();
     try {
       const next = await this.saveCurrentTtsSettings();
-      if (seq === this.saveReqSeq) {
+      if (this.saveGate.isCurrent(seq)) {
         this.setTtsStatus(next);
       }
     } catch (err) {
-      if (seq === this.saveReqSeq) {
+      if (this.saveGate.isCurrent(seq)) {
         this.ttsStatusEl.textContent = `TTS error: ${String(err)}`;
       }
     } finally {
-      if (seq === this.saveReqSeq) {
+      if (this.saveGate.isCurrent(seq)) {
         this.saving = false;
         this.syncBusyState();
       }

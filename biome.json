@@ -52,7 +52,7 @@
         "useNamingConvention": {
           "level": "error",
           "options": {
-            "strictCase": false,
+            "strictCase": true,
             "conventions": [
               {
                 "selector": {

@@ -6,6 +6,7 @@ line-length = 88
 
 [tool.ruff.format]
 quote-style = "double"
+line-ending = "lf"
 docstring-code-format = true
 
 [tool.ruff.lint]
@@ -43,10 +44,11 @@ max-statements = 40
 
 [tool.ty.environment]
 python-version = "3.14"
+extra-paths = ["scripts/app_scripts", "scripts/skin_tools/scripts"]
 
 [[tool.ty.overrides]]
 include = [
-  "scripts/skin_tools/**/*.py",
+  "scripts/skin_tools/gimp_plugins/**/*.py",
 ]
 
 [tool.ty.overrides.rules]
@@ -58,4 +60,4 @@ venvPath = "."
 venv = ".venv"
 include = ["scripts/app_scripts", "scripts/skin_tools/scripts", "tests/python"]
 exclude = ["scripts/skin_tools/gimp_plugins", "work", "target", "dist", "node_modules"]
-extraPaths = ["scripts/skin_tools/scripts"]
+extraPaths = ["scripts/app_scripts", "scripts/skin_tools/scripts"]

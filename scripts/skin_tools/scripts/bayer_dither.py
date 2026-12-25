@@ -83,12 +83,26 @@ def build_bayer_matrix(size: int) -> np.ndarray:
 
 
 def srgb_to_linear(c: np.ndarray) -> np.ndarray:
-    """Convert normalized sRGB ``[0, 1]`` values to linear light."""
+    """Convert normalized sRGB ``[0, 1]`` values to linear light.
+
+    Args:
+        c: Array of normalized sRGB values in ``[0, 1]``.
+
+    Returns:
+        Array of linear-light values with the same shape.
+    """
     return np.where(c <= 0.04045, c / 12.92, np.power((c + 0.055) / 1.055, 2.4))
 
 
 def linear_to_srgb(c: np.ndarray) -> np.ndarray:
-    """Convert linear light ``[0, 1]`` values to sRGB ``[0, 1]``."""
+    """Convert linear light ``[0, 1]`` values to sRGB ``[0, 1]``.
+
+    Args:
+        c: Array of linear-light values.
+
+    Returns:
+        Array of clipped sRGB values in ``[0, 1]``.
+    """
     clipped = np.clip(c, 0.0, 1.0)
     return np.where(
         clipped <= 0.0031308,

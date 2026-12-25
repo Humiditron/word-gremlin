@@ -84,11 +84,12 @@ From a clean `dev` branch, run `cut_release.ps1` to bump the version across all 
 Manual CI asset staging/upload (or skipping the pre-push hook for a one-off tag push):
 
 ```powershell
-# Optional: sync local Tier 1.5 ONNX model repos into assets/decision_models/
-.\.venv\Scripts\python.exe scripts/app_scripts/fetch_decision_assets.py
+# Turnkey pack + upload only when assets.sha256 changed (add -SyncDecisionModels to refresh ONNX repos)
+.\scripts\app_scripts\upload_ci_assets.ps1 -Pack -IfChanged
 
+# Or stage locally without uploading (add --sync-decision-models to fetch/update assets/decision_models/)
 .\.venv\Scripts\python.exe scripts/app_scripts/pack_ci_assets.py
-.\scripts\app_scripts\upload_ci_assets.ps1
+
 # Bypass pre-push hook on a single push if needed:
 git push --no-verify origin vX.Y.Z
 ```

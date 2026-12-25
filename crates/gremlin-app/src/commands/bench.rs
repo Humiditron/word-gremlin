@@ -18,14 +18,26 @@ use std::time::Instant;
 use serde::Serialize;
 use tauri::State;
 
+use std::path::Path;
+use std::sync::Mutex;
+
 use crate::AppState;
 use crate::commands::tts::active_skin_voice_info;
-use crate::config::{LlmConfig, TtsConfig};
+use crate::config::{
+    LlmConfig, TtsConfig, resolve_data_dir, resolve_onnx_runtime_dir, resolve_onnx_runtime_dll_path,
+};
 use crate::expressive_tts::manifest::VoiceManifest;
 use crate::expressive_tts::tags::parse_tagged_stream;
-use crate::sidecar::LlmReplyMetrics;
-use crate::skins::ExpressiveVoicePackBytes;
-use crate::tts::{SpeakContext, TtsError, TtsStreamEvent, TtsSupervisor};
+use crate::proofread::decision::{
+    DecisionKind, DecisionModelKind, DecisionOption, DecisionRequest,
+};
+use crate::proofread::{
+    CancelToken, ProofreadSessionState, decision_models_root, ensure_onnx_runtime_installed,
+    model_dir_for, resolve_model_kind,
+};
+use crate::sidecar::{ChatReply, LlmReplyMetrics};
+use crate::skins::{ExpressiveVoicePackBytes, SkinVoiceParams};
+use crate::tts::{CustomVoiceSource, SpeakContext, TtsError, TtsStreamEvent, TtsSupervisor};
 
 const EXPRESSIVE_BENCH_SCRIPT: &str = "\
 [<excited 80%, happy 20%> Whoa, that actually compiled on the first try!]
@@ -473,6 +485,225 @@ fn summarize_prosody_tags(raw_tts_text: &str) -> (usize, String) {
 /// # Errors
 ///
 /// Returns an error if TTS is disabled, skin/voice loading fails, or synthesis fails.
+struct TtsBenchEnv {
+    active_skin: String,
+    skin_default_voice: Option<String>,
+    voice_params: Option<SkinVoiceParams>,
+    custom_voices: Vec<(String, CustomVoiceSource)>,
+    expressive_pack: Option<ExpressiveVoicePackBytes>,
+    tts_cfg: TtsConfig,
+    play_audio: bool,
+}
+
+impl TtsBenchEnv {
+    fn speak_context<'a>(&'a self, cfg: &'a TtsConfig) -> SpeakContext<'a> {
+        SpeakContext {
+            cfg,
+            active_skin: &self.active_skin,
+            skin_default_voice: self.skin_default_voice.as_deref(),
+            voice_params: self.voice_params.as_ref(),
+            custom_voices: &self.custom_voices,
+            expressive_pack: self.expressive_pack.as_ref(),
+        }
+    }
+}
+
+fn run_tts_bench_q8_vs_q4(
+    supervisor: &TtsSupervisor,
+    env: &TtsBenchEnv,
+    on_event: &tauri::ipc::Channel<BenchEvent>,
+    suite_t0: Instant,
+    row_count: &mut usize,
+) -> Result<BenchSummary, String> {
+    let mut last_cancelled = false;
+    for (q_idx, quant) in ["q8_0", "q4_0"].iter().enumerate() {
+        let mut q_cfg = env.tts_cfg.clone();
+        q_cfg.expressive_enabled = true;
+        q_cfg.quant = (*quant).to_string();
+        q_cfg.randomize_seed = false;
+        let q_ctx = env.speak_context(&q_cfg);
+        // Skip remaining quantizations once cancelled.
+        last_cancelled = last_cancelled
+            || run_quant_cold_warm_pair(
+                supervisor,
+                &q_ctx,
+                q_idx,
+                quant,
+                env.play_audio,
+                on_event,
+                row_count,
+            )?;
+    }
+    Ok(BenchSummary {
+        suite: "tts-q8-vs-q4".to_string(),
+        total_ms: suite_t0.elapsed().as_millis() as u64,
+        cancelled: last_cancelled,
+        row_count: *row_count,
+    })
+}
+
+fn run_tts_bench_expressive(
+    supervisor: &TtsSupervisor,
+    env: &TtsBenchEnv,
+    on_event: &tauri::ipc::Channel<BenchEvent>,
+    suite_t0: Instant,
+    row_count: &mut usize,
+) -> Result<BenchSummary, String> {
+    let active_quant = if env.tts_cfg.quant.to_ascii_lowercase().starts_with("q4") {
+        "q4_0"
+    } else {
+        "q8_0"
+    };
+    let mut emo_cfg = env.tts_cfg.clone();
+    emo_cfg.expressive_enabled = true;
+    emo_cfg.randomize_seed = false;
+    let emo_ctx = env.speak_context(&emo_cfg);
+
+    send_progress(
+        on_event,
+        "Pass 1/3",
+        &format!(
+            "Emotional Cold ({}, {active_quant}, FX: {})",
+            env.active_skin, env.tts_cfg.dsp_profile
+        ),
+    );
+    let cold = run_tts_pass(
+        supervisor,
+        EXPRESSIVE_BENCH_SCRIPT,
+        &emo_ctx,
+        env.play_audio,
+        on_event,
+    )?;
+    emit_row(
+        on_event,
+        row_count,
+        "Emotional Cold",
+        tts_cols("Emotional Cold", active_quant, &cold),
+        Some(format!(
+            "skin={}, dsp={}",
+            env.active_skin, env.tts_cfg.dsp_profile
+        )),
+    );
+    if cold.cancelled {
+        return Ok(BenchSummary {
+            suite: "tts".to_string(),
+            total_ms: suite_t0.elapsed().as_millis() as u64,
+            cancelled: true,
+            row_count: *row_count,
+        });
+    }
+
+    send_progress(
+        on_event,
+        "Pass 2/3",
+        "Emotional Warm (PromptCache hit, silent)",
+    );
+    let warm = run_tts_pass(
+        supervisor,
+        EXPRESSIVE_BENCH_SCRIPT,
+        &emo_ctx,
+        false,
+        on_event,
+    )?;
+    emit_row(
+        on_event,
+        row_count,
+        "Emotional Warm",
+        tts_cols("Emotional Warm", active_quant, &warm),
+        Some("PromptCache hit".to_string()),
+    );
+    if warm.cancelled {
+        return Ok(BenchSummary {
+            suite: "tts".to_string(),
+            total_ms: suite_t0.elapsed().as_millis() as u64,
+            cancelled: true,
+            row_count: *row_count,
+        });
+    }
+
+    let mut neutral_cfg = env.tts_cfg.clone();
+    neutral_cfg.expressive_enabled = false;
+    neutral_cfg.randomize_seed = false;
+    let neutral_ctx = env.speak_context(&neutral_cfg);
+    send_progress(on_event, "Pass 3/3", "Neutral / Normal Mode (SeedOnly)");
+    let neutral = run_tts_pass(
+        supervisor,
+        EXPRESSIVE_BENCH_SCRIPT,
+        &neutral_ctx,
+        false,
+        on_event,
+    )?;
+    emit_row(
+        on_event,
+        row_count,
+        "Neutral (Normal)",
+        tts_cols("Neutral (Normal)", active_quant, &neutral),
+        Some("Same model, SeedOnly neutral anchor".to_string()),
+    );
+    Ok(BenchSummary {
+        suite: "tts".to_string(),
+        total_ms: suite_t0.elapsed().as_millis() as u64,
+        cancelled: neutral.cancelled,
+        row_count: *row_count,
+    })
+}
+
+fn run_tts_bench_normal(
+    supervisor: &TtsSupervisor,
+    env: &TtsBenchEnv,
+    on_event: &tauri::ipc::Channel<BenchEvent>,
+    suite_t0: Instant,
+    row_count: &mut usize,
+) -> Result<BenchSummary, String> {
+    let ctx = env.speak_context(&env.tts_cfg);
+    send_progress(
+        on_event,
+        "Pass 1/2",
+        &format!("Normal TTS Cold ({})", env.active_skin),
+    );
+    let cold = run_tts_pass(
+        supervisor,
+        EXPRESSIVE_BENCH_SCRIPT,
+        &ctx,
+        env.play_audio,
+        on_event,
+    )?;
+    emit_row(
+        on_event,
+        row_count,
+        "Normal Cold",
+        tts_cols("Normal Cold", &env.tts_cfg.quant, &cold),
+        Some(format!(
+            "skin={}, dsp={}",
+            env.active_skin, env.tts_cfg.dsp_profile
+        )),
+    );
+    if cold.cancelled {
+        return Ok(BenchSummary {
+            suite: "tts".to_string(),
+            total_ms: suite_t0.elapsed().as_millis() as u64,
+            cancelled: true,
+            row_count: *row_count,
+        });
+    }
+
+    send_progress(on_event, "Pass 2/2", "Normal TTS Warm (silent)");
+    let warm = run_tts_pass(supervisor, EXPRESSIVE_BENCH_SCRIPT, &ctx, false, on_event)?;
+    emit_row(
+        on_event,
+        row_count,
+        "Normal Warm",
+        tts_cols("Normal Warm", &env.tts_cfg.quant, &warm),
+        None,
+    );
+    Ok(BenchSummary {
+        suite: "tts".to_string(),
+        total_ms: suite_t0.elapsed().as_millis() as u64,
+        cancelled: warm.cancelled,
+        row_count: *row_count,
+    })
+}
+
 #[tauri::command]
 pub async fn bench_run_tts(
     state: State<'_, AppState>,
@@ -500,11 +731,18 @@ pub async fn bench_run_tts(
     let _ = on_event.send(BenchEvent::Environment { hw: Box::new(hw) });
 
     let supervisor = Arc::clone(&state.tts);
+    let env = TtsBenchEnv {
+        active_skin,
+        skin_default_voice,
+        voice_params,
+        custom_voices,
+        expressive_pack,
+        tts_cfg,
+        play_audio,
+    };
     tokio::task::spawn_blocking(move || {
         let suite_t0 = Instant::now();
         let mut row_count = 0usize;
-        let has_expressive = expressive_pack.is_some();
-
         emit_header(
             &on_event,
             &[
@@ -518,205 +756,12 @@ pub async fn bench_run_tts(
                 "Chunks",
             ],
         );
-
-        if has_expressive && compare_q40 {
-            let mut last_cancelled = false;
-            for (q_idx, quant) in ["q8_0", "q4_0"].iter().enumerate() {
-                let mut q_cfg = tts_cfg.clone();
-                q_cfg.expressive_enabled = true;
-                q_cfg.quant = (*quant).to_string();
-                q_cfg.randomize_seed = false;
-                let q_ctx = SpeakContext {
-                    cfg: &q_cfg,
-                    active_skin: &active_skin,
-                    skin_default_voice: skin_default_voice.as_deref(),
-                    voice_params: voice_params.as_ref(),
-                    custom_voices: &custom_voices,
-                    expressive_pack: expressive_pack.as_ref(),
-                };
-                // Skip remaining quantizations once cancelled.
-                last_cancelled = last_cancelled
-                    || run_quant_cold_warm_pair(
-                        &supervisor,
-                        &q_ctx,
-                        q_idx,
-                        quant,
-                        play_audio,
-                        &on_event,
-                        &mut row_count,
-                    )?;
-            }
-            return Ok(BenchSummary {
-                suite: "tts-q8-vs-q4".to_string(),
-                total_ms: suite_t0.elapsed().as_millis() as u64,
-                cancelled: last_cancelled,
-                row_count,
-            });
-        }
-
-        if has_expressive {
-            let active_quant = if tts_cfg.quant.to_ascii_lowercase().starts_with("q4") {
-                "q4_0"
-            } else {
-                "q8_0"
-            };
-            let mut emo_cfg = tts_cfg.clone();
-            emo_cfg.expressive_enabled = true;
-            emo_cfg.randomize_seed = false;
-            let emo_ctx = SpeakContext {
-                cfg: &emo_cfg,
-                active_skin: &active_skin,
-                skin_default_voice: skin_default_voice.as_deref(),
-                voice_params: voice_params.as_ref(),
-                custom_voices: &custom_voices,
-                expressive_pack: expressive_pack.as_ref(),
-            };
-
-            send_progress(
-                &on_event,
-                "Pass 1/3",
-                &format!(
-                    "Emotional Cold ({active_skin}, {active_quant}, FX: {})",
-                    tts_cfg.dsp_profile
-                ),
-            );
-            let cold = run_tts_pass(
-                &supervisor,
-                EXPRESSIVE_BENCH_SCRIPT,
-                &emo_ctx,
-                play_audio,
-                &on_event,
-            )?;
-            emit_row(
-                &on_event,
-                &mut row_count,
-                "Emotional Cold",
-                tts_cols("Emotional Cold", active_quant, &cold),
-                Some(format!("skin={active_skin}, dsp={}", tts_cfg.dsp_profile)),
-            );
-            if cold.cancelled {
-                return Ok(BenchSummary {
-                    suite: "tts".to_string(),
-                    total_ms: suite_t0.elapsed().as_millis() as u64,
-                    cancelled: true,
-                    row_count,
-                });
-            }
-
-            send_progress(
-                &on_event,
-                "Pass 2/3",
-                "Emotional Warm (PromptCache hit, silent)",
-            );
-            let warm = run_tts_pass(
-                &supervisor,
-                EXPRESSIVE_BENCH_SCRIPT,
-                &emo_ctx,
-                false,
-                &on_event,
-            )?;
-            emit_row(
-                &on_event,
-                &mut row_count,
-                "Emotional Warm",
-                tts_cols("Emotional Warm", active_quant, &warm),
-                Some("PromptCache hit".to_string()),
-            );
-            if warm.cancelled {
-                return Ok(BenchSummary {
-                    suite: "tts".to_string(),
-                    total_ms: suite_t0.elapsed().as_millis() as u64,
-                    cancelled: true,
-                    row_count,
-                });
-            }
-
-            let mut neutral_cfg = tts_cfg.clone();
-            neutral_cfg.expressive_enabled = false;
-            neutral_cfg.randomize_seed = false;
-            let neutral_ctx = SpeakContext {
-                cfg: &neutral_cfg,
-                active_skin: &active_skin,
-                skin_default_voice: skin_default_voice.as_deref(),
-                voice_params: voice_params.as_ref(),
-                custom_voices: &custom_voices,
-                expressive_pack: expressive_pack.as_ref(),
-            };
-            send_progress(&on_event, "Pass 3/3", "Neutral / Normal Mode (SeedOnly)");
-            let neutral = run_tts_pass(
-                &supervisor,
-                EXPRESSIVE_BENCH_SCRIPT,
-                &neutral_ctx,
-                false,
-                &on_event,
-            )?;
-            emit_row(
-                &on_event,
-                &mut row_count,
-                "Neutral (Normal)",
-                tts_cols("Neutral (Normal)", active_quant, &neutral),
-                Some("Same model, SeedOnly neutral anchor".to_string()),
-            );
-
-            Ok(BenchSummary {
-                suite: "tts".to_string(),
-                total_ms: suite_t0.elapsed().as_millis() as u64,
-                cancelled: neutral.cancelled,
-                row_count,
-            })
+        if env.expressive_pack.is_some() && compare_q40 {
+            run_tts_bench_q8_vs_q4(&supervisor, &env, &on_event, suite_t0, &mut row_count)
+        } else if env.expressive_pack.is_some() {
+            run_tts_bench_expressive(&supervisor, &env, &on_event, suite_t0, &mut row_count)
         } else {
-            let ctx = SpeakContext {
-                cfg: &tts_cfg,
-                active_skin: &active_skin,
-                skin_default_voice: skin_default_voice.as_deref(),
-                voice_params: voice_params.as_ref(),
-                custom_voices: &custom_voices,
-                expressive_pack: expressive_pack.as_ref(),
-            };
-            send_progress(
-                &on_event,
-                "Pass 1/2",
-                &format!("Normal TTS Cold ({active_skin})"),
-            );
-            let cold = run_tts_pass(
-                &supervisor,
-                EXPRESSIVE_BENCH_SCRIPT,
-                &ctx,
-                play_audio,
-                &on_event,
-            )?;
-            emit_row(
-                &on_event,
-                &mut row_count,
-                "Normal Cold",
-                tts_cols("Normal Cold", &tts_cfg.quant, &cold),
-                Some(format!("skin={active_skin}, dsp={}", tts_cfg.dsp_profile)),
-            );
-            if cold.cancelled {
-                return Ok(BenchSummary {
-                    suite: "tts".to_string(),
-                    total_ms: suite_t0.elapsed().as_millis() as u64,
-                    cancelled: true,
-                    row_count,
-                });
-            }
-
-            send_progress(&on_event, "Pass 2/2", "Normal TTS Warm (silent)");
-            let warm = run_tts_pass(&supervisor, EXPRESSIVE_BENCH_SCRIPT, &ctx, false, &on_event)?;
-            emit_row(
-                &on_event,
-                &mut row_count,
-                "Normal Warm",
-                tts_cols("Normal Warm", &tts_cfg.quant, &warm),
-                None,
-            );
-
-            Ok(BenchSummary {
-                suite: "tts".to_string(),
-                total_ms: suite_t0.elapsed().as_millis() as u64,
-                cancelled: warm.cancelled,
-                row_count,
-            })
+            run_tts_bench_normal(&supervisor, &env, &on_event, suite_t0, &mut row_count)
         }
     })
     .await
@@ -850,6 +895,85 @@ pub async fn bench_run_llm(
 /// # Errors
 ///
 /// Returns an error if TTS is disabled, LLM inference fails, or TTS synthesis fails.
+fn build_e2e_llm_row(
+    llm_model_label: String,
+    llm_ms: u64,
+    reply: &ChatReply,
+    tts_input: &str,
+) -> BenchRow {
+    let (tag_count, tag_summary) = summarize_prosody_tags(tts_input);
+    let llm_tput = reply
+        .metrics
+        .as_ref()
+        .and_then(|m| m.predicted_per_second)
+        .map_or_else(
+            || {
+                let est = (tts_input.len() as f64 / 4.0).max(1.0);
+                format!("~{:.1} tok/s est", est / (llm_ms.max(1) as f64 / 1000.0))
+            },
+            |v| format!("{v:.1} tok/s"),
+        );
+    (
+        "1. LLM".to_string(),
+        vec![
+            "1. LLM".to_string(),
+            llm_model_label,
+            llm_ms.to_string(),
+            llm_tput,
+            format!("{tag_count} tags"),
+        ],
+        Some(format!(
+            "Emotions: {tag_summary}\nClean chat: {}",
+            reply.content
+        )),
+    )
+}
+
+fn build_e2e_tts_and_combined_rows(
+    tts_model_label: String,
+    llm_ms: u64,
+    tts_metrics: &TtsPassMetrics,
+    total_ms: u64,
+) -> [BenchRow; 2] {
+    let rtf = if tts_metrics.audio_secs > 1e-4 {
+        (tts_metrics.elapsed_ms as f32 / 1000.0) / tts_metrics.audio_secs
+    } else {
+        0.0
+    };
+    let speed = if rtf > 1e-4 {
+        format!("{:.1}x RT", 1.0 / rtf)
+    } else {
+        "-".to_string()
+    };
+    let tts_row = (
+        "2. TTS".to_string(),
+        vec![
+            "2. TTS".to_string(),
+            tts_model_label,
+            format!("TTFA {} / {}", tts_metrics.ttfa_ms, tts_metrics.elapsed_ms),
+            speed,
+            format!(
+                "{:.2}s ({} chunks, RTF {rtf:.2}x)",
+                tts_metrics.audio_secs, tts_metrics.chunks
+            ),
+        ],
+        None,
+    );
+    let combined_ttfa_ms = llm_ms.saturating_add(tts_metrics.ttfa_ms);
+    let combined_row = (
+        "Combined".to_string(),
+        vec![
+            "Combined".to_string(),
+            "LLM -> TTS".to_string(),
+            format!("TTFA {combined_ttfa_ms} / {total_ms}"),
+            "-".to_string(),
+            "Prompt to first audio".to_string(),
+        ],
+        None,
+    );
+    [tts_row, combined_row]
+}
+
 #[tauri::command]
 pub async fn bench_run_e2e(
     state: State<'_, AppState>,
@@ -913,106 +1037,195 @@ pub async fn bench_run_e2e(
         .tts_content
         .clone()
         .unwrap_or_else(|| reply.content.clone());
-    let (tag_count, tag_summary) = summarize_prosody_tags(&tts_input);
-    let llm_tput = reply
-        .metrics
-        .as_ref()
-        .and_then(|m| m.predicted_per_second)
-        .map_or_else(
-            || {
-                let est = (tts_input.len() as f64 / 4.0).max(1.0);
-                format!("~{:.1} tok/s est", est / (llm_ms.max(1) as f64 / 1000.0))
-            },
-            |v| format!("{v:.1} tok/s"),
-        );
-    emit_row(
-        &on_event,
-        &mut row_count,
-        "1. LLM",
-        vec![
-            "1. LLM".to_string(),
-            llm_model_label,
-            llm_ms.to_string(),
-            llm_tput,
-            format!("{tag_count} tags"),
-        ],
-        Some(format!(
-            "Emotions: {tag_summary}\nClean chat: {}",
-            reply.content
-        )),
-    );
+    let (pass, cols, detail) = build_e2e_llm_row(llm_model_label, llm_ms, &reply, &tts_input);
+    emit_row(&on_event, &mut row_count, &pass, cols, detail);
 
     send_progress(&on_event, "Step 2/2", "Streaming synthesized TTS audio...");
     let supervisor = Arc::clone(&state.tts);
     let on_event_clone = on_event.clone();
+    let mut tts_cfg = tts_cfg;
+    if use_expressive {
+        tts_cfg.expressive_enabled = true;
+    }
+    tts_cfg.randomize_seed = false;
+    let env = TtsBenchEnv {
+        active_skin,
+        skin_default_voice,
+        voice_params,
+        custom_voices,
+        expressive_pack,
+        tts_cfg,
+        play_audio,
+    };
     let tts_metrics = tokio::task::spawn_blocking(move || {
-        let mut cfg = tts_cfg;
-        if use_expressive {
-            cfg.expressive_enabled = true;
-        }
-        cfg.randomize_seed = false;
-        let ctx = SpeakContext {
-            cfg: &cfg,
-            active_skin: &active_skin,
-            skin_default_voice: skin_default_voice.as_deref(),
-            voice_params: voice_params.as_ref(),
-            custom_voices: &custom_voices,
-            expressive_pack: expressive_pack.as_ref(),
-        };
-        run_tts_pass(&supervisor, &tts_input, &ctx, play_audio, &on_event_clone)
+        let ctx = env.speak_context(&env.tts_cfg);
+        run_tts_pass(
+            &supervisor,
+            &tts_input,
+            &ctx,
+            env.play_audio,
+            &on_event_clone,
+        )
     })
     .await
     .map_err(|e| format!("E2E TTS task failed: {e}"))??;
 
-    let rtf = if tts_metrics.audio_secs > 1e-4 {
-        (tts_metrics.elapsed_ms as f32 / 1000.0) / tts_metrics.audio_secs
-    } else {
-        0.0
-    };
-    let speed = if rtf > 1e-4 {
-        format!("{:.1}x RT", 1.0 / rtf)
-    } else {
-        "-".to_string()
-    };
-    emit_row(
-        &on_event,
-        &mut row_count,
-        "2. TTS",
-        vec![
-            "2. TTS".to_string(),
-            tts_model_label,
-            format!("TTFA {} / {}", tts_metrics.ttfa_ms, tts_metrics.elapsed_ms),
-            speed,
-            format!(
-                "{:.2}s ({} chunks, RTF {rtf:.2}x)",
-                tts_metrics.audio_secs, tts_metrics.chunks
-            ),
-        ],
-        None,
-    );
-
-    let combined_ttfa_ms = llm_ms.saturating_add(tts_metrics.ttfa_ms);
     let total_ms = suite_t0.elapsed().as_millis() as u64;
-    emit_row(
-        &on_event,
-        &mut row_count,
-        "Combined",
-        vec![
-            "Combined".to_string(),
-            "LLM -> TTS".to_string(),
-            format!("TTFA {combined_ttfa_ms} / {total_ms}"),
-            "-".to_string(),
-            "Prompt to first audio".to_string(),
-        ],
-        None,
-    );
-
+    for (pass, cols, detail) in
+        build_e2e_tts_and_combined_rows(tts_model_label, llm_ms, &tts_metrics, total_ms)
+    {
+        emit_row(&on_event, &mut row_count, &pass, cols, detail);
+    }
     Ok(BenchSummary {
         suite: "e2e".to_string(),
         total_ms,
         cancelled: tts_metrics.cancelled,
         row_count,
     })
+}
+
+type BenchRow = (String, Vec<String>, Option<String>);
+
+fn build_pill_bench_request(labels: &[&str], threshold: f32) -> DecisionRequest {
+    DecisionRequest {
+        state: "Please recieve the updated schematic before Friday morning.".to_string(),
+        question: "Which replacement best fits 'recieve' in this sentence?".to_string(),
+        options: labels
+            .iter()
+            .map(|w| DecisionOption {
+                id: (*w).to_string(),
+                label: (*w).to_string(),
+                description: None,
+            })
+            .collect(),
+        kind: DecisionKind::Choice,
+        automate_threshold: threshold,
+    }
+}
+
+fn build_mixed_block_bench_request(threshold: f32) -> DecisionRequest {
+    DecisionRequest {
+        state: "Call `proofread_pass1` in crates/gremlin-app/src/main.rs, then review the spelling suggestions carefully.".to_string(),
+        question: "Should this paragraph be proofread as natural-language prose or skipped as source code?".to_string(),
+        options: vec![
+            DecisionOption {
+                id: "prose".to_string(),
+                label: "Prose".to_string(),
+                description: Some("Natural-language prose that should be proofread".to_string()),
+            },
+            DecisionOption {
+                id: "code".to_string(),
+                label: "Code".to_string(),
+                description: Some("Source code, CLI commands, or structured config to skip".to_string()),
+            },
+        ],
+        kind: DecisionKind::Choice,
+        automate_threshold: threshold,
+    }
+}
+
+struct RankerBenchTarget<'a> {
+    model_id: &'a str,
+    kind: DecisionModelKind,
+    model_dir: &'a Path,
+    threshold: f32,
+}
+
+fn run_ranker_passes(
+    proofread: &Mutex<ProofreadSessionState>,
+    on_event: &tauri::ipc::Channel<BenchEvent>,
+    target: &RankerBenchTarget<'_>,
+) -> Result<Vec<BenchRow>, String> {
+    let mut out_rows = Vec::new();
+    let load_t0 = Instant::now();
+    let mut session = proofread
+        .lock()
+        .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+    session.decision_runtime.unload();
+    session
+        .decision_runtime
+        .load_from_dir(target.model_id, target.kind, target.model_dir)
+        .map_err(|err| err.to_string())?;
+    let load_ms = load_t0.elapsed().as_millis() as u64;
+    out_rows.push((
+        "1. Cold Load".to_string(),
+        vec![
+            "1. Cold Load".to_string(),
+            target.model_id.to_string(),
+            load_ms.to_string(),
+            "Loaded".to_string(),
+            format!("threshold={:.0}%", target.threshold * 100.0),
+        ],
+        None,
+    ));
+
+    let Some(backend) = session.decision_runtime.backend() else {
+        return Err("Decision runtime failed to initialize".to_string());
+    };
+
+    send_progress(on_event, "Step 2/4", "Scoring MIXED block prose vs code...");
+    let mix_req = build_mixed_block_bench_request(target.threshold);
+    let mix_res = backend.decide(&mix_req).map_err(|err| err.to_string())?;
+    let mix_pick = mix_req.options[mix_res.best_index].label.clone();
+    out_rows.push((
+        "2. Code vs Prose".to_string(),
+        vec![
+            "2. Code vs Prose".to_string(),
+            target.model_id.to_string(),
+            mix_res.elapsed_ms.to_string(),
+            format!("{mix_pick} ({:.0}%)", mix_res.best_confidence * 100.0),
+            format!("{:?}", mix_res.action),
+        ],
+        None,
+    ));
+
+    send_progress(
+        on_event,
+        "Step 3/4",
+        "Reranking 4 candidate replacement pills...",
+    );
+    let pill_labels = ["receive", "relieve", "deceive", "achieve"];
+    let pill_req = build_pill_bench_request(&pill_labels, target.threshold);
+    let pill_res = backend.decide(&pill_req).map_err(|err| err.to_string())?;
+    let pill_pick = pill_req.options[pill_res.best_index].label.clone();
+    out_rows.push((
+        "3. Pill Rerank (4)".to_string(),
+        vec![
+            "3. Pill Rerank (4)".to_string(),
+            target.model_id.to_string(),
+            pill_res.elapsed_ms.to_string(),
+            format!("{pill_pick} ({:.0}%)", pill_res.best_confidence * 100.0),
+            format!("{:?}", pill_res.action),
+        ],
+        Some(format!("Candidates: {}", pill_labels.join(", "))),
+    ));
+
+    send_progress(
+        on_event,
+        "Step 4/4",
+        "Checking reversed-order invariance...",
+    );
+    let rev_labels = ["achieve", "deceive", "relieve", "receive"];
+    let rev_req = build_pill_bench_request(&rev_labels, target.threshold);
+    let rev_res = backend.decide(&rev_req).map_err(|err| err.to_string())?;
+    let rev_pick = rev_req.options[rev_res.best_index].label.clone();
+    let invariant = if rev_pick == pill_pick {
+        "0% flip (consistent)"
+    } else {
+        "ORDER FLIP"
+    };
+    out_rows.push((
+        "4. Order Invariance".to_string(),
+        vec![
+            "4. Order Invariance".to_string(),
+            target.model_id.to_string(),
+            rev_res.elapsed_ms.to_string(),
+            format!("{rev_pick} ({:.0}%)", rev_res.best_confidence * 100.0),
+            invariant.to_string(),
+        ],
+        None,
+    ));
+    Ok(out_rows)
 }
 
 /// Benchmarks the active Tier 1.5 ONNX decision ranker (cold load, mixed prose-vs-code
@@ -1027,15 +1240,6 @@ pub async fn bench_run_ranker(
     state: State<'_, AppState>,
     on_event: tauri::ipc::Channel<BenchEvent>,
 ) -> Result<BenchSummary, String> {
-    use crate::config::{
-        resolve_data_dir, resolve_onnx_runtime_dir, resolve_onnx_runtime_dll_path,
-    };
-    use crate::proofread::{
-        CancelToken, DecisionKind, DecisionOption, DecisionRequest, decision_models_root,
-        ensure_onnx_runtime_installed, model_dir_for, resolve_model_kind,
-    };
-    type BenchRow = (String, Vec<String>, Option<String>);
-
     let (active_skin, tts_cfg, llm_cfg, sr_cfg) = {
         let cfg = state
             .config
@@ -1092,136 +1296,15 @@ pub async fn bench_run_ranker(
 
     let proofread = Arc::clone(&state.proofread);
     let on_event_worker = on_event.clone();
-    let model_id_worker = model_id.clone();
     let threshold = sr_cfg.automate_threshold;
-
-    let rows = tokio::task::spawn_blocking(move || -> Result<Vec<BenchRow>, String> {
-        let mut out_rows = Vec::new();
-        let load_t0 = Instant::now();
-        let mut session = proofread
-            .lock()
-            .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
-        session.decision_runtime.unload();
-        session
-            .decision_runtime
-            .load_from_dir(&model_id_worker, kind, &model_dir)
-            .map_err(|err| err.to_string())?;
-        let load_ms = load_t0.elapsed().as_millis() as u64;
-        out_rows.push((
-            "1. Cold Load".to_string(),
-            vec![
-                "1. Cold Load".to_string(),
-                model_id_worker.clone(),
-                load_ms.to_string(),
-                "Loaded".to_string(),
-                format!("threshold={:.0}%", threshold * 100.0),
-            ],
-            None,
-        ));
-
-        let Some(backend) = session.decision_runtime.backend() else {
-            return Err("Decision runtime failed to initialize".to_string());
+    let rows = tokio::task::spawn_blocking(move || {
+        let target = RankerBenchTarget {
+            model_id: &model_id,
+            kind,
+            model_dir: &model_dir,
+            threshold,
         };
-
-        send_progress(&on_event_worker, "Step 2/4", "Scoring MIXED block prose vs code...");
-        let mix_req = DecisionRequest {
-            state: "Call `proofread_pass1` in crates/gremlin-app/src/main.rs, then review the spelling suggestions carefully.".to_string(),
-            question: "Should this paragraph be proofread as natural-language prose or skipped as source code?".to_string(),
-            options: vec![
-                DecisionOption {
-                    id: "prose".to_string(),
-                    label: "Prose".to_string(),
-                    description: Some("Natural-language prose that should be proofread".to_string()),
-                },
-                DecisionOption {
-                    id: "code".to_string(),
-                    label: "Code".to_string(),
-                    description: Some("Source code, CLI commands, or structured config to skip".to_string()),
-                },
-            ],
-            kind: DecisionKind::Choice,
-            automate_threshold: threshold,
-        };
-        let mix_res = backend.decide(&mix_req).map_err(|err| err.to_string())?;
-        let mix_pick = mix_req.options[mix_res.best_index].label.clone();
-        out_rows.push((
-            "2. Code vs Prose".to_string(),
-            vec![
-                "2. Code vs Prose".to_string(),
-                model_id_worker.clone(),
-                mix_res.elapsed_ms.to_string(),
-                format!("{mix_pick} ({:.0}%)", mix_res.best_confidence * 100.0),
-                format!("{:?}", mix_res.action),
-            ],
-            None,
-        ));
-
-        send_progress(&on_event_worker, "Step 3/4", "Reranking 4 candidate replacement pills...");
-        let pill_labels = ["receive", "relieve", "deceive", "achieve"];
-        let pill_req = DecisionRequest {
-            state: "Please recieve the updated schematic before Friday morning.".to_string(),
-            question: "Which replacement best fits 'recieve' in this sentence?".to_string(),
-            options: pill_labels
-                .iter()
-                .map(|w| DecisionOption {
-                    id: (*w).to_string(),
-                    label: (*w).to_string(),
-                    description: None,
-                })
-                .collect(),
-            kind: DecisionKind::Choice,
-            automate_threshold: threshold,
-        };
-        let pill_res = backend.decide(&pill_req).map_err(|err| err.to_string())?;
-        let pill_pick = pill_req.options[pill_res.best_index].label.clone();
-        out_rows.push((
-            "3. Pill Rerank (4)".to_string(),
-            vec![
-                "3. Pill Rerank (4)".to_string(),
-                model_id_worker.clone(),
-                pill_res.elapsed_ms.to_string(),
-                format!("{pill_pick} ({:.0}%)", pill_res.best_confidence * 100.0),
-                format!("{:?}", pill_res.action),
-            ],
-            Some(format!("Candidates: {}", pill_labels.join(", "))),
-        ));
-
-        send_progress(&on_event_worker, "Step 4/4", "Checking reversed-order invariance...");
-        let rev_labels = ["achieve", "deceive", "relieve", "receive"];
-        let rev_req = DecisionRequest {
-            state: pill_req.state,
-            question: pill_req.question,
-            options: rev_labels
-                .iter()
-                .map(|w| DecisionOption {
-                    id: (*w).to_string(),
-                    label: (*w).to_string(),
-                    description: None,
-                })
-                .collect(),
-            kind: DecisionKind::Choice,
-            automate_threshold: threshold,
-        };
-        let rev_res = backend.decide(&rev_req).map_err(|err| err.to_string())?;
-        let rev_pick = rev_req.options[rev_res.best_index].label.clone();
-        let invariant = if rev_pick == pill_pick {
-            "0% flip (consistent)"
-        } else {
-            "ORDER FLIP"
-        };
-        out_rows.push((
-            "4. Order Invariance".to_string(),
-            vec![
-                "4. Order Invariance".to_string(),
-                model_id_worker,
-                rev_res.elapsed_ms.to_string(),
-                format!("{rev_pick} ({:.0}%)", rev_res.best_confidence * 100.0),
-                invariant.to_string(),
-            ],
-            None,
-        ));
-
-        Ok(out_rows)
+        run_ranker_passes(&proofread, &on_event_worker, &target)
     })
     .await
     .map_err(|err| format!("Ranker benchmark task failed: {err}"))??;

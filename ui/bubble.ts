@@ -1,6 +1,6 @@
 import { Icons } from "./icons";
 import { fireAndLog, logFrontendError } from "./ipc_errors";
-import { DisposableBag } from "./lifecycle";
+import { DisposableBag, ScopedTimer } from "./lifecycle";
 import type { LexicalIssue, LexicalReport } from "./types";
 
 export interface BubbleHandlers {
@@ -22,8 +22,9 @@ export class DiffBubble {
   private dragging = false;
   private dragDetach = false;
   private acceptTrigger: (() => Promise<boolean>) | null = null;
+  private bag = new DisposableBag();
   private autoHideSeconds = 0;
-  private autoHideTimer: number | null = null;
+  private readonly autoHideTimer = new ScopedTimer(this.bag);
   private hovered = false;
   private speakBtnEl: HTMLButtonElement | null = null;
   private activeSpeakId: string | null = null;
@@ -31,7 +32,6 @@ export class DiffBubble {
   private dragStartY = 0;
   private dragOrigLeft = 0;
   private dragOrigTop = 0;
-  private bag = new DisposableBag();
 
   constructor(el: HTMLElement, handlers: BubbleHandlers) {
     this.el = el;
@@ -116,24 +116,20 @@ export class DiffBubble {
   }
 
   private clearAutoHideTimer(): void {
-    if (this.autoHideTimer !== null) {
-      window.clearTimeout(this.autoHideTimer);
-      this.autoHideTimer = null;
-    }
+    this.autoHideTimer.clear();
   }
 
   private scheduleAutoHide(): void {
-    this.clearAutoHideTimer();
+    this.autoHideTimer.clear();
     if (this.autoHideSeconds <= 0 || this.hovered || !this.isVisible()) {
       return;
     }
-    this.autoHideTimer = window.setTimeout(() => {
-      this.autoHideTimer = null;
+    this.autoHideTimer.schedule(this.autoHideSeconds * 1000, () => {
       if (!this.hovered && this.isVisible()) {
         this.hide();
         this.handlers.onDismiss();
       }
-    }, this.autoHideSeconds * 1000);
+    });
   }
 
   public setOffset(_dx: number, _dy: number): void {}
@@ -571,7 +567,7 @@ export class DiffBubble {
     const bar = document.createElement("div");
     bar.className = "diff-alt-bar";
 
-    const alts = opts.issue.alternatives ?? [];
+    const alts = (opts.issue.alternatives ?? []).slice(0, 4);
     if (alts.length > 0) {
       const lbl = document.createElement("span");
       lbl.className = "diff-alt-label";
@@ -717,7 +713,7 @@ export class DiffBubble {
             renderDiffContent();
           },
           onToggleSkip: () => {
-            enabled[activeIdx] = !enabled[activeIdx];
+            enabled[activeIdx] = !(enabled[activeIdx] ?? false);
             renderDiffContent();
           },
           onWordAdded: () => {

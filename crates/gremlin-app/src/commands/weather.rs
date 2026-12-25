@@ -470,31 +470,29 @@ async fn refresh_weather_if_configured(app_handle: &AppHandle) {
     }
 }
 
-/// Spawns a background async task that refreshes the weather badge shortly after startup
-/// and every 15 minutes thereafter while `mcp.allow_web` and coordinates are configured.
-pub fn spawn_weather_refresh_loop(
+/// Runs the background weather badge refresh loop shortly after startup and every 15 minutes
+/// thereafter while `mcp.allow_web` and coordinates are configured.
+pub async fn run_weather_refresh_loop(
     app_handle: AppHandle,
     shutdown: Arc<AtomicBool>,
     shutdown_notify: Arc<Notify>,
-) -> tauri::async_runtime::JoinHandle<()> {
-    tauri::async_runtime::spawn(async move {
-        // Brief startup delay so the overlay window paints before background network I/O.
-        tokio::select! {
-            () = tokio::time::sleep(Duration::from_secs(2)) => {}
-            () = shutdown_notify.notified() => return,
-        }
+) {
+    // Brief startup delay so the overlay window paints before background network I/O.
+    tokio::select! {
+        () = tokio::time::sleep(Duration::from_secs(2)) => {}
+        () = shutdown_notify.notified() => return,
+    }
 
-        loop {
-            if shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            refresh_weather_if_configured(&app_handle).await;
-            tokio::select! {
-                () = tokio::time::sleep(Duration::from_secs(WEATHER_REFRESH_INTERVAL_SECS)) => {}
-                () = shutdown_notify.notified() => break,
-            }
+    loop {
+        if shutdown.load(Ordering::Relaxed) {
+            break;
         }
-    })
+        refresh_weather_if_configured(&app_handle).await;
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(WEATHER_REFRESH_INTERVAL_SECS)) => {}
+            () = shutdown_notify.notified() => break,
+        }
+    }
 }
 
 /// Returns the persisted weather settings snapshot.

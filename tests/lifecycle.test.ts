@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { DisposableBag } from "../ui/lifecycle.ts";
+import { DisposableBag, LatestRequestGate, ScopedTimer } from "../ui/lifecycle.ts";
 
 describe("DisposableBag", () => {
   it("aborts registered EventTarget listeners on dispose", () => {
@@ -77,5 +77,41 @@ describe("DisposableBag", () => {
     } finally {
       console.warn = origWarn;
     }
+  });
+});
+
+describe("LatestRequestGate", () => {
+  it("invalidates superseded tokens and supports explicit invalidate()", () => {
+    const gate = new LatestRequestGate();
+    const first = gate.next();
+    assert.equal(gate.isCurrent(first), true);
+
+    const second = gate.next();
+    assert.equal(gate.isCurrent(first), false);
+    assert.equal(gate.isCurrent(second), true);
+
+    gate.invalidate();
+    assert.equal(gate.isCurrent(second), false);
+  });
+});
+
+describe("ScopedTimer", () => {
+  it("replaces pending schedules and cancels cleanly when its DisposableBag disposes", async () => {
+    const bag = new DisposableBag();
+    const timer = new ScopedTimer(bag);
+    const fired: string[] = [];
+
+    timer.schedule(40, () => fired.push("first"));
+    assert.equal(timer.isActive(), true);
+    timer.schedule(15, () => fired.push("second"));
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 60));
+    assert.deepEqual(fired, ["second"]);
+    assert.equal(timer.isActive(), false);
+
+    timer.schedule(25, () => fired.push("after-dispose"));
+    bag.dispose();
+    assert.equal(timer.isActive(), false);
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 45));
+    assert.deepEqual(fired, ["second"]);
   });
 });

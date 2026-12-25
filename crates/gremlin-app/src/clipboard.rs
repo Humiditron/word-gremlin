@@ -595,11 +595,16 @@ pub const fn signal_clipboard_shutdown() {}
 
 #[cfg(windows)]
 mod win_listener {
-    use super::{
-        AppHandle, Arc, AtomicBool, CLIPBOARD_LISTENER_HWND, ClipboardSentinel, LexicalEngine,
-        Mutex, Ordering, dispatch_clipboard_outcome, read_proofread_escalation_settings,
-        signal_clipboard_shutdown,
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use tauri::AppHandle;
+
+    use crate::clipboard::{
+        CLIPBOARD_LISTENER_HWND, ClipboardSentinel, dispatch_clipboard_outcome,
+        read_proofread_escalation_settings, signal_clipboard_shutdown,
     };
+    use crate::lexical::LexicalEngine;
     use crate::win32_ffi::{
         AddClipboardFormatListener, CreateWindowExW, DefWindowProcW, DestroyWindow,
         DispatchMessageW, GWLP_USERDATA, GetMessageW, GetModuleHandleW, GetWindowLongPtrW,

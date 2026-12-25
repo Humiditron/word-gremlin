@@ -1,4 +1,5 @@
 import { Icons } from "../icons";
+import { LatestRequestGate } from "../lifecycle";
 import type { RadioSettings } from "../types";
 import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
 
@@ -15,7 +16,7 @@ export class RadioSection {
   private runningBadgeEl!: HTMLSpanElement;
   private statusEl!: HTMLDivElement;
   private currentSettings: RadioSettings | null = null;
-  private saveReqSeq = 0;
+  private readonly saveGate = new LatestRequestGate();
 
   private handlers: ConfigHandlers;
 
@@ -140,7 +141,7 @@ export class RadioSection {
   }
 
   private async persistSettings(): Promise<void> {
-    const seq = ++this.saveReqSeq;
+    const seq = this.saveGate.next();
     this.saveBtn.disabled = true;
     try {
       const updated = await this.handlers.onSaveRadioSettings(
@@ -151,13 +152,13 @@ export class RadioSection {
         this.autostartEl.checked,
         this.squelchEl.checked,
       );
-      if (seq !== this.saveReqSeq) {
+      if (!this.saveGate.isCurrent(seq)) {
         return;
       }
       this.setRadioSettings(updated);
       this.statusEl.textContent = "Saved • Encrypted in player.hash";
     } catch (err) {
-      if (seq !== this.saveReqSeq) {
+      if (!this.saveGate.isCurrent(seq)) {
         return;
       }
       this.statusEl.textContent = `Save error: ${String(err)}`;
@@ -167,7 +168,7 @@ export class RadioSection {
         this.squelchEl.checked = this.currentSettings.squelch_on_speak ?? true;
       }
     } finally {
-      if (seq === this.saveReqSeq) {
+      if (this.saveGate.isCurrent(seq)) {
         this.saveBtn.disabled = false;
         this.handlers.onLayoutChange?.();
       }

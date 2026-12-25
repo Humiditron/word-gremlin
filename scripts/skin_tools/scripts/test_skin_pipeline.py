@@ -34,15 +34,17 @@ import argparse
 import html
 import itertools
 import json
-import os
-import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from _skin_common import atomic_write_text as _atomic_write_text
+from _skin_common import (
+    natural_frame_key,
+    rgba_to_gif_frame,
+)
 from PIL import Image, ImageDraw
 from skimage import color
 
@@ -60,40 +62,18 @@ STATES_ORDER = (
     "fixed",
     "drag",
 )
-_NUM_RE = re.compile(r"(\d+)")
-
-
-def _atomic_write_text(path: Path, content: str) -> None:
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="\n",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(content)
-            tmp_path = Path(tmp.name)
-        os.replace(tmp_path, path)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def natural_frame_key(path: Path) -> tuple[int, str]:
-    """Sort frame filenames numerically when digits are present."""
-    match = _NUM_RE.search(path.stem)
-    if match:
-        return (int(match.group(1)), path.name)
-    return (sys.maxsize, path.name)
 
 
 def run_checked(cmd: list[str], label: str) -> str:
-    """Run a subprocess and raise RuntimeError with captured output on failure."""
+    """Run a subprocess and raise RuntimeError with captured output on failure.
+
+    Args:
+        cmd: Command tokens to execute.
+        label: Human-readable step label included in error messages.
+
+    Returns:
+        Trimmed standard output text.
+    """
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         detail = (
@@ -104,7 +84,14 @@ def run_checked(cmd: list[str], label: str) -> str:
 
 
 def collect_state_frames(sprites_dir: Path) -> dict[str, list[Path]]:
-    """Collect sorted PNG paths for each required state under ``sprites_dir``."""
+    """Collect sorted PNG paths for each required state under ``sprites_dir``.
+
+    Args:
+        sprites_dir: Root directory containing per-state frame folders.
+
+    Returns:
+        Mapping of state name to naturally sorted PNG frame paths.
+    """
     out: dict[str, list[Path]] = {}
     for st in STATES_ORDER:
         sdir = sprites_dir / st
@@ -121,7 +108,14 @@ def collect_state_frames(sprites_dir: Path) -> dict[str, list[Path]]:
 
 
 def compute_lab_median(path: Path) -> np.ndarray:
-    """Compute the median CIELAB color of opaque pixels in ``path``."""
+    """Compute the median CIELAB color of opaque pixels in ``path``.
+
+    Args:
+        path: Source PNG frame path.
+
+    Returns:
+        3-element median CIELAB vector over opaque pixels.
+    """
     with Image.open(path) as im:
         rgba = np.array(im.convert("RGBA"), dtype=np.uint8)
     mask = rgba[:, :, 3] >= 128
@@ -135,7 +129,15 @@ def measure_normalization(
     raw_frames: dict[str, list[Path]],
     norm_frames: dict[str, list[Path]],
 ) -> dict[str, dict[str, Any]]:
-    """Measure per-state CIELAB delta-L and delta-E drift before and after normalization."""
+    """Measure per-state CIELAB delta-L and delta-E drift before and after normalization.
+
+    Args:
+        raw_frames: Mapping of state names to unnormalized frame paths.
+        norm_frames: Mapping of state names to normalized frame paths.
+
+    Returns:
+        Per-state dictionary of mean and max delta-L / delta-E metrics.
+    """
     raw_ref = compute_lab_median(raw_frames["idle"][0])
     norm_ref = compute_lab_median(norm_frames["idle"][0])
     per_state: dict[str, dict[str, Any]] = {}
@@ -164,29 +166,14 @@ def measure_normalization(
     return per_state
 
 
-def rgba_to_gif_frame(rgba_im: Image.Image) -> Image.Image:
-    """Convert an RGBA image to a 255-color palette GIF frame with index 0 transparent."""
-    arr = np.array(rgba_im.convert("RGBA"), dtype=np.uint8)
-    opaque = arr[:, :, 3] >= 128
-    quant = Image.fromarray(arr[:, :, :3], mode="RGB").quantize(
-        colors=255, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE
-    )
-    pal_arr = np.array(quant, dtype=np.uint8) + 1
-    pal_arr[~opaque] = 0
-    pal_data = quant.getpalette()
-    if pal_data is None:
-        raise ValueError("Failed to extract RGB palette from quantized GIF frame.")
-    raw_pal = pal_data[: 255 * 3]
-    full_pal = [0, 0, 0, *(int(v) for v in raw_pal)]
-    full_pal.extend([0] * (256 * 3 - len(full_pal)))
-    out = Image.fromarray(pal_arr, mode="P")
-    out.putpalette(full_pal)
-    out.info["transparency"] = 0
-    return out
-
-
 def save_apng(frames_rgba: list[Image.Image], out_path: Path, fps: int) -> None:
-    """Save an animated PNG preserving full 8-bit alpha transparency."""
+    """Save an animated PNG preserving full 8-bit alpha transparency.
+
+    Args:
+        frames_rgba: Ordered list of PIL frames to encode.
+        out_path: Destination APNG file path.
+        fps: Playback frame rate in frames per second.
+    """
     if not frames_rgba:
         raise ValueError(f"Cannot write empty APNG: {out_path}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -206,7 +193,13 @@ def save_apng(frames_rgba: list[Image.Image], out_path: Path, fps: int) -> None:
 def save_transparent_gif(
     frames_rgba: list[Image.Image], out_path: Path, fps: int
 ) -> None:
-    """Save a looping transparent GIF from RGBA frames."""
+    """Save a looping transparent GIF from RGBA frames.
+
+    Args:
+        frames_rgba: Ordered list of PIL frames to quantize and encode.
+        out_path: Destination GIF file path.
+        fps: Playback frame rate in frames per second.
+    """
     if not frames_rgba:
         raise ValueError(f"Cannot write empty GIF: {out_path}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -225,7 +218,15 @@ def save_transparent_gif(
 
 
 def resize_nearest_height(im: Image.Image, target_h: int) -> Image.Image:
-    """Scale an image to ``target_h`` using nearest-neighbor resampling."""
+    """Scale an image to ``target_h`` using nearest-neighbor resampling.
+
+    Args:
+        im: Source PIL image.
+        target_h: Target output height in pixels.
+
+    Returns:
+        Proportionally scaled PIL image.
+    """
     if im.height == target_h:
         return im.copy()
     scale = target_h / float(im.height)
@@ -240,7 +241,14 @@ def draw_badge(
     *,
     fg: tuple[int, int, int, int],
 ) -> None:
-    """Draw a dark translucent text label badge onto a PIL drawing context."""
+    """Draw a dark translucent text label badge onto a PIL drawing context.
+
+    Args:
+        draw: Active PIL ``ImageDraw`` context.
+        xy: Top-left ``(x, y)`` badge origin in pixels.
+        text: Badge label string.
+        fg: Foreground RGBA text color tuple.
+    """
     x, y = xy
     pad = 4
     bbox = draw.textbbox((x + pad, y + pad), text)
@@ -259,7 +267,15 @@ def build_norm_compare_apng(
     preview_h: int,
     fps: int,
 ) -> None:
-    """Render side-by-side raw vs. normalized APNG comparison reel."""
+    """Render side-by-side raw vs. normalized APNG comparison reel.
+
+    Args:
+        raw_frames: Mapping of state names to unnormalized frame paths.
+        norm_frames: Mapping of state names to normalized frame paths.
+        out_path: Destination APNG file path.
+        preview_h: Preview frame height in pixels.
+        fps: Playback frame rate in frames per second.
+    """
     composed: list[Image.Image] = []
     for st in STATES_ORDER:
         for idx, (r_path, n_path) in enumerate(
@@ -287,7 +303,15 @@ def build_norm_compare_apng(
 def compute_opaque_bbox(
     rgba: Image.Image, *, alpha_threshold: int = 128
 ) -> tuple[int, int, int, int]:
-    """Compute inclusive bounding box of pixels meeting ``alpha_threshold``."""
+    """Compute inclusive bounding box of pixels meeting ``alpha_threshold``.
+
+    Args:
+        rgba: Source RGBA PIL image.
+        alpha_threshold: Minimum alpha value treated as opaque.
+
+    Returns:
+        Inclusive ``(x_min, y_min, x_max, y_max)`` pixel bounds.
+    """
     arr = np.array(rgba, dtype=np.uint8)
     ys, xs = np.where(arr[:, :, 3] >= alpha_threshold)
     if ys.size == 0:
@@ -316,7 +340,18 @@ def build_alignment_proofs(
     preview_h: int,
     fps: int,
 ) -> dict[str, Any]:
-    """Generate alignment crosshair GIF and multi-state onion-skin PNG."""
+    """Generate alignment crosshair GIF and multi-state onion-skin PNG.
+
+    Args:
+        norm_frames: Mapping of state names to normalized frame paths.
+        gif_path: Destination alignment crosshair GIF path.
+        onion_path: Destination onion-skin composite PNG path.
+        preview_h: Preview frame height in pixels.
+        fps: Playback frame rate in frames per second.
+
+    Returns:
+        Dictionary of horizontal and vertical drift metrics across all states.
+    """
     records = _measure_frame_bboxes(norm_frames)
 
     idle_cx = records[0][4]
@@ -402,7 +437,17 @@ def make_detail_crop(
     crop_size: int = 180,
     focus: str = "upper",
 ) -> tuple[int, str]:
-    """Save a 2x nearest-neighbor detail crop and return ``(color_type, mode)``."""
+    """Save a 2x nearest-neighbor detail crop and return ``(color_type, mode)``.
+
+    Args:
+        src_png: Source PNG frame path.
+        out_crop: Destination detail crop PNG path.
+        crop_size: Square crop window size in source pixels.
+        focus: Crop anchor mode (``"upper"`` or ``"peak_chroma"``).
+
+    Returns:
+        Tuple of ``(png_color_type, pil_mode)`` from ``src_png``.
+    """
     with Image.open(src_png) as im:
         im_rgba = im.convert("RGBA")
         mode = im.mode
@@ -435,7 +480,15 @@ def make_detail_crop(
 
 
 def measure_color_error(ref_png: Path, test_png: Path) -> dict[str, float]:
-    """Measure p99.9 and max CIELAB delta-E over opaque pixels vs. reference."""
+    """Measure p99.9 and max CIELAB delta-E over opaque pixels vs. reference.
+
+    Args:
+        ref_png: Reference PNG frame path.
+        test_png: Candidate PNG frame path to evaluate.
+
+    Returns:
+        Dictionary with ``p999_delta_e`` and ``max_delta_e`` scores.
+    """
     with Image.open(ref_png) as rim, Image.open(test_png) as tim:
         r_arr = np.array(rim.convert("RGBA"), dtype=np.uint8)
         t_arr = np.array(tim.convert("RGBA"), dtype=np.uint8)
@@ -459,7 +512,15 @@ def build_state_animations(
     states: tuple[str, ...],
     anim_cfg: tuple[int, int],
 ) -> None:
-    """Build APNG (and optional GIF) previews for the requested states."""
+    """Build APNG (and optional GIF) previews for the requested states.
+
+    Args:
+        frames_dir: Root directory containing per-state frame folders.
+        out_apng: Destination APNG file path.
+        out_gif: Optional destination GIF file path.
+        states: Ordered tuple of state names to concatenate.
+        anim_cfg: Tuple of ``(preview_height_px, fps)``.
+    """
     preview_h, fps = anim_cfg
     imgs: list[Image.Image] = []
     for st in states:
@@ -471,213 +532,184 @@ def build_state_animations(
         save_transparent_gif(imgs, out_gif, fps=fps)
 
 
+_REPORT_CSS = """\
+  :root { --bg: #12141a; --card: #1b1f29; --border: #2c3242; --fg: #eef1f7; --muted: #9aa4b8; --accent: #ff5c77; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, sans-serif; }
+  h1, h2, h3 { margin: 0 0 8px; }
+  .toolbar { position: sticky; top: 0; z-index: 10; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 16px; margin: -24px -24px 24px; background: rgba(18,20,26,0.95); border-bottom: 1px solid var(--border); }
+  .ctrl-group { display: flex; gap: 6px; align-items: center; }
+  .ctrl-group input[type="range"] { width: 110px; accent-color: var(--accent); }
+  .btn { padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; font-weight: 600; }
+  .btn.active { border-color: var(--accent); color: var(--accent); }
+  .section { margin-bottom: 36px; }
+  .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; align-items: start; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #262c3b; color: var(--muted); }
+  .notes { color: var(--muted); font-size: 12px; margin: 4px 0 10px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }
+  .media-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .preview-box { position: relative; border: 1px solid var(--border); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 220px; overflow: hidden; }
+  .preview-box img { max-width: 100%; height: auto; image-rendering: pixelated; }
+  .preview-box span { margin-top: 6px; font-size: 11px; color: var(--muted); }
+  .bg-dark { background: #14161c; }
+  .bg-light { background: #f3f4f7; color: #222; }
+  .bg-checker { background-color: #2b2f3a; background-image: linear-gradient(45deg, #3a404e 25%, transparent 25%), linear-gradient(-45deg, #3a404e 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #3a404e 75%), linear-gradient(-45deg, transparent 75%, #3a404e 75%); background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  th { color: var(--muted); font-weight: 600; }
+  .stats { display: flex; justify-content: space-between; margin-top: 10px; font-size: 12px; color: var(--muted); }"""
+
+_REPORT_JS_TEMPLATE = """\
+const animEls = Array.from(document.querySelectorAll('.anim-frame')).map(img => ({
+  img,
+  frames: JSON.parse(img.dataset.frames || '[]')
+})).filter(item => item.frames.length > 0);
+let tickCount = 0;
+let currentFps = __DEFAULT_FPS__;
+let isPlaying = true;
+let timerId = null;
+function renderTick() {
+  document.getElementById('tick-label').textContent = `t=${tickCount}`;
+  for (const item of animEls) {
+    const idx = ((tickCount % item.frames.length) + item.frames.length) % item.frames.length;
+    item.img.src = item.frames[idx];
+  }
+}
+function startTimer() {
+  if (timerId !== null) clearInterval(timerId);
+  if (!isPlaying) return;
+  timerId = setInterval(() => { tickCount += 1; renderTick(); }, Math.max(20, Math.round(1000 / currentFps)));
+}
+function setFps(val) {
+  currentFps = Math.max(1, Math.min(16, Number(val) || 4));
+  document.getElementById('fps-label').textContent = `${currentFps} fps`;
+  startTimer();
+}
+function togglePlay() {
+  isPlaying = !isPlaying;
+  document.getElementById('play-btn').textContent = isPlaying ? 'Pause' : 'Play';
+  startTimer();
+}
+function stepFrames(delta) {
+  if (isPlaying) togglePlay();
+  tickCount += delta;
+  renderTick();
+}
+function setBg(cls, btn) {
+  document.querySelectorAll('.preview-box').forEach(el => {
+    el.classList.remove('bg-dark', 'bg-light', 'bg-checker');
+    el.classList.add(cls);
+  });
+  document.querySelectorAll('.toolbar .btn').forEach(b => {
+    if (b.id !== 'play-btn' && b.textContent !== 'Prev' && b.textContent !== 'Next') b.classList.remove('active');
+  });
+  btn.classList.add('active');
+}
+startTimer();"""
+
+
+def _render_preset_card_html(preset: dict[str, Any], raw_stage_bytes: int) -> str:
+    png_mb = preset["png_bytes"] / (1024 * 1024)
+    wgs_mb_str = (
+        f"{preset['wgs_bytes'] / (1024 * 1024):.2f} MB"
+        if preset["wgs_bytes"] is not None
+        else "n/a"
+    )
+    savings = (1.0 - (preset["png_bytes"] / raw_stage_bytes)) * 100.0
+    ctype_label = (
+        "Indexed (color_type=3)" if preset["color_type"] == 3 else "RGBA (color_type=6)"
+    )
+    idle_err = preset["idle_error"]
+    cast_err = preset["casting_error"]
+    idle_json = html.escape(json.dumps(preset["idle_frame_paths"]))
+    cast_json = html.escape(json.dumps(preset["casting_frame_paths"]))
+    return (
+        f'<div class="card">'
+        f'<div class="card-head"><h3>{html.escape(preset["label"])}</h3>'
+        f'<span class="pill">{html.escape(ctype_label)}</span></div>'
+        f'<p class="notes">{html.escape(preset["notes"])}</p>'
+        f'<div class="media-pair">'
+        f'<div class="preview-box bg-dark"><img class="anim-frame" data-frames="{idle_json}" src="{html.escape(preset["idle_frame_paths"][0])}" alt="{html.escape(preset["stem"])} idle"><span>idle (live 8-bit alpha)</span></div>'
+        f'<div class="preview-box bg-dark"><img class="anim-frame" data-frames="{cast_json}" src="{html.escape(preset["casting_frame_paths"][0])}" alt="{html.escape(preset["stem"])} casting"><span>casting (live 8-bit alpha)</span></div>'
+        f'<div class="preview-box bg-dark"><img src="{html.escape(preset["crop_png"])}" alt="{html.escape(preset["stem"])} idle crop"><span>idle/000 2x crop</span></div>'
+        f'<div class="preview-box bg-dark"><img src="{html.escape(preset["casting_crop_png"])}" alt="{html.escape(preset["stem"])} casting crop"><span>casting/002 2x crop</span></div>'
+        f"</div>"
+        f'<div class="stats"><div><b>PNGs:</b> {png_mb:.2f} MB ({savings:+.1f}% vs raw)</div>'
+        f"<div><b>.wgs (zstd):</b> {wgs_mb_str}</div></div>"
+        f'<div class="stats"><div><b>idle p99.9/max &Delta;E:</b> {idle_err["p999_delta_e"]} / {idle_err["max_delta_e"]}</div>'
+        f"<div><b>cast/002 p99.9/max &Delta;E:</b> {cast_err['p999_delta_e']} / {cast_err['max_delta_e']}</div></div>"
+        f"</div>"
+    )
+
+
 def render_html_report(report: dict[str, Any], out_html: Path) -> None:
-    """Render the self-contained HTML review board for A/B/C/D comparison."""
+    """Render the self-contained HTML review board for A/B/C/D comparison.
+
+    Args:
+        report: Aggregated pipeline metrics and preset results dictionary.
+        out_html: Destination HTML file path.
+    """
     skin_id = html.escape(report["skin_id"])
     raw_mb = report["raw_stage_png_bytes"] / (1024 * 1024)
-    norm_rows = [
+    norm_rows = "".join(
         f"<tr><td>{html.escape(st)}</td><td>{m['frames']}</td>"
         f"<td>{m['raw_mean_delta_L']:.2f}</td><td>{m['norm_mean_delta_L']:.2f}</td>"
         f"<td>{m['raw_mean_delta_E']:.2f}</td><td><b>{m['norm_mean_delta_E']:.2f}</b></td>"
         f"<td>{m['raw_max_delta_E']:.2f} &rarr; {m['norm_max_delta_E']:.2f}</td></tr>"
         for st, m in report["normalization"].items()
-    ]
+    )
     align = report["alignment"]
-    align_rows = [
+    align_rows = "".join(
         f"<tr><td>{html.escape(st)}</td><td>{d['max_abs_dx_px']:.1f} px</td>"
         f"<td>{d['max_abs_dy_px']} px</td></tr>"
         for st, d in align["per_state"].items()
-    ]
+    )
     default_fps = int(report.get("fps", 4))
-    preset_cards = []
-    for p in report["presets"]:
-        png_mb = p["png_bytes"] / (1024 * 1024)
-        wgs_mb_str = (
-            f"{p['wgs_bytes'] / (1024 * 1024):.2f} MB"
-            if p["wgs_bytes"] is not None
-            else "n/a"
-        )
-        savings = (1.0 - (p["png_bytes"] / report["raw_stage_png_bytes"])) * 100.0
-        ctype_label = (
-            "Indexed (color_type=3)" if p["color_type"] == 3 else "RGBA (color_type=6)"
-        )
-        idle_err = p["idle_error"]
-        cast_err = p["casting_error"]
-        idle_json = html.escape(json.dumps(p["idle_frame_paths"]))
-        cast_json = html.escape(json.dumps(p["casting_frame_paths"]))
-        preset_cards.append(
-            f"""
-            <div class="card">
-              <div class="card-head">
-                <h3>{html.escape(p["label"])}</h3>
-                <span class="pill">{html.escape(ctype_label)}</span>
-              </div>
-              <p class="notes">{html.escape(p["notes"])}</p>
-              <div class="media-pair">
-                <div class="preview-box bg-dark"><img class="anim-frame" data-frames="{idle_json}" src="{html.escape(p["idle_frame_paths"][0])}" alt="{html.escape(p["stem"])} idle"><span>idle (live 8-bit alpha)</span></div>
-                <div class="preview-box bg-dark"><img class="anim-frame" data-frames="{cast_json}" src="{html.escape(p["casting_frame_paths"][0])}" alt="{html.escape(p["stem"])} casting"><span>casting (live 8-bit alpha)</span></div>
-                <div class="preview-box bg-dark"><img src="{html.escape(p["crop_png"])}" alt="{html.escape(p["stem"])} idle crop"><span>idle/000 2x crop</span></div>
-                <div class="preview-box bg-dark"><img src="{html.escape(p["casting_crop_png"])}" alt="{html.escape(p["stem"])} casting crop"><span>casting/002 2x crop</span></div>
-              </div>
-              <div class="stats">
-                <div><b>PNGs:</b> {png_mb:.2f} MB ({savings:+.1f}% vs raw)</div>
-                <div><b>.wgs (zstd):</b> {wgs_mb_str}</div>
-              </div>
-              <div class="stats">
-                <div><b>idle p99.9/max &Delta;E:</b> {idle_err["p999_delta_e"]} / {idle_err["max_delta_e"]}</div>
-                <div><b>cast/002 p99.9/max &Delta;E:</b> {cast_err["p999_delta_e"]} / {cast_err["max_delta_e"]}</div>
-              </div>
-            </div>
-            """
-        )
+    preset_cards = "".join(
+        _render_preset_card_html(p, report["raw_stage_png_bytes"])
+        for p in report["presets"]
+    )
+    script_body = _REPORT_JS_TEMPLATE.replace("__DEFAULT_FPS__", str(default_fps))
+    alpha_summary = html.escape(
+        report.get("alpha_clamp_summary", "Alpha clamp skipped")
+    )
 
-    doc = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Word Gremlin Skin Pipeline A/B/C/D — {skin_id}</title>
-<style>
-  :root {{ --bg: #12141a; --card: #1b1f29; --border: #2c3242; --fg: #eef1f7; --muted: #9aa4b8; --accent: #ff5c77; }}
-  * {{ box-sizing: border-box; }}
-  body {{ margin: 0; padding: 24px; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, sans-serif; }}
-  h1, h2, h3 {{ margin: 0 0 8px; }}
-  .toolbar {{ position: sticky; top: 0; z-index: 10; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 16px; margin: -24px -24px 24px; background: rgba(18,20,26,0.95); border-bottom: 1px solid var(--border); }}
-  .ctrl-group {{ display: flex; gap: 6px; align-items: center; }}
-  .ctrl-group input[type="range"] {{ width: 110px; accent-color: var(--accent); }}
-  .btn {{ padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; font-weight: 600; }}
-  .btn.active {{ border-color: var(--accent); color: var(--accent); }}
-  .section {{ margin-bottom: 36px; }}
-  .two-col {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; align-items: start; }}
-  .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }}
-  .card-head {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }}
-  .pill {{ font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #262c3b; color: var(--muted); }}
-  .notes {{ color: var(--muted); font-size: 12px; margin: 4px 0 10px; }}
-  .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }}
-  .media-pair {{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }}
-  .preview-box {{ position: relative; border: 1px solid var(--border); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 220px; overflow: hidden; }}
-  .preview-box img {{ max-width: 100%; height: auto; image-rendering: pixelated; }}
-  .preview-box span {{ margin-top: 6px; font-size: 11px; color: var(--muted); }}
-  .bg-dark {{ background: #14161c; }}
-  .bg-light {{ background: #f3f4f7; color: #222; }}
-  .bg-checker {{ background-color: #2b2f3a; background-image: linear-gradient(45deg, #3a404e 25%, transparent 25%), linear-gradient(-45deg, #3a404e 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #3a404e 75%), linear-gradient(-45deg, transparent 75%, #3a404e 75%); background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0; }}
-  table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
-  th, td {{ padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; }}
-  th {{ color: var(--muted); font-weight: 600; }}
-  .stats {{ display: flex; justify-content: space-between; margin-top: 10px; font-size: 12px; color: var(--muted); }}
-</style>
-</head>
-<body>
-  <div class="toolbar">
-    <strong>Word Gremlin A/B/C/D Review — {skin_id}</strong>
-    <span style="color:var(--muted)">Raw PNGs: {raw_mb:.2f} MB</span>
-    <div class="ctrl-group" style="margin-left:12px;">
-      <span style="color:var(--muted)">Speed:</span>
-      <input id="fps-slider" type="range" min="1" max="16" value="{default_fps}" oninput="setFps(this.value)">
-      <span id="fps-label" style="min-width:44px;">{default_fps} fps</span>
-      <button id="play-btn" class="btn" onclick="togglePlay()">Pause</button>
-      <button class="btn" onclick="stepFrames(-1)">&larr; Prev</button>
-      <button class="btn" onclick="stepFrames(1)">Next &rarr;</button>
-      <span id="tick-label" style="color:var(--muted);font-size:12px;">t=0</span>
-    </div>
-    <span style="margin-left:auto;color:var(--muted)">Preview BG:</span>
-    <button class="btn active" onclick="setBg('bg-dark', this)">Dark</button>
-    <button class="btn" onclick="setBg('bg-light', this)">Light</button>
-    <button class="btn" onclick="setBg('bg-checker', this)">Checkerboard</button>
-  </div>
-
-  <div class="section">
-    <h2>1. Alpha Clamp &amp; Normalization Proof (Raw vs. Clamped + Normalized)</h2>
-    <p class="notes">{html.escape(report.get("alpha_clamp_summary", "Alpha clamp skipped"))}</p>
-    <div class="two-col">
-      <div class="card">
-        <div class="preview-box bg-dark"><img src="proofs/norm_compare_reel.png" alt="Raw vs Normalized Reel"><span>Left: Raw staged | Right: Normalized (8-bit alpha APNG)</span></div>
-      </div>
-      <div class="card">
-        <table>
-          <thead><tr><th>State</th><th>Frames</th><th>Raw &Delta;L</th><th>Norm &Delta;L</th><th>Raw &Delta;E</th><th>Norm &Delta;E</th><th>Max &Delta;E</th></tr></thead>
-          <tbody>{"".join(norm_rows)}</tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-
-  <div class="section">
-    <h2>2. Alignment Proof (Center Axis, Foot Baseline &amp; Onion-Skin)</h2>
-    <div class="two-col">
-      <div class="card">
-        <div class="media-pair">
-          <div class="preview-box bg-dark"><img src="proofs/alignment_proof.gif" alt="Alignment Proof GIF"><span>Cyan: canvas center | Amber: idle foot | Green: bbox</span></div>
-          <div class="preview-box bg-dark"><img src="proofs/alignment_onion_skin.png" alt="Onion Skin"><span>Frame 0 x 8 states</span></div>
-        </div>
-      </div>
-      <div class="card">
-        <p class="notes">Idle anchor: cx={align["idle_center_x_px"]} px, foot_y={align["idle_foot_y_px"]} px | Global max drift: dx={align["max_abs_dx_px"]} px, dy={align["max_abs_dy_px"]} px</p>
-        <table>
-          <thead><tr><th>State</th><th>Max |&Delta;x|</th><th>Max |&Delta;y|</th></tr></thead>
-          <tbody>{"".join(align_rows)}</tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-
-  <div class="section">
-    <h2>3. Bayer Dithering A/B/C/D Matrix ({len(report["presets"])} Presets)</h2>
-    <div class="grid">
-      {"".join(preset_cards)}
-    </div>
-  </div>
-
-<script>
-const animEls = Array.from(document.querySelectorAll('.anim-frame')).map(img => ({{
-  img,
-  frames: JSON.parse(img.dataset.frames || '[]')
-}})).filter(item => item.frames.length > 0);
-let tickCount = 0;
-let currentFps = {default_fps};
-let isPlaying = true;
-let timerId = null;
-function renderTick() {{
-  document.getElementById('tick-label').textContent = `t=${{tickCount}}`;
-  for (const item of animEls) {{
-    const idx = ((tickCount % item.frames.length) + item.frames.length) % item.frames.length;
-    item.img.src = item.frames[idx];
-  }}
-}}
-function startTimer() {{
-  if (timerId !== null) clearInterval(timerId);
-  if (!isPlaying) return;
-  timerId = setInterval(() => {{ tickCount += 1; renderTick(); }}, Math.max(20, Math.round(1000 / currentFps)));
-}}
-function setFps(val) {{
-  currentFps = Math.max(1, Math.min(16, Number(val) || 4));
-  document.getElementById('fps-label').textContent = `${{currentFps}} fps`;
-  startTimer();
-}}
-function togglePlay() {{
-  isPlaying = !isPlaying;
-  document.getElementById('play-btn').textContent = isPlaying ? 'Pause' : 'Play';
-  startTimer();
-}}
-function stepFrames(delta) {{
-  if (isPlaying) togglePlay();
-  tickCount += delta;
-  renderTick();
-}}
-function setBg(cls, btn) {{
-  document.querySelectorAll('.preview-box').forEach(el => {{
-    el.classList.remove('bg-dark', 'bg-light', 'bg-checker');
-    el.classList.add(cls);
-  }});
-  document.querySelectorAll('.toolbar .btn').forEach(b => {{
-    if (b.id !== 'play-btn' && b.textContent !== 'Prev' && b.textContent !== 'Next') b.classList.remove('active');
-  }});
-  btn.classList.add('active');
-}}
-startTimer();
-</script>
-</body>
-</html>
-"""
+    doc = (
+        f'<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+        f"<title>Word Gremlin Skin Pipeline A/B/C/D — {skin_id}</title>\n"
+        f"<style>\n{_REPORT_CSS}\n</style>\n</head>\n<body>\n"
+        f'<div class="toolbar"><strong>Word Gremlin A/B/C/D Review — {skin_id}</strong>'
+        f'<span style="color:var(--muted)">Raw PNGs: {raw_mb:.2f} MB</span>'
+        f'<div class="ctrl-group" style="margin-left:12px;"><span style="color:var(--muted)">Speed:</span>'
+        f'<input id="fps-slider" type="range" min="1" max="16" value="{default_fps}" oninput="setFps(this.value)">'
+        f'<span id="fps-label" style="min-width:44px;">{default_fps} fps</span>'
+        f'<button id="play-btn" class="btn" onclick="togglePlay()">Pause</button>'
+        f'<button class="btn" onclick="stepFrames(-1)">&larr; Prev</button>'
+        f'<button class="btn" onclick="stepFrames(1)">Next &rarr;</button>'
+        f'<span id="tick-label" style="color:var(--muted);font-size:12px;">t=0</span></div>'
+        f'<span style="margin-left:auto;color:var(--muted)">Preview BG:</span>'
+        f'<button class="btn active" onclick="setBg(\'bg-dark\', this)">Dark</button>'
+        f'<button class="btn" onclick="setBg(\'bg-light\', this)">Light</button>'
+        f'<button class="btn" onclick="setBg(\'bg-checker\', this)">Checkerboard</button></div>\n'
+        f'<div class="section"><h2>1. Alpha Clamp &amp; Normalization Proof (Raw vs. Clamped + Normalized)</h2>'
+        f'<p class="notes">{alpha_summary}</p><div class="two-col">'
+        f'<div class="card"><div class="preview-box bg-dark"><img src="proofs/norm_compare_reel.png" alt="Raw vs Normalized Reel"><span>Left: Raw staged | Right: Normalized (8-bit alpha APNG)</span></div></div>'
+        f'<div class="card"><table><thead><tr><th>State</th><th>Frames</th><th>Raw &Delta;L</th><th>Norm &Delta;L</th><th>Raw &Delta;E</th><th>Norm &Delta;E</th><th>Max &Delta;E</th></tr></thead><tbody>{norm_rows}</tbody></table></div>'
+        f"</div></div>\n"
+        f'<div class="section"><h2>2. Alignment Proof (Center Axis, Foot Baseline &amp; Onion-Skin)</h2><div class="two-col">'
+        f'<div class="card"><div class="media-pair">'
+        f'<div class="preview-box bg-dark"><img src="proofs/alignment_proof.gif" alt="Alignment Proof GIF"><span>Cyan: canvas center | Amber: idle foot | Green: bbox</span></div>'
+        f'<div class="preview-box bg-dark"><img src="proofs/alignment_onion_skin.png" alt="Onion Skin"><span>Frame 0 x 8 states</span></div>'
+        f"</div></div>"
+        f'<div class="card"><p class="notes">Idle anchor: cx={align["idle_center_x_px"]} px, foot_y={align["idle_foot_y_px"]} px | Global max drift: dx={align["max_abs_dx_px"]} px, dy={align["max_abs_dy_px"]} px</p>'
+        f"<table><thead><tr><th>State</th><th>Max |&Delta;x|</th><th>Max |&Delta;y|</th></tr></thead><tbody>{align_rows}</tbody></table></div>"
+        f"</div></div>\n"
+        f'<div class="section"><h2>3. Bayer Dithering A/B/C/D Matrix ({len(report["presets"])} Presets)</h2>'
+        f'<div class="grid">{preset_cards}</div></div>\n'
+        f"<script>\n{script_body}\n</script>\n</body>\n</html>\n"
+    )
     _atomic_write_text(out_html, doc)
 
 

@@ -22,17 +22,17 @@ __all__ = [
 import argparse
 import base64
 import json
-import os
 import shutil
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
+from _skin_common import atomic_write_bytes as _atomic_write_bytes
+from _skin_common import load_agnes_api_key
+from _skin_common import rgba_to_gif_frame as _rgba_to_gif_frame
 from extract import extract_alpha_two_pass
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -115,61 +115,6 @@ def parse_agnes_image_payload(body: str, *, label: str) -> bytes:
     raise RuntimeError(f"FAIL: {label} missing b64_json and url: {body[:400]}")
 
 
-def _atomic_write_bytes(dst: Path, data: bytes) -> None:
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=dst.parent,
-            prefix=f".{dst.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(data)
-            tmp_path = Path(tmp.name)
-        os.replace(tmp_path, dst)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def load_agnes_api_key(work_root: Path) -> str:
-    """Load ``AGNES_API_KEY`` strictly from ``work_root/.env`` (never ``os.environ``).
-
-    Args:
-        work_root: Base ``work/`` directory containing the ``.env`` file.
-
-    Returns:
-        Non-empty API key string.
-
-    Raises:
-        FileNotFoundError: If ``work_root/.env`` is missing.
-        ValueError: If ``AGNES_API_KEY`` is missing or empty in ``.env``.
-    """
-    env_path = work_root / ".env"
-    if not env_path.is_file():
-        raise FileNotFoundError(
-            f"FAIL: {env_path} not found (keys are loaded strictly from work/.env)."
-        )
-
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].strip()
-        if "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        if key.strip() == "AGNES_API_KEY":
-            cleaned = val.strip().strip('"').strip("'").strip()
-            if cleaned:
-                return cleaned
-
-    raise ValueError(f"FAIL: AGNES_API_KEY missing or empty in {env_path}.")
-
-
 def detect_mime(raw: bytes) -> str:
     """Detect JPEG or PNG MIME type from magic bytes.
 
@@ -250,29 +195,7 @@ def rgba_to_gif_frame(frame: Image.Image) -> Image.Image:
     Returns:
         Palette-mode PIL image suitable for transparent GIF output.
     """
-    rgba = frame.convert("RGBA")
-    arr = np.asarray(rgba, dtype=np.uint8)
-    transparent_mask = arr[..., 3] < 64
-
-    rgb_img = Image.fromarray(arr[..., :3], mode="RGB")
-    quantized = rgb_img.quantize(
-        colors=255, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE
-    )
-
-    raw_pal = quantized.getpalette() or []
-    if len(raw_pal) < 256 * 3:
-        raw_pal = raw_pal + [0] * (256 * 3 - len(raw_pal))
-    else:
-        raw_pal = raw_pal[: 256 * 3]
-    raw_pal[255 * 3 : 255 * 3 + 3] = [0, 0, 0]
-
-    idx_arr = np.asarray(quantized, dtype=np.uint8).copy()
-    idx_arr[transparent_mask] = 255
-
-    pal_img = Image.fromarray(idx_arr, mode="P")
-    pal_img.putpalette(raw_pal)
-    pal_img.info["transparency"] = 255
-    return pal_img
+    return _rgba_to_gif_frame(frame, alpha_threshold=64, transparent_index=255)
 
 
 def build_strip_and_gif(

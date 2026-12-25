@@ -1,3 +1,4 @@
+import { LatestRequestGate } from "../lifecycle";
 import type {
   LlmSettings,
   ModelDownloadProgress,
@@ -40,12 +41,12 @@ export class LlmSection {
   private tempRowEl!: HTMLDivElement;
   private tempSlider!: HTMLInputElement;
   private tempValEl!: HTMLSpanElement;
-  private topKRowEl!: HTMLDivElement;
-  private topKSlider!: HTMLInputElement;
-  private topKValEl!: HTMLSpanElement;
-  private topPRowEl!: HTMLDivElement;
-  private topPSlider!: HTMLInputElement;
-  private topPValEl!: HTMLSpanElement;
+  private topkRowEl!: HTMLDivElement;
+  private topkSlider!: HTMLInputElement;
+  private topkValEl!: HTMLSpanElement;
+  private toppRowEl!: HTMLDivElement;
+  private toppSlider!: HTMLInputElement;
+  private toppValEl!: HTMLSpanElement;
   private maxTokSlider!: HTMLInputElement;
   private maxTokValEl!: HTMLSpanElement;
   private thinkingRowEl!: HTMLLabelElement;
@@ -59,8 +60,8 @@ export class LlmSection {
   private localModels: ModelProfileStatus[] = [];
   private remoteModelsById = new Map<string, RemoteModelInfo>();
   private bodyEl: HTMLDivElement;
-  private remoteModelReqSeq = 0;
-  private saveReqSeq = 0;
+  private readonly remoteModelGate = new LatestRequestGate();
+  private readonly saveGate = new LatestRequestGate();
   private busyDepth = 0;
 
   private handlers: ConfigHandlers;
@@ -318,7 +319,7 @@ export class LlmSection {
     this.tempSlider = tempRow.slider;
     this.tempValEl = tempRow.valEl;
 
-    const topKRow = makeTuningSliderRow(
+    const topkRow = makeTuningSliderRow(
       llmSec,
       "Top-K",
       1,
@@ -328,11 +329,11 @@ export class LlmSection {
       (v) => String(Math.round(v)),
       () => void this.saveLlmConfig(),
     );
-    this.topKRowEl = topKRow.row;
-    this.topKSlider = topKRow.slider;
-    this.topKValEl = topKRow.valEl;
+    this.topkRowEl = topkRow.row;
+    this.topkSlider = topkRow.slider;
+    this.topkValEl = topkRow.valEl;
 
-    const topPRow = makeTuningSliderRow(
+    const toppRow = makeTuningSliderRow(
       llmSec,
       "Top-P",
       0.05,
@@ -342,9 +343,9 @@ export class LlmSection {
       (v) => v.toFixed(2),
       () => void this.saveLlmConfig(),
     );
-    this.topPRowEl = topPRow.row;
-    this.topPSlider = topPRow.slider;
-    this.topPValEl = topPRow.valEl;
+    this.toppRowEl = toppRow.row;
+    this.toppSlider = toppRow.slider;
+    this.toppValEl = toppRow.valEl;
 
     const maxTokRow = makeTuningSliderRow(
       llmSec,
@@ -518,10 +519,10 @@ export class LlmSection {
 
     this.tempSlider.value = String(temp);
     this.tempValEl.textContent = temp.toFixed(2);
-    this.topKSlider.value = String(topK);
-    this.topKValEl.textContent = String(Math.round(topK));
-    this.topPSlider.value = String(topP);
-    this.topPValEl.textContent = topP.toFixed(2);
+    this.topkSlider.value = String(topK);
+    this.topkValEl.textContent = String(Math.round(topK));
+    this.toppSlider.value = String(topP);
+    this.toppValEl.textContent = topP.toFixed(2);
     this.maxTokSlider.value = String(maxTok);
     this.maxTokValEl.textContent = String(Math.round(maxTok));
     this.thinkingInput.checked = thinkingEnabled;
@@ -548,12 +549,12 @@ export class LlmSection {
       this.tempValEl.textContent = info.default_temperature.toFixed(2);
     }
     if (typeof info.default_top_k === "number") {
-      this.topKSlider.value = String(info.default_top_k);
-      this.topKValEl.textContent = String(Math.round(info.default_top_k));
+      this.topkSlider.value = String(info.default_top_k);
+      this.topkValEl.textContent = String(Math.round(info.default_top_k));
     }
     if (typeof info.default_top_p === "number") {
-      this.topPSlider.value = String(info.default_top_p);
-      this.topPValEl.textContent = info.default_top_p.toFixed(2);
+      this.toppSlider.value = String(info.default_top_p);
+      this.toppValEl.textContent = info.default_top_p.toFixed(2);
     }
   }
 
@@ -663,8 +664,8 @@ export class LlmSection {
     this.showFreeRowEl.classList.toggle("hidden", prov !== "openrouter");
     this.chatOnlyRowEl.classList.toggle("hidden", prov !== "gemini" && prov !== "agnes");
     this.tempRowEl.classList.toggle("hidden", !supportsTemp);
-    this.topKRowEl.classList.toggle("hidden", !supportsTopK);
-    this.topPRowEl.classList.toggle("hidden", !supportsTopP);
+    this.topkRowEl.classList.toggle("hidden", !supportsTopK);
+    this.toppRowEl.classList.toggle("hidden", !supportsTopP);
     this.thinkingRowEl.classList.toggle("hidden", isRemote);
     this.reasoningRowEl.classList.toggle("hidden", isRemote);
     this.syncThinkingState();
@@ -707,7 +708,7 @@ export class LlmSection {
     if (provider === "local") {
       return;
     }
-    const seq = ++this.remoteModelReqSeq;
+    const seq = this.remoteModelGate.next();
     const remote = this.llmSettings?.remotes?.[provider];
     const baseUrl = this.firstNonEmpty(this.openaiUrlInput.value, remote?.base_url);
     const apiKey = this.openaiKeyInput.value;
@@ -724,7 +725,7 @@ export class LlmSection {
         freeOnly,
         chatOnly,
       );
-      if (seq !== this.remoteModelReqSeq) {
+      if (!this.remoteModelGate.isCurrent(seq)) {
         return;
       }
       const currentModel = this.firstNonEmpty(this.openaiModelInput.value, remote?.model).trim();
@@ -733,19 +734,19 @@ export class LlmSection {
       const tag = freeOnly ? " :free" : chatOnly ? " chat" : "";
       this.remoteModelStatusEl.textContent = `${models.length}${tag} model(s) loaded`;
     } catch (err) {
-      if (seq !== this.remoteModelReqSeq) {
+      if (!this.remoteModelGate.isCurrent(seq)) {
         return;
       }
       this.remoteModelStatusEl.textContent = `Model list: ${String(err)}`;
     } finally {
-      if (seq === this.remoteModelReqSeq) {
+      if (this.remoteModelGate.isCurrent(seq)) {
         this.remoteRefreshBtnEl.disabled = false;
       }
     }
   }
 
   private async saveLlmConfig(): Promise<void> {
-    const seq = ++this.saveReqSeq;
+    const seq = this.saveGate.next();
     const provider = this.providerSelectEl.value !== "" ? this.providerSelectEl.value : "local";
     const remote = this.llmSettings?.remotes?.[provider];
     const baseUrl =
@@ -766,18 +767,18 @@ export class LlmSection {
         apiKey,
         activeBackend,
         Number(this.tempSlider.value),
-        Math.round(Number(this.topKSlider.value)),
-        Number(this.topPSlider.value),
+        Math.round(Number(this.topkSlider.value)),
+        Number(this.toppSlider.value),
         Math.round(Number(this.maxTokSlider.value)),
         Math.round(Number(this.reasoningSlider.value)),
         this.thinkingInput.checked,
       );
-      if (seq !== this.saveReqSeq) {
+      if (!this.saveGate.isCurrent(seq)) {
         return;
       }
       this.setLlmSettings(updated);
     } catch (err) {
-      if (seq !== this.saveReqSeq) {
+      if (!this.saveGate.isCurrent(seq)) {
         return;
       }
       this.modelStatusEl.textContent = `Error: ${String(err)}`;

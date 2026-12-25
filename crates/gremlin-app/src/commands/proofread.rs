@@ -28,12 +28,12 @@ use crate::config::{
 use crate::proofread::{
     BlockOverride, BytePatch, CancelToken, DecisionModelStatus, GraderConfig, MAX_RECENT_DOC_DIRS,
     OrphanResolution, ParagraphBlock, Pass2AnchoredIssue, ProofreadIssue, ProofreadReport,
-    SmartRankContext, SmartRankingConfig, WgbOrphan, apply_patches_to_file, apply_smart_ranking,
-    cleanup_wgb_session, decision_models_root, deduplicate_pass2_against_pass1,
-    download_decision_model, ensure_onnx_runtime_installed, import_custom_decision_model,
-    list_decision_models, model_dir_for, pack_chunks, parse_and_anchor_issues, parse_wgb_file,
-    poll_orphans_on_startup, resolve_model_kind, resolve_orphan, run_pass1, sha256_hex,
-    stage_wgb_backup, validate_onnx_bundle,
+    ProofreadSessionState, SmartRankContext, SmartRankingConfig, WgbOrphan, apply_patches_to_file,
+    apply_smart_ranking, cleanup_wgb_session, decision_models_root,
+    deduplicate_pass2_against_pass1, download_decision_model, ensure_onnx_runtime_installed,
+    import_custom_decision_model, list_decision_models, model_dir_for, pack_chunks,
+    parse_and_anchor_issues, parse_wgb_file, poll_orphans_on_startup, resolve_model_kind,
+    resolve_orphan, run_pass1, sha256_hex, stage_wgb_backup, validate_onnx_bundle,
 };
 
 const PASS2_SYSTEM_PROMPT: &str = "You are a strict copy-editor. Inspect ONLY the provided text \
@@ -144,7 +144,9 @@ pub fn open_proofread_window_internal(
 /// Safe to invoke from synchronous UI/hotkey callbacks on Windows without deadlocking `WebView2`.
 pub fn spawn_proofread_window(app: AppHandle, payload: Option<ProofreadLaunchPayload>) {
     tauri::async_runtime::spawn(async move {
-        let _ = open_proofread_window_internal(&app, payload);
+        if let Err(err) = open_proofread_window_internal(&app, payload) {
+            tracing::warn!(error = %err, "Failed to open Proofread Studio window");
+        }
     });
 }
 
@@ -336,10 +338,30 @@ pub async fn proofread_smart_rank(
         .map_err(|err| err.to_string())?;
     }
     let proofread = Arc::clone(&state.proofread);
+    let lexical = Arc::clone(&state.lexical);
 
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
         let cancel = CancelToken::new();
+        let gloss_words: Vec<String> = report
+            .issues
+            .iter()
+            .filter(|issue| issue.alternatives.len() > 1 && !issue.fast_resolved)
+            .flat_map(|issue| {
+                issue
+                    .alternatives
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .chain(std::iter::once(issue.original.clone()))
+            })
+            .collect();
+        let glosses = lexical
+            .lock()
+            .ok()
+            .map(|eng| eng.lookup_short_gloss_batch(&gloss_words))
+            .unwrap_or_default();
+
         let mut session = proofread
             .lock()
             .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
@@ -354,6 +376,7 @@ pub async fn proofread_smart_rank(
         let ctx = SmartRankContext {
             config: &sr_cfg,
             cancel: &cancel,
+            glosses: Some(&glosses),
         };
         let applied = apply_smart_ranking(&text, &mut report, backend, &ctx, |update| {
             let _ = app.emit("proofread:smart-rank-update", update);
@@ -667,8 +690,14 @@ pub async fn proofread_apply_file(
                 return Err("No patches or edited_text provided for file apply".to_string());
             };
 
-            if let Some(wgb) = session.active_wgb.take() {
-                let _ = cleanup_wgb_session(&wgb.wgb_path, &registry_path);
+            if let Some(wgb) = session.active_wgb.take()
+                && let Err(err) = cleanup_wgb_session(&wgb.wgb_path, &registry_path)
+            {
+                tracing::warn!(
+                    error = %err,
+                    path = %wgb.wgb_path.display(),
+                    "Failed to clean up .wgb backup after file apply"
+                );
             }
             Ok(result_text)
         })
@@ -699,10 +728,7 @@ pub async fn proofread_apply_file(
 /// Returns an error if writing the empty string to the system clipboard fails.
 #[tauri::command]
 pub fn proofread_clear_clipboard(state: State<'_, AppState>) -> Result<(), String> {
-    state
-        .clipboard
-        .apply_fix("")
-        .map_err(|err| err.to_string())
+    state.clipboard.apply_fix("").map_err(|err| err.to_string())
 }
 
 /// Closes the active Proofread Review session: cancels Pass 2, cleans up any staged `.wgb`,
@@ -721,8 +747,14 @@ pub fn proofread_close_session(state: State<'_, AppState>) -> Result<(), String>
     if let Some(cancel) = session.pass2_cancel.take() {
         cancel.cancel();
     }
-    if let Some(wgb) = session.active_wgb.take() {
-        let _ = cleanup_wgb_session(&wgb.wgb_path, &registry_path);
+    if let Some(wgb) = session.active_wgb.take()
+        && let Err(err) = cleanup_wgb_session(&wgb.wgb_path, &registry_path)
+    {
+        tracing::warn!(
+            error = %err,
+            path = %wgb.wgb_path.display(),
+            "Failed to clean up .wgb backup on session close"
+        );
     }
     session.decision_runtime.unload();
     Ok(())
@@ -794,7 +826,10 @@ pub struct ProofreadOpenedFile {
 pub async fn proofread_pick_open_file() -> Result<Option<ProofreadOpenedFile>, String> {
     tokio::task::spawn_blocking(move || -> Result<Option<ProofreadOpenedFile>, String> {
         #[cfg(windows)]
-        let selected = crate::win32_ffi::pick_open_file_dialog("Open Document for Proofread");
+        let selected = {
+            use crate::win32_ffi::pick_open_file_dialog;
+            pick_open_file_dialog("Open Document for Proofread")
+        };
         #[cfg(not(windows))]
         let selected: Option<PathBuf> = None;
 
@@ -844,8 +879,10 @@ pub async fn proofread_pick_save_file(
 ) -> Result<Option<String>, String> {
     tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
         #[cfg(windows)]
-        let selected =
-            crate::win32_ffi::pick_save_file_dialog("Save Proofread Document As", &default_name);
+        let selected = {
+            use crate::win32_ffi::pick_save_file_dialog;
+            pick_save_file_dialog("Save Proofread Document As", &default_name)
+        };
         #[cfg(not(windows))]
         let selected: Option<PathBuf> = {
             let _ = &default_name;
@@ -869,7 +906,7 @@ pub async fn proofread_pick_save_file(
 }
 
 fn stage_file_backup_if_needed(
-    proofread: &std::sync::Mutex<crate::proofread::ProofreadSessionState>,
+    proofread: &std::sync::Mutex<ProofreadSessionState>,
     raw_path: &str,
     registry_path: &std::path::Path,
 ) -> Result<(bool, Option<String>, Option<String>), String> {
@@ -887,8 +924,14 @@ fn stage_file_backup_if_needed(
             .as_ref()
             .map(|w| w.wgb_path.display().to_string())
     } else {
-        if let Some(old) = session.active_wgb.take() {
-            let _ = cleanup_wgb_session(&old.wgb_path, registry_path);
+        if let Some(old) = session.active_wgb.take()
+            && let Err(err) = cleanup_wgb_session(&old.wgb_path, registry_path)
+        {
+            tracing::warn!(
+                error = %err,
+                path = %old.wgb_path.display(),
+                "Failed to clean up prior .wgb backup before staging new file"
+            );
         }
         let (staged, _contents) =
             stage_wgb_backup(&path, registry_path).map_err(|err| err.to_string())?;

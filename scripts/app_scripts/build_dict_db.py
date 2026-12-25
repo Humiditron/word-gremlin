@@ -361,7 +361,33 @@ CURATED_OVERRIDES = [
     ),
 ]
 
-EntryRow = tuple[str, str, str, str, str, str, str]
+EntryRow = tuple[str, str, str, str, str, str, str, str]
+
+_MAX_SHORT_GLOSS_CHARS = 110
+
+
+def _build_short_gloss(pos: str, senses: list[dict[str, Any]]) -> str:
+    """Build a compact ``(pos) gloss 1; gloss 2`` summary for Tier 1.5 prompts."""
+    snippets: list[str] = []
+    for sense in senses:
+        raw = str(sense.get("gloss", "")).strip()
+        if not raw:
+            continue
+        first_clause = raw.split(";")[0].split(".")[0].strip()
+        if first_clause and first_clause not in snippets:
+            snippets.append(first_clause)
+        if len(snippets) >= 2:
+            break
+    if not snippets:
+        return ""
+    primary_pos = pos.split(",")[0].strip()
+    body = "; ".join(snippets)
+    combined = f"({primary_pos}) {body}" if primary_pos else body
+    if len(combined) > _MAX_SHORT_GLOSS_CHARS:
+        return combined[: _MAX_SHORT_GLOSS_CHARS - 3].rstrip() + "..."
+    return combined
+
+
 LexiconRow = tuple[str, str, int, int, str, int]
 
 
@@ -869,6 +895,7 @@ def parse_kaikki(kaikki_path: Path) -> tuple[list[LexiconRow], list[EntryRow]]:
                 ensure_ascii=False,
             ),
             etym,
+            _build_short_gloss(", ".join(pos_list) if pos_list else "entry", senses),
         )
         for word, (
             pos_list,
@@ -936,7 +963,8 @@ def _write_sqlite_db(
                 hyphenation TEXT NOT NULL,
                 senses_json TEXT NOT NULL,
                 thesaurus_json TEXT NOT NULL,
-                etymology TEXT NOT NULL
+                etymology TEXT NOT NULL,
+                short_gloss TEXT NOT NULL DEFAULT ''
             ) WITHOUT ROWID
             """
         )
@@ -957,8 +985,8 @@ def _write_sqlite_db(
         )
         cur.executemany(
             "INSERT INTO entries "
-            "(word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "(word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology, short_gloss) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             entry_rows,
         )
 
@@ -971,6 +999,7 @@ def _write_sqlite_db(
                 json.dumps(senses, separators=(",", ":"), ensure_ascii=False),
                 json.dumps(thes, separators=(",", ":"), ensure_ascii=False),
                 etym,
+                _build_short_gloss(pos, senses),
             )
             for (w, pos, ipa, hyph, senses, thes, etym, _pm, _wt) in CURATED_OVERRIDES
         ]
@@ -990,8 +1019,8 @@ def _write_sqlite_db(
         ]
         cur.executemany(
             "INSERT OR REPLACE INTO entries "
-            "(word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "(word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology, short_gloss) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             curated_entries,
         )
         cur.executemany(
@@ -1126,17 +1155,18 @@ def double_metaphone(word: str) -> tuple[str, str]:
     primary: list[str] = []
     alt: list[str] = []
     idx = 0
+    matched_prefix = False
     for prefix, code in _SILENT_PREFIXES:
         if clean.startswith(prefix):
             _push_phonetic(primary, code)
             _push_phonetic(alt, code)
             idx = len(prefix)
+            matched_prefix = True
             break
-    else:
-        if clean.startswith("x"):
-            _push_phonetic(primary, "S")
-            _push_phonetic(alt, "S")
-            idx = 1
+    if not matched_prefix and clean.startswith("x"):
+        _push_phonetic(primary, "S")
+        _push_phonetic(alt, "S")
+        idx = 1
 
     while idx < len(clean) and (
         len(primary) < _MAX_PHONETIC_LEN or len(alt) < _MAX_PHONETIC_LEN

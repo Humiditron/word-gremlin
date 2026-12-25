@@ -246,16 +246,7 @@ fn ensure_dict_schema(conn: &Connection) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError> {
-    let word = args
-        .get("word")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            ToolError::InvalidInput("Missing required string parameter 'word'".to_string())
-        })?;
-
+fn open_dict_db(ctx: &ToolContext) -> Result<Connection, ToolError> {
     let db_path = ctx.dict_db_path();
     if !db_path.is_file() {
         if ctx.data_dir.join("dict.db.zst").is_file() {
@@ -275,155 +266,170 @@ fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError
         source,
     })?;
     ensure_dict_schema(&conn)?;
+    Ok(conn)
+}
 
-    let query_entry = |lookup_key: &str| -> Result<Option<String>, ToolError> {
-        let mut stmt = conn
-            .prepare(
-                "SELECT word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology FROM entries WHERE word = ?1",
-            )
-            .map_err(|source| ToolError::Sqlite {
-                context: "Query prepare failed".to_string(),
-                source,
-            })?;
-        let mut rows = stmt
-            .query(params![lookup_key])
-            .map_err(|source| ToolError::Sqlite {
-                context: "Query failed".to_string(),
-                source,
-            })?;
-        let Some(row) = rows.next().map_err(|source| ToolError::Sqlite {
-            context: "Row read failed".to_string(),
+fn join_string_array(val: &Value, key: &str) -> String {
+    val.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+struct DictEntryRow {
+    word: String,
+    pos: String,
+    ipa: String,
+    hyph: String,
+    senses_json: String,
+    thes_json: String,
+    etym: String,
+}
+
+fn format_dict_entry_markdown(entry: &DictEntryRow) -> String {
+    let senses_val: Value =
+        serde_json::from_str(&entry.senses_json).unwrap_or(Value::Array(Vec::new()));
+    let (def_body, total_senses) = format_senses_markdown(&senses_val);
+    let thes_val: Value = serde_json::from_str(&entry.thes_json).unwrap_or(Value::Null);
+
+    let mut out = format!("### {}", entry.word);
+    if !entry.hyph.trim().is_empty() {
+        let _ = write!(out, " `{}`", entry.hyph.trim());
+    }
+    if !entry.pos.trim().is_empty() {
+        let _ = write!(out, " *({})*", entry.pos.trim());
+    }
+    if !entry.ipa.trim().is_empty() {
+        let _ = write!(out, " `{}`", entry.ipa.trim());
+    }
+
+    if !def_body.is_empty() {
+        let _ = write!(out, "\n\n{def_body}");
+    } else if total_senses == 0 {
+        let _ = write!(out, "\n\n*(No definition text)*");
+    }
+
+    let mut meta_lines = Vec::new();
+    for (key, label) in [
+        ("syn", "Synonyms"),
+        ("ant", "Antonyms"),
+        ("related", "Related"),
+    ] {
+        let joined = join_string_array(&thes_val, key);
+        if !joined.is_empty() {
+            meta_lines.push(format!("- **{label}:** {joined}"));
+        }
+    }
+    if !entry.etym.trim().is_empty() {
+        meta_lines.push(format!("- **Etymology:** {}", entry.etym.trim()));
+    }
+    if !meta_lines.is_empty() {
+        let _ = write!(out, "\n\n{}", meta_lines.join("\n"));
+    }
+    out
+}
+
+fn query_dict_entry(conn: &Connection, lookup_key: &str) -> Result<Option<String>, ToolError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology FROM entries WHERE word = ?1",
+        )
+        .map_err(|source| ToolError::Sqlite {
+            context: "Query prepare failed".to_string(),
             source,
-        })?
-        else {
-            return Ok(None);
-        };
-        let col_err = |source| ToolError::Sqlite {
-            context: "Row column error".to_string(),
+        })?;
+    let mut rows = stmt
+        .query(params![lookup_key])
+        .map_err(|source| ToolError::Sqlite {
+            context: "Query failed".to_string(),
             source,
-        };
-        let w: String = row.get(0).map_err(col_err)?;
-        let pos: String = row.get(1).map_err(col_err)?;
-        let ipa: String = row.get(2).map_err(col_err)?;
-        let hyph: String = row.get(3).map_err(col_err)?;
-        let senses_json: String = row.get(4).map_err(col_err)?;
-        let thes_json: String = row.get(5).map_err(col_err)?;
-        let etym: String = row.get(6).map_err(col_err)?;
-
-        let senses_val: Value =
-            serde_json::from_str(&senses_json).unwrap_or(Value::Array(Vec::new()));
-        let (def_body, total_senses) = format_senses_markdown(&senses_val);
-
-        let thes_val: Value = serde_json::from_str(&thes_json).unwrap_or(Value::Null);
-        let syn = thes_val
-            .get("syn")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default();
-        let ant = thes_val
-            .get("ant")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default();
-        let related = thes_val
-            .get("related")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default();
-
-        let mut header = format!("### {w}");
-        if !hyph.trim().is_empty() {
-            let _ = write!(header, " `{}`", hyph.trim());
-        }
-        if !pos.trim().is_empty() {
-            let _ = write!(header, " *({})*", pos.trim());
-        }
-        if !ipa.trim().is_empty() {
-            let _ = write!(header, " `{}`", ipa.trim());
-        }
-
-        let mut out = header;
-        if !def_body.is_empty() {
-            let _ = write!(out, "\n\n{def_body}");
-        } else if total_senses == 0 {
-            let _ = write!(out, "\n\n*(No definition text)*");
-        }
-
-        let mut meta_lines = Vec::new();
-        if !syn.is_empty() {
-            meta_lines.push(format!("- **Synonyms:** {syn}"));
-        }
-        if !ant.is_empty() {
-            meta_lines.push(format!("- **Antonyms:** {ant}"));
-        }
-        if !related.is_empty() {
-            meta_lines.push(format!("- **Related:** {related}"));
-        }
-        if !etym.trim().is_empty() {
-            meta_lines.push(format!("- **Etymology:** {}", etym.trim()));
-        }
-        if !meta_lines.is_empty() {
-            let _ = write!(out, "\n\n{}", meta_lines.join("\n"));
-        }
-        Ok(Some(out))
+        })?;
+    let Some(row) = rows.next().map_err(|source| ToolError::Sqlite {
+        context: "Row read failed".to_string(),
+        source,
+    })?
+    else {
+        return Ok(None);
     };
+    let col_err = |source| ToolError::Sqlite {
+        context: "Row column error".to_string(),
+        source,
+    };
+    let entry = DictEntryRow {
+        word: row.get(0).map_err(col_err)?,
+        pos: row.get(1).map_err(col_err)?,
+        ipa: row.get(2).map_err(col_err)?,
+        hyph: row.get(3).map_err(col_err)?,
+        senses_json: row.get(4).map_err(col_err)?,
+        thes_json: row.get(5).map_err(col_err)?,
+        etym: row.get(6).map_err(col_err)?,
+    };
+    Ok(Some(format_dict_entry_markdown(&entry)))
+}
 
-    if let Some(found) = query_entry(&word)? {
-        return Ok(found);
-    }
-
-    if let Ok(lemma) = conn.query_row(
-        "SELECT lemma FROM lexicon WHERE word = ?1",
-        params![word],
-        |r| r.get::<_, String>(0),
-    ) && !lemma.is_empty()
-        && let Some(found) = query_entry(&lemma)?
-    {
-        return Ok(found);
-    }
-
-    let mut ustmt = conn
+fn query_user_dict_entry(conn: &Connection, word: &str) -> Result<Option<String>, ToolError> {
+    let mut stmt = conn
         .prepare("SELECT word, pos, definition FROM user_dictionary WHERE word = ?1")
         .map_err(|source| ToolError::Sqlite {
             context: "User query prepare failed".to_string(),
             source,
         })?;
-    let mut urows = ustmt
+    let mut rows = stmt
         .query(params![word])
         .map_err(|source| ToolError::Sqlite {
             context: "User query failed".to_string(),
             source,
         })?;
-
-    if let Some(row) = urows.next().map_err(|source| ToolError::Sqlite {
+    let Some(row) = rows.next().map_err(|source| ToolError::Sqlite {
         context: "Row read failed".to_string(),
         source,
-    })? {
-        let col_err = |source| ToolError::Sqlite {
-            context: "Row column error".to_string(),
-            source,
-        };
-        let w: String = row.get(0).map_err(col_err)?;
-        let pos: String = row.get(1).map_err(col_err)?;
-        let def: String = row.get(2).map_err(col_err)?;
-        return Ok(format!("### {w} *({pos})* `user_dictionary`\n\n{def}"));
-    }
+    })?
+    else {
+        return Ok(None);
+    };
+    let col_err = |source| ToolError::Sqlite {
+        context: "Row column error".to_string(),
+        source,
+    };
+    let w: String = row.get(0).map_err(col_err)?;
+    let pos: String = row.get(1).map_err(col_err)?;
+    let def: String = row.get(2).map_err(col_err)?;
+    Ok(Some(format!(
+        "### {w} *({pos})* `user_dictionary`\n\n{def}"
+    )))
+}
 
+fn tool_dict_lookup(ctx: &ToolContext, args: &Value) -> Result<String, ToolError> {
+    let word = args
+        .get("word")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ToolError::InvalidInput("Missing required string parameter 'word'".to_string())
+        })?;
+
+    let conn = open_dict_db(ctx)?;
+    if let Some(found) = query_dict_entry(&conn, &word)? {
+        return Ok(found);
+    }
+    if let Ok(lemma) = conn.query_row(
+        "SELECT lemma FROM lexicon WHERE word = ?1",
+        params![word],
+        |r| r.get::<_, String>(0),
+    ) && !lemma.is_empty()
+        && let Some(found) = query_dict_entry(&conn, &lemma)?
+    {
+        return Ok(found);
+    }
+    if let Some(found) = query_user_dict_entry(&conn, &word)? {
+        return Ok(found);
+    }
     Err(ToolError::Parse(format!(
         "No dictionary entry found in local dict.db for '{word}'."
     )))

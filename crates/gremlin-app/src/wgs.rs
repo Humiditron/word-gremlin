@@ -143,147 +143,22 @@ impl WgsArchive {
         };
 
         let bytes = &mmap[..];
-        let file_len = bytes.len() as u64;
-        if file_len < WGS_ALIGNMENT {
-            return Err(SkinError::Validation(format!(
-                "{}: file too small ({file_len} bytes < {WGS_ALIGNMENT})",
-                path.display()
-            )));
-        }
+        let header = parse_wgs_header(bytes, path)?;
 
-        if &bytes[0..8] != WGS_MAGIC {
-            return Err(SkinError::Validation(format!(
-                "{}: invalid .wgs magic header",
-                path.display()
-            )));
-        }
+        let mut pos = header.toc_offset as usize;
+        let toc_end = bytes.len();
+        let mut entries = HashMap::with_capacity(header.entry_count);
 
-        let flags = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-        if (flags & !ALLOWED_FLAGS_MASK) != 0 {
-            return Err(SkinError::Validation(format!(
-                "{}: reserved header flags set (0x{flags:08x})",
-                path.display()
-            )));
-        }
-
-        let entry_count = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
-        if entry_count == 0 {
-            return Err(SkinError::Validation(format!(
-                "{}: entry_count must be >= 1",
-                path.display()
-            )));
-        }
-
-        let toc_offset = read_u64_le(bytes, 16, path, "toc_offset")?;
-        let toc_length = read_u64_le(bytes, 24, path, "toc_length")?;
-
-        if toc_offset < WGS_ALIGNMENT {
-            return Err(SkinError::Validation(format!(
-                "{}: toc_offset ({toc_offset}) < {WGS_ALIGNMENT}",
-                path.display()
-            )));
-        }
-        if toc_offset.checked_add(toc_length) != Some(file_len) {
-            return Err(SkinError::Validation(format!(
-                "{}: TOC bounds ({toc_offset} + {toc_length}) != file length ({file_len})",
-                path.display()
-            )));
-        }
-
-        let mut pos = toc_offset as usize;
-        let toc_end = file_len as usize;
-        let mut entries = HashMap::with_capacity(entry_count);
-
-        for idx in 0..entry_count {
-            if pos + 2 > toc_end {
-                return Err(SkinError::Validation(format!(
-                    "{}: truncated TOC at entry {idx}",
-                    path.display()
-                )));
-            }
-            let path_len = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
-            pos += 2;
-            if path_len == 0 || path_len > 256 || pos + path_len + 32 > toc_end {
-                return Err(SkinError::Validation(format!(
-                    "{}: invalid TOC entry {idx} path_len={path_len}",
-                    path.display()
-                )));
-            }
-            let vpath = std::str::from_utf8(&bytes[pos..pos + path_len]).map_err(|e| {
-                SkinError::Validation(format!(
-                    "{}: invalid UTF-8 path at TOC entry {idx}: {e}",
-                    path.display()
-                ))
-            })?;
-            pos += path_len;
-            validate_virtual_path(vpath)?;
-
-            if entries.contains_key(vpath) {
+        for idx in 0..header.entry_count {
+            let (vpath, entry) =
+                parse_wgs_toc_entry(&bytes[..toc_end], &mut pos, header.toc_offset, idx, path)?;
+            if entries.contains_key(&vpath) {
                 return Err(SkinError::Validation(format!(
                     "{}: duplicate TOC path '{vpath}'",
                     path.display()
                 )));
             }
-
-            let codec = bytes[pos];
-            let kind = bytes[pos + 1];
-            let reserved = u16::from_le_bytes([bytes[pos + 2], bytes[pos + 3]]);
-            let crc32 = u32::from_le_bytes([
-                bytes[pos + 4],
-                bytes[pos + 5],
-                bytes[pos + 6],
-                bytes[pos + 7],
-            ]);
-            let data_offset = read_u64_le(bytes, pos + 8, path, "data_offset")?;
-            let stored_size = read_u64_le(bytes, pos + 16, path, "stored_size")?;
-            let uncompressed_size = read_u64_le(bytes, pos + 24, path, "uncompressed_size")?;
-            pos += 32;
-
-            if reserved != 0 {
-                return Err(SkinError::Validation(format!(
-                    "{}: non-zero reserved field on '{vpath}'",
-                    path.display()
-                )));
-            }
-            if data_offset % WGS_ALIGNMENT != 0 {
-                return Err(SkinError::Validation(format!(
-                    "{}: unaligned data_offset {data_offset} on '{vpath}'",
-                    path.display()
-                )));
-            }
-            let end_offset = data_offset.checked_add(stored_size).ok_or_else(|| {
-                SkinError::Validation(format!("{}: offset overflow on '{vpath}'", path.display()))
-            })?;
-            if end_offset > toc_offset {
-                return Err(SkinError::Validation(format!(
-                    "{}: out-of-bounds blob on '{vpath}' ({end_offset} > {toc_offset})",
-                    path.display()
-                )));
-            }
-            if kind == KIND_SAFETENSORS && codec != CODEC_RAW {
-                return Err(SkinError::Validation(format!(
-                    "{}: safetensors '{vpath}' must use codec=0 (uncompressed)",
-                    path.display()
-                )));
-            }
-            if codec == CODEC_RAW && stored_size != uncompressed_size {
-                return Err(SkinError::Validation(format!(
-                    "{}: raw entry '{vpath}' stored_size ({stored_size}) != uncompressed_size ({uncompressed_size})",
-                    path.display()
-                )));
-            }
-
-            entries.insert(
-                vpath.to_string(),
-                TocEntry {
-                    codec,
-                    kind,
-                    crc32,
-                    data_offset,
-                    stored_size,
-                    uncompressed_size,
-                },
-            );
+            entries.insert(vpath, entry);
         }
 
         if pos != toc_end {
@@ -293,7 +168,6 @@ impl WgsArchive {
                 toc_end - pos
             )));
         }
-
         if !entries.contains_key("manifest.json") {
             return Err(SkinError::Validation(format!(
                 "{}: missing required manifest.json entry",
@@ -303,8 +177,8 @@ impl WgsArchive {
 
         Ok(Self {
             mmap,
-            flags,
-            toc_offset,
+            flags: header.flags,
+            toc_offset: header.toc_offset,
             entries,
         })
     }
@@ -432,6 +306,153 @@ impl WgsArchive {
 
         Ok(raw)
     }
+}
+
+struct WgsHeader {
+    flags: u32,
+    entry_count: usize,
+    toc_offset: u64,
+}
+
+fn parse_wgs_header(bytes: &[u8], path: &Path) -> Result<WgsHeader, SkinError> {
+    let file_len = bytes.len() as u64;
+    if file_len < WGS_ALIGNMENT {
+        return Err(SkinError::Validation(format!(
+            "{}: file too small ({file_len} bytes < {WGS_ALIGNMENT})",
+            path.display()
+        )));
+    }
+    if &bytes[0..8] != WGS_MAGIC {
+        return Err(SkinError::Validation(format!(
+            "{}: invalid .wgs magic header",
+            path.display()
+        )));
+    }
+    let flags = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    if (flags & !ALLOWED_FLAGS_MASK) != 0 {
+        return Err(SkinError::Validation(format!(
+            "{}: reserved header flags set (0x{flags:08x})",
+            path.display()
+        )));
+    }
+    let entry_count = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    if entry_count == 0 {
+        return Err(SkinError::Validation(format!(
+            "{}: entry_count must be >= 1",
+            path.display()
+        )));
+    }
+    let toc_offset = read_u64_le(bytes, 16, path, "toc_offset")?;
+    let toc_length = read_u64_le(bytes, 24, path, "toc_length")?;
+    if toc_offset < WGS_ALIGNMENT {
+        return Err(SkinError::Validation(format!(
+            "{}: toc_offset ({toc_offset}) < {WGS_ALIGNMENT}",
+            path.display()
+        )));
+    }
+    if toc_offset.checked_add(toc_length) != Some(file_len) {
+        return Err(SkinError::Validation(format!(
+            "{}: TOC bounds ({toc_offset} + {toc_length}) != file length ({file_len})",
+            path.display()
+        )));
+    }
+    Ok(WgsHeader {
+        flags,
+        entry_count,
+        toc_offset,
+    })
+}
+
+fn parse_wgs_toc_entry(
+    bytes: &[u8],
+    pos: &mut usize,
+    toc_offset: u64,
+    idx: usize,
+    path: &Path,
+) -> Result<(String, TocEntry), SkinError> {
+    let toc_end = bytes.len();
+    if *pos + 2 > toc_end {
+        return Err(SkinError::Validation(format!(
+            "{}: truncated TOC at entry {idx}",
+            path.display()
+        )));
+    }
+    let path_len = u16::from_le_bytes([bytes[*pos], bytes[*pos + 1]]) as usize;
+    *pos += 2;
+    if path_len == 0 || path_len > 256 || *pos + path_len + 32 > toc_end {
+        return Err(SkinError::Validation(format!(
+            "{}: invalid TOC entry {idx} path_len={path_len}",
+            path.display()
+        )));
+    }
+    let vpath = std::str::from_utf8(&bytes[*pos..*pos + path_len]).map_err(|e| {
+        SkinError::Validation(format!(
+            "{}: invalid UTF-8 path at TOC entry {idx}: {e}",
+            path.display()
+        ))
+    })?;
+    *pos += path_len;
+    validate_virtual_path(vpath)?;
+
+    let codec = bytes[*pos];
+    let kind = bytes[*pos + 1];
+    let reserved = u16::from_le_bytes([bytes[*pos + 2], bytes[*pos + 3]]);
+    let crc32 = u32::from_le_bytes([
+        bytes[*pos + 4],
+        bytes[*pos + 5],
+        bytes[*pos + 6],
+        bytes[*pos + 7],
+    ]);
+    let data_offset = read_u64_le(bytes, *pos + 8, path, "data_offset")?;
+    let stored_size = read_u64_le(bytes, *pos + 16, path, "stored_size")?;
+    let uncompressed_size = read_u64_le(bytes, *pos + 24, path, "uncompressed_size")?;
+    *pos += 32;
+
+    if reserved != 0 {
+        return Err(SkinError::Validation(format!(
+            "{}: non-zero reserved field on '{vpath}'",
+            path.display()
+        )));
+    }
+    if data_offset % WGS_ALIGNMENT != 0 {
+        return Err(SkinError::Validation(format!(
+            "{}: unaligned data_offset {data_offset} on '{vpath}'",
+            path.display()
+        )));
+    }
+    let end_offset = data_offset.checked_add(stored_size).ok_or_else(|| {
+        SkinError::Validation(format!("{}: offset overflow on '{vpath}'", path.display()))
+    })?;
+    if end_offset > toc_offset {
+        return Err(SkinError::Validation(format!(
+            "{}: out-of-bounds blob on '{vpath}' ({end_offset} > {toc_offset})",
+            path.display()
+        )));
+    }
+    if kind == KIND_SAFETENSORS && codec != CODEC_RAW {
+        return Err(SkinError::Validation(format!(
+            "{}: safetensors '{vpath}' must use codec=0 (uncompressed)",
+            path.display()
+        )));
+    }
+    if codec == CODEC_RAW && stored_size != uncompressed_size {
+        return Err(SkinError::Validation(format!(
+            "{}: raw entry '{vpath}' stored_size ({stored_size}) != uncompressed_size ({uncompressed_size})",
+            path.display()
+        )));
+    }
+
+    Ok((
+        vpath.to_string(),
+        TocEntry {
+            codec,
+            kind,
+            crc32,
+            data_offset,
+            stored_size,
+            uncompressed_size,
+        },
+    ))
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ __all__: list[str] = []
 import importlib.util
 import json
 import struct
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def _load_script(rel_path: str, module_name: str) -> Any:
     """Dynamically load a standalone script from ``scripts/`` for unit testing."""
     script_path = REPO_ROOT / rel_path
+    parent_str = str(script_path.parent)
+    if parent_str not in sys.path:
+        sys.path.insert(0, parent_str)
     spec = importlib.util.spec_from_file_location(module_name, script_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Unable to load script module from {script_path}")
@@ -204,10 +208,14 @@ def test_stage_ci_assets_includes_decision_models_and_onnx_dll(tmp_path: Path) -
 
     with zipfile.ZipFile(out_dir / pack_ci_assets.DECISION_MODELS_CHUNK_ZIP) as outer:
         assert outer.namelist() == ["decision-safedecide-140m.zip"]
-        assert all(info.compress_type == zipfile.ZIP_STORED for info in outer.infolist())
+        assert all(
+            info.compress_type == zipfile.ZIP_STORED for info in outer.infolist()
+        )
         import io
 
-        with zipfile.ZipFile(io.BytesIO(outer.read("decision-safedecide-140m.zip"))) as inner:
+        with zipfile.ZipFile(
+            io.BytesIO(outer.read("decision-safedecide-140m.zip"))
+        ) as inner:
             assert sorted(inner.namelist()) == ["model.onnx", "tokenizer.json"]
 
 
@@ -307,3 +315,98 @@ def test_normalize_sprites_paired_affine_bimodal_invariance() -> None:
     assert abs(float(np.median(out_lab[24:, :48, 0])) - 12.0) < 0.25
     assert abs(float(np.median(out_lab[24:, :, 1])) - 2.0) < 0.25
     assert abs(float(np.median(out_lab[24:, :, 2])) - (-6.0)) < 0.25
+
+
+def test_app_common_helpers_and_bump_print_next(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify shared app helper utilities and bump_version --print-next mode."""
+    app_common = _load_script("scripts/app_scripts/_app_common.py", "wg_app_common")
+    bump_mod = _load_script("scripts/app_scripts/bump_version.py", "wg_bump_version")
+
+    target = tmp_path / "nested" / "sample.txt"
+    app_common.atomic_write_text(target, "hello\nworld\n")
+    assert target.read_bytes() == b"hello\nworld\n"
+    assert len(app_common.sha256_file(target)) == 64
+
+    out = app_common.run_captured([sys.executable, "-c", "print('ok')"], tmp_path)
+    assert out.strip() == "ok"
+    with pytest.raises(RuntimeError, match="Command failed"):
+        app_common.run_captured([sys.executable, "-c", "raise SystemExit(2)"], tmp_path)
+
+    rc = bump_mod.main(["patch", "--print-next"])
+    assert rc == 0
+    printed = capsys.readouterr().out.strip()
+    current = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))[
+        "version"
+    ]
+    assert printed == bump_mod.compute_next_version(current, "patch")
+
+
+def test_skin_common_helpers_env_keys_and_gif_quantization(tmp_path: Path) -> None:
+    """Verify shared skin helpers: atomic I/O, natural sort, .env keys, and GIF frames."""
+    from PIL import Image
+
+    skin_common = _load_script(
+        "scripts/skin_tools/scripts/_skin_common.py", "wg_skin_common"
+    )
+
+    blob = tmp_path / "nested" / "frame.bin"
+    skin_common.atomic_write_bytes(blob, b"\x01\x02\x03")
+    assert blob.read_bytes() == b"\x01\x02\x03"
+
+    names = [
+        Path("frame_10.png"),
+        Path("frame_2.png"),
+        Path("frame_1.png"),
+        Path("z.png"),
+    ]
+    assert [p.name for p in sorted(names, key=skin_common.natural_frame_key)] == [
+        "frame_1.png",
+        "frame_2.png",
+        "frame_10.png",
+        "z.png",
+    ]
+
+    with pytest.raises(FileNotFoundError, match=r"work/\.env"):
+        skin_common.load_gemini_api_key(tmp_path)
+
+    (tmp_path / ".env").write_text(
+        "# comment\nexport GEMINI_API_KEY=\"gem-secret\"\nAGNES_API_KEY='agnes-secret'\n",
+        encoding="utf-8",
+    )
+    assert skin_common.load_gemini_api_key(tmp_path) == "gem-secret"
+    assert skin_common.load_agnes_api_key(tmp_path) == "agnes-secret"
+    with pytest.raises(ValueError, match="MISSING_KEY"):
+        skin_common.load_env_key(tmp_path, "MISSING_KEY")
+
+    rgba = Image.new("RGBA", (8, 8), (200, 50, 10, 255))
+    rgba.putpixel((0, 0), (0, 0, 0, 0))
+    pal0 = skin_common.rgba_to_gif_frame(rgba, alpha_threshold=128, transparent_index=0)
+    assert pal0.mode == "P"
+    assert pal0.info["transparency"] == 0
+    assert pal0.getpixel((0, 0)) == 0
+
+    pal255 = skin_common.rgba_to_gif_frame(
+        rgba, alpha_threshold=64, transparent_index=255
+    )
+    assert pal255.mode == "P"
+    assert pal255.info["transparency"] == 255
+    assert pal255.getpixel((0, 0)) == 255
+
+    with pytest.raises(ValueError, match="transparent_index"):
+        skin_common.rgba_to_gif_frame(rgba, transparent_index=42)
+
+
+def test_pack_wgs_rejects_malformed_manifest_via_pydantic(tmp_path: Path) -> None:
+    """Verify pack_wgs rejects invalid manifest fps or missing required fields."""
+    bad_skin = tmp_path / "bad_skin"
+    bad_skin.mkdir()
+    (bad_skin / "manifest.json").write_text(
+        json.dumps(
+            {"id": "bad", "fps": 999, "states": {}, "anchors": {}, "persona": {}}
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid skin manifest"):
+        pack_wgs.pack_wgs(bad_skin, tmp_path / "out.wgs")

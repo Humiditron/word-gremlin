@@ -12,6 +12,7 @@ For zero-arg batch builds from videos to staged & packed `.wgs` archives, run `s
 scripts/skin_tools/
 ├── README.md
 ├── scripts/
+│   ├── _skin_common.py             # Shared atomic writes, natural frame sort, work/.env loaders, GIF helper
 │   ├── init_skin.py                # Stage 0: Scaffold flat work/src_skin/<skin_id>/
 │   ├── gemini_master.py            # Stage 1: Generate master_white.png + local master_green.png
 │   ├── gemini_video_state.py       # Stage 2A: Generate 720p green-screen clips + extract keyframes
@@ -37,6 +38,7 @@ scripts/skin_tools/
 
 | Tool | Stage / Domain | Purpose |
 | :--- | :--- | :--- |
+| [_skin_common.py](scripts/_skin_common.py) | Shared Helper | Atomic file writes, natural frame sort keys, `work/.env` API key loaders, and palette-quantized GIF frame builder |
 | [init_skin.py](scripts/init_skin.py) | Stage 0 | Scaffolds flat `work/src_skin/<skin_id>/` (`reference/`, `masters/`, `videos/`, `key_color/`, `previews/`, `exports/`) |
 | [gemini_master.py](scripts/gemini_master.py) | Stage 1 | Generates `master_white.png` (`gemini-nano-banana-2.1`) & local `master_green.png` |
 | [gemini_video_state.py](scripts/gemini_video_state.py) | Stage 2A | Generates `720p` green-screen state videos (`gemini-omni-1.2-flash`) & extracts keyframes into `key_color/green/` |

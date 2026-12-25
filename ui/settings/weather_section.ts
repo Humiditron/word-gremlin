@@ -1,4 +1,5 @@
 import { Icons } from "../icons";
+import { LatestRequestGate } from "../lifecycle";
 import type { GeocodeCandidate, WeatherSettings } from "../types";
 import { type ConfigHandlers, makeCollapsibleSection } from "./ui_helpers";
 
@@ -12,7 +13,6 @@ export class WeatherSection {
   private latEl!: HTMLInputElement;
   private lonEl!: HTMLInputElement;
   private unitEl!: HTMLSelectElement;
-  private saveBtn!: HTMLButtonElement;
   private clearBtn!: HTMLButtonElement;
   private statusEl!: HTMLDivElement;
 
@@ -88,6 +88,7 @@ export class WeatherSection {
     this.placeEl.type = "text";
     this.placeEl.className = "config-input";
     this.placeEl.placeholder = "Display label (e.g. Tokyo, Japan)";
+    this.placeEl.onchange = () => void this.persistSettings();
     placeRow.appendChild(this.placeEl);
     body.appendChild(placeRow);
 
@@ -100,12 +101,14 @@ export class WeatherSection {
     this.latEl.step = "any";
     this.latEl.className = "config-input";
     this.latEl.placeholder = "Latitude (-90..90)";
+    this.latEl.onchange = () => void this.persistSettings();
 
     this.lonEl = document.createElement("input");
     this.lonEl.type = "number";
     this.lonEl.step = "any";
     this.lonEl.className = "config-input";
     this.lonEl.placeholder = "Longitude (-180..180)";
+    this.lonEl.onchange = () => void this.persistSettings();
 
     coordRow.appendChild(this.latEl);
     coordRow.appendChild(this.lonEl);
@@ -131,6 +134,7 @@ export class WeatherSection {
     optC.textContent = "Celsius (°C / km/h)";
     this.unitEl.appendChild(optF);
     this.unitEl.appendChild(optC);
+    this.unitEl.onchange = () => void this.persistSettings();
 
     unitRow.appendChild(unitLabel);
     unitRow.appendChild(this.unitEl);
@@ -138,18 +142,14 @@ export class WeatherSection {
 
     const btnRow = document.createElement("div");
     btnRow.className = "config-row";
-    btnRow.style.gap = "6px";
-
-    this.saveBtn = document.createElement("button");
-    this.saveBtn.type = "button";
-    this.saveBtn.className = "gremlin-btn primary";
-    this.saveBtn.textContent = "Save Location";
-    this.saveBtn.onclick = () => void this.persistSettings();
+    btnRow.style.width = "100%";
 
     this.clearBtn = document.createElement("button");
     this.clearBtn.type = "button";
     this.clearBtn.className = "gremlin-btn";
-    this.clearBtn.textContent = "Clear";
+    this.clearBtn.style.width = "100%";
+    this.clearBtn.style.flex = "1";
+    this.clearBtn.textContent = "Clear Location";
     this.clearBtn.title = "Clear saved weather coordinates and hide the header chip";
     this.clearBtn.onclick = () => {
       this.placeEl.value = "";
@@ -159,7 +159,6 @@ export class WeatherSection {
       void this.persistSettings();
     };
 
-    btnRow.appendChild(this.saveBtn);
     btnRow.appendChild(this.clearBtn);
     body.appendChild(btnRow);
 
@@ -183,8 +182,8 @@ export class WeatherSection {
     void this.persistSettings();
   }
 
-  private lookupReqSeq = 0;
-  private saveReqSeq = 0;
+  private readonly lookupGate = new LatestRequestGate();
+  private readonly saveGate = new LatestRequestGate();
 
   private async runLookup(): Promise<void> {
     const query = this.queryEl.value.trim();
@@ -192,13 +191,13 @@ export class WeatherSection {
       this.statusEl.textContent = "Enter at least 2 characters (e.g. a 5-digit ZIP or city).";
       return;
     }
-    const reqId = ++this.lookupReqSeq;
+    const reqId = this.lookupGate.next();
     this.lookupBtn.disabled = true;
     this.statusEl.textContent = `Looking up "${query}"...`;
     this.clearResults();
     try {
       const results = await this.handlers.onLookupWeatherLocation(query);
-      if (reqId !== this.lookupReqSeq) {
+      if (!this.lookupGate.isCurrent(reqId)) {
         return;
       }
       if (results.length === 0) {
@@ -221,12 +220,12 @@ export class WeatherSection {
       this.statusEl.textContent = `Select a location (${results.length} matches):`;
       this.handlers.onLayoutChange?.();
     } catch (err) {
-      if (reqId !== this.lookupReqSeq) {
+      if (!this.lookupGate.isCurrent(reqId)) {
         return;
       }
       this.statusEl.textContent = `Lookup error: ${String(err)}`;
     } finally {
-      if (reqId === this.lookupReqSeq) {
+      if (this.lookupGate.isCurrent(reqId)) {
         this.lookupBtn.disabled = false;
       }
     }
@@ -247,8 +246,8 @@ export class WeatherSection {
       }
     }
 
-    const reqId = ++this.saveReqSeq;
-    this.saveBtn.disabled = true;
+    const reqId = this.saveGate.next();
+    this.clearBtn.disabled = true;
     try {
       const saved = await this.handlers.onSaveWeatherSettings(
         lat,
@@ -256,18 +255,18 @@ export class WeatherSection {
         this.placeEl.value.trim(),
         this.unitEl.value,
       );
-      if (reqId !== this.saveReqSeq) {
+      if (!this.saveGate.isCurrent(reqId)) {
         return;
       }
       this.setWeatherSettings(saved);
     } catch (err) {
-      if (reqId !== this.saveReqSeq) {
+      if (!this.saveGate.isCurrent(reqId)) {
         return;
       }
       this.statusEl.textContent = `Save failed: ${String(err)}`;
     } finally {
-      if (reqId === this.saveReqSeq) {
-        this.saveBtn.disabled = false;
+      if (this.saveGate.isCurrent(reqId)) {
+        this.clearBtn.disabled = false;
       }
     }
   }

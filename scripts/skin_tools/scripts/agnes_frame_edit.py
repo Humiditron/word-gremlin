@@ -42,11 +42,8 @@ import argparse
 import base64
 import io
 import json
-import os
 import re
 import shutil
-import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -54,6 +51,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from _skin_common import atomic_write_bytes as _atomic_write_bytes
+from _skin_common import natural_frame_key
 from agnes_bw_matte import (
     AGNES_ENDPOINT,
     AGNES_MODEL,
@@ -133,41 +132,6 @@ class FrameJob:
     target_size: tuple[int, int]
     selected: bool
     paired_ref_path: Path | None = None
-
-
-def natural_frame_key(path: Path) -> tuple[int, str]:
-    """Sort frame filenames numerically when digits are present.
-
-    Args:
-        path: Frame file path.
-
-    Returns:
-        Sort key tuple ``(numeric_prefix, filename)``.
-    """
-    match = _NUM_RE.search(path.stem)
-    if match:
-        return (int(match.group(1)), path.name)
-    return (sys.maxsize, path.name)
-
-
-def _atomic_write_bytes(dst: Path, data: bytes) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=dst.parent,
-            prefix=f".{dst.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(data)
-            tmp_path = Path(tmp.name)
-        os.replace(tmp_path, dst)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
 
 
 def build_white_edit_prompt(

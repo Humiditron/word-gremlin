@@ -21,34 +21,10 @@ use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
 use crate::config::{resolve_data_dir, resolve_repo_root};
+use crate::part_file::PartFileGuard;
 use crate::sidecar::{SidecarError, SidecarSupervisor, validate_gguf_file};
 
 const MAX_RELEASES_JSON_BYTES: usize = 4 * 1024 * 1024;
-
-/// RAII cleanup guard that deletes a temporary `.part` download file if the function
-/// exits early before `defuse()` is called (WG-PAT-029).
-struct PartFileGuard {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl PartFileGuard {
-    const fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
-    }
-
-    const fn defuse(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for PartFileGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelProfile {
@@ -516,7 +492,6 @@ impl SidecarSupervisor {
 
         let cfg = self.config_snapshot()?;
         let models_dir = cfg.llm.resolved_models_dir();
-
         let profile_opt = MODEL_PROFILES
             .iter()
             .find(|p| p.key == clean_key || p.filename == clean_key);
@@ -524,17 +499,8 @@ impl SidecarSupervisor {
         let Some(profile) = profile_opt else {
             let disk_path = models_dir.join(clean_key);
             if validate_gguf_file(&disk_path).is_ok() {
-                let _ = app.emit(
-                    "gremlin://model-download-progress",
-                    ModelDownloadProgress {
-                        key: clean_key.to_string(),
-                        filename: clean_key.to_string(),
-                        downloaded_bytes: fs::metadata(&disk_path).map_or(0, |m| m.len()),
-                        total_bytes: None,
-                        percent: Some(100),
-                        done: true,
-                    },
-                );
+                let bytes = fs::metadata(&disk_path).map_or(0, |m| m.len());
+                emit_model_download_done(app, clean_key, clean_key, bytes, None);
                 return Ok(clean_key.to_string());
             }
             return Err(SidecarError::NotFound(format!(
@@ -557,126 +523,18 @@ impl SidecarSupervisor {
                 .await
                 .unwrap_or(false);
         if already_valid {
-            let downloaded_bytes = tokio::fs::metadata(&dest).await.map_or(0, |m| m.len());
-            let _ = app.emit(
-                "gremlin://model-download-progress",
-                ModelDownloadProgress {
-                    key: profile.key.to_string(),
-                    filename: profile.filename.to_string(),
-                    downloaded_bytes,
-                    total_bytes: None,
-                    percent: Some(100),
-                    done: true,
-                },
-            );
+            let bytes = tokio::fs::metadata(&dest).await.map_or(0, |m| m.len());
+            emit_model_download_done(app, profile.key, profile.filename, bytes, None);
             return Ok(profile.filename.to_string());
         }
 
-        let dl_client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
-            .read_timeout(Duration::from_secs(60))
-            .build()
-            .map_err(|e| SidecarError::Http(format!("Failed to create download client: {e}")))?;
-        let mut resp = dl_client
-            .get(profile.url)
-            .header("User-Agent", "word-gremlin/0.1")
-            .send()
-            .await
-            .map_err(|e| {
-                SidecarError::Http(format!("Failed to download {}: {e}", profile.filename))
-            })?;
-
-        if !resp.status().is_success() {
-            return Err(SidecarError::Http(format!(
-                "Model download failed with HTTP {} for {}",
-                resp.status(),
-                profile.url
-            )));
-        }
-
-        let total_bytes = resp.content_length();
         let part = dest.with_extension("gguf.part");
         let mut part_guard = PartFileGuard::new(part.clone());
-        let mut out = tokio::fs::File::create(&part)
-            .await
-            .map_err(|source| SidecarError::Io {
-                context: format!("Failed to create {}", part.display()),
-                source,
-            })?;
-        let mut downloaded: u64 = 0;
-        let mut last_emit = Instant::now();
-
-        while let Some(chunk) = resp.chunk().await.map_err(|e| {
-            SidecarError::Http(format!(
-                "Stream error downloading {}: {e}",
-                profile.filename
-            ))
-        })? {
-            out.write_all(&chunk)
-                .await
-                .map_err(|source| SidecarError::Io {
-                    context: format!("Disk write error on {}", part.display()),
-                    source,
-                })?;
-            downloaded += chunk.len() as u64;
-            if last_emit.elapsed() >= Duration::from_millis(250) {
-                last_emit = Instant::now();
-                let percent = total_bytes
-                    .filter(|&t| t > 0)
-                    .map(|t| ((downloaded.saturating_mul(100)) / t).min(99) as u8);
-                let _ = app.emit(
-                    "gremlin://model-download-progress",
-                    ModelDownloadProgress {
-                        key: profile.key.to_string(),
-                        filename: profile.filename.to_string(),
-                        downloaded_bytes: downloaded,
-                        total_bytes,
-                        percent,
-                        done: false,
-                    },
-                );
-            }
-        }
-        out.flush().await.map_err(|source| SidecarError::Io {
-            context: format!("Failed to flush {}", part.display()),
-            source,
-        })?;
-        drop(out);
-
-        let part_verify = part.clone();
-        let verify_res = tokio::task::spawn_blocking(move || validate_gguf_file(&part_verify))
-            .await
-            .map_err(|e| {
-                SidecarError::InvalidInput(format!("GGUF verification task failed: {e}"))
-            })?;
-        if let Err(e) = verify_res {
-            return Err(SidecarError::InvalidInput(format!(
-                "Downloaded file failed GGUF verification: {e}"
-            )));
-        }
-        tokio::fs::rename(&part, &dest)
-            .await
-            .map_err(|source| SidecarError::Io {
-                context: format!(
-                    "Failed to finalize model {} -> {}",
-                    part.display(),
-                    dest.display()
-                ),
-                source,
-            })?;
+        let (downloaded, total_bytes) = stream_gguf_to_part(profile, &part, app).await?;
+        verify_and_finalize_gguf(&part, &dest).await?;
         part_guard.defuse();
 
-        let _ = app.emit(
-            "gremlin://model-download-progress",
-            ModelDownloadProgress {
-                key: profile.key.to_string(),
-                filename: profile.filename.to_string(),
-                downloaded_bytes: downloaded,
-                total_bytes,
-                percent: Some(100),
-                done: true,
-            },
-        );
+        emit_model_download_done(app, profile.key, profile.filename, downloaded, total_bytes);
         Ok(profile.filename.to_string())
     }
 
@@ -866,6 +724,121 @@ impl SidecarSupervisor {
         );
         Ok((server_exe_str, preset.n_gpu_layers, tag_name))
     }
+}
+
+fn emit_model_download_done(
+    app: &AppHandle,
+    key: &str,
+    filename: &str,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+) {
+    let _ = app.emit(
+        "gremlin://model-download-progress",
+        ModelDownloadProgress {
+            key: key.to_string(),
+            filename: filename.to_string(),
+            downloaded_bytes,
+            total_bytes,
+            percent: Some(100),
+            done: true,
+        },
+    );
+}
+
+async fn stream_gguf_to_part(
+    profile: &ModelProfile,
+    part: &Path,
+    app: &AppHandle,
+) -> Result<(u64, Option<u64>), SidecarError> {
+    let dl_client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| SidecarError::Http(format!("Failed to create download client: {e}")))?;
+    let mut resp = dl_client
+        .get(profile.url)
+        .header("User-Agent", "word-gremlin/0.1")
+        .send()
+        .await
+        .map_err(|e| SidecarError::Http(format!("Failed to download {}: {e}", profile.filename)))?;
+
+    if !resp.status().is_success() {
+        return Err(SidecarError::Http(format!(
+            "Model download failed with HTTP {} for {}",
+            resp.status(),
+            profile.url
+        )));
+    }
+
+    let total_bytes = resp.content_length();
+    let mut out = tokio::fs::File::create(part)
+        .await
+        .map_err(|source| SidecarError::Io {
+            context: format!("Failed to create {}", part.display()),
+            source,
+        })?;
+    let mut downloaded: u64 = 0;
+    let mut last_emit = Instant::now();
+
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        SidecarError::Http(format!(
+            "Stream error downloading {}: {e}",
+            profile.filename
+        ))
+    })? {
+        out.write_all(&chunk)
+            .await
+            .map_err(|source| SidecarError::Io {
+                context: format!("Disk write error on {}", part.display()),
+                source,
+            })?;
+        downloaded += chunk.len() as u64;
+        if last_emit.elapsed() >= Duration::from_millis(250) {
+            last_emit = Instant::now();
+            let percent = total_bytes
+                .filter(|&t| t > 0)
+                .map(|t| ((downloaded.saturating_mul(100)) / t).min(99) as u8);
+            let _ = app.emit(
+                "gremlin://model-download-progress",
+                ModelDownloadProgress {
+                    key: profile.key.to_string(),
+                    filename: profile.filename.to_string(),
+                    downloaded_bytes: downloaded,
+                    total_bytes,
+                    percent,
+                    done: false,
+                },
+            );
+        }
+    }
+    out.flush().await.map_err(|source| SidecarError::Io {
+        context: format!("Failed to flush {}", part.display()),
+        source,
+    })?;
+    Ok((downloaded, total_bytes))
+}
+
+async fn verify_and_finalize_gguf(part: &Path, dest: &Path) -> Result<(), SidecarError> {
+    let part_verify = part.to_path_buf();
+    let verify_res = tokio::task::spawn_blocking(move || validate_gguf_file(&part_verify))
+        .await
+        .map_err(|e| SidecarError::InvalidInput(format!("GGUF verification task failed: {e}")))?;
+    if let Err(e) = verify_res {
+        return Err(SidecarError::InvalidInput(format!(
+            "Downloaded file failed GGUF verification: {e}"
+        )));
+    }
+    tokio::fs::rename(part, dest)
+        .await
+        .map_err(|source| SidecarError::Io {
+            context: format!(
+                "Failed to finalize model {} -> {}",
+                part.display(),
+                dest.display()
+            ),
+            source,
+        })
 }
 
 #[cfg(test)]

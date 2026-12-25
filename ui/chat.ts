@@ -182,10 +182,11 @@ export class ChatDrawer {
       : lowerVoice.endsWith(":lt")
         ? `${rawVoice.slice(0, -3)} (LT)`
         : rawVoice;
+    const modelLabel = this.ttsStatus.model !== "" ? this.ttsStatus.model : "Pocket TTS";
     return {
       kind: "tts",
       text: `TTS · ${voiceName}`,
-      title: `Voice: ${voiceName} (${this.ttsStatus.model || "Pocket TTS"})`,
+      title: `Voice: ${voiceName} (${modelLabel})`,
     };
   }
 
@@ -241,7 +242,8 @@ export class ChatDrawer {
         this.llmOnline = false;
         this.llmBadgeText = "Deterministic";
       }
-    } catch {
+    } catch (err) {
+      logIpcError("sidecar_status", err);
       this.llmOnline = false;
       this.llmBadgeText = "Offline";
       this.llmBadgeTitle = "Offline";

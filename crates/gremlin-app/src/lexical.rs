@@ -29,7 +29,9 @@ use memmap2::Mmap;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use crate::phonetic::{double_metaphone, osa_distance, preserve_query_casing, qwerty_adj_penalty};
+use crate::phonetic::{
+    double_metaphone, osa_distance, preserve_query_casing, qwerty_adj_penalty, qwerty_osa_distance,
+};
 
 /// Errors returned by the offline lexical and grammar engine.
 #[derive(Debug, thiserror::Error)]
@@ -142,7 +144,41 @@ pub struct DictEntry {
     pub etymology: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Maximum Stage 1 spelling candidates handed off to the gate and Tier 1.5 ranker.
+pub const MAX_STAGE1_CANDIDATES: usize = 6;
+
+/// Structured Stage 1 candidate scoring features and retrieval channel provenance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CandidateFeatures {
+    /// Candidate replacement string (with original query casing preserved).
+    pub word: String,
+    /// Higher-is-better statistical score (`-cost`) used for margin gating and score fusion.
+    pub stat_score: f64,
+    /// Optimal String Alignment (Damerau-Levenshtein) edit distance from the query.
+    pub edit_distance: usize,
+    /// Minimum Double Metaphone phonetic distance from the query.
+    pub phonetic_distance: usize,
+    /// Keyboard adjacency penalty (`0.0` for adjacent/identical keys).
+    pub qwerty_penalty: f64,
+    /// Corpus prominence weight unpacked from `lexicon.fst`.
+    pub weight: u32,
+    /// `true` when the candidate belongs to the curated core English dictionary or user dictionary.
+    pub in_core_dict: bool,
+    /// Retrieved via `lexicon.fst` Levenshtein automaton.
+    pub from_fst_edit: bool,
+    /// Retrieved via O(1) adjacent character transposition probe.
+    pub from_transposition: bool,
+    /// Retrieved via `phonetic.fst` or user phonetic index.
+    pub from_phonetic: bool,
+    /// Proposed by `harper-core` spellchecker.
+    pub from_harper: bool,
+    /// Synthesized via explicit compound word split.
+    pub from_split_merge: bool,
+    /// Number of clean occurrences of this candidate elsewhere in the same document.
+    pub doc_occurrences: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LexicalIssue {
     pub start: usize,
     pub end: usize,
@@ -152,6 +188,12 @@ pub struct LexicalIssue {
     pub kind: String,
     #[serde(default)]
     pub alternatives: Vec<String>,
+    /// `true` when the original token is strictly out-of-vocabulary.
+    #[serde(default)]
+    pub is_oov: bool,
+    /// Ranked Stage 1 candidate features for margin gating and Tier 1.5 score fusion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidate_features: Vec<CandidateFeatures>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -750,7 +792,8 @@ impl LexicalEngine {
             return Ok(report);
         }
 
-        let candidates = self.rank_spelling_candidates(word, &[]);
+        let candidate_features = self.rank_spelling_candidates_with_context(word, &[], None);
+        let candidates: Vec<String> = candidate_features.iter().map(|c| c.word.clone()).collect();
         if let Some(best_owned) = candidates.first().cloned()
             && best_owned.to_ascii_lowercase() != lower
         {
@@ -762,6 +805,8 @@ impl LexicalEngine {
                 message: format!("Possible typo: did you mean '{best_owned}'?"),
                 kind: "spelling".to_string(),
                 alternatives: candidates,
+                is_oov: self.is_oov_token(word),
+                candidate_features,
             };
             return Ok(LexicalReport {
                 skipped_as_noise: false,
@@ -799,9 +844,10 @@ impl LexicalEngine {
         };
 
         let chars: Vec<char> = text.chars().collect();
+        let doc_word_counts = build_doc_word_counts(&chars);
         let mut raw_issues: Vec<(LexicalIssue, bool)> = lints
             .iter()
-            .filter_map(|lint| self.normalize_harper_lint(lint, &chars, text))
+            .filter_map(|lint| self.normalize_harper_lint(lint, &chars, text, &doc_word_counts))
             .collect();
 
         // Kaikki morphological grammar pass (e.g. double comparatives/superlatives: "more freer" -> "freer")
@@ -833,6 +879,7 @@ impl LexicalEngine {
         lint: &harper_core::linting::Lint,
         chars: &[char],
         text: &str,
+        doc_word_counts: &HashMap<String, u32>,
     ) -> Option<(LexicalIssue, bool)> {
         let span = lint.span;
         if span.start >= span.end || span.end > chars.len() {
@@ -843,7 +890,7 @@ impl LexicalEngine {
         let mut replacement = suggestion_text(&orig, first_sugg);
 
         let mut alternatives: Vec<String> = Vec::new();
-        for suggestion in lint.suggestions.iter().take(4) {
+        for suggestion in lint.suggestions.iter().take(MAX_STAGE1_CANDIDATES) {
             let txt = suggestion_text(&orig, suggestion);
             if !alternatives.contains(&txt) {
                 alternatives.push(txt);
@@ -860,15 +907,19 @@ impl LexicalEngine {
             || (matches!(lint.lint_kind, LintKind::Spelling) && is_sentence_start);
 
         let is_case_only_fix = replacement.eq_ignore_ascii_case(&orig) && replacement != orig;
-        if matches!(lint.lint_kind, LintKind::Spelling) && !is_case_only_fix {
-            self.refine_spelling_replacement(
-                lint,
-                &orig,
-                is_cap,
-                &mut replacement,
-                &mut alternatives,
-            );
-        }
+        let candidate_features =
+            if matches!(lint.lint_kind, LintKind::Spelling) && !is_case_only_fix {
+                self.refine_spelling_replacement(
+                    lint,
+                    &orig,
+                    is_cap,
+                    doc_word_counts,
+                    &mut replacement,
+                    &mut alternatives,
+                )
+            } else {
+                Vec::new()
+            };
 
         if replacement == orig {
             return None;
@@ -877,6 +928,8 @@ impl LexicalEngine {
         {
             return None;
         }
+
+        let is_oov = matches!(lint.lint_kind, LintKind::Spelling) && self.is_oov_token(&orig);
 
         Some((
             LexicalIssue {
@@ -887,6 +940,8 @@ impl LexicalEngine {
                 message: lint.message.clone(),
                 kind: format!("{:?}", lint.lint_kind).to_ascii_lowercase(),
                 alternatives,
+                is_oov,
+                candidate_features,
             },
             is_cap,
         ))
@@ -922,6 +977,22 @@ impl LexicalEngine {
                 message: format!("Known variant or misspelling: did you mean '{suggestion}'?"),
                 kind: "spelling".to_string(),
                 alternatives: vec![suggestion.clone()],
+                is_oov: true,
+                candidate_features: vec![CandidateFeatures {
+                    word: suggestion.clone(),
+                    stat_score: 4.0,
+                    edit_distance: osa_distance(lower, &suggestion.to_ascii_lowercase()),
+                    phonetic_distance: 0,
+                    qwerty_penalty: 0.0,
+                    weight: 1_000,
+                    in_core_dict: true,
+                    from_fst_edit: true,
+                    from_transposition: false,
+                    from_phonetic: false,
+                    from_harper: false,
+                    from_split_merge: false,
+                    doc_occurrences: 0,
+                }],
             };
             return Ok(Some(LexicalReport {
                 skipped_as_noise: false,
@@ -959,9 +1030,10 @@ impl LexicalEngine {
         lint: &harper_core::linting::Lint,
         orig: &str,
         is_cap: bool,
+        doc_word_counts: &HashMap<String, u32>,
         replacement: &mut String,
         alternatives: &mut Vec<String>,
-    ) {
+    ) -> Vec<CandidateFeatures> {
         let harper_extras: Vec<String> = lint
             .suggestions
             .iter()
@@ -970,18 +1042,20 @@ impl LexicalEngine {
                 Suggestion::Remove | Suggestion::InsertAfter(_) => None,
             })
             .collect();
-        let mut ranked = self.rank_spelling_candidates(orig, &harper_extras);
+        let mut ranked =
+            self.rank_spelling_candidates_with_context(orig, &harper_extras, Some(doc_word_counts));
         if is_cap {
-            for alt in &mut ranked {
-                *alt = capitalize_first(alt);
+            for feat in &mut ranked {
+                feat.word = capitalize_first(&feat.word);
             }
         }
         if let Some(best) = ranked.first() {
-            replacement.clone_from(best);
-            *alternatives = ranked;
+            replacement.clone_from(&best.word);
+            *alternatives = ranked.iter().map(|f| f.word.clone()).collect();
         } else if orig.chars().next().is_some_and(char::is_uppercase) {
             *replacement = capitalize_first(replacement);
         }
+        ranked
     }
 
     fn collect_morphological_issues(
@@ -1025,6 +1099,8 @@ impl LexicalEngine {
                     ),
                     kind: "grammar".to_string(),
                     alternatives: vec![suggestion],
+                    is_oov: false,
+                    candidate_features: Vec::new(),
                 },
                 false,
             ));
@@ -1047,6 +1123,34 @@ impl LexicalEngine {
         .flatten()
     }
 
+    fn is_oov_token(&self, word: &str) -> bool {
+        let lower = word.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        if self.user_words.contains(&lower) || self.harper_dict.contains_word_str(&lower) {
+            return false;
+        }
+        if let Some(packed) = self.lexicon_fst.get(lower.as_bytes()) {
+            let (_weight, _pos_mask, flags) = unpack_lexicon_meta(packed);
+            if (flags & (FLAG_KNOWN_MISSPELLING | FLAG_OBSOLETE_ARCHAIC)) == 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn is_core_candidate(&self, cand: &str, from_split_merge: bool) -> bool {
+        if self.user_words.contains(cand) || self.harper_dict.contains_word_str(cand) {
+            return true;
+        }
+        if from_split_merge && let Some((left, right)) = cand.split_once(' ') {
+            return (self.harper_dict.contains_word_str(left) || self.user_words.contains(left))
+                && (self.harper_dict.contains_word_str(right) || self.user_words.contains(right));
+        }
+        false
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "Internal FST candidate search helper updates candidate pool in place"
@@ -1057,7 +1161,7 @@ impl LexicalEngine {
         lower: &str,
         max_dist: u32,
         max_ed: Option<usize>,
-        pool: &mut HashMap<String, (usize, u32, u16, bool)>,
+        pool: &mut HashMap<String, PoolEntry>,
     ) {
         let Ok(lev) = Levenshtein::new(query, max_dist) else {
             return;
@@ -1078,16 +1182,14 @@ impl LexicalEngine {
             if max_ed.is_some_and(|cap| ed > cap) {
                 continue;
             }
-            pool.entry(term.to_string())
-                .or_insert((ed, weight, pos_mask, false));
+            let entry = pool
+                .entry(term.to_string())
+                .or_insert_with(|| PoolEntry::new(ed, weight, pos_mask));
+            entry.from_fst_edit = true;
         }
     }
 
-    fn insert_transposition_candidates(
-        &self,
-        lower: &str,
-        pool: &mut HashMap<String, (usize, u32, u16, bool)>,
-    ) {
+    fn insert_transposition_candidates(&self, lower: &str, pool: &mut HashMap<String, PoolEntry>) {
         let lower_chars: Vec<char> = lower.chars().collect();
         if lower_chars.len() < 2 {
             return;
@@ -1104,14 +1206,49 @@ impl LexicalEngine {
             };
             let (weight, pos_mask, flags) = unpack_lexicon_meta(packed);
             if (flags & (FLAG_KNOWN_MISSPELLING | FLAG_OBSOLETE_ARCHAIC)) == 0 {
-                pool.entry(cand).or_insert((1, weight, pos_mask, false));
+                let entry = pool
+                    .entry(cand)
+                    .or_insert_with(|| PoolEntry::new(1, weight, pos_mask));
+                entry.edit_distance = entry.edit_distance.min(1);
+                entry.from_transposition = true;
             }
+        }
+    }
+
+    fn insert_split_candidates(&self, lower: &str, pool: &mut HashMap<String, PoolEntry>) {
+        if lower.len() < 4 || !lower.is_ascii() || lower.contains(' ') {
+            return;
+        }
+        for split_idx in 1..lower.len() {
+            let left = &lower[..split_idx];
+            let right = &lower[split_idx..];
+            if (left.len() == 1 && !matches!(left, "a" | "i")) || right.len() == 1 {
+                continue;
+            }
+            let left_core = self.harper_dict.contains_word_str(left);
+            let right_core = self.harper_dict.contains_word_str(right);
+            if !left_core || !right_core {
+                continue;
+            }
+            let w_left = self
+                .lexicon_fst
+                .get(left.as_bytes())
+                .map_or(300, |p| unpack_lexicon_meta(p).0);
+            let w_right = self
+                .lexicon_fst
+                .get(right.as_bytes())
+                .map_or(300, |p| unpack_lexicon_meta(p).0);
+            let split_word = format!("{left} {right}");
+            let entry = pool
+                .entry(split_word)
+                .or_insert_with(|| PoolEntry::new(1, w_left.min(w_right).max(200), 0));
+            entry.from_split_merge = true;
         }
     }
 
     fn lookup_lexicon_ipa_batch(&self, words: &[String]) -> HashMap<String, String> {
         let mut out = HashMap::new();
-        let _ = self.with_db_conn(|conn| {
+        if let Err(err) = self.with_db_conn(|conn| {
             let Ok(mut stmt) = conn.prepare_cached("SELECT ipa FROM lexicon WHERE word = ?1")
             else {
                 return Ok(());
@@ -1125,7 +1262,32 @@ impl LexicalEngine {
                 (!ipa.is_empty()).then(|| (w.clone(), ipa))
             }));
             Ok(())
-        });
+        }) {
+            tracing::warn!(error = %err, "Failed to batch-lookup lexicon IPA entries");
+        }
+        out
+    }
+
+    /// Batch-fetch compact dictionary glosses (`<= 110` chars) for Tier 1.5 contextual reranking.
+    ///
+    /// Uses the pre-indexed `entries.short_gloss` column when present, transparently falling
+    /// back to compact formatting of `entries.pos` + `entries.senses_json` on older `dict.db`
+    /// snapshots.
+    #[must_use]
+    pub fn lookup_short_gloss_batch(&self, words: &[String]) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        if words.is_empty() {
+            return out;
+        }
+        if let Err(err) = self.with_db_conn(|conn| {
+            populate_short_gloss_from_column(conn, words, &mut out);
+            if out.is_empty() {
+                populate_short_gloss_from_senses(conn, words, &mut out);
+            }
+            Ok(())
+        }) {
+            tracing::warn!(error = %err, "Failed to batch-lookup short dictionary glosses");
+        }
         out
     }
 
@@ -1133,11 +1295,11 @@ impl LexicalEngine {
         phonetic_fst: &Map<Mmap>,
         key: &str,
         lower: &str,
-        pool: &mut HashMap<String, (usize, u32, u16, bool)>,
+        pool: &mut HashMap<String, PoolEntry>,
         added: &mut usize,
     ) {
-        const MAX_PHON_CANDIDATES: usize = 64;
-        if key.is_empty() || *added >= MAX_PHON_CANDIDATES {
+        const MAX_PHON_EXACT_SCAN: usize = 512;
+        if key.is_empty() || *added >= MAX_PHON_EXACT_SCAN {
             return;
         }
         let start = format!("{key}\0");
@@ -1148,7 +1310,7 @@ impl LexicalEngine {
             .lt(end.as_bytes())
             .into_stream();
         while let Some((raw, packed)) = stream.next() {
-            if *added >= MAX_PHON_CANDIDATES {
+            if *added >= MAX_PHON_EXACT_SCAN {
                 break;
             }
             let Ok(entry) = std::str::from_utf8(raw) else {
@@ -1165,14 +1327,14 @@ impl LexicalEngine {
                 continue;
             }
             let ed = osa_distance(lower, word);
-            if pool
-                .entry(word.to_string())
-                .or_insert((ed, weight, pos_mask, false))
-                .0
-                == ed
-            {
-                *added += 1;
+            if weight <= 1 && ed > 2 {
+                continue;
             }
+            let slot = pool
+                .entry(word.to_string())
+                .or_insert_with(|| PoolEntry::new(ed, weight, pos_mask));
+            slot.from_phonetic = true;
+            *added += 1;
         }
     }
 
@@ -1180,12 +1342,12 @@ impl LexicalEngine {
         phonetic_fst: &Map<Mmap>,
         key_and_dist: (&str, u32),
         lower: &str,
-        pool: &mut HashMap<String, (usize, u32, u16, bool)>,
+        pool: &mut HashMap<String, PoolEntry>,
         added: &mut usize,
     ) {
-        const MAX_PHON_CANDIDATES: usize = 64;
+        const MAX_PHON_FUZZY_SCAN: usize = 128;
         let (key, max_phon_dist) = key_and_dist;
-        if key.is_empty() || *added >= MAX_PHON_CANDIDATES {
+        if key.is_empty() || *added >= MAX_PHON_FUZZY_SCAN {
             return;
         }
         let pattern = format!("{key}\0");
@@ -1194,7 +1356,7 @@ impl LexicalEngine {
         };
         let mut stream = phonetic_fst.search(lev.starts_with()).into_stream();
         while let Some((raw, packed)) = stream.next() {
-            if *added >= MAX_PHON_CANDIDATES {
+            if *added >= MAX_PHON_FUZZY_SCAN {
                 break;
             }
             let Ok(entry) = std::str::from_utf8(raw) else {
@@ -1214,8 +1376,13 @@ impl LexicalEngine {
                 continue;
             }
             let ed = osa_distance(lower, word);
-            pool.entry(word.to_string())
-                .or_insert((ed, weight, pos_mask, false));
+            if weight <= 1 && ed > 2 {
+                continue;
+            }
+            let slot = pool
+                .entry(word.to_string())
+                .or_insert_with(|| PoolEntry::new(ed, weight, pos_mask));
+            slot.from_phonetic = true;
             *added += 1;
         }
     }
@@ -1225,7 +1392,7 @@ impl LexicalEngine {
         lower: &str,
         primary: &str,
         alternate: &str,
-        pool: &mut HashMap<String, (usize, u32, u16, bool)>,
+        pool: &mut HashMap<String, PoolEntry>,
     ) {
         for key in [primary, alternate] {
             let Some(words) = self.user_phonetic.get(key) else {
@@ -1233,7 +1400,10 @@ impl LexicalEngine {
             };
             for word in words.iter().filter(|w| w.as_str() != lower) {
                 let ed = osa_distance(lower, word);
-                pool.entry(word.clone()).or_insert((ed, 500_000, 0, false));
+                let slot = pool
+                    .entry(word.clone())
+                    .or_insert_with(|| PoolEntry::new(ed, 500_000, 0));
+                slot.from_phonetic = true;
             }
         }
 
@@ -1253,12 +1423,16 @@ impl LexicalEngine {
         }
     }
 
-    fn rank_spelling_candidates(&self, orig: &str, harper_extras: &[String]) -> Vec<String> {
+    fn rank_spelling_candidates_with_context(
+        &self,
+        orig: &str,
+        harper_extras: &[String],
+        doc_word_counts: Option<&HashMap<String, u32>>,
+    ) -> Vec<CandidateFeatures> {
         let lower = orig.to_ascii_lowercase();
         let (orig_primary, orig_alt) = double_metaphone(&lower);
 
-        // pool[word] = (edit_distance, weight, pos_mask, is_harper_top)
-        let mut pool: HashMap<String, (usize, u32, u16, bool)> = HashMap::new();
+        let mut pool: HashMap<String, PoolEntry> = HashMap::new();
         let char_len = lower.chars().count();
         let max_dist: u32 = if (4..=18).contains(&char_len) { 2 } else { 1 };
 
@@ -1268,62 +1442,84 @@ impl LexicalEngine {
         self.insert_transposition_candidates(&lower, &mut pool);
         // 3. Phonetic FST + user_dictionary phonetic lookup (handles Hooked-on-Phonics spellings)
         self.insert_phonetic_candidates(&lower, &orig_primary, &orig_alt, &mut pool);
-        // 4. Fallback phonetic-rewrite probes when phonetic.fst is absent
+        // 4. Explicit compound word splits (e.g. "alot" -> "a lot")
+        self.insert_split_candidates(&lower, &mut pool);
+        // 5. Fallback phonetic-rewrite probes when phonetic.fst is absent
         if self.phonetic_fst.is_none() && char_len >= 5 {
             for variant in phonetic_rewrite_variants(&lower) {
                 self.insert_fst_lev_candidates(&variant, &lower, 1, Some(4), &mut pool);
             }
         }
-        // 5. Incorporate Harper suggestions with FST prominence weights
+        // 6. Incorporate Harper suggestions with FST prominence weights
         for (idx, extra) in harper_extras.iter().enumerate() {
             let term = extra.trim().to_ascii_lowercase();
             if term == lower || term.is_empty() {
                 continue;
             }
-            let (weight, pos_mask) = self.lexicon_fst.get(term.as_bytes()).map_or((50, 0), |p| {
+            let (weight, pos_mask) = self.lexicon_fst.get(term.as_bytes()).map_or((300, 0), |p| {
                 let (w, pm, _) = unpack_lexicon_meta(p);
                 (w, pm)
             });
             let ed = osa_distance(&lower, &term);
             let is_top = idx == 0;
-            let entry = pool.entry(term).or_insert((ed, weight, pos_mask, is_top));
-            entry.3 |= is_top;
+            let entry = pool
+                .entry(term)
+                .or_insert_with(|| PoolEntry::new(ed, weight, pos_mask));
+            entry.from_harper = true;
+            entry.is_harper_top |= is_top;
         }
 
-        // Pre-rank using minimum of orthographic and phonetic distance so phonetic hits are never truncated
-        let mut pre_ranked: Vec<(String, usize, usize, u32, u16, bool)> = pool
+        // Pre-rank prioritizing core-dictionary membership alongside edit & phonetic proximity
+        let mut pre_ranked: Vec<PreRankedCandidate> = pool
             .into_iter()
-            .map(|(w, (ed, wt, pm, top))| {
-                let d_phon = phonetic_distance(&orig_primary, &orig_alt, &w);
-                (w, ed, d_phon, wt, pm, top)
+            .map(|(word, entry)| {
+                let d_phon = phonetic_distance(&orig_primary, &orig_alt, &word);
+                let in_core_dict = self.is_core_candidate(&word, entry.from_split_merge);
+                let doc_occurrences = doc_word_counts
+                    .and_then(|counts| counts.get(&word).copied())
+                    .unwrap_or(0);
+                PreRankedCandidate {
+                    word,
+                    d_phon,
+                    in_core_dict,
+                    doc_occurrences,
+                    entry,
+                }
             })
             .collect();
-        pre_ranked.sort_by(|a, b| {
-            let ka = a.1.min(a.2 + 1);
-            let kb = b.1.min(b.2 + 1);
-            ka.cmp(&kb)
-                .then_with(|| a.2.cmp(&b.2))
-                .then_with(|| b.5.cmp(&a.5))
-                .then_with(|| b.3.cmp(&a.3))
-        });
-        pre_ranked.truncate(32);
 
-        let top_words: Vec<String> = pre_ranked
-            .iter()
-            .map(|(w, _, _, _, _, _)| w.clone())
-            .collect();
+        pre_ranked.sort_by(|a, b| {
+            let ka = a.entry.edit_distance.min(a.d_phon + 1);
+            let kb = b.entry.edit_distance.min(b.d_phon + 1);
+            ka.cmp(&kb)
+                .then_with(|| b.in_core_dict.cmp(&a.in_core_dict))
+                .then_with(|| a.d_phon.cmp(&b.d_phon))
+                .then_with(|| b.entry.is_harper_top.cmp(&a.entry.is_harper_top))
+                .then_with(|| b.entry.weight.cmp(&a.entry.weight))
+        });
+        pre_ranked.truncate(48);
+
+        let top_words: Vec<String> = pre_ranked.iter().map(|c| c.word.clone()).collect();
         let ipa_map = self.lookup_lexicon_ipa_batch(&top_words);
 
-        let mut scored: Vec<(f64, String)> = pre_ranked
+        let mut scored: Vec<CandidateFeatures> = pre_ranked
             .into_iter()
             .map(|item| score_spelling_candidate(item, &lower, &ipa_map))
             .collect();
 
-        scored.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        // Higher stat_score is better
+        scored.sort_by(|a, b| {
+            b.stat_score
+                .partial_cmp(&a.stat_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         scored
             .into_iter()
-            .take(4)
-            .map(|(_, w)| preserve_query_casing(orig, &w))
+            .take(MAX_STAGE1_CANDIDATES)
+            .map(|mut feat| {
+                feat.word = preserve_query_casing(orig, &feat.word);
+                feat
+            })
             .collect()
     }
 }
@@ -1350,6 +1546,94 @@ fn format_senses_text(senses: &[DictSense]) -> String {
         }
     }
     parts.join(" ")
+}
+
+fn format_compact_gloss(pos: &str, senses: &[DictSense]) -> String {
+    const MAX_SHORT_GLOSS_CHARS: usize = 110;
+    let mut snippets: Vec<String> = Vec::with_capacity(2);
+    for sense in senses {
+        let raw = sense.gloss.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let first_clause = raw.split([';', '.']).next().map_or("", str::trim);
+        if !first_clause.is_empty() && !snippets.iter().any(|s| s == first_clause) {
+            snippets.push(first_clause.to_string());
+        }
+        if snippets.len() >= 2 {
+            break;
+        }
+    }
+    if snippets.is_empty() {
+        return String::new();
+    }
+    let primary_pos = pos.split(',').next().map_or("", str::trim);
+    let body = snippets.join("; ");
+    let combined = if primary_pos.is_empty() {
+        body
+    } else {
+        format!("({primary_pos}) {body}")
+    };
+    if combined.chars().count() > MAX_SHORT_GLOSS_CHARS {
+        let mut truncated: String = combined.chars().take(MAX_SHORT_GLOSS_CHARS - 3).collect();
+        truncated = truncated.trim_end().to_string();
+        truncated.push_str("...");
+        truncated
+    } else {
+        combined
+    }
+}
+
+fn populate_short_gloss_from_column(
+    conn: &Connection,
+    words: &[String],
+    out: &mut HashMap<String, String>,
+) {
+    let Ok(mut stmt) = conn.prepare_cached("SELECT short_gloss FROM entries WHERE word = ?1")
+    else {
+        return;
+    };
+    for word in words {
+        let key = word.trim().to_ascii_lowercase();
+        if key.is_empty() || out.contains_key(&key) {
+            continue;
+        }
+        let Ok(gloss) = stmt.query_row(params![&key], |r| r.get::<_, String>(0)) else {
+            continue;
+        };
+        let trimmed = gloss.trim();
+        if !trimmed.is_empty() {
+            out.insert(key, trimmed.to_string());
+        }
+    }
+}
+
+fn populate_short_gloss_from_senses(
+    conn: &Connection,
+    words: &[String],
+    out: &mut HashMap<String, String>,
+) {
+    let Ok(mut fallback) =
+        conn.prepare_cached("SELECT pos, senses_json FROM entries WHERE word = ?1")
+    else {
+        return;
+    };
+    for word in words {
+        let key = word.trim().to_ascii_lowercase();
+        if key.is_empty() || out.contains_key(&key) {
+            continue;
+        }
+        let Ok((pos, senses_json)) = fallback.query_row(params![&key], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) else {
+            continue;
+        };
+        let senses: Vec<DictSense> = serde_json::from_str(&senses_json).unwrap_or_default();
+        let compact = format_compact_gloss(&pos, &senses);
+        if !compact.is_empty() {
+            out.insert(key, compact);
+        }
+    }
 }
 
 fn phonetic_rewrite_variants(word: &str) -> Vec<String> {
@@ -1458,6 +1742,9 @@ fn merge_overlap_into(prev: &mut LexicalIssue, issue: LexicalIssue, is_cap: bool
         for alt in &mut prev.alternatives {
             *alt = capitalize_first(alt);
         }
+        for feat in &mut prev.candidate_features {
+            feat.word = capitalize_first(&feat.word);
+        }
     } else if prev.kind == "capitalization" && issue.kind == "spelling" {
         prev.suggestion = capitalize_first(&issue.suggestion);
         prev.alternatives = issue
@@ -1465,6 +1752,15 @@ fn merge_overlap_into(prev: &mut LexicalIssue, issue: LexicalIssue, is_cap: bool
             .into_iter()
             .map(|a| capitalize_first(&a))
             .collect();
+        prev.candidate_features = issue
+            .candidate_features
+            .into_iter()
+            .map(|mut f| {
+                f.word = capitalize_first(&f.word);
+                f
+            })
+            .collect();
+        prev.is_oov = issue.is_oov;
         prev.message = issue.message;
         prev.kind = issue.kind;
     }
@@ -1514,31 +1810,116 @@ fn tokenize_alpha_words(chars: &[char]) -> Vec<(usize, usize, String)> {
     tokens
 }
 
-fn score_spelling_candidate(
-    (cand, ed, d_phon, weight, pos_mask, is_harper_top): (String, usize, usize, u32, u16, bool),
-    lower: &str,
-    ipa_map: &HashMap<String, String>,
-) -> (f64, String) {
-    let qwerty_pen = qwerty_adj_penalty(lower, &cand);
-    let mut score = (ed as f64).mul_add(1.6, (d_phon as f64).mul_add(0.9, qwerty_pen * 0.35));
-    if lower.len() >= 4 {
-        if d_phon == 0 {
-            score -= 1.85;
-        } else if d_phon == 1 {
-            score -= 0.55;
+#[derive(Debug, Clone, Copy)]
+struct PoolEntry {
+    edit_distance: usize,
+    weight: u32,
+    pos_mask: u16,
+    is_harper_top: bool,
+    from_fst_edit: bool,
+    from_transposition: bool,
+    from_phonetic: bool,
+    from_harper: bool,
+    from_split_merge: bool,
+}
+
+impl PoolEntry {
+    const fn new(edit_distance: usize, weight: u32, pos_mask: u16) -> Self {
+        Self {
+            edit_distance,
+            weight,
+            pos_mask,
+            is_harper_top: false,
+            from_fst_edit: false,
+            from_transposition: false,
+            from_phonetic: false,
+            from_harper: false,
+            from_split_merge: false,
         }
     }
-    if (pos_mask & 0x00F0) != 0 {
-        score -= 0.35;
+}
+
+struct PreRankedCandidate {
+    word: String,
+    d_phon: usize,
+    in_core_dict: bool,
+    doc_occurrences: u32,
+    entry: PoolEntry,
+}
+
+fn build_doc_word_counts(chars: &[char]) -> HashMap<String, u32> {
+    let mut counts = HashMap::new();
+    for (_start, _end, word) in tokenize_alpha_words(chars) {
+        let lower = word.to_ascii_lowercase();
+        if lower.len() >= 3 {
+            *counts.entry(lower).or_insert(0) += 1;
+        }
     }
-    if is_harper_top {
-        score -= 0.25;
+    counts
+}
+
+fn score_spelling_candidate(
+    item: PreRankedCandidate,
+    lower: &str,
+    ipa_map: &HashMap<String, String>,
+) -> CandidateFeatures {
+    let qwerty_osa = qwerty_osa_distance(lower, &item.word);
+    let qwerty_pen = qwerty_adj_penalty(lower, &item.word);
+    let ed = item.entry.edit_distance;
+    let d_phon = item.d_phon;
+    let weight = item.entry.weight;
+
+    // Lower cost = better; negated into higher-is-better `stat_score`.
+    // Alignment-aware QWERTY-weighted OSA directly rewards adjacent-key slips,
+    // transpositions, and doubled-letter omissions without misalignment on inserts/deletes.
+    let mut cost = qwerty_osa.mul_add(1.65, (d_phon.min(4) as f64) * 0.45);
+    if lower.len() >= 4 {
+        if d_phon == 0 {
+            cost -= 0.75;
+        } else if d_phon == 1 {
+            cost -= 0.30;
+        }
     }
-    if ipa_map.get(&cand).is_some_and(|ipa| !ipa.is_empty()) {
-        score -= 0.10;
+    if item.in_core_dict {
+        cost -= 0.95;
+    } else {
+        cost += 1.15;
+        if weight <= 1 {
+            cost += 0.80;
+        }
     }
-    score = 0.14f64.mul_add(-f64::from(weight.max(1)).ln(), score);
-    (score, cand)
+    if (item.entry.pos_mask & 0x00F0) != 0 {
+        cost -= 0.20;
+    }
+    if item.entry.is_harper_top {
+        cost -= 0.35;
+    }
+    if ipa_map.get(&item.word).is_some_and(|ipa| !ipa.is_empty()) {
+        cost -= 0.10;
+    }
+    if ed >= 1 && item.word.as_bytes().first() == lower.as_bytes().first() {
+        cost -= 0.15;
+    }
+    if item.doc_occurrences > 0 {
+        cost = 0.25f64.mul_add(-f64::from(item.doc_occurrences.min(4)).ln_1p(), cost);
+    }
+    cost = 0.32f64.mul_add(-f64::from(weight.max(1)).ln(), cost);
+
+    CandidateFeatures {
+        word: item.word,
+        stat_score: -cost,
+        edit_distance: ed,
+        phonetic_distance: d_phon,
+        qwerty_penalty: qwerty_pen,
+        weight,
+        in_core_dict: item.in_core_dict,
+        from_fst_edit: item.entry.from_fst_edit,
+        from_transposition: item.entry.from_transposition,
+        from_phonetic: item.entry.from_phonetic,
+        from_harper: item.entry.from_harper,
+        from_split_merge: item.entry.from_split_merge,
+        doc_occurrences: item.doc_occurrences,
+    }
 }
 
 #[cfg(test)]
@@ -1599,9 +1980,18 @@ mod tests {
             drop(conn);
 
             let mut vocab: Vec<(&str, u64)> = vec![
+                ("accommodat", 1u64 << 32),
+                ("accommodate", 1_100u64 << 32),
+                ("accommodates", 650u64 << 32),
                 ("alternatives", 700_000u64 << 32),
                 ("appreciate", 500_000u64 << 32),
                 ("banana", 650_000u64 << 32),
+                ("collage", 600u64 << 32),
+                ("collagey", 120u64 << 32),
+                ("colleague", 1_050u64 << 32),
+                ("college", 1_150u64 << 32),
+                ("coulage", 150u64 << 32),
+                ("cullage", 150u64 << 32),
                 ("definitely", 900_000u64 << 32),
                 ("elephant", 300_000u64 << 32),
                 ("enough", 950_000u64 << 32),
@@ -1610,12 +2000,16 @@ mod tests {
                 ("gremlin", 100_000u64 << 32),
                 ("hello", 800_000u64 << 32),
                 ("knowledge", 880_000u64 << 32),
+                ("lot", 1_000u64 << 32),
                 ("monday", 700_000u64 << 32),
                 ("package", 350_000u64 << 32),
                 ("phantom", 420_000u64 << 32),
                 ("phonetic", 450_000u64 << 32),
                 ("physics", 720_000u64 << 32),
                 ("receive", 600_000u64 << 32),
+                ("separate", 1_100u64 << 32),
+                ("separatee", 120u64 << 32),
+                ("superate", 120u64 << 32),
                 ("swear", 850_000u64 << 32),
                 ("the", 10_000_000u64 << 32),
                 ("though", 900_000u64 << 32),
@@ -1700,7 +2094,10 @@ mod tests {
         assert!(!report.skipped_as_noise);
         assert_eq!(report.tier_used, 1);
         assert_eq!(report.corrected, "definitely");
-        assert!(!report.issues.is_empty());
+        assert!(
+            !report.issues.is_empty(),
+            "Expected spelling issue for 'definately'"
+        );
         assert!(
             report.elapsed_micros < 500_000,
             "Tier 1 lookup took {} us",
@@ -1756,7 +2153,10 @@ mod tests {
     fn phonetic_misspellings_rank_accurately() {
         let (_fix, engine) = test_engine();
         let swaer = engine.inspect("swaer").expect("inspect swaer");
-        assert!(!swaer.issues.is_empty());
+        assert!(
+            !swaer.issues.is_empty(),
+            "Expected spelling issue for 'swaer'"
+        );
         assert!(
             swaer.issues[0]
                 .alternatives
@@ -1768,7 +2168,10 @@ mod tests {
         );
 
         let fonetik = engine.inspect("fonetik").expect("inspect fonetik");
-        assert!(!fonetik.issues.is_empty());
+        assert!(
+            !fonetik.issues.is_empty(),
+            "Expected spelling issue for 'fonetik'"
+        );
         assert!(
             fonetik.issues[0]
                 .alternatives
@@ -1950,6 +2353,97 @@ mod tests {
             multi_trailing.corrected.contains("the"),
             "Expected typo fix in {:?}",
             multi_trailing.corrected
+        );
+    }
+
+    #[test]
+    fn rebalanced_scoring_ranks_core_words_above_obscure_wiktionary_stems() {
+        let (_fix, engine) = test_engine();
+
+        // `colleage` must surface `colleague`, `college`, `collage` in top 3
+        // and push obscure non-core entries (`cullage`, `collagey`, `coulage`) below them.
+        let colleage = engine.inspect("colleage").expect("inspect colleage");
+        assert!(
+            !colleage.issues.is_empty(),
+            "Expected spelling issue for 'colleage'"
+        );
+        let top3: Vec<&str> = colleage.issues[0]
+            .alternatives
+            .iter()
+            .take(3)
+            .map(String::as_str)
+            .collect();
+        assert!(
+            top3.contains(&"colleague") && top3.contains(&"college") && top3.contains(&"collage"),
+            "Expected colleague/college/collage in top 3 for 'colleage', got {:?}",
+            colleage.issues[0].alternatives
+        );
+        assert!(
+            !top3.contains(&"cullage") && !top3.contains(&"collagey") && !top3.contains(&"coulage"),
+            "Obscure Wiktionary tails must not crowd top 3: {:?}",
+            colleage.issues[0].alternatives
+        );
+
+        // `accomodate` must pick `accommodate` #1 and rank `accommodates` above stem `accommodat`.
+        let accomodate = engine.inspect("accomodate").expect("inspect accomodate");
+        assert_eq!(accomodate.corrected, "accommodate");
+        let acc_alts = &accomodate.issues[0].alternatives;
+        let idx_good = acc_alts.iter().position(|w| w == "accommodates");
+        let idx_stem = acc_alts.iter().position(|w| w == "accommodat");
+        if let (Some(g), Some(s)) = (idx_good, idx_stem) {
+            assert!(
+                g < s,
+                "Expected 'accommodates' ahead of obscure stem 'accommodat': {acc_alts:?}"
+            );
+        }
+
+        // `seperate` must pick `separate` #1 over `separatee`/`superate`.
+        let seperate = engine.inspect("seperate").expect("inspect seperate");
+        assert_eq!(seperate.corrected, "separate");
+    }
+
+    #[test]
+    fn explicit_split_channel_recovers_compound_typos() {
+        let (_fix, engine) = test_engine();
+        let report = engine.inspect("alot").expect("inspect alot");
+        assert!(
+            !report.issues.is_empty(),
+            "Expected spelling issue for 'alot'"
+        );
+        assert!(
+            report.issues[0].alternatives.iter().any(|a| a == "a lot"),
+            "Expected explicit split candidate 'a lot' for 'alot', got {:?}",
+            report.issues[0].alternatives
+        );
+        assert!(
+            report.issues[0]
+                .candidate_features
+                .iter()
+                .any(|f| f.word == "a lot" && f.from_split_merge),
+            "Expected from_split_merge provenance on 'a lot'"
+        );
+    }
+
+    #[test]
+    fn document_recurrence_boosts_repeated_term_in_multi_word_context() {
+        let (_fix, engine) = test_engine();
+        let report = engine
+            .inspect("My colleague arrived early. Later my colleage called.")
+            .expect("inspect multi-word");
+        let issue = report
+            .issues
+            .iter()
+            .find(|i| i.original == "colleage")
+            .expect("expected issue for 'colleage'");
+        let colleague_feat = issue
+            .candidate_features
+            .iter()
+            .find(|f| f.word == "colleague")
+            .expect("expected 'colleague' in candidate_features");
+        assert!(
+            colleague_feat.doc_occurrences >= 1,
+            "Expected doc_occurrences >= 1 for 'colleague', got {}",
+            colleague_feat.doc_occurrences
         );
     }
 }

@@ -53,6 +53,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field, RootModel, ValidationError
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKIN_TOOLS_DIR = REPO_ROOT / "scripts" / "skin_tools" / "scripts"
 DEFAULT_PRESET = (
@@ -119,15 +121,33 @@ class SkinPlan:
 
     @property
     def pending_api_calls(self) -> int:
-        """Return exact Agnes API calls required (2 passes per pending frame)."""
+        """Return exact Agnes API calls required (2 passes per pending frame).
+
+        Returns:
+            Number of Agnes API edit calls remaining.
+        """
         return self.pending_matte_frames * 2
 
     def frame_count(self, state: str) -> int:
-        """Return resolved frame count for ``state``."""
+        """Return resolved frame count for ``state``.
+
+        Args:
+            state: Canonical animation state name.
+
+        Returns:
+            Number of frames configured for the state.
+        """
         return dict(self.state_frame_counts)[state]
 
     def picks_for(self, state: str) -> tuple[int, ...] | None:
-        """Return explicit 0-based frame indices for ``state``, or ``None``."""
+        """Return explicit 0-based frame indices for ``state``, or ``None``.
+
+        Args:
+            state: Canonical animation state name.
+
+        Returns:
+            Tuple of 0-based frame indices, or ``None`` when using uniform sampling.
+        """
         return dict(self.state_frame_picks).get(state)
 
 
@@ -245,10 +265,10 @@ def resolve_state_frame_counts(
     skin_json = work_root / "staged" / skin_id / "skin.json"
     staged_states: dict[str, Any] = {}
     if skin_json.is_file():
-        manifest = json.loads(skin_json.read_text(encoding="utf-8-sig"))
-        raw_states = manifest.get("states")
-        if isinstance(raw_states, dict):
-            staged_states = raw_states
+        manifest = _StagedSkinManifest.model_validate_json(
+            skin_json.read_text(encoding="utf-8-sig")
+        )
+        staged_states = manifest.states
 
     counts: dict[str, int] = {}
     for st in states:
@@ -260,6 +280,15 @@ def resolve_state_frame_counts(
             else int(STATE_SPECS[st]["frames"])
         )
     return counts
+
+
+class _StagedSkinManifest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    states: dict[str, Any] = Field(default_factory=dict)
+
+
+class _FramePicksRoot(RootModel[dict[str, Any]]):
+    pass
 
 
 def _parse_pick_list(state: str, raw: object) -> tuple[int, ...]:
@@ -302,9 +331,14 @@ def load_frame_picks(
     cfg_path = skin_root / FRAME_PICKS_FILENAME
     if not cfg_path.is_file():
         return {}
-    payload = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
-    if not isinstance(payload, dict):
-        raise TypeError(f"FAIL: {cfg_path} must be a JSON object mapping state -> list")
+    try:
+        payload = _FramePicksRoot.model_validate_json(
+            cfg_path.read_text(encoding="utf-8-sig")
+        ).root
+    except ValidationError as exc:
+        raise TypeError(
+            f"FAIL: {cfg_path} must be a JSON object mapping state -> list"
+        ) from exc
 
     picks: dict[str, tuple[int, ...]] = {}
     for st in states:
@@ -674,9 +708,7 @@ def main(argv: list[str] | None = None) -> int:
         skins, staged_only = _discover_requested_skins(config.work_root, args.skin)
     else:
         src_skin_dir = config.work_root / "src_skin"
-        skins = (
-            discover_video_skins(config.work_root) if src_skin_dir.is_dir() else []
-        )
+        skins = discover_video_skins(config.work_root) if src_skin_dir.is_dir() else []
         staged_only = discover_staged_only_skins(config.work_root, exclude=set(skins))
 
     if not skins and not staged_only:

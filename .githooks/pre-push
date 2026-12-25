@@ -34,33 +34,4 @@ fi
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 echo "[pre-push] Release tag detected; checking CI assets against assets-v1..."
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "
-    Set-StrictMode -Version Latest
-    \$ErrorActionPreference = 'Stop'
-    \$repo = '$REPO_ROOT'
-    \$py = Join-Path \$repo '.venv\Scripts\python.exe'
-    if (-not (Test-Path -LiteralPath \$py)) { \$py = 'python' }
-
-    & \$py (Join-Path \$repo 'scripts\app_scripts\pack_ci_assets.py')
-    if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
-
-    \$localSums = (Get-Content -Raw -LiteralPath (Join-Path \$repo 'release\ci-assets\assets.sha256')).Replace(\"`r`n\", \"`n\").Trim()
-    \$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ('wg-prepush-' + [System.Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path \$tmpDir -Force | Out-Null
-    try {
-        \$remoteSums = ''
-        & gh release download assets-v1 --pattern 'assets.sha256' --dir \$tmpDir 2>\$null
-        if (\$LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath (Join-Path \$tmpDir 'assets.sha256'))) {
-            \$remoteSums = (Get-Content -Raw -LiteralPath (Join-Path \$tmpDir 'assets.sha256')).Replace(\"`r`n\", \"`n\").Trim()
-        }
-        if (\$remoteSums -eq \$localSums -and -not [string]::IsNullOrWhiteSpace(\$remoteSums)) {
-            Write-Host '[pre-push] CI assets match assets-v1 assets.sha256; skipping upload.'
-            exit 0
-        }
-        Write-Host '[pre-push] CI assets changed vs assets-v1; uploading...'
-        & (Join-Path \$repo 'scripts\app_scripts\upload_ci_assets.ps1')
-        exit \$LASTEXITCODE
-    } finally {
-        Remove-Item -LiteralPath \$tmpDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$REPO_ROOT/scripts/app_scripts/upload_ci_assets.ps1" -Pack -IfChanged

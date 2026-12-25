@@ -3,14 +3,9 @@ import { emit, listen } from "@tauri-apps/api/event";
 import "./workbench/workbench.css";
 import { SpriteAnimator } from "./animator";
 import { DiffBubble } from "./bubble";
-import { fireAndLog, logIpcError } from "./ipc_errors";
+import { fireAndLog, logIpcError, optionalIpc } from "./ipc_errors";
 import { DisposableBag } from "./lifecycle";
-import {
-  applyThemeColorVars,
-  applyWindowEffects,
-  clearThemeColorVars,
-  glowHueToHex,
-} from "./theme_color";
+import { ThemeColorController } from "./theme_color";
 import type {
   HitRect,
   LexicalReport,
@@ -38,9 +33,9 @@ function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
 }
 
 async function bootstrap(): Promise<void> {
-  const canvas = document.getElementById("gremlin-canvas") as HTMLCanvasElement | null;
+  const canvas = document.getElementById("gremlin-canvas");
   const bubbleEl = document.getElementById("diff-bubble");
-  if (!canvas || !bubbleEl) {
+  if (!(canvas instanceof HTMLCanvasElement) || !bubbleEl) {
     return;
   }
 
@@ -57,16 +52,17 @@ async function bootstrap(): Promise<void> {
     cycle_seconds: 20,
     border_glow_enabled: false,
     border_glow_custom: false,
+    sync_theme_glow: true,
     border_glow_hue: 199,
+    border_glow_intensity: 100,
     border_glow_cycle: false,
     border_glow_cycle_seconds: 20,
     transparency_enabled: false,
     window_opacity: 85,
   };
-  let liveCycleHue = 199;
-  let hueCycleTimer: number | null = null;
-  let liveGlowHue = 199;
-  let glowCycleTimer: number | null = null;
+  const themeController = new ThemeColorController({
+    shouldSkipTick: () => mascotHidden || bubbleEl.classList.contains("hidden"),
+  });
   let radioSquelchEnabled = true;
   let squelchedByTts = false;
   let audioCtx: AudioContext | null = null;
@@ -407,79 +403,6 @@ async function bootstrap(): Promise<void> {
     });
   };
 
-  const stopHueCycle = () => {
-    if (hueCycleTimer !== null) {
-      window.clearInterval(hueCycleTimer);
-      hueCycleTimer = null;
-    }
-    if (glowCycleTimer !== null) {
-      window.clearInterval(glowCycleTimer);
-      glowCycleTimer = null;
-    }
-  };
-
-  const applyWindowGlowAndTransparency = () => {
-    const glowCustomActive = themeColor.border_glow_enabled && themeColor.border_glow_custom;
-    if (glowCustomActive && themeColor.border_glow_cycle) {
-      const rawGlowCycle =
-        themeColor.border_glow_cycle_seconds > 0 ? themeColor.border_glow_cycle_seconds : 20;
-      const glowCycleSecs = Math.max(10, Math.min(600, rawGlowCycle));
-      const glowStepMs = Math.max(50, Math.round((glowCycleSecs * 1000) / 360));
-      const glowHueStep = Math.max(1, Math.round((360 * glowStepMs) / (glowCycleSecs * 1000)));
-      liveGlowHue = ((Math.round(themeColor.border_glow_hue) % 360) + 360) % 360;
-      applyWindowEffects({
-        borderGlowEnabled: true,
-        borderGlowColor: glowHueToHex(liveGlowHue),
-        transparencyEnabled: themeColor.transparency_enabled,
-        windowOpacity: themeColor.window_opacity,
-      });
-      glowCycleTimer = window.setInterval(() => {
-        if (mascotHidden || bubbleEl.classList.contains("hidden")) {
-          return;
-        }
-        liveGlowHue = (liveGlowHue + glowHueStep) % 360;
-        applyWindowEffects({
-          borderGlowEnabled: true,
-          borderGlowColor: glowHueToHex(liveGlowHue),
-          transparencyEnabled: themeColor.transparency_enabled,
-          windowOpacity: themeColor.window_opacity,
-        });
-      }, glowStepMs);
-      return;
-    }
-    applyWindowEffects({
-      borderGlowEnabled: themeColor.border_glow_enabled,
-      borderGlowColor: glowCustomActive ? glowHueToHex(themeColor.border_glow_hue) : null,
-      transparencyEnabled: themeColor.transparency_enabled,
-      windowOpacity: themeColor.window_opacity,
-    });
-  };
-
-  const applyThemeColorMode = () => {
-    stopHueCycle();
-    if (themeColor.hue_cycle) {
-      const rawCycle = themeColor.cycle_seconds > 0 ? themeColor.cycle_seconds : 360;
-      const cycleSecs = Math.max(10, Math.min(600, rawCycle));
-      const rawStepMs = Math.round((cycleSecs * 1000) / 360);
-      const stepMs = Math.max(50, rawStepMs);
-      const hueStep = Math.max(1, Math.round((360 * stepMs) / (cycleSecs * 1000)));
-      liveCycleHue = ((Math.round(themeColor.hue) % 360) + 360) % 360;
-      applyThemeColorVars(liveCycleHue, themeColor.saturation, themeColor.value);
-      hueCycleTimer = window.setInterval(() => {
-        if (mascotHidden || bubbleEl.classList.contains("hidden")) {
-          return;
-        }
-        liveCycleHue = (liveCycleHue + hueStep) % 360;
-        applyThemeColorVars(liveCycleHue, themeColor.saturation, themeColor.value);
-      }, stepMs);
-    } else if (themeColor.custom_enabled) {
-      applyThemeColorVars(themeColor.hue, themeColor.saturation, themeColor.value);
-    } else {
-      clearThemeColorVars();
-    }
-    applyWindowGlowAndTransparency();
-  };
-
   const reanchorBubble = () => {
     const [ox, oy] = animator.getOrigin();
     bubble.anchorTo(ox, oy, null);
@@ -596,7 +519,7 @@ async function bootstrap(): Promise<void> {
   const resizeObserver = new ResizeObserver(() => syncHitRegions());
   resizeObserver.observe(bubbleEl);
   bag.add(() => resizeObserver.disconnect());
-  bag.add(() => stopHueCycle());
+  bag.add(() => themeController.dispose());
   bag.listen(window, "resize", () => reanchorBubble());
   window.addEventListener("beforeunload", () => bag.dispose(), { once: true });
 
@@ -663,7 +586,7 @@ async function bootstrap(): Promise<void> {
       invoke<Record<string, { x: number; y: number }>>("get_panel_positions"),
       invoke<Record<string, number>>("get_state_fps"),
       invoke<number>("get_bubble_auto_hide"),
-      invoke<RadioSettings>("get_radio_settings").catch(() => null),
+      optionalIpc(invoke<RadioSettings>("get_radio_settings"), "get_radio_settings"),
       invoke<ThemeColorSettings>("get_theme_color"),
     ]);
 
@@ -686,7 +609,7 @@ async function bootstrap(): Promise<void> {
       radioSquelchEnabled = radioCfg.squelch_on_speak ?? true;
     }
     themeColor = loadedThemeColor;
-    applyThemeColorMode();
+    themeController.apply(themeColor);
 
     reanchorBubble();
     const splashEl = document.getElementById("startup-splash");
@@ -753,7 +676,7 @@ async function bootstrap(): Promise<void> {
         break;
       case "theme-color":
         themeColor = act.themeColor;
-        applyThemeColorMode();
+        themeController.apply(themeColor);
         break;
       case "radio-squelch":
         radioSquelchEnabled = act.enabled;
@@ -803,6 +726,12 @@ async function bootstrap(): Promise<void> {
         }),
         "quick-accept",
       );
+    }),
+  );
+
+  bag.add(
+    await listen<number>("gremlin://bubble-auto-hide-changed", (ev) => {
+      bubble.setAutoHideSeconds(ev.payload);
     }),
   );
 

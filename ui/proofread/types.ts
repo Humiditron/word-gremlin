@@ -3,6 +3,7 @@
 export type ParagraphKind = "prose" | "mixed" | "code";
 export type BlockOverride = "force_prose" | "force_code";
 export type IssueOrigin = "tier1" | "smart_ranked" | "pass2_llm";
+export type AuthorizationTier = "auto_correct" | "suggest" | "retain";
 export type OrphanResolution = "restore_original" | "keep_live_and_resume" | "discard_backup";
 export type DecisionModelKind =
   "cross_encoder" | "late_interaction" | "shared_prefix" | "custom_cross_encoder";
@@ -34,6 +35,8 @@ export interface ProofreadIssue {
   message: string;
   origin: IssueOrigin;
   rank_note?: string | null;
+  fast_resolved?: boolean;
+  auth_tier?: AuthorizationTier;
 }
 
 export interface ProofreadReport {

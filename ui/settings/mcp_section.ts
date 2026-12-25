@@ -1,4 +1,5 @@
 import { Icons } from "../icons";
+import { LatestRequestGate } from "../lifecycle";
 import type { McpOverview, McpServerInfo } from "../types";
 import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
 
@@ -18,7 +19,7 @@ export class McpSection {
 
   private overview: McpOverview | null = null;
   private selectedUserServer = "";
-  private saveReqSeq = 0;
+  private readonly saveGate = new LatestRequestGate();
 
   private handlers: ConfigHandlers;
 
@@ -303,7 +304,7 @@ export class McpSection {
     if (!this.overview) {
       return;
     }
-    const seq = ++this.saveReqSeq;
+    const seq = this.saveGate.next();
     const { disabledServers, disabledTools } = this.collectDisabledMcpTargets(this.overview);
     try {
       const next = await this.handlers.onSaveMcpSettings(
@@ -312,12 +313,12 @@ export class McpSection {
         disabledServers,
         disabledTools,
       );
-      if (seq !== this.saveReqSeq) {
+      if (!this.saveGate.isCurrent(seq)) {
         return;
       }
       this.setOverview(next);
     } catch (err) {
-      if (seq !== this.saveReqSeq) {
+      if (!this.saveGate.isCurrent(seq)) {
         return;
       }
       this.statusEl.textContent = `Save error: ${String(err)}`;

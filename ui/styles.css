@@ -558,13 +558,13 @@ input[type="range"]:hover::-webkit-slider-thumb {
 .web-toggle-label.disabled,
 .web-toggle-label:has(input:disabled) {
   opacity: 0.42;
-  cursor: not-allowed;
+  cursor: default;
   filter: grayscale(0.6);
 }
 
 .web-toggle-label.disabled input[type="checkbox"],
 .web-toggle-label input[type="checkbox"]:disabled {
-  cursor: not-allowed;
+  cursor: default;
 }
 
 #config-drawer {
@@ -1448,10 +1448,16 @@ input[type="range"]:hover::-webkit-slider-thumb {
 
 .theme-slider-row {
   display: grid;
-  grid-template-columns: 52px 1fr 44px;
+  grid-template-columns: 64px 1fr 44px;
   align-items: center;
   gap: 6px;
   font-size: 11px;
+}
+
+.theme-slider-row.disabled {
+  opacity: 0.4;
+  pointer-events: none;
+  filter: grayscale(0.6);
 }
 
 .theme-slider-row input[type="range"] {
@@ -1658,18 +1664,20 @@ input[type="range"]:hover::-webkit-slider-thumb {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px;
+  padding: 24px clamp(20px, 16%, 120px);
+  box-sizing: border-box;
   border-radius: 6px;
 }
 
 .about-card {
   width: 100%;
+  max-width: 460px;
   max-height: 100%;
   overflow-y: auto;
   background: var(--gremlin-bg);
   border: 1px solid var(--gremlin-border);
   border-radius: 8px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
   display: flex;
   flex-direction: column;
@@ -1794,7 +1802,7 @@ button.wg-win-ctrl:focus-visible {
 .wg-btn:disabled,
 button.wg-btn:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  cursor: default;
 }
 
 .wg-btn-primary,

@@ -25,11 +25,17 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from _app_common import (
+    REPO_ROOT,
+    ZSTD_MAGIC,
+    atomic_write_text,
+    run_step,
+    sha256_file,
+)
+
 REQUIRED_SKINS = ("gremlin", "kitty", "sourCherry", "cybernetic")
 REMOTE_LLM_KEYS = ("gemini", "openrouter", "agnes")
 FRONTEND_INPUT_FILES = (
@@ -39,70 +45,6 @@ FRONTEND_INPUT_FILES = (
     "vite.config.ts",
     "assets/splash.png",
 )
-
-
-def atomic_write_text(path: Path, content: str, *, newline: str | None = "\n") -> None:
-    """Write UTF-8 text atomically via a sibling temporary file.
-
-    Args:
-        path: Destination file path.
-        content: Text content to write.
-        newline: Line ending mode forwarded to ``NamedTemporaryFile``.
-    """
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline=newline,
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(content)
-            tmp_path = Path(tmp.name)
-        os.replace(tmp_path, path)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def _resolve_executable(cmd: list[str]) -> list[str]:
-    resolved = list(cmd)
-    if not resolved:
-        return resolved
-    exe = shutil.which(resolved[0])
-    if exe is None and os.name == "nt":
-        exe = shutil.which(f"{resolved[0]}.cmd") or shutil.which(f"{resolved[0]}.exe")
-    if exe is not None:
-        resolved[0] = exe
-    return resolved
-
-
-def run_step(cmd: list[str], cwd: Path, *, env: dict[str, str] | None = None) -> None:
-    """Execute a build step and raise RuntimeError on non-zero exit.
-
-    Args:
-        cmd: Command tokens to execute.
-        cwd: Working directory for the subprocess.
-        env: Optional environment override dictionary.
-
-    Raises:
-        RuntimeError: If the command exits with a non-zero return code.
-    """
-    resolved = _resolve_executable(cmd)
-    print(f"==> Running: {' '.join(cmd)}")
-    try:
-        subprocess.run(resolved, cwd=cwd, env=env, check=True)
-    except subprocess.CalledProcessError as exc:
-        raise RuntimeError(
-            f"Command failed with exit code {exc.returncode}: {' '.join(cmd)}"
-        ) from exc
-
-
-ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 MIN_DICT_ZST_BYTES = 10 * 1024 * 1024
 MIN_FST_BYTES = 1 * 1024 * 1024
 
@@ -452,11 +394,7 @@ def write_sha256_file(archive_path: Path) -> tuple[Path, str]:
     Returns:
         Tuple of ``(sha256_file_path, hex_digest)``.
     """
-    hasher = hashlib.sha256()
-    with archive_path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            hasher.update(chunk)
-    digest = hasher.hexdigest()
+    digest = sha256_file(archive_path)
     sha_path = archive_path.with_name(f"{archive_path.name}.sha256")
     atomic_write_text(sha_path, f"{digest}  {archive_path.name}\n", newline="\n")
     return sha_path, digest

@@ -1,4 +1,5 @@
 import { Icons } from "../icons";
+import { ScopedTimer } from "../lifecycle";
 import type { ExternalBadge, WeatherBadgeDetails, WeatherForecastDay } from "../types";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -112,7 +113,7 @@ export class WeatherHood {
   public readonly el: HTMLElement;
   private readonly onVisibilityChange: (visible: boolean, changed: boolean) => void;
   private open = false;
-  private hideTimer: number | null = null;
+  private readonly hideTimer = new ScopedTimer();
   private badge: ExternalBadge | null = null;
 
   constructor(onVisibilityChange: (visible: boolean, changed: boolean) => void) {
@@ -132,21 +133,14 @@ export class WeatherHood {
   }
 
   public show(): void {
-    if (this.hideTimer !== null) {
-      window.clearTimeout(this.hideTimer);
-      this.hideTimer = null;
-    }
+    this.hideTimer.clear();
     this.setVisible(true);
   }
 
   public scheduleHide(): void {
-    if (this.hideTimer !== null) {
-      window.clearTimeout(this.hideTimer);
-    }
-    this.hideTimer = window.setTimeout(() => {
-      this.hideTimer = null;
+    this.hideTimer.schedule(200, () => {
       this.setVisible(false);
-    }, 200);
+    });
   }
 
   private renderHeaderRow(

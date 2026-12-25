@@ -1,5 +1,7 @@
 """Unit tests for the zero-arg master video-to-skin script (build_skins.py)."""
 
+__all__: list[str] = []
+
 import importlib.util
 import sys
 from pathlib import Path

@@ -1,10 +1,10 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:     build_lexicon_fst.rs                  ||
-||  Abstract: Compile lexicon & phonetic FSTs.      ||
-||  Date:     12/24/2026                            ||
-||  Author:   Humiditron and Gemini                 ||
+||  File:       build_lexicon_fst.rs                ||
+||  Abstract:   Compile lexicon & phonetic FSTs.    ||
+||  Date:       12/24/2026                          ||
+||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */
@@ -147,6 +147,8 @@ fn write_fst_entries(out_path: &Path, entries: &[(String, u64)]) -> Result<usize
     Ok(count)
 }
 
+const MAX_PHONETIC_BUCKET_SIZE: usize = 64;
+
 fn build_fsts(args: &CliArgs) -> Result<(usize, usize), String> {
     if !args.db_path.is_file() {
         return Err(format!(
@@ -166,7 +168,8 @@ fn build_fsts(args: &CliArgs) -> Result<(usize, usize), String> {
         .map_err(|e| format!("Failed to query lexicon table: {e}"))?;
 
     let mut lexicon_entries: Vec<(String, u64)> = Vec::new();
-    let mut phonetic_entries: Vec<(String, u64)> = Vec::new();
+    let mut phonetic_buckets: std::collections::HashMap<String, Vec<(String, u32, u64)>> =
+        std::collections::HashMap::new();
 
     while let Some(row) = rows
         .next()
@@ -190,18 +193,35 @@ fn build_fsts(args: &CliArgs) -> Result<(usize, usize), String> {
         let packed = pack_lexicon_meta(weight, pos_mask, flags);
 
         let indexable_phonetic = (flags & (FLAG_KNOWN_MISSPELLING | FLAG_OBSOLETE_ARCHAIC)) == 0
+            && weight > 1
             && !word.contains(' ')
             && !word.contains('\0');
         if indexable_phonetic {
             let (primary, alt) = phonetic::double_metaphone(&word);
             if !primary.is_empty() {
-                phonetic_entries.push((format!("{primary}\0{word}"), packed));
+                phonetic_buckets.entry(primary.clone()).or_default().push((
+                    word.clone(),
+                    weight,
+                    packed,
+                ));
             }
             if !alt.is_empty() && alt != primary {
-                phonetic_entries.push((format!("{alt}\0{word}"), packed));
+                phonetic_buckets
+                    .entry(alt)
+                    .or_default()
+                    .push((word.clone(), weight, packed));
             }
         }
         lexicon_entries.push((word, packed));
+    }
+
+    let mut phonetic_entries: Vec<(String, u64)> = Vec::new();
+    for (phon_key, mut bucket) in phonetic_buckets {
+        bucket.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        bucket.truncate(MAX_PHONETIC_BUCKET_SIZE);
+        for (word, _weight, packed) in bucket {
+            phonetic_entries.push((format!("{phon_key}\0{word}"), packed));
+        }
     }
 
     lexicon_entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));

@@ -28,6 +28,8 @@ use thiserror::Error;
 use tokenizers::Tokenizer;
 use zip::ZipArchive;
 
+use crate::config::resolve_onnx_runtime_dll_path;
+use crate::part_file::PartFileGuard;
 use crate::proofread::decision::DecisionModelKind;
 use crate::proofread::pass2::CancelToken;
 
@@ -163,30 +165,6 @@ pub const DECISION_MODEL_CATALOG: &[DecisionModelSpec] = &[
         default_automate_threshold: 0.70,
     },
 ];
-
-/// RAII cleanup guard that removes a `.part` staging file if dropped before [`PartFileGuard::defuse`].
-struct PartFileGuard {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl PartFileGuard {
-    const fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
-    }
-
-    const fn defuse(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for PartFileGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
 
 /// Returns the root directory for decision-model assets (`<data_dir>/models/decision`).
 #[must_use]
@@ -573,7 +551,7 @@ pub async fn ensure_onnx_runtime_installed<F>(
 where
     F: FnMut(DecisionDownloadProgress),
 {
-    if let Some(existing) = crate::config::resolve_onnx_runtime_dll_path() {
+    if let Some(existing) = resolve_onnx_runtime_dll_path() {
         return Ok(existing);
     }
     if cancel.is_cancelled() {
@@ -1087,8 +1065,8 @@ mod tests {
             writer.finish().expect("finish chunk zip");
         }
         let models_root = tmp.path().join("models_root");
-        let ids = extract_decision_models_chunk_zip(&chunk_zip, &models_root)
-            .expect("extract chunk");
+        let ids =
+            extract_decision_models_chunk_zip(&chunk_zip, &models_root).expect("extract chunk");
         assert_eq!(ids, vec!["safedecide-140m".to_string()]);
         assert!(validate_onnx_bundle(&models_root.join("safedecide-140m")).is_ok());
 

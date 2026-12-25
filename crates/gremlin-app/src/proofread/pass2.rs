@@ -1,10 +1,10 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:     pass2.rs                              ||
-||  Abstract: Paragraph chunker & LLM anchoring.    ||
-||  Date:     12/24/2026                            ||
-||  Author:   Humiditron and Gemini                 ||
+||  File:       pass2.rs                            ||
+||  Abstract:   Paragraph chunker & LLM anchoring.  ||
+||  Date:       12/24/2026                          ||
+||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */

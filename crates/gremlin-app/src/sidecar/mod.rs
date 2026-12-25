@@ -683,28 +683,26 @@ pub fn make_tool_record<E: std::fmt::Display>(
     }
 }
 
-pub fn spawn_idle_reaper(
+pub async fn run_idle_reaper(
     supervisor: Arc<SidecarSupervisor>,
     ttl_seconds: IdleSeconds,
     shutdown: Arc<AtomicBool>,
     shutdown_notify: Arc<tokio::sync::Notify>,
-) -> tauri::async_runtime::JoinHandle<()> {
+) {
     let ttl = IdleSeconds::new(ttl_seconds.get()).as_duration();
-    tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(5));
-        while !shutdown.load(Ordering::Relaxed) {
-            tokio::select! {
-                _ = interval.tick() => {
-                    if shutdown.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let sup = Arc::clone(&supervisor);
-                    let _ = tokio::task::spawn_blocking(move || sup.reap_if_idle(ttl)).await;
-                }
-                () = shutdown_notify.notified() => {
+    let mut interval = tokio::time::interval(Duration::from_secs(5));
+    while !shutdown.load(Ordering::Relaxed) {
+        tokio::select! {
+            _ = interval.tick() => {
+                if shutdown.load(Ordering::Relaxed) {
                     break;
                 }
+                let sup = Arc::clone(&supervisor);
+                let _ = tokio::task::spawn_blocking(move || sup.reap_if_idle(ttl)).await;
+            }
+            () = shutdown_notify.notified() => {
+                break;
             }
         }
-    })
+    }
 }

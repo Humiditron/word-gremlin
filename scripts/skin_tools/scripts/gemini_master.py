@@ -15,15 +15,15 @@ __all__ = [
 import argparse
 import base64
 import json
-import os
 import sys
-import tempfile
 import time
 from collections import deque
 from io import BytesIO
 from pathlib import Path
 
 import numpy as np
+from _skin_common import atomic_write_text as _atomic_write_text
+from _skin_common import load_gemini_api_key
 from PIL import Image
 
 MODEL_ID = "gemini-nano-banana-2.1"
@@ -44,63 +44,6 @@ DEFAULT_MASTER_PROMPT = (
     "solid pure white (#FFFFFF) background with no pattern, no gradient, and no "
     "checkerboard."
 )
-
-
-def _atomic_write_text(path: Path, content: str) -> None:
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="\n",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(content)
-            tmp_path = Path(tmp.name)
-        os.replace(tmp_path, path)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def load_gemini_api_key(work_root: Path) -> str:
-    """Load ``GEMINI_API_KEY`` strictly from ``work_root/.env`` (never ``os.environ``).
-
-    Args:
-        work_root: Base ``work/`` directory containing the ``.env`` file.
-
-    Returns:
-        Non-empty API key string.
-
-    Raises:
-        FileNotFoundError: If ``work_root/.env`` is missing.
-        ValueError: If ``GEMINI_API_KEY`` is missing or empty in ``.env``.
-    """
-    env_path = work_root / ".env"
-    if not env_path.is_file():
-        raise FileNotFoundError(
-            f"FAIL: {env_path} not found (keys are loaded strictly from work/.env)."
-        )
-
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].strip()
-        if "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        if key.strip() == "GEMINI_API_KEY":
-            cleaned = val.strip().strip('"').strip("'").strip()
-            if cleaned:
-                return cleaned
-
-    raise ValueError(f"FAIL: GEMINI_API_KEY missing or empty in {env_path}.")
 
 
 def detect_image_mime(raw: bytes) -> str:

@@ -5,7 +5,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icons } from "../icons";
 import { logIpcError } from "../ipc_errors";
-import { DisposableBag } from "../lifecycle";
+import { DisposableBag, LatestRequestGate } from "../lifecycle";
 import type { MainEvent, PanelsAction } from "../types";
 import type { PanelWidget, WindowHostContext } from "../windowing/widget";
 import { DocPane } from "./doc_pane";
@@ -82,6 +82,7 @@ export class ProofreadWidget implements PanelWidget {
   private wgbStaged = false;
   private orphans: WgbOrphan[] = [];
 
+  private readonly pass1Gate = new LatestRequestGate();
   private pass1Running = false;
   private smartRankingRunning = false;
   private smartTogglePending = false;
@@ -733,6 +734,7 @@ export class ProofreadWidget implements PanelWidget {
   }
 
   private async runPass1(): Promise<void> {
+    const reqId = this.pass1Gate.next();
     this.clearError();
     if (this.text.trim() === "") {
       this.report = null;
@@ -740,7 +742,9 @@ export class ProofreadWidget implements PanelWidget {
       this.undoStack = [];
       this.activeIssueId = null;
       this.pass1Running = false;
-      this.ctx?.setBusy(false);
+      this.smartRankingRunning = false;
+      this.hideProgress();
+      this.ctx?.setBusy(this.pass2Running);
       this.render();
       return;
     }
@@ -761,6 +765,9 @@ export class ProofreadWidget implements PanelWidget {
           overrides: overridesObj,
         },
       });
+      if (!this.pass1Gate.isCurrent(reqId)) {
+        return;
+      }
       this.report = res.report;
       this.wgbStaged = res.wgb_staged;
       this.decisions.clear();
@@ -770,14 +777,20 @@ export class ProofreadWidget implements PanelWidget {
       this.render();
 
       if (this.config?.smart_ranking.enabled === true && res.report.issues.length > 0) {
-        await this.runSmartRanking(res.report);
+        await this.runSmartRanking(res.report, reqId);
       }
     } catch (err) {
+      if (!this.pass1Gate.isCurrent(reqId)) {
+        return;
+      }
       this.pass1Running = false;
       this.showError(`Pass 1 failed: ${String(err)}`);
     } finally {
-      this.ctx?.setBusy(this.pass1Running || this.smartRankingRunning || this.pass2Running);
-      this.render();
+      if (this.pass1Gate.isCurrent(reqId)) {
+        this.pass1Running = false;
+        this.ctx?.setBusy(this.smartRankingRunning || this.pass2Running);
+        this.render();
+      }
     }
   }
 
@@ -794,7 +807,7 @@ export class ProofreadWidget implements PanelWidget {
     await this.runPass1();
   }
 
-  private async runSmartRanking(baseReport: ProofreadReport): Promise<void> {
+  private async runSmartRanking(baseReport: ProofreadReport, reqId: number): Promise<void> {
     this.smartRankingRunning = true;
     this.smartRankSummary = null;
     this.showProgress(null, "Smart Rank: scoring candidates...");
@@ -805,12 +818,15 @@ export class ProofreadWidget implements PanelWidget {
         text: this.text,
         report: baseReport,
       });
+      if (!this.pass1Gate.isCurrent(reqId)) {
+        return;
+      }
       this.report = ranked;
       const elapsedMs = Math.round(performance.now() - started);
       let evaluated = 0;
       let reranked = 0;
       for (const issue of ranked.issues) {
-        if (issue.rank_note || issue.alternatives.length > 1) {
+        if (issue.rank_note !== undefined && issue.rank_note !== null && issue.rank_note !== "") {
           evaluated += 1;
         }
         if (issue.origin === "smart_ranked") {
@@ -819,15 +835,20 @@ export class ProofreadWidget implements PanelWidget {
       }
       this.smartRankSummary = { evaluated, reranked, elapsedMs, error: null };
     } catch (err) {
+      if (!this.pass1Gate.isCurrent(reqId)) {
+        return;
+      }
       const msg = String(err);
       const elapsedMs = Math.round(performance.now() - started);
       this.smartRankSummary = { evaluated: 0, reranked: 0, elapsedMs, error: msg };
       this.showError(`Smart Rank failed: ${msg}`);
       logIpcError("proofread_smart_rank", err);
     } finally {
-      this.smartRankingRunning = false;
-      this.hideProgress();
-      this.render();
+      if (this.pass1Gate.isCurrent(reqId)) {
+        this.smartRankingRunning = false;
+        this.hideProgress();
+        this.render();
+      }
     }
   }
 
@@ -1353,7 +1374,7 @@ export class ProofreadWidget implements PanelWidget {
         this.smartRankSummary = null;
         this.renderSmartRankBadge();
         if (this.report && this.report.issues.length > 0) {
-          await this.runSmartRanking(this.report);
+          await this.runSmartRanking(this.report, this.pass1Gate.next());
         }
       } else {
         this.smartRankSummary = null;

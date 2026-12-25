@@ -26,9 +26,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokenizers::Tokenizer;
 
+use crate::config::resolve_onnx_runtime_dll_path;
 use crate::proofread::pass2::CancelToken;
-use crate::proofread::segmenter::ParagraphKind;
-use crate::proofread::{IssueOrigin, ProofreadIssue, ProofreadReport};
+use crate::proofread::segmenter::{ParagraphBlock, ParagraphKind};
+use crate::proofread::{AuthorizationTier, IssueOrigin, ProofreadIssue, ProofreadReport};
 
 const SAFEDECIDE_TEMP_CHOICE: f32 = 1.113_461_2;
 const SAFEDECIDE_TEMP_NOUL: f32 = 1.100_643_2;
@@ -38,7 +39,7 @@ const DECIMA_OPTION_MAX_TOKENS: usize = 128;
 const DECIMA_OPTION_CACHE_CAP: usize = 256;
 const CROSS_ENCODER_MAX_TOKENS: usize = 512;
 const MAX_SENTENCE_SIDE_BYTES: usize = 480;
-const MAX_RANKED_ALTERNATIVES: usize = 4;
+const MAX_RANKED_ALTERNATIVES: usize = 5;
 
 /// Recoverable errors returned by Tier 1.5 ONNX decision backends.
 #[derive(Debug, Error)]
@@ -714,6 +715,8 @@ pub struct SmartRankContext<'a> {
     pub config: &'a SmartRankingConfig,
     /// Cooperative cancellation token checked between items.
     pub cancel: &'a CancelToken,
+    /// Optional compact dictionary glosses keyed by lowercase word (`dict.db` `short_gloss`).
+    pub glosses: Option<&'a HashMap<String, String>>,
 }
 
 /// Runs the post-Pass-1 Tier 1.5 cascade over `report`:
@@ -760,7 +763,7 @@ where
             .issues
             .iter()
             .enumerate()
-            .filter(|(_, issue)| issue.alternatives.len() > 1)
+            .filter(|(_, issue)| issue.alternatives.len() > 1 && !issue.fast_resolved)
             .map(|(idx, _)| idx)
             .collect()
     } else {
@@ -773,17 +776,69 @@ where
     }
 
     let mut completed = 0usize;
-    let mut applied = 0usize;
+    let mut applied = tie_break_mixed_blocks(
+        text,
+        &mut report.blocks,
+        &mixed_indices,
+        backend,
+        ctx,
+        total,
+        &mut completed,
+        &mut on_update,
+    )?;
+    if ctx.cancel.is_cancelled() {
+        return Ok(applied);
+    }
 
-    for block_idx in mixed_indices {
+    applied += rerank_spelling_pills(
+        text,
+        &mut report.issues,
+        &pill_indices,
+        backend,
+        ctx,
+        total,
+        &mut completed,
+        &mut on_update,
+    )?;
+    if ctx.cancel.is_cancelled() {
+        return Ok(applied);
+    }
+
+    // Stage 4 suppression: remove issues where the 3-tier gate chose Retain (Keep Original / low confidence).
+    report
+        .issues
+        .retain(|issue| issue.auth_tier != AuthorizationTier::Retain);
+
+    Ok(applied)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal smart-ranking sub-stage threads shared progress counters and callback"
+)]
+fn tie_break_mixed_blocks<F>(
+    text: &str,
+    blocks: &mut [ParagraphBlock],
+    mixed_indices: &[usize],
+    backend: &dyn DecisionBackend,
+    ctx: &SmartRankContext<'_>,
+    total: usize,
+    completed: &mut usize,
+    on_update: &mut F,
+) -> Result<usize, DecisionError>
+where
+    F: FnMut(SmartRankUpdate),
+{
+    let mut applied = 0usize;
+    for &block_idx in mixed_indices {
         if ctx.cancel.is_cancelled() {
             return Ok(applied);
         }
-        let block = &mut report.blocks[block_idx];
+        let block = &mut blocks[block_idx];
         let slice = text.get(block.start_byte..block.end_byte).unwrap_or("");
         let req = build_code_vs_prose_request(slice, ctx.config.automate_threshold);
         let res = backend.decide(&req)?;
-        completed += 1;
+        *completed += 1;
 
         let resolved = if res.action == DecisionAction::Automate {
             let new_kind = if res.best_index == 0 {
@@ -800,7 +855,7 @@ where
 
         on_update(SmartRankUpdate {
             stage: "code_vs_prose".to_string(),
-            completed,
+            completed: *completed,
             total,
             block_id: Some(block.id),
             resolved_kind: resolved,
@@ -809,55 +864,105 @@ where
             confidence: Some(res.best_confidence),
         });
     }
+    Ok(applied)
+}
 
-    for issue_idx in pill_indices {
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal smart-ranking sub-stage threads shared progress counters and callback"
+)]
+fn rerank_spelling_pills<F>(
+    text: &str,
+    issues: &mut [ProofreadIssue],
+    pill_indices: &[usize],
+    backend: &dyn DecisionBackend,
+    ctx: &SmartRankContext<'_>,
+    total: usize,
+    completed: &mut usize,
+    on_update: &mut F,
+) -> Result<usize, DecisionError>
+where
+    F: FnMut(SmartRankUpdate),
+{
+    let fusion_params = FusionParams {
+        tau_auto: ctx.config.automate_threshold,
+        ..FusionParams::default()
+    };
+    let mut applied = 0usize;
+
+    for &issue_idx in pill_indices {
         if ctx.cancel.is_cancelled() {
             return Ok(applied);
         }
-        let issue = &mut report.issues[issue_idx];
-        let req = build_pill_rerank_request(text, issue, ctx.config.automate_threshold);
+        let issue = &mut issues[issue_idx];
+        let req =
+            build_pill_rerank_request(text, issue, ctx.config.automate_threshold, ctx.glosses);
         let res = backend.decide(&req)?;
-        completed += 1;
+        *completed += 1;
 
-        let ordered = reorder_alternatives(&issue.alternatives, &res.scores);
-        let pct = (res.best_confidence * 100.0).round() as u32;
-        let best_label = ordered.first().map_or("", String::as_str);
-        let runner_up = ordered.get(1).map_or("", String::as_str);
-        let reranked = if res.action == DecisionAction::Automate {
-            if let Some(best) = ordered.first() {
-                issue.suggestion.clone_from(best);
-            }
-            issue.rank_note = Some(if runner_up.is_empty() {
-                format!("Picked \"{best_label}\" ({pct}%)")
-            } else {
-                format!("Picked \"{best_label}\" over \"{runner_up}\" ({pct}%)")
-            });
-            issue.alternatives.clone_from(&ordered);
-            issue.origin = IssueOrigin::SmartRanked;
+        let fused = fuse_candidate_scores(issue, &req, &res.scores, &fusion_params);
+        let fused_prob = fused.top_probability;
+        let (reranked, auto_applied) = apply_fused_tier_to_issue(issue, fused);
+        if auto_applied {
             applied += 1;
-            Some(ordered)
-        } else {
-            if !best_label.is_empty() && !runner_up.is_empty() {
-                issue.rank_note = Some(format!(
-                    "Ranked \"{best_label}\" over \"{runner_up}\" ({pct}%, kept Tier 1)"
-                ));
-            }
-            None
-        };
+        }
 
         on_update(SmartRankUpdate {
             stage: "selection_pills".to_string(),
-            completed,
+            completed: *completed,
             total,
             block_id: None,
             resolved_kind: None,
             issue_id: Some(issue.id),
             reranked_alternatives: reranked,
-            confidence: Some(res.best_confidence),
+            confidence: Some(fused_prob),
         });
     }
-
     Ok(applied)
+}
+
+fn apply_fused_tier_to_issue(
+    issue: &mut ProofreadIssue,
+    fused: FusedDecision,
+) -> (Option<Vec<String>>, bool) {
+    issue.auth_tier = fused.auth_tier;
+    let pct = (fused.top_probability * 100.0).round() as u32;
+    let best_label = fused
+        .ordered_alternatives
+        .first()
+        .map_or("", String::as_str);
+    let runner_up = fused.ordered_alternatives.get(1).map_or("", String::as_str);
+
+    match fused.auth_tier {
+        AuthorizationTier::AutoCorrect => {
+            if let Some(best) = fused.ordered_alternatives.first() {
+                issue.suggestion.clone_from(best);
+            }
+            issue.rank_note = Some(if runner_up.is_empty() {
+                format!("Auto-picked \"{best_label}\" ({pct}%)")
+            } else {
+                format!("Auto-picked \"{best_label}\" over \"{runner_up}\" ({pct}%)")
+            });
+            issue.alternatives.clone_from(&fused.ordered_alternatives);
+            issue.origin = IssueOrigin::SmartRanked;
+            (Some(fused.ordered_alternatives), true)
+        }
+        AuthorizationTier::Suggest => {
+            if !fused.ordered_alternatives.is_empty() {
+                issue.alternatives.clone_from(&fused.ordered_alternatives);
+            }
+            if !best_label.is_empty() && !runner_up.is_empty() {
+                issue.rank_note = Some(format!(
+                    "Suggested \"{best_label}\" over \"{runner_up}\" ({pct}%)"
+                ));
+            }
+            (None, false)
+        }
+        AuthorizationTier::Retain => {
+            issue.rank_note = Some(format!("Retained \"{}\" ({pct}%)", issue.original));
+            (None, false)
+        }
+    }
 }
 
 struct EncodedSequence {
@@ -877,7 +982,7 @@ fn init_ort_env() -> Result<ort::environment::Environment, DecisionError> {
         return Ok(existing.clone());
     }
 
-    let candidate = crate::config::resolve_onnx_runtime_dll_path();
+    let candidate = resolve_onnx_runtime_dll_path();
 
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         if let Some(dll_path) = candidate {
@@ -1313,17 +1418,155 @@ fn build_code_vs_prose_request(block_text: &str, threshold: f32) -> DecisionRequ
     }
 }
 
+const KEEP_ORIGINAL_OPTION_ID: &str = "keep_original";
+
+/// Tunable hyperparameters for Stage 4 log-space score fusion and 3-tier authorization.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FusionParams {
+    /// Weight on centered Stage 1 statistical score (`S_stat(w) - S_stat(w_1)`).
+    pub alpha: f64,
+    /// Weight on Stage 3 calibrated log-probability (`ln(P_AI)`).
+    pub beta: f64,
+    /// Conservatism penalty against changing an out-of-vocabulary token.
+    pub gamma_oov: f64,
+    /// Stronger conservatism penalty against altering an in-vocabulary token.
+    pub gamma_in_vocab: f64,
+    /// Minimum fused probability for `AuthorizationTier::AutoCorrect`.
+    pub tau_auto: f32,
+    /// Minimum fused probability for `AuthorizationTier::Suggest`.
+    pub tau_suggest: f32,
+}
+
+impl Default for FusionParams {
+    fn default() -> Self {
+        Self {
+            alpha: 0.35,
+            beta: 1.0,
+            gamma_oov: 0.15,
+            gamma_in_vocab: 0.45,
+            tau_auto: 0.70,
+            tau_suggest: 0.35,
+        }
+    }
+}
+
+/// Outcome of Stage 4 log-space score fusion for a single proofreading issue.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FusedDecision {
+    /// `true` when the `"Keep Original"` option achieved the highest fused score.
+    pub winner_is_keep_original: bool,
+    /// Replacement candidates ordered by descending fused posterior probability.
+    pub ordered_alternatives: Vec<String>,
+    /// Posterior probability of the winning option (replacement or keep-original).
+    pub top_probability: f32,
+    /// Final 3-tier authorization gate decision.
+    pub auth_tier: AuthorizationTier,
+}
+
+/// Combine Stage 1 statistical scores and Stage 3 calibrated probabilities in log-space:
+/// `S_final(w | x, ctx) = alpha * S_stat_centered(w | x) + beta * ln(P_AI(w | ctx, gloss)) - gamma * I[w != x]`.
+#[must_use]
+pub fn fuse_candidate_scores(
+    issue: &ProofreadIssue,
+    req: &DecisionRequest,
+    ai_scores: &[f32],
+    params: &FusionParams,
+) -> FusedDecision {
+    let best_t1_stat = issue
+        .candidate_features
+        .first()
+        .map_or(0.0, |f| f.stat_score);
+    let stat_by_word: HashMap<String, f64> = issue
+        .candidate_features
+        .iter()
+        .map(|f| (f.word.to_ascii_lowercase(), f.stat_score))
+        .collect();
+
+    let is_oov_spelling = issue.category == "spelling" && !issue.candidate_features.is_empty();
+    let gamma = if is_oov_spelling {
+        params.gamma_oov
+    } else {
+        params.gamma_in_vocab
+    };
+
+    let mut raw_fused: Vec<f64> = Vec::with_capacity(req.options.len());
+    for (idx, opt) in req.options.iter().enumerate() {
+        let p_ai = f64::from(ai_scores.get(idx).copied().unwrap_or(1e-6)).clamp(1e-6, 1.0);
+        let is_keep = opt.id == KEEP_ORIGINAL_OPTION_ID;
+        let centered_stat = if is_keep {
+            if is_oov_spelling { -1.25 } else { 0.0 }
+        } else if let Some(&s) = stat_by_word.get(&opt.label.to_ascii_lowercase()) {
+            s - best_t1_stat
+        } else {
+            0.0
+        };
+        let change_penalty = if is_keep { 0.0 } else { gamma };
+        let s_final = params.beta.mul_add(p_ai.ln(), params.alpha * centered_stat) - change_penalty;
+        raw_fused.push(s_final);
+    }
+
+    let max_val = raw_fused.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let exps: Vec<f64> = raw_fused.iter().map(|&v| (v - max_val).exp()).collect();
+    let sum_exp: f64 = exps.iter().sum::<f64>().max(1e-12);
+    let probs: Vec<f32> = exps.iter().map(|&e| (e / sum_exp) as f32).collect();
+
+    let (best_idx, best_prob) = probs
+        .iter()
+        .copied()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap_or((0, 0.0));
+    let winner_is_keep_original = req
+        .options
+        .get(best_idx)
+        .is_some_and(|opt| opt.id == KEEP_ORIGINAL_OPTION_ID);
+
+    let mut alt_pairs: Vec<(usize, f32)> = req
+        .options
+        .iter()
+        .enumerate()
+        .filter(|(_, opt)| opt.id != KEEP_ORIGINAL_OPTION_ID)
+        .map(|(idx, _)| (idx, probs.get(idx).copied().unwrap_or(0.0)))
+        .collect();
+    alt_pairs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let ordered_alternatives: Vec<String> = alt_pairs
+        .into_iter()
+        .map(|(idx, _)| req.options[idx].label.clone())
+        .collect();
+
+    let tau_auto = params.tau_auto.clamp(0.1, 0.99);
+    let tau_suggest = params.tau_suggest.min((tau_auto - 0.05).max(0.05));
+
+    let auth_tier = if winner_is_keep_original {
+        AuthorizationTier::Retain
+    } else if best_prob >= tau_auto {
+        AuthorizationTier::AutoCorrect
+    } else if best_prob >= tau_suggest || is_oov_spelling {
+        AuthorizationTier::Suggest
+    } else {
+        AuthorizationTier::Retain
+    };
+
+    FusedDecision {
+        winner_is_keep_original,
+        ordered_alternatives,
+        top_probability: best_prob,
+        auth_tier,
+    }
+}
+
 fn build_pill_rerank_request(
     text: &str,
     issue: &ProofreadIssue,
     threshold: f32,
+    glosses: Option<&HashMap<String, String>>,
 ) -> DecisionRequest {
     let (sent_start, sent_end) = extract_sentence_span(text, issue.start_byte, issue.end_byte);
     let sentence = text.get(sent_start..sent_end).unwrap_or("").trim();
     let rel_start = issue.start_byte.saturating_sub(sent_start);
     let rel_end = issue.end_byte.saturating_sub(sent_start);
     let raw_slice = text.get(sent_start..sent_end).unwrap_or("");
-    let options = issue
+    let mut options: Vec<DecisionOption> = issue
         .alternatives
         .iter()
         .take(MAX_RANKED_ALTERNATIVES)
@@ -1342,18 +1585,48 @@ fn build_pill_rerank_request(
             } else {
                 format!("Replace '{}' with '{}'", issue.original, alt)
             };
+            let description = glosses
+                .and_then(|map| map.get(&alt.to_ascii_lowercase()))
+                .filter(|g| !g.is_empty())
+                .map_or_else(
+                    || candidate_sentence.clone(),
+                    |gloss| format!("{candidate_sentence} | {alt} {gloss}"),
+                );
             DecisionOption {
                 id: format!("alt_{idx}"),
                 label: alt.clone(),
-                description: Some(candidate_sentence),
+                description: Some(description),
             }
         })
         .collect();
 
+    let has_original_option = options
+        .iter()
+        .any(|opt| opt.label.eq_ignore_ascii_case(&issue.original));
+    if !has_original_option && !issue.original.trim().is_empty() {
+        let orig_desc = glosses
+            .and_then(|map| map.get(&issue.original.to_ascii_lowercase()))
+            .filter(|g| !g.is_empty())
+            .map_or_else(
+                || format!("Keep '{}' unchanged: {sentence}", issue.original),
+                |gloss| {
+                    format!(
+                        "Keep '{}' unchanged: {sentence} | {} {gloss}",
+                        issue.original, issue.original
+                    )
+                },
+            );
+        options.push(DecisionOption {
+            id: KEEP_ORIGINAL_OPTION_ID.to_string(),
+            label: issue.original.clone(),
+            description: Some(orig_desc),
+        });
+    }
+
     DecisionRequest {
         state: sentence.to_string(),
         question: format!(
-            "Choose the most natural, grammatically correct sentence replacing '{}' in context.",
+            "Select the best replacement for '{}' in this sentence, or keep the original word.",
             issue.original
         ),
         options,
@@ -1412,20 +1685,6 @@ fn extract_sentence_span(text: &str, start_byte: usize, end_byte: usize) -> (usi
     }
 
     (sent_start, sent_end)
-}
-
-fn reorder_alternatives(alternatives: &[String], scores: &[f32]) -> Vec<String> {
-    let mut pairs: Vec<(usize, f32)> = alternatives
-        .iter()
-        .take(MAX_RANKED_ALTERNATIVES)
-        .enumerate()
-        .map(|(idx, _)| (idx, scores.get(idx).copied().unwrap_or(0.0)))
-        .collect();
-    pairs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    pairs
-        .into_iter()
-        .map(|(idx, _)| alternatives[idx].clone())
-        .collect()
 }
 
 fn elapsed_ms(t0: Instant) -> u64 {
@@ -1580,6 +1839,9 @@ mod tests {
                 message: "Unknown word".to_string(),
                 origin: IssueOrigin::Tier1,
                 rank_note: None,
+                fast_resolved: false,
+                auth_tier: AuthorizationTier::Suggest,
+                candidate_features: Vec::new(),
             }],
             elapsed_ms: 2,
             prose_word_count: 5,
@@ -1589,7 +1851,8 @@ mod tests {
             ("Natural prose", -1.5),
             ("Source code", 2.5),
             ("snuff", -1.0),
-            ("enough", 3.0),
+            ("enough", 3.5),
+            ("enuff", -3.0),
         ]);
         let cfg = SmartRankingConfig {
             enabled: true,
@@ -1599,6 +1862,7 @@ mod tests {
         let ctx = SmartRankContext {
             config: &cfg,
             cancel: &cancel,
+            glosses: None,
         };
 
         let mut updates = Vec::new();
@@ -1610,6 +1874,7 @@ mod tests {
         assert_eq!(report.issues[0].suggestion, "enough");
         assert_eq!(report.issues[0].alternatives, vec!["enough", "snuff"]);
         assert_eq!(report.issues[0].origin, IssueOrigin::SmartRanked);
+        assert_eq!(report.issues[0].auth_tier, AuthorizationTier::AutoCorrect);
         assert!(
             report.issues[0]
                 .rank_note
@@ -1620,6 +1885,72 @@ mod tests {
         assert_eq!(updates[0].completed, 1);
         assert_eq!(updates[1].completed, 2);
         assert_eq!(updates[1].total, 2);
+    }
+
+    #[test]
+    fn cascade_skips_fast_resolved_issues() {
+        let text = "We tried to accomodate our colleage.";
+        let mut report = ProofreadReport {
+            blocks: Vec::new(),
+            issues: vec![
+                ProofreadIssue {
+                    id: 0,
+                    block_id: 0,
+                    start_byte: 12,
+                    end_byte: 22,
+                    original: "accomodate".to_string(),
+                    suggestion: "accommodate".to_string(),
+                    alternatives: vec!["accommodate".to_string(), "accommodates".to_string()],
+                    category: "spelling".to_string(),
+                    message: "Unknown word".to_string(),
+                    origin: IssueOrigin::Tier1,
+                    rank_note: None,
+                    fast_resolved: true,
+                    auth_tier: AuthorizationTier::AutoCorrect,
+                    candidate_features: Vec::new(),
+                },
+                ProofreadIssue {
+                    id: 1,
+                    block_id: 0,
+                    start_byte: 27,
+                    end_byte: 35,
+                    original: "colleage".to_string(),
+                    suggestion: "collage".to_string(),
+                    alternatives: vec!["collage".to_string(), "colleague".to_string()],
+                    category: "spelling".to_string(),
+                    message: "Unknown word".to_string(),
+                    origin: IssueOrigin::Tier1,
+                    rank_note: None,
+                    fast_resolved: false,
+                    auth_tier: AuthorizationTier::Suggest,
+                    candidate_features: Vec::new(),
+                },
+            ],
+            elapsed_ms: 1,
+            prose_word_count: 6,
+        };
+        let backend =
+            MockDecisionBackend::new(&[("colleague", 3.5), ("collage", -1.0), ("colleage", -3.0)]);
+        let cfg = SmartRankingConfig {
+            enabled: true,
+            ..SmartRankingConfig::default()
+        };
+        let cancel = CancelToken::new();
+        let ctx = SmartRankContext {
+            config: &cfg,
+            cancel: &cancel,
+            glosses: None,
+        };
+
+        let mut updates = Vec::new();
+        let applied = apply_smart_ranking(text, &mut report, &backend, &ctx, |u| updates.push(u))
+            .expect("smart rank");
+        assert_eq!(applied, 1);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].issue_id, Some(1));
+        assert_eq!(report.issues[0].origin, IssueOrigin::Tier1);
+        assert_eq!(report.issues[1].suggestion, "colleague");
+        assert_eq!(report.issues[1].origin, IssueOrigin::SmartRanked);
     }
 
     #[test]
@@ -1639,6 +1970,9 @@ mod tests {
                 message: "Unknown word".to_string(),
                 origin: IssueOrigin::Tier1,
                 rank_note: None,
+                fast_resolved: false,
+                auth_tier: AuthorizationTier::Suggest,
+                candidate_features: Vec::new(),
             }],
             elapsed_ms: 1,
             prose_word_count: 5,
@@ -1653,6 +1987,7 @@ mod tests {
         let ctx = SmartRankContext {
             config: &cfg,
             cancel: &cancel,
+            glosses: None,
         };
 
         let applied =
@@ -1662,7 +1997,7 @@ mod tests {
     }
 
     #[test]
-    fn pill_rerank_request_uses_full_sentence_and_substituted_candidates() {
+    fn pill_rerank_request_uses_full_sentence_glosses_and_keep_original() {
         let text = "Intro sentence here. Yesterday, my colleage and I tried to accommodate an unexpected client who arrived at our separate downtown office without an appointment. Next sentence follows.";
         let target = "colleage";
         let start = text.find(target).expect("target offset");
@@ -1679,25 +2014,107 @@ mod tests {
             message: "Unknown word".to_string(),
             origin: IssueOrigin::Tier1,
             rank_note: None,
+            fast_resolved: false,
+            auth_tier: AuthorizationTier::Suggest,
+            candidate_features: Vec::new(),
         };
+        let mut glosses = HashMap::new();
+        glosses.insert(
+            "colleague".to_string(),
+            "(noun) A fellow member of a profession or staff".to_string(),
+        );
 
-        let req = build_pill_rerank_request(text, &issue, 0.70);
+        let req = build_pill_rerank_request(text, &issue, 0.70, Some(&glosses));
         assert_eq!(
             req.state,
             "Yesterday, my colleage and I tried to accommodate an unexpected client who arrived at our separate downtown office without an appointment."
         );
-        assert_eq!(req.options.len(), 2);
-        assert_eq!(
-            req.options[0].description.as_deref(),
-            Some(
-                "Yesterday, my collage and I tried to accommodate an unexpected client who arrived at our separate downtown office without an appointment."
-            )
+        assert_eq!(req.options.len(), 3);
+        assert_eq!(req.options[2].id, KEEP_ORIGINAL_OPTION_ID);
+        assert_eq!(req.options[2].label, "colleage");
+        assert!(
+            req.options[1]
+                .description
+                .as_deref()
+                .is_some_and(|d| d.contains("fellow member of a profession"))
         );
-        assert_eq!(
-            req.options[1].description.as_deref(),
-            Some(
-                "Yesterday, my colleague and I tried to accommodate an unexpected client who arrived at our separate downtown office without an appointment."
-            )
+    }
+
+    #[test]
+    fn three_tier_gate_suppresses_retained_clean_word_issue() {
+        let text = "We deployed gremlincore to production.";
+        let mut report = ProofreadReport {
+            blocks: Vec::new(),
+            issues: vec![ProofreadIssue {
+                id: 0,
+                block_id: 0,
+                start_byte: 12,
+                end_byte: 23,
+                original: "gremlincore".to_string(),
+                suggestion: "gremlin".to_string(),
+                alternatives: vec!["gremlin".to_string(), "gremlins".to_string()],
+                category: "spelling".to_string(),
+                message: "Unknown word".to_string(),
+                origin: IssueOrigin::Tier1,
+                rank_note: None,
+                fast_resolved: false,
+                auth_tier: AuthorizationTier::Suggest,
+                candidate_features: Vec::new(),
+            }],
+            elapsed_ms: 1,
+            prose_word_count: 5,
+        };
+        let backend = MockDecisionBackend::new(&[
+            ("gremlincore", 3.5),
+            ("gremlin", -0.5),
+            ("gremlins", -1.5),
+        ]);
+        let cfg = SmartRankingConfig {
+            enabled: true,
+            ..SmartRankingConfig::default()
+        };
+        let cancel = CancelToken::new();
+        let ctx = SmartRankContext {
+            config: &cfg,
+            cancel: &cancel,
+            glosses: None,
+        };
+
+        let applied =
+            apply_smart_ranking(text, &mut report, &backend, &ctx, |_| {}).expect("smart rank");
+        assert_eq!(applied, 0);
+        assert!(
+            report.issues.is_empty(),
+            "Expected retained clean-word issue to be suppressed, got {:?}",
+            report.issues
         );
+    }
+
+    #[test]
+    fn log_space_fusion_applies_conservatism_penalty_against_marginal_swaps() {
+        let issue = ProofreadIssue {
+            id: 0,
+            block_id: 0,
+            start_byte: 0,
+            end_byte: 4,
+            original: "form".to_string(),
+            suggestion: "from".to_string(),
+            alternatives: vec!["from".to_string(), "firm".to_string()],
+            category: "grammar".to_string(),
+            message: "Possible confusion".to_string(),
+            origin: IssueOrigin::Tier1,
+            rank_note: None,
+            fast_resolved: false,
+            auth_tier: AuthorizationTier::Suggest,
+            candidate_features: Vec::new(),
+        };
+        let req = build_pill_rerank_request("Fill out the form.", &issue, 0.70, None);
+        let ai_probs = vec![0.50, 0.05, 0.45];
+        let fused = fuse_candidate_scores(&issue, &req, &ai_probs, &FusionParams::default());
+        assert!(
+            fused.winner_is_keep_original,
+            "Conservatism penalty should prefer keeping original on near-tie: {fused:?}"
+        );
+        assert_eq!(fused.auth_tier, AuthorizationTier::Retain);
     }
 }

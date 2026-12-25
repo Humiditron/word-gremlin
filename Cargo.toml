@@ -18,6 +18,12 @@ unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 
 [workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
 await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
 cognitive_complexity = "deny"
@@ -31,11 +37,11 @@ unimplemented = "deny"
 unwrap_in_result = "deny"
 unwrap_used = "deny"
 wildcard_imports = "deny"
+missing_errors_doc = "warn"
+missing_safety_doc = "warn"
 multiple_unsafe_ops_per_block = "warn"
 clone_on_ref_ptr = "warn"
 wildcard_enum_match_arm = "warn"
-pedantic = { level = "warn", priority = -1 }
-nursery = { level = "warn", priority = -1 }
 cast_possible_truncation = "allow"
 cast_precision_loss = "allow"
 cast_sign_loss = "allow"
@@ -44,8 +50,6 @@ module_name_repetitions = "allow"
 too_many_lines = "allow"
 struct_excessive_bools = "allow"
 missing_panics_doc = "allow"
-significant_drop_tightening = "allow"
-option_if_let_else = "allow"
 needless_pass_by_value = "allow"
 unnecessary_wraps = "allow"
 unreadable_literal = "allow"

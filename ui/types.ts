@@ -62,7 +62,9 @@ export interface ThemeColorSettings {
   cycle_seconds: number;
   border_glow_enabled: boolean;
   border_glow_custom: boolean;
+  sync_theme_glow: boolean;
   border_glow_hue: number;
+  border_glow_intensity: number;
   border_glow_cycle: boolean;
   border_glow_cycle_seconds: number;
   transparency_enabled: boolean;

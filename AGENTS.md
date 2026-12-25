@@ -8,7 +8,7 @@ Operational rules, artifact gates, and non-negotiable constraints for coding and
 - **Skin production workflow & subagent:** [`.agents/skills/word-gremlin-skins/SKILL.md`](.agents/skills/word-gremlin-skins/SKILL.md) · [`.agents/agents/skin-walker.md`](.agents/agents/skin-walker.md)
 
 ## 1. Missing/Malformed Artifact Gate
-If `config.default.json`, `llama-server`, `gremlin-mcp-tools`, a `.gguf` model, `dict.db` (`dict.db.zst` in portable builds), `lexicon.fst`, any `.wgs` skin archive, or an MCP tool call is missing, malformed, or fails, raise an explicit `ALERT` / `Err(...)` naming the failure and path, and halt that operation. Never fabricate silent fallbacks.
+If `config.default.json`, `llama-server`, `gremlin-mcp-tools`, a `.gguf` model, `dict.db` (`dict.db.zst` in portable builds), `lexicon.fst`, `phonetic.fst`, any `.wgs` skin archive, or an MCP tool call is missing, malformed, or fails, raise an explicit `ALERT` / `Err(...)` naming the failure and path, and halt that operation. Never fabricate silent fallbacks.
 
 ## 2. Asset Generation Guardrails (§2.1)
 - **Zero Retry Loops:** Never run autonomous retry/backoff loops on `429`/`503`/queue-full errors or "regenerate until good" loops. On any error or defect, stop after one attempt, report the sanitized error, and wait.

@@ -177,7 +177,8 @@ export class TriagePane {
         empty.textContent = "No issues detected. Paste or open a file to proofread.";
       } else {
         const msg = document.createElement("div");
-        msg.textContent = `No issues match "${state.searchQuery || state.category}".`;
+        const activeFilter = state.searchQuery !== "" ? state.searchQuery : state.category;
+        msg.textContent = `No issues match "${activeFilter}".`;
         const clearBtn = document.createElement("button");
         clearBtn.type = "button";
         clearBtn.className = "wg-btn wg-btn-ghost";
@@ -212,23 +213,13 @@ export class TriagePane {
     }
   }
 
-  private renderCard(
-    issue: ProofreadIssue,
-    decision: IssueDecision | undefined,
-    isActive: boolean,
-    isSmartFixing: boolean,
-  ): HTMLDivElement {
-    const card = document.createElement("div");
-    card.className = "wg-pr-card";
-    if (isActive) {
-      card.classList.add("active");
-    }
-    if (decision?.status === "accepted") {
-      card.classList.add("accepted");
-    } else if (decision?.status === "dismissed") {
-      card.classList.add("dismissed");
-    }
-
+  private buildCardHeader(opts: {
+    issue: ProofreadIssue;
+    decision: IssueDecision | undefined;
+    isActive: boolean;
+    rankNote: string | null;
+  }): HTMLButtonElement {
+    const { issue, decision, isActive, rankNote } = opts;
     const header = document.createElement("button");
     header.type = "button";
     header.className = "wg-pr-card-head";
@@ -251,8 +242,8 @@ export class TriagePane {
     const originBadge = document.createElement("span");
     originBadge.className = `wg-pr-badge wg-pr-badge-${issue.origin}`;
     originBadge.textContent = originLabel(issue.origin);
-    if (issue.rank_note) {
-      originBadge.title = issue.rank_note;
+    if (rankNote !== null) {
+      originBadge.title = rankNote;
     }
     const catBadge = document.createElement("span");
     catBadge.className = "wg-pr-badge";
@@ -262,12 +253,36 @@ export class TriagePane {
 
     header.appendChild(diffText);
     header.appendChild(badges);
-    card.appendChild(header);
+    return header;
+  }
 
-    if (issue.rank_note) {
+  private renderCard(
+    issue: ProofreadIssue,
+    decision: IssueDecision | undefined,
+    isActive: boolean,
+    isSmartFixing: boolean,
+  ): HTMLDivElement {
+    const card = document.createElement("div");
+    card.className = "wg-pr-card";
+    if (isActive) {
+      card.classList.add("active");
+    }
+    if (decision?.status === "accepted") {
+      card.classList.add("accepted");
+    } else if (decision?.status === "dismissed") {
+      card.classList.add("dismissed");
+    }
+
+    const rankNote =
+      issue.rank_note !== undefined && issue.rank_note !== null && issue.rank_note !== ""
+        ? issue.rank_note
+        : null;
+    card.appendChild(this.buildCardHeader({ issue, decision, isActive, rankNote }));
+
+    if (rankNote !== null) {
       const rankNoteEl = document.createElement("div");
       rankNoteEl.className = "wg-pr-rank-note";
-      rankNoteEl.textContent = issue.rank_note;
+      rankNoteEl.textContent = rankNote;
       card.appendChild(rankNoteEl);
     }
 

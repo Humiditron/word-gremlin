@@ -119,6 +119,7 @@ pub async fn set_clipboard_watch(
         cfg.clone()
     };
     snapshot.save_debounced();
+    state.sync_tray_clipboard_watch(enabled);
     Ok(enabled)
 }
 
@@ -152,6 +153,7 @@ pub async fn set_auto_paste(state: State<'_, AppState>, enabled: bool) -> Result
         cfg.clone()
     };
     snapshot.save_debounced();
+    state.sync_tray_auto_paste(enabled);
     Ok(enabled)
 }
 
@@ -189,6 +191,7 @@ pub async fn save_bubble_auto_hide(
         cfg.clone()
     };
     snapshot.save_debounced();
+    state.sync_tray_auto_hide(clamped);
     Ok(clamped)
 }
 

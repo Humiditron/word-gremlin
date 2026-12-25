@@ -9,8 +9,8 @@
       2. Runs `scripts\app_scripts\bump_version.py <Target> --commit` on `dev`.
       3. Pushes `dev` to `origin`.
       4. Checks out `main` and merges `dev` into `main` (leaving HEAD on `main`).
-      5. Packs CI assets (`pack_ci_assets.py`) and uploads to `assets-v1` only
-         when `assets.sha256` differs from the remote release.
+      5. Delegates CI asset packing and checksum-diff upload to
+         `upload_ci_assets.ps1 -Pack -IfChanged`.
       6. Creates annotated tag `vX.Y.Z` on `main` HEAD and pushes `main` + tag
          (triggering `.github/workflows/release.yml`).
 
@@ -35,7 +35,9 @@ $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $VenvPy = Join-Path $RepoRoot ".venv\Scripts\python.exe"
-$PythonExe = if (Test-Path -LiteralPath $VenvPy) { $VenvPy } else { "python" }
+$PythonExe = if (Test-Path -LiteralPath $VenvPy -PathType Leaf) { $VenvPy } else { "python" }
+$BumpScript = Join-Path $RepoRoot "scripts\app_scripts\bump_version.py"
+$UploadScript = Join-Path $RepoRoot "scripts\app_scripts\upload_ci_assets.ps1"
 
 function Invoke-Git {
     param([Parameter(Mandatory)][string[]]$ArgsList)
@@ -56,42 +58,15 @@ function Sync-CiAssetsIfChanged {
         Write-Host "Skipping CI asset sync (-SkipAssetSync)."
         return
     }
-    if ($DryRun) {
-        Write-Host "[DRY RUN] Would run pack_ci_assets.py and upload to '$AssetsTag' if assets.sha256 changed."
-        return
+    $uploadParams = @{
+        Tag       = $AssetsTag
+        Pack      = $true
+        IfChanged = $true
+        DryRun    = [bool]$DryRun
     }
-
-    Write-Host ">> Packing CI assets via pack_ci_assets.py..."
-    & $PythonExe (Join-Path $RepoRoot "scripts\app_scripts\pack_ci_assets.py") --tag $AssetsTag
+    & $UploadScript @uploadParams
     if ($LASTEXITCODE -ne 0) {
-        throw "FAIL: pack_ci_assets.py exited with code $LASTEXITCODE."
-    }
-
-    $localSumsPath = Join-Path $RepoRoot "release\ci-assets\assets.sha256"
-    $localSums = (Get-Content -Raw -LiteralPath $localSumsPath).Replace("`r`n", "`n").Trim()
-
-    $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("wg-release-" + [System.Guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
-    try {
-        $remoteSums = ""
-        if (Get-Command gh -ErrorAction SilentlyContinue) {
-            & gh release download $AssetsTag --pattern "assets.sha256" --dir $tmpDir 2>$null
-            $remoteSumsPath = Join-Path $tmpDir "assets.sha256"
-            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $remoteSumsPath)) {
-                $remoteSums = (Get-Content -Raw -LiteralPath $remoteSumsPath).Replace("`r`n", "`n").Trim()
-            }
-        }
-        if (-not [string]::IsNullOrWhiteSpace($remoteSums) -and $remoteSums -eq $localSums) {
-            Write-Host "CI assets already match '$AssetsTag' assets.sha256; skipping upload."
-            return
-        }
-        Write-Host "CI assets changed vs '$AssetsTag'; uploading..."
-        & (Join-Path $RepoRoot "scripts\app_scripts\upload_ci_assets.ps1") -Tag $AssetsTag
-        if ($LASTEXITCODE -ne 0) {
-            throw "FAIL: upload_ci_assets.ps1 exited with code $LASTEXITCODE."
-        }
-    } finally {
-        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        throw "FAIL: upload_ci_assets.ps1 exited with code $LASTEXITCODE."
     }
 }
 
@@ -112,7 +87,7 @@ if (-not [string]::IsNullOrWhiteSpace(($dirty -join ""))) {
 
 $pkgJson = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot "package.json") | ConvertFrom-Json
 $currentVersion = [string]$pkgJson.version
-$nextVersion = (& $PythonExe -c "import sys; sys.path.insert(0, r'$RepoRoot\scripts\app_scripts'); import bump_version; print(bump_version.compute_next_version('$currentVersion', '$Target'))").Trim()
+$nextVersion = (& $PythonExe $BumpScript $Target --print-next).Trim()
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($nextVersion)) {
     throw "FAIL: Could not compute next version for target '$Target' from '$currentVersion'."
 }
@@ -128,9 +103,9 @@ Write-Host "Release plan: $currentVersion -> $tagName ($DevBranch -> $MainBranch
 # 2. Bump version & commit on dev
 if ($DryRun) {
     Write-Host "[DRY RUN] $PythonExe scripts\app_scripts\bump_version.py $Target --commit"
-    & $PythonExe (Join-Path $RepoRoot "scripts\app_scripts\bump_version.py") $Target --dry-run
+    & $PythonExe $BumpScript $Target --dry-run
 } else {
-    & $PythonExe (Join-Path $RepoRoot "scripts\app_scripts\bump_version.py") $Target --commit
+    & $PythonExe $BumpScript $Target --commit
     if ($LASTEXITCODE -ne 0) {
         throw "FAIL: bump_version.py exited with code $LASTEXITCODE."
     }

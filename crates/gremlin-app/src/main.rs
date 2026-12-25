@@ -21,11 +21,11 @@ use clipboard::{ClipboardSentinel, spawn_clipboard_watcher};
 use config::{AppConfig, resolve_dict_db_path, resolve_lexicon_fst_path, resolve_skins_dirs};
 use lexical::LexicalEngine;
 use serde::{Deserialize, Serialize};
-use sidecar::{SidecarSupervisor, spawn_idle_reaper};
+use sidecar::{SidecarSupervisor, run_idle_reaper};
 use skins::SkinManager;
 use tauri::{
     Emitter, Manager, State,
-    menu::{MenuBuilder, MenuItemBuilder},
+    menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, PredefinedMenuItem},
     tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -38,6 +38,7 @@ mod expressive_tts;
 mod job_object;
 mod lexical;
 mod logging;
+mod part_file;
 mod phonetic;
 mod pocket_tts;
 mod proofread;
@@ -85,6 +86,16 @@ pub(crate) struct HitRect {
     pub height: f64,
 }
 
+const DEFAULT_BUBBLE_AUTO_HIDE_SECONDS: u32 = 8;
+
+pub(crate) struct TrayMenuHandles {
+    clipboard_watch: CheckMenuItem<tauri::Wry>,
+    hotkeys: CheckMenuItem<tauri::Wry>,
+    auto_paste: CheckMenuItem<tauri::Wry>,
+    auto_hide: CheckMenuItem<tauri::Wry>,
+    last_auto_hide_seconds: u32,
+}
+
 /// Shared application state managed by Tauri.
 ///
 /// # Lock Ordering
@@ -92,7 +103,7 @@ pub(crate) struct HitRect {
 /// When multiple locks must be held or acquired sequentially in a command handler,
 /// acquire and release them in canonical order: `config` -> `skins` -> `tts`
 /// (preferring short scoped blocks over nested locks). Never acquire `config`
-/// while holding `skins` or `tts`.
+/// while holding `skins`, `tts`, or `tray_menu`.
 pub(crate) struct AppState {
     pub shutdown: Arc<AtomicBool>,
     pub shutdown_notify: Arc<tokio::sync::Notify>,
@@ -111,6 +122,44 @@ pub(crate) struct AppState {
     pub is_dragging: Arc<Mutex<bool>>,
     pub panels_hit_rects: Arc<Mutex<Vec<HitRect>>>,
     pub panels_is_dragging: Arc<Mutex<bool>>,
+    pub tray_menu: Mutex<Option<TrayMenuHandles>>,
+}
+
+impl AppState {
+    pub fn sync_tray_clipboard_watch(&self, enabled: bool) {
+        if let Ok(guard) = self.tray_menu.lock()
+            && let Some(ref tray) = *guard
+        {
+            let _ = tray.clipboard_watch.set_checked(enabled);
+        }
+    }
+
+    pub fn sync_tray_hotkeys(&self, enabled: bool) {
+        if let Ok(guard) = self.tray_menu.lock()
+            && let Some(ref tray) = *guard
+        {
+            let _ = tray.hotkeys.set_checked(enabled);
+        }
+    }
+
+    pub fn sync_tray_auto_paste(&self, enabled: bool) {
+        if let Ok(guard) = self.tray_menu.lock()
+            && let Some(ref tray) = *guard
+        {
+            let _ = tray.auto_paste.set_checked(enabled);
+        }
+    }
+
+    pub fn sync_tray_auto_hide(&self, seconds: u32) {
+        if let Ok(mut guard) = self.tray_menu.lock()
+            && let Some(ref mut tray) = *guard
+        {
+            if seconds > 0 {
+                tray.last_auto_hide_seconds = seconds;
+            }
+            let _ = tray.auto_hide.set_checked(seconds > 0);
+        }
+    }
 }
 
 fn configure_overlay_window(
@@ -255,16 +304,21 @@ fn focus_and_emit(app_handle: &tauri::AppHandle, window_label: &str, event: &str
 fn handle_tray_menu_event(app_handle: &tauri::AppHandle, id: &str) {
     match id {
         "toggle_chat" => focus_and_emit(app_handle, "panels", "gremlin://toggle-chat"),
+        "open_proofread" => commands::proofread::spawn_proofread_window(app_handle.clone(), None),
+        "open_settings" => focus_and_emit(app_handle, "panels", "gremlin://open-settings"),
         "toggle_hide" => {
             let _ = app_handle.emit("gremlin://toggle-hide", ());
         }
-        "open_settings" => focus_and_emit(app_handle, "panels", "gremlin://open-settings"),
         "toggle_clipboard" => toggle_clipboard_watch(app_handle),
+        "toggle_hotkeys" => toggle_global_hotkeys(app_handle),
+        "toggle_auto_paste" => toggle_auto_paste(app_handle),
+        "toggle_auto_hide" => toggle_bubble_auto_hide(app_handle),
         "unload_llm" => {
             if let Some(st) = app_handle.try_state::<AppState>() {
                 st.sidecar.stop();
             }
         }
+        "open_about" => focus_and_emit(app_handle, "panels", "gremlin://open-about"),
         "quit" => {
             if let Some(st) = app_handle.try_state::<AppState>() {
                 st.shutdown.store(true, Ordering::Relaxed);
@@ -285,15 +339,94 @@ fn toggle_clipboard_watch(app_handle: &tauri::AppHandle) {
     let Some(st) = app_handle.try_state::<AppState>() else {
         return;
     };
-    let Ok(mut cfg) = st.config.lock() else {
+    let enabled = {
+        let Ok(mut cfg) = st.config.lock() else {
+            return;
+        };
+        cfg.clipboard_watch = !cfg.clipboard_watch;
+        st.clipboard.set_enabled(cfg.clipboard_watch);
+        if let Err(err) = cfg.save() {
+            tracing::warn!(error = %err, "Failed to save config after toggling clipboard watch");
+        }
+        cfg.clipboard_watch
+    };
+    st.sync_tray_clipboard_watch(enabled);
+    let _ = app_handle.emit("gremlin://clipboard-watch-changed", enabled);
+}
+
+fn toggle_global_hotkeys(app_handle: &tauri::AppHandle) {
+    let Some(st) = app_handle.try_state::<AppState>() else {
         return;
     };
-    cfg.clipboard_watch = !cfg.clipboard_watch;
-    st.clipboard.set_enabled(cfg.clipboard_watch);
-    if let Err(err) = cfg.save() {
-        tracing::warn!(error = %err, "Failed to save config after toggling clipboard watch");
+    let (enabled, hotkey, accept_hotkey, proofread_hotkey) = {
+        let Ok(mut cfg) = st.config.lock() else {
+            return;
+        };
+        cfg.hotkeys_enabled = !cfg.hotkeys_enabled;
+        if let Err(err) = cfg.save() {
+            tracing::warn!(error = %err, "Failed to save config after toggling global hotkeys");
+        }
+        (
+            cfg.hotkeys_enabled,
+            cfg.hotkey.clone(),
+            cfg.accept_hotkey.clone(),
+            cfg.proofread.hotkey.clone(),
+        )
+    };
+    if enabled {
+        register_app_shortcuts(app_handle, &hotkey, &accept_hotkey, &proofread_hotkey);
+    } else {
+        unregister_app_shortcuts(app_handle);
     }
-    let _ = app_handle.emit("gremlin://clipboard-watch-changed", cfg.clipboard_watch);
+    st.sync_tray_hotkeys(enabled);
+}
+
+fn toggle_auto_paste(app_handle: &tauri::AppHandle) {
+    let Some(st) = app_handle.try_state::<AppState>() else {
+        return;
+    };
+    let enabled = {
+        let Ok(mut cfg) = st.config.lock() else {
+            return;
+        };
+        cfg.auto_paste_on_accept = !cfg.auto_paste_on_accept;
+        if let Err(err) = cfg.save() {
+            tracing::warn!(error = %err, "Failed to save config after toggling auto-paste");
+        }
+        cfg.auto_paste_on_accept
+    };
+    st.sync_tray_auto_paste(enabled);
+    let _ = app_handle.emit("gremlin://auto-paste-changed", enabled);
+}
+
+fn toggle_bubble_auto_hide(app_handle: &tauri::AppHandle) {
+    let Some(st) = app_handle.try_state::<AppState>() else {
+        return;
+    };
+    let fallback = st
+        .tray_menu
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|t| t.last_auto_hide_seconds))
+        .filter(|&secs| secs > 0)
+        .unwrap_or(DEFAULT_BUBBLE_AUTO_HIDE_SECONDS);
+    let next_seconds = {
+        let Ok(mut cfg) = st.config.lock() else {
+            return;
+        };
+        let updated = if cfg.bubble_auto_hide_seconds > 0 {
+            0
+        } else {
+            fallback
+        };
+        cfg.bubble_auto_hide_seconds = updated;
+        if let Err(err) = cfg.save() {
+            tracing::warn!(error = %err, "Failed to save config after toggling bubble auto-hide");
+        }
+        updated
+    };
+    st.sync_tray_auto_hide(next_seconds);
+    let _ = app_handle.emit("gremlin://bubble-auto-hide-changed", next_seconds);
 }
 
 fn spawn_radio_autostart(
@@ -350,6 +483,44 @@ pub(crate) fn track_worker_handle(
         guard.retain(|h| !h.is_finished());
         guard.push(handle);
     }
+}
+
+fn spawn_background_supervisor(
+    app_handle: tauri::AppHandle,
+    sidecar: Arc<SidecarSupervisor>,
+    idle_ttl: config::IdleSeconds,
+    shutdown: Arc<AtomicBool>,
+    shutdown_notify: Arc<tokio::sync::Notify>,
+) -> tauri::async_runtime::JoinHandle<()> {
+    tauri::async_runtime::spawn(async move {
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(commands::weather::run_weather_refresh_loop(
+            app_handle,
+            Arc::clone(&shutdown),
+            Arc::clone(&shutdown_notify),
+        ));
+        tasks.spawn(run_idle_reaper(
+            sidecar,
+            idle_ttl,
+            Arc::clone(&shutdown),
+            Arc::clone(&shutdown_notify),
+        ));
+        loop {
+            tokio::select! {
+                next = tasks.join_next() => match next {
+                    Some(Err(err)) if err.is_panic() => {
+                        tracing::error!(error = %err, "Background async task panicked");
+                    }
+                    Some(Ok(()) | Err(_)) => {}
+                    None => break,
+                },
+                () = shutdown_notify.notified() => {
+                    tasks.abort_all();
+                    break;
+                }
+            }
+        }
+    })
 }
 
 fn abort_async_handles(handles: &Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>) {
@@ -608,20 +779,232 @@ async fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(
     Ok(())
 }
 
-fn main() {
-    let log_guard = logging::init_tracing();
+fn cap_rayon_thread_pool() {
+    if std::env::var_os("RAYON_NUM_THREADS").is_some() {
+        return;
+    }
+    let phys = num_cpus::get_physical();
+    let threads = if phys <= 2 { phys.max(1) } else { phys - 1 };
+    if rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global()
+        .is_ok()
+    {
+        tracing::info!(threads, physical_cores = phys, "Rayon thread pool capped");
+    }
+}
 
-    if std::env::var_os("RAYON_NUM_THREADS").is_none() {
-        let phys = num_cpus::get_physical();
-        let threads = if phys <= 2 { phys.max(1) } else { phys - 1 };
-        if rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build_global()
-            .is_ok()
-        {
-            tracing::info!(threads, physical_cores = phys, "Rayon thread pool capped");
+fn handle_wgs_protocol_request(
+    skins: &Mutex<SkinManager>,
+    request: &tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    let raw_path = request.uri().path().trim_start_matches('/');
+    let Some((skin_id, entry_path)) = raw_path.split_once('/') else {
+        return tauri::http::Response::builder()
+            .status(400)
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .body(b"Invalid wgs:// path; expected /<skin_id>/<entry>".to_vec())
+            .unwrap_or_default();
+    };
+    let bytes_res = (|| -> Result<Vec<u8>, String> {
+        let mut mgr = skins
+            .lock()
+            .map_err(|_| "SkinManager lock poisoned".to_string())?;
+        let archive = mgr.open_archive(skin_id).map_err(|e| e.to_string())?;
+        archive.read_entry(entry_path).map_err(|e| e.to_string())
+    })();
+    match bytes_res {
+        Ok(bytes) => {
+            let ext = std::path::Path::new(entry_path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("");
+            let mime = if ext.eq_ignore_ascii_case("png") {
+                "image/png"
+            } else if ext.eq_ignore_ascii_case("css") {
+                "text/css; charset=utf-8"
+            } else if ext.eq_ignore_ascii_case("json") {
+                "application/json"
+            } else {
+                "application/octet-stream"
+            };
+            tauri::http::Response::builder()
+                .status(200)
+                .header("Content-Type", mime)
+                .header("Cache-Control", "no-store")
+                .header("Access-Control-Allow-Origin", "*")
+                .body(bytes)
+                .unwrap_or_default()
+        }
+        Err(err) => tauri::http::Response::builder()
+            .status(404)
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .body(err.into_bytes())
+            .unwrap_or_default(),
+    }
+}
+
+fn register_app_shortcuts(
+    handle: &tauri::AppHandle,
+    hotkey: &str,
+    accept_hotkey: &str,
+    proofread_hotkey: &str,
+) {
+    for (label, shortcut) in [
+        ("global", hotkey),
+        ("accept", accept_hotkey),
+        ("proofread", proofread_hotkey),
+    ] {
+        if shortcut.trim().is_empty() {
+            continue;
+        }
+        if let Err(e) = handle.global_shortcut().register(shortcut) {
+            let msg = format!("Could not register {label} shortcut '{shortcut}': {e}");
+            tracing::warn!("{msg}");
+            let _ = handle.emit("gremlin://startup-alert", msg);
         }
     }
+}
+
+fn unregister_app_shortcuts(handle: &tauri::AppHandle) {
+    if let Err(err) = handle.global_shortcut().unregister_all() {
+        tracing::warn!(error = %err, "Failed to unregister global shortcuts");
+    }
+}
+
+fn tray_initial_flags(app: &tauri::App) -> (bool, bool, bool, u32) {
+    app.try_state::<AppState>()
+        .and_then(|st| {
+            st.config.lock().ok().map(|c| {
+                (
+                    c.clipboard_watch,
+                    c.hotkeys_enabled,
+                    c.auto_paste_on_accept,
+                    c.bubble_auto_hide_seconds,
+                )
+            })
+        })
+        .unwrap_or((true, true, false, 0))
+}
+
+fn build_system_tray(app: &tauri::App) -> tauri::Result<()> {
+    let (clip_on, hotkeys_on, paste_on, hide_secs) = tray_initial_flags(app);
+
+    let toggle_chat_item =
+        MenuItemBuilder::with_id("toggle_chat", "Show / Hide Chat").build(app)?;
+    let open_proofread_item =
+        MenuItemBuilder::with_id("open_proofread", "Open Proofread Studio").build(app)?;
+    let open_settings_item =
+        MenuItemBuilder::with_id("open_settings", "Open Settings").build(app)?;
+    let toggle_hide_item =
+        MenuItemBuilder::with_id("toggle_hide", "Hide / Show Minion").build(app)?;
+    let sep_views = PredefinedMenuItem::separator(app)?;
+    let toggle_clip_item =
+        CheckMenuItemBuilder::with_id("toggle_clipboard", "Clipboard Inspection")
+            .checked(clip_on)
+            .build(app)?;
+    let toggle_hotkeys_item = CheckMenuItemBuilder::with_id("toggle_hotkeys", "Global Hotkeys")
+        .checked(hotkeys_on)
+        .build(app)?;
+    let toggle_paste_item =
+        CheckMenuItemBuilder::with_id("toggle_auto_paste", "Auto-Paste on Accept")
+            .checked(paste_on)
+            .build(app)?;
+    let toggle_auto_hide_item =
+        CheckMenuItemBuilder::with_id("toggle_auto_hide", "Auto-Hide Diff Bubble")
+            .checked(hide_secs > 0)
+            .build(app)?;
+    let sep_toggles = PredefinedMenuItem::separator(app)?;
+    let unload_llm_item =
+        MenuItemBuilder::with_id("unload_llm", "Unload LLM Sidecar").build(app)?;
+    let about_item = MenuItemBuilder::with_id(
+        "open_about",
+        format!("About v{}", env!("CARGO_PKG_VERSION")),
+    )
+    .build(app)?;
+    let quit_item = MenuItemBuilder::with_id("quit", "Quit Word Gremlin").build(app)?;
+
+    let tray_menu = MenuBuilder::new(app)
+        .items(&[
+            &toggle_chat_item,
+            &open_proofread_item,
+            &open_settings_item,
+            &toggle_hide_item,
+            &sep_views,
+            &toggle_clip_item,
+            &toggle_hotkeys_item,
+            &toggle_paste_item,
+            &toggle_auto_hide_item,
+            &sep_toggles,
+            &unload_llm_item,
+            &about_item,
+            &quit_item,
+        ])
+        .build()?;
+
+    if let Some(st) = app.try_state::<AppState>()
+        && let Ok(mut slot) = st.tray_menu.lock()
+    {
+        *slot = Some(TrayMenuHandles {
+            clipboard_watch: toggle_clip_item,
+            hotkeys: toggle_hotkeys_item,
+            auto_paste: toggle_paste_item,
+            auto_hide: toggle_auto_hide_item,
+            last_auto_hide_seconds: if hide_secs > 0 {
+                hide_secs
+            } else {
+                DEFAULT_BUBBLE_AUTO_HIDE_SECONDS
+            },
+        });
+    }
+
+    let mut tray_builder = TrayIconBuilder::new()
+        .menu(&tray_menu)
+        .tooltip("Word Gremlin")
+        .on_menu_event(|app_handle, event| {
+            handle_tray_menu_event(app_handle, event.id().as_ref());
+        })
+        .on_tray_icon_event(|tray, event| {
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    ..
+                }
+            ) {
+                focus_and_emit(tray.app_handle(), "panels", "gremlin://toggle-chat");
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        tray_builder = tray_builder.icon(icon.clone());
+    }
+    let _ = tray_builder.build(app)?;
+    Ok(())
+}
+
+fn handle_app_exit(app_handle: &tauri::AppHandle) {
+    if let Some(state) = app_handle.try_state::<AppState>() {
+        state.shutdown.store(true, Ordering::Relaxed);
+        state.shutdown_notify.notify_waiters();
+        abort_async_handles(&state.async_handles);
+        state.sidecar.stop();
+        clipboard::signal_clipboard_shutdown();
+        signal_hittest_shutdown();
+        commands::radio::stop_radio_daemon_if_running();
+        config::AppConfig::flush_pending_saves();
+        join_worker_handles(&state.worker_handles);
+    } else {
+        clipboard::signal_clipboard_shutdown();
+        signal_hittest_shutdown();
+        commands::radio::stop_radio_daemon_if_running();
+        config::AppConfig::flush_pending_saves();
+    }
+}
+
+fn main() {
+    let log_guard = logging::init_tracing();
+    cap_rayon_thread_pool();
 
     let cfg = match AppConfig::load(None) {
         Ok(c) => c,
@@ -653,6 +1036,7 @@ fn main() {
     };
     let skins = Arc::new(Mutex::new(SkinManager::new(resolve_skins_dirs())));
     let skins_proto = Arc::clone(&skins);
+    let hotkeys_enabled = cfg.hotkeys_enabled;
     let hotkey = cfg.hotkey.clone();
     let accept_hotkey = cfg.accept_hotkey.clone();
     let accept_shortcut = accept_hotkey
@@ -664,11 +1048,7 @@ fn main() {
         .ok();
     let poll_wgb_on_startup = cfg.proofread.poll_wgb_on_startup;
     let idle_ttl = cfg.llm.idle_unload_seconds;
-    let radio_autostart_cfg = if cfg.radio.enabled && cfg.radio.autostart {
-        Some(cfg.clone())
-    } else {
-        None
-    };
+    let radio_autostart_cfg = (cfg.radio.enabled && cfg.radio.autostart).then(|| cfg.clone());
 
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_notify = Arc::new(tokio::sync::Notify::new());
@@ -701,54 +1081,12 @@ fn main() {
         is_dragging: Arc::clone(&is_dragging),
         panels_hit_rects: Arc::clone(&panels_hit_rects),
         panels_is_dragging: Arc::clone(&panels_is_dragging),
+        tray_menu: Mutex::new(None),
     };
 
     let builder = tauri::Builder::default()
         .register_uri_scheme_protocol("wgs", move |_ctx, request| {
-            let raw_path = request.uri().path().trim_start_matches('/');
-            let Some((skin_id, entry_path)) = raw_path.split_once('/') else {
-                return tauri::http::Response::builder()
-                    .status(400)
-                    .header("Content-Type", "text/plain; charset=utf-8")
-                    .body(b"Invalid wgs:// path; expected /<skin_id>/<entry>".to_vec())
-                    .unwrap_or_default();
-            };
-            let bytes_res = (|| -> Result<Vec<u8>, String> {
-                let mut mgr = skins_proto
-                    .lock()
-                    .map_err(|_| "SkinManager lock poisoned".to_string())?;
-                let archive = mgr.open_archive(skin_id).map_err(|e| e.to_string())?;
-                archive.read_entry(entry_path).map_err(|e| e.to_string())
-            })();
-            match bytes_res {
-                Ok(bytes) => {
-                    let ext = std::path::Path::new(entry_path)
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("");
-                    let mime = if ext.eq_ignore_ascii_case("png") {
-                        "image/png"
-                    } else if ext.eq_ignore_ascii_case("css") {
-                        "text/css; charset=utf-8"
-                    } else if ext.eq_ignore_ascii_case("json") {
-                        "application/json"
-                    } else {
-                        "application/octet-stream"
-                    };
-                    tauri::http::Response::builder()
-                        .status(200)
-                        .header("Content-Type", mime)
-                        .header("Cache-Control", "no-store")
-                        .header("Access-Control-Allow-Origin", "*")
-                        .body(bytes)
-                        .unwrap_or_default()
-                }
-                Err(err) => tauri::http::Response::builder()
-                    .status(404)
-                    .header("Content-Type", "text/plain; charset=utf-8")
-                    .body(err.into_bytes())
-                    .unwrap_or_default(),
-            }
+            handle_wgs_protocol_request(&skins_proto, &request)
         })
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -884,96 +1222,30 @@ fn main() {
             if let Some(ref alert) = startup_alert {
                 let _ = handle.emit("gremlin://startup-alert", alert.clone());
             }
-            if let Err(e) = handle.global_shortcut().register(hotkey.as_str()) {
-                let msg = format!("Could not register global shortcut '{hotkey}': {e}");
-                tracing::warn!("{msg}");
-                let _ = handle.emit("gremlin://startup-alert", msg);
+            if hotkeys_enabled {
+                register_app_shortcuts(&handle, &hotkey, &accept_hotkey, &proofread_hotkey);
             }
-            if !accept_hotkey.trim().is_empty()
-                && let Err(e) = handle.global_shortcut().register(accept_hotkey.as_str())
-            {
-                let msg = format!("Could not register accept shortcut '{accept_hotkey}': {e}");
-                tracing::warn!("{msg}");
-                let _ = handle.emit("gremlin://startup-alert", msg);
-            }
-            if !proofread_hotkey.trim().is_empty()
-                && let Err(e) = handle.global_shortcut().register(proofread_hotkey.as_str())
-            {
-                let msg =
-                    format!("Could not register proofread shortcut '{proofread_hotkey}': {e}");
-                tracing::warn!("{msg}");
-                let _ = handle.emit("gremlin://startup-alert", msg);
-            }
+            build_system_tray(app)?;
 
-            let toggle_chat_item =
-                MenuItemBuilder::with_id("toggle_chat", "Toggle Chat / HUD").build(app)?;
-            let toggle_hide_item =
-                MenuItemBuilder::with_id("toggle_hide", "Hide / Show Mascot").build(app)?;
-            let open_settings_item =
-                MenuItemBuilder::with_id("open_settings", "Open Settings & Speeds").build(app)?;
-            let toggle_clip_item =
-                MenuItemBuilder::with_id("toggle_clipboard", "Toggle Clipboard Inspector")
-                    .build(app)?;
-            let unload_llm_item =
-                MenuItemBuilder::with_id("unload_llm", "Unload LLM Sidecar").build(app)?;
-            let quit_item = MenuItemBuilder::with_id("quit", "Quit Word Gremlin").build(app)?;
-            let tray_menu = MenuBuilder::new(app)
-                .items(&[
-                    &toggle_chat_item,
-                    &toggle_hide_item,
-                    &open_settings_item,
-                    &toggle_clip_item,
-                    &unload_llm_item,
-                    &quit_item,
-                ])
-                .build()?;
-
-            let mut tray_builder = TrayIconBuilder::new()
-                .menu(&tray_menu)
-                .tooltip("Word Gremlin")
-                .on_menu_event(|app_handle, event| {
-                    handle_tray_menu_event(app_handle, event.id().as_ref());
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if matches!(
-                        event,
-                        TrayIconEvent::Click {
-                            button: MouseButton::Left,
-                            ..
-                        }
-                    ) {
-                        focus_and_emit(tray.app_handle(), "main", "gremlin://toggle-chat");
-                    }
-                });
-
-            if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
-            }
-            let _ = tray_builder.build(app)?;
             let badges_dir = config::resolve_data_dir().join("badges");
             let _ = std::fs::create_dir_all(&badges_dir);
             badges::spawn_badge_watcher(handle.clone(), badges_dir, Arc::clone(&shutdown));
-            let weather_handle = commands::weather::spawn_weather_refresh_loop(
-                handle.clone(),
-                Arc::clone(&shutdown),
-                Arc::clone(&shutdown_notify_setup),
-            );
             if let Some(radio_cfg) = radio_autostart_cfg {
                 spawn_radio_autostart(&worker_handles_setup, radio_cfg);
             }
             if poll_wgb_on_startup {
                 spawn_wgb_startup_poll(handle.clone(), &worker_handles_setup);
             }
-            spawn_clipboard_watcher(handle, clipboard, lexical, Arc::clone(&shutdown));
-            let reaper_handle = spawn_idle_reaper(
+            let supervisor_handle = spawn_background_supervisor(
+                handle.clone(),
                 Arc::clone(&sidecar),
                 idle_ttl,
                 Arc::clone(&shutdown),
                 shutdown_notify_setup,
             );
+            spawn_clipboard_watcher(handle, clipboard, lexical, Arc::clone(&shutdown));
             if let Ok(mut handles) = async_handles_setup.lock() {
-                handles.push(weather_handle);
-                handles.push(reaper_handle);
+                handles.push(supervisor_handle);
             }
             Ok(())
         });
@@ -989,22 +1261,7 @@ fn main() {
 
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
-            if let Some(state) = app_handle.try_state::<AppState>() {
-                state.shutdown.store(true, Ordering::Relaxed);
-                state.shutdown_notify.notify_waiters();
-                abort_async_handles(&state.async_handles);
-                state.sidecar.stop();
-                clipboard::signal_clipboard_shutdown();
-                signal_hittest_shutdown();
-                commands::radio::stop_radio_daemon_if_running();
-                config::AppConfig::flush_pending_saves();
-                join_worker_handles(&state.worker_handles);
-            } else {
-                clipboard::signal_clipboard_shutdown();
-                signal_hittest_shutdown();
-                commands::radio::stop_radio_daemon_if_running();
-                config::AppConfig::flush_pending_saves();
-            }
+            handle_app_exit(app_handle);
         }
     });
     drop(log_guard);

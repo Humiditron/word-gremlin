@@ -1,3 +1,5 @@
+import type { ThemeColorSettings } from "./types.ts";
+
 export interface DerivedThemePalette {
   bg: string;
   fg: string;
@@ -93,6 +95,7 @@ export function clearThemeColorVars(): void {
 export interface WindowVisualEffects {
   borderGlowEnabled: boolean;
   borderGlowColor: string | null;
+  borderGlowIntensity: number;
   transparencyEnabled: boolean;
   windowOpacity: number;
 }
@@ -106,7 +109,9 @@ export function applyWindowEffects(effects: WindowVisualEffects): void {
   const rootStyle = root.style;
 
   if (effects.borderGlowEnabled) {
+    const scale = clamp(Math.round(effects.borderGlowIntensity), 10, 200) / 100;
     root.setAttribute("data-border-glow", "on");
+    rootStyle.setProperty("--wb-glow-intensity", scale.toFixed(2));
     if (effects.borderGlowColor !== null && effects.borderGlowColor !== "") {
       rootStyle.setProperty("--wb-glow-color", effects.borderGlowColor);
     } else {
@@ -115,6 +120,7 @@ export function applyWindowEffects(effects: WindowVisualEffects): void {
   } else {
     root.removeAttribute("data-border-glow");
     rootStyle.removeProperty("--wb-glow-color");
+    rootStyle.removeProperty("--wb-glow-intensity");
   }
 
   if (effects.transparencyEnabled) {
@@ -124,5 +130,123 @@ export function applyWindowEffects(effects: WindowVisualEffects): void {
   } else {
     root.removeAttribute("data-window-transparency");
     rootStyle.removeProperty("--wb-window-alpha");
+  }
+}
+
+export interface ThemeColorControllerOptions {
+  shouldSkipTick?: () => boolean;
+  onLiveHue?: (hue: number) => void;
+}
+
+function computeCycleTiming(
+  rawCycleSeconds: number,
+  fallbackSeconds: number,
+): {
+  stepMs: number;
+  hueStep: number;
+} {
+  const cycleSecs = clamp(rawCycleSeconds > 0 ? rawCycleSeconds : fallbackSeconds, 10, 600);
+  const stepMs = Math.max(50, Math.round((cycleSecs * 1000) / 360));
+  const hueStep = Math.max(1, Math.round((360 * stepMs) / (cycleSecs * 1000)));
+  return { stepMs, hueStep };
+}
+
+/**
+ * Owns theme hue-cycle and border-glow-cycle intervals across windows so
+ * `main.ts` and `panels.ts` share one deterministic visual lifecycle.
+ */
+export class ThemeColorController {
+  private readonly shouldSkipTick: () => boolean;
+  private readonly onLiveHue: ((hue: number) => void) | undefined;
+  private hueCycleTimer: ReturnType<typeof globalThis.setInterval> | null = null;
+  private glowCycleTimer: ReturnType<typeof globalThis.setInterval> | null = null;
+  private liveCycleHue = 199;
+  private liveGlowHue = 199;
+
+  constructor(options: ThemeColorControllerOptions = {}) {
+    this.shouldSkipTick = options.shouldSkipTick ?? (() => false);
+    this.onLiveHue = options.onLiveHue;
+  }
+
+  public stop(): void {
+    if (this.hueCycleTimer !== null) {
+      globalThis.clearInterval(this.hueCycleTimer);
+      this.hueCycleTimer = null;
+    }
+    if (this.glowCycleTimer !== null) {
+      globalThis.clearInterval(this.glowCycleTimer);
+      this.glowCycleTimer = null;
+    }
+  }
+
+  public apply(settings: ThemeColorSettings): void {
+    this.stop();
+    this.applyThemeVars(settings);
+    this.applyGlowAndTransparency(settings);
+  }
+
+  public dispose(): void {
+    this.stop();
+  }
+
+  private applyThemeVars(settings: ThemeColorSettings): void {
+    if (settings.hue_cycle) {
+      const { stepMs, hueStep } = computeCycleTiming(settings.cycle_seconds, 360);
+      this.liveCycleHue = ((Math.round(settings.hue) % 360) + 360) % 360;
+      applyThemeColorVars(this.liveCycleHue, settings.saturation, settings.value);
+      this.onLiveHue?.(this.liveCycleHue);
+      this.hueCycleTimer = globalThis.setInterval(() => {
+        if (this.shouldSkipTick()) {
+          return;
+        }
+        this.liveCycleHue = (this.liveCycleHue + hueStep) % 360;
+        applyThemeColorVars(this.liveCycleHue, settings.saturation, settings.value);
+        this.onLiveHue?.(this.liveCycleHue);
+      }, stepMs);
+      return;
+    }
+    if (settings.custom_enabled) {
+      applyThemeColorVars(settings.hue, settings.saturation, settings.value);
+      return;
+    }
+    clearThemeColorVars();
+  }
+
+  private applyGlowAndTransparency(settings: ThemeColorSettings): void {
+    const glowCustomActive =
+      settings.border_glow_enabled && settings.border_glow_custom && !settings.sync_theme_glow;
+    const glowShouldCycle = glowCustomActive && (settings.hue_cycle || settings.border_glow_cycle);
+    if (!glowShouldCycle) {
+      applyWindowEffects({
+        borderGlowEnabled: settings.border_glow_enabled,
+        borderGlowColor: glowCustomActive ? glowHueToHex(settings.border_glow_hue) : null,
+        borderGlowIntensity: settings.border_glow_intensity,
+        transparencyEnabled: settings.transparency_enabled,
+        windowOpacity: settings.window_opacity,
+      });
+      return;
+    }
+    const { stepMs, hueStep } = computeCycleTiming(settings.cycle_seconds, 20);
+    this.liveGlowHue = ((Math.round(settings.border_glow_hue) % 360) + 360) % 360;
+    applyWindowEffects({
+      borderGlowEnabled: true,
+      borderGlowColor: glowHueToHex(this.liveGlowHue),
+      borderGlowIntensity: settings.border_glow_intensity,
+      transparencyEnabled: settings.transparency_enabled,
+      windowOpacity: settings.window_opacity,
+    });
+    this.glowCycleTimer = globalThis.setInterval(() => {
+      if (this.shouldSkipTick()) {
+        return;
+      }
+      this.liveGlowHue = (this.liveGlowHue + hueStep) % 360;
+      applyWindowEffects({
+        borderGlowEnabled: true,
+        borderGlowColor: glowHueToHex(this.liveGlowHue),
+        borderGlowIntensity: settings.border_glow_intensity,
+        transparencyEnabled: settings.transparency_enabled,
+        windowOpacity: settings.window_opacity,
+      });
+    }, stepMs);
   }
 }

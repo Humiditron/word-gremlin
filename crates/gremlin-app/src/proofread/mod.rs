@@ -1,10 +1,10 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:     mod.rs                                ||
-||  Abstract: Proofread Review subsystem facade.    ||
-||  Date:     12/24/2026                            ||
-||  Author:   Humiditron and Gemini                 ||
+||  File:       mod.rs                              ||
+||  Abstract:   Proofread Review subsystem facade.  ||
+||  Date:       12/24/2026                          ||
+||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */
@@ -19,60 +19,38 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::lexical::{LexicalEngine, LexicalError};
+use crate::lexical::{CandidateFeatures, LexicalEngine, LexicalError, MAX_STAGE1_CANDIDATES};
 
 pub mod decision;
 pub mod decision_installer;
+pub mod gate;
 pub mod pass2;
 pub mod segmenter;
 pub mod wgb;
 
-#[expect(
-    unused_imports,
-    reason = "Proofread facade re-exports are consumed by Tauri IPC commands in Phase 3"
-)]
+#[cfg(test)]
+mod eval;
+
 pub use self::decision::{
-    CrossEncoderAdapter, DecisionAction, DecisionBackend, DecisionError, DecisionKind,
-    DecisionModelKind, DecisionOption, DecisionRequest, DecisionResult, DecisionRuntime,
-    LateInteractionAdapter, SharedPrefixAdapter, SmartRankContext, SmartRankUpdate,
-    SmartRankingConfig, apply_smart_ranking,
+    DecisionRuntime, SmartRankContext, SmartRankingConfig, apply_smart_ranking,
 };
-#[expect(
-    unused_imports,
-    reason = "Proofread facade re-exports are consumed by Tauri IPC commands in Phase 3"
-)]
 pub use self::decision_installer::{
-    CUSTOM_MODEL_ID, DECISION_MODEL_CATALOG, DecisionDownloadProgress, DecisionInstallError,
-    DecisionModelSpec, DecisionModelStatus, decision_models_root, download_decision_model,
-    ensure_onnx_runtime_installed, find_catalog_model, import_custom_decision_model,
-    list_decision_models, model_dir_for, resolve_model_kind, validate_onnx_bundle,
+    DecisionModelStatus, decision_models_root, download_decision_model,
+    ensure_onnx_runtime_installed, import_custom_decision_model, list_decision_models,
+    model_dir_for, resolve_model_kind, validate_onnx_bundle,
 };
-#[expect(
-    unused_imports,
-    reason = "Proofread facade re-exports are consumed by Tauri IPC commands in Phase 3"
-)]
+pub use self::gate::evaluate_early_exit;
 pub use self::pass2::{
-    CHUNK_CONTEXT_CHARS, CHUNK_MAX_CHARS, CancelToken, PARA_HARD_CHARS, Pass2AnchoredIssue,
-    Pass2Chunk, Pass2Error, Pass2RawIssue, deduplicate_pass2_against_pass1, pack_chunks,
+    CancelToken, Pass2AnchoredIssue, deduplicate_pass2_against_pass1, pack_chunks,
     parse_and_anchor_issues,
 };
-#[expect(
-    unused_imports,
-    reason = "Proofread facade re-exports are consumed by Tauri IPC commands in Phase 3"
-)]
 pub use self::segmenter::{
-    BlockOverride, GraderConfig, ParagraphBlock, ParagraphKind, TextSpan, grade_block,
-    segment_document, split_paragraphs,
+    BlockOverride, GraderConfig, ParagraphBlock, ParagraphKind, TextSpan, segment_document,
 };
-#[expect(
-    unused_imports,
-    reason = "Proofread facade re-exports are consumed by Tauri IPC commands in Phase 3"
-)]
 pub use self::wgb::{
-    BytePatch, MAX_PROOFREAD_FILE_BYTES, MAX_RECENT_DOC_DIRS, OrphanResolution, WgbError, WgbMeta,
-    WgbOrphan, WgbSession, WgbSessionGuard, apply_byte_patches, apply_patches_to_file,
+    BytePatch, MAX_RECENT_DOC_DIRS, OrphanResolution, WgbOrphan, WgbSession, apply_patches_to_file,
     cleanup_wgb_session, parse_wgb_file, poll_orphans_on_startup, resolve_orphan, sha256_hex,
-    stage_wgb_backup, wgb_path_for,
+    stage_wgb_backup,
 };
 
 /// Provenance of the text currently open in the Proofread Review dialog.
@@ -105,8 +83,21 @@ pub enum IssueOrigin {
     Pass2Llm,
 }
 
+/// Stage 4 3-tier authorization level governing auto-apply vs manual suggestion vs suppression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorizationTier {
+    /// High-confidence fix eligible for one-click / Magic Fix auto-application.
+    AutoCorrect,
+    /// Moderate-confidence suggestion shown for manual confirmation.
+    #[default]
+    Suggest,
+    /// Low-confidence or "Keep Original" winner — suppressed to protect clean prose.
+    Retain,
+}
+
 /// Single document-level proofreading issue anchored by exact UTF-8 byte offsets.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProofreadIssue {
     /// Unique stable issue index within the current report.
     pub id: usize,
@@ -120,7 +111,7 @@ pub struct ProofreadIssue {
     pub original: String,
     /// Top-ranked replacement suggestion.
     pub suggestion: String,
-    /// Ordered candidate chips (`<= 4`).
+    /// Ordered candidate chips (up to [`MAX_STAGE1_CANDIDATES`]; UI renders top 4).
     pub alternatives: Vec<String>,
     /// Issue category (`spelling`, `grammar`, `style`, `punctuation`, `capitalization`).
     pub category: String,
@@ -131,6 +122,15 @@ pub struct ProofreadIssue {
     /// Optional Tier 1.5 decision ranker summary (e.g., `Picked "X" over "Y" (87%)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank_note: Option<String>,
+    /// `true` when Stage 2 Early-Exit Margin Gate resolved this issue without Tier 1.5.
+    #[serde(default)]
+    pub fast_resolved: bool,
+    /// Stage 4 authorization level (`auto_correct`, `suggest`, or `retain`).
+    #[serde(default)]
+    pub auth_tier: AuthorizationTier,
+    /// Stage 1 candidate scoring features for Tier 1.5 log-space fusion and diagnostics.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidate_features: Vec<CandidateFeatures>,
 }
 
 /// Deterministic Pass 1 proofreading report returned to the Proofread Review UI.
@@ -209,19 +209,33 @@ pub fn run_pass1(
                 continue;
             }
             let mut alternatives = lex_issue.alternatives;
-            alternatives.truncate(4);
+            alternatives.truncate(MAX_STAGE1_CANDIDATES);
+            let original = slice[local_start..local_end].to_string();
+            let gate = evaluate_early_exit(
+                &original,
+                &lex_issue.kind,
+                lex_issue.is_oov,
+                &lex_issue.candidate_features,
+            );
             issues.push(ProofreadIssue {
                 id: issues.len(),
                 block_id: block.id,
                 start_byte: block.start_byte + local_start,
                 end_byte: block.start_byte + local_end,
-                original: slice[local_start..local_end].to_string(),
+                original,
                 suggestion: lex_issue.suggestion,
                 alternatives,
                 category: lex_issue.kind,
                 message: lex_issue.message,
                 origin: IssueOrigin::Tier1,
                 rank_note: None,
+                fast_resolved: gate.fast_exit,
+                auth_tier: if gate.fast_exit {
+                    AuthorizationTier::AutoCorrect
+                } else {
+                    AuthorizationTier::Suggest
+                },
+                candidate_features: lex_issue.candidate_features,
             });
         }
     }

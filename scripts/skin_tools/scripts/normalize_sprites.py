@@ -26,16 +26,14 @@ __all__ = [
 
 import argparse
 import itertools
-import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from _skin_common import natural_frame_key
 from PIL import Image
 from skimage import color, filters, io, util
-
-_NUM_RE = re.compile(r"(\d+)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,14 +73,6 @@ class NormalizeConfig:
     save_debug_grid: bool = False
 
 
-def natural_frame_key(path: Path) -> tuple[int, str]:
-    """Sort frame filenames numerically when a number is present."""
-    match = _NUM_RE.search(path.stem)
-    if match:
-        return (int(match.group(1)), path.name)
-    return (sys.maxsize, path.name)
-
-
 def slice_frames(
     height: int, width: int, *, frame_w: int, frame_h: int
 ) -> list[tuple[slice, slice]]:
@@ -116,7 +106,17 @@ def slice_frames(
 def build_grid(
     frame_h: int, frame_w: int, *, grid_rows: int, grid_cols: int
 ) -> list[tuple[slice, slice]]:
-    """Partition a frame into a uniform grid of measurement cells."""
+    """Partition a frame into a uniform grid of measurement cells.
+
+    Args:
+        frame_h: Frame height in pixels.
+        frame_w: Frame width in pixels.
+        grid_rows: Number of vertical grid rows.
+        grid_cols: Number of horizontal grid columns.
+
+    Returns:
+        List of ``(row_slice, col_slice)`` measurement cell bounds.
+    """
     cell_h = max(1, frame_h // grid_rows)
     cell_w = max(1, frame_w // grid_cols)
     return [
@@ -133,7 +133,18 @@ def get_cell_medians(
     alpha_threshold: int,
     min_cell_opacity: float,
 ) -> dict[int, np.ndarray]:
-    """Compute median CIELAB color per sufficiently opaque grid cell."""
+    """Compute median CIELAB color per sufficiently opaque grid cell.
+
+    Args:
+        frame_lab: Frame image in CIELAB coordinates.
+        frame_alpha: 8-bit alpha channel array.
+        grid_cells: Measurement cell slices from ``build_grid``.
+        alpha_threshold: Minimum alpha value treated as opaque.
+        min_cell_opacity: Minimum opaque pixel fraction required per cell.
+
+    Returns:
+        Mapping of cell index to 3-element median CIELAB vector.
+    """
     medians: dict[int, np.ndarray] = {}
     for idx, (cy, cx) in enumerate(grid_cells):
         solid = frame_alpha[cy, cx] >= alpha_threshold
@@ -143,7 +154,15 @@ def get_cell_medians(
 
 
 def smooth_for_measurement(frame_lab: np.ndarray, sigma: float) -> np.ndarray:
-    """Apply optional Gaussian blur to suppress dither noise during measurement."""
+    """Apply optional Gaussian blur to suppress dither noise during measurement.
+
+    Args:
+        frame_lab: Input CIELAB image array.
+        sigma: Gaussian standard deviation in pixels (``<= 0`` skips blur).
+
+    Returns:
+        Smoothed CIELAB image array.
+    """
     if sigma <= 0.0:
         return frame_lab
     return filters.gaussian(
@@ -152,7 +171,14 @@ def smooth_for_measurement(frame_lab: np.ndarray, sigma: float) -> np.ndarray:
 
 
 def load_image_lab(path: Path) -> tuple[np.ndarray, np.ndarray, bool]:
-    """Load a PNG image as ``(lab, alpha, has_alpha)``."""
+    """Load a PNG image as ``(lab, alpha, has_alpha)``.
+
+    Args:
+        path: Source PNG file path.
+
+    Returns:
+        Tuple of ``(cielab_array, alpha_u8, has_alpha)``.
+    """
     img = io.imread(path)
     has_alpha = img.ndim == 3 and img.shape[2] == 4
     rgb = (
@@ -171,7 +197,16 @@ def load_image_lab(path: Path) -> tuple[np.ndarray, np.ndarray, bool]:
 def soft_rolloff_highlights(
     lightness: np.ndarray, *, knee: float = 95.0, ceiling: float = 100.0
 ) -> np.ndarray:
-    """Compress lightness values above ``knee`` smoothly toward ``ceiling``."""
+    """Compress lightness values above ``knee`` smoothly toward ``ceiling``.
+
+    Args:
+        lightness: CIELAB L* channel array.
+        knee: Threshold above which soft compression starts.
+        ceiling: Asymptotic upper bound for compressed lightness.
+
+    Returns:
+        Highlight-protected lightness array.
+    """
     out = lightness.copy()
     mask = out > knee
     if np.any(mask):
@@ -422,7 +457,14 @@ def normalize_frame_against_ref(
 def save_lab_png(
     path: Path, lab: np.ndarray, alpha: np.ndarray, *, has_alpha: bool
 ) -> None:
-    """Convert CIELAB + alpha back to PNG and save without mutating dimensions."""
+    """Convert CIELAB + alpha back to PNG and save without mutating dimensions.
+
+    Args:
+        path: Destination PNG path.
+        lab: CIELAB image array.
+        alpha: 8-bit alpha channel array.
+        has_alpha: When True, preserve the alpha channel in the output PNG.
+    """
     rgb_out = util.img_as_ubyte(np.clip(color.lab2rgb(lab), 0, 1))
     out_img = np.dstack((rgb_out, alpha)) if has_alpha else rgb_out
     path.parent.mkdir(parents=True, exist_ok=True)

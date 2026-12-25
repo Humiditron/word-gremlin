@@ -30,7 +30,7 @@ use crate::expressive_tts::{
 };
 use crate::pocket_tts::{
     FlowType, GenerationParams, LoadOptions, MAX_TOKEN_PER_CHUNK, POCKET_CONFIGS, PocketConfig,
-    TtsModel, VoiceState, get_default_voice_for_language, predefined_voice_names,
+    TtsModel, VoiceState, WeightQuant, get_default_voice_for_language, predefined_voice_names,
 };
 use crate::skins::{ExpressiveVoicePackBytes, SkinVoiceParams};
 
@@ -736,15 +736,7 @@ impl TtsSupervisor {
         ctx: &SpeakContext<'_>,
         mut on_event: impl FnMut(TtsStreamEvent) -> Result<(), TtsError> + Send,
     ) -> Result<(), TtsError> {
-        let SpeakContext {
-            cfg,
-            active_skin,
-            skin_default_voice,
-            voice_params,
-            custom_voices,
-            expressive_pack,
-        } = *ctx;
-        if !cfg.enabled {
+        if !ctx.cfg.enabled {
             return Err(TtsError::Disabled);
         }
         let clean = text.trim();
@@ -752,11 +744,11 @@ impl TtsSupervisor {
             return Err(TtsError::EmptyInput);
         }
 
-        let master_profile = MasterProfile::from_name(&cfg.dsp_profile)
+        let master_profile = MasterProfile::from_name(&ctx.cfg.dsp_profile)
             .map_err(|e| TtsError::Config(format!("{e:#}")))?;
-        let skin_fx = voice_params.and_then(SkinVoiceParams::skin_fx_config);
+        let skin_fx = ctx.voice_params.and_then(SkinVoiceParams::skin_fx_config);
         let utterance_turn = self.fx_utterance_counter.fetch_add(1, Ordering::Relaxed);
-        let speed = effective_speed(cfg, voice_params);
+        let speed = effective_speed(ctx.cfg, ctx.voice_params);
 
         self.stop_active();
         let stop = Arc::new(AtomicBool::new(false));
@@ -769,171 +761,209 @@ impl TtsSupervisor {
             .lock()
             .map_err(|_| TtsError::LockPoisoned("TTS state lock poisoned".to_string()))?;
 
-        let t0 = std::time::Instant::now();
-        let mut seq = 0usize;
-        let mut total_samples = 0usize;
-        let mut first_chunk_ms: Option<u128> = None;
-
-        if let Some(pack) = expressive_pack {
-            ensure_expressive_loaded(&mut guard, pack, &cfg.quant, cfg.quantize_mimi)?;
-            let Some(LoadedBackend::Expressive(exp)) = guard.as_mut() else {
-                return Err(TtsError::Backend(
-                    "Expressive TTS engine failed to remain loaded".to_string(),
-                ));
-            };
-            let sr = SampleRateHz::new_clamped(24_000);
-            let mut emit = |seg_pcm: Vec<f32>, pause_ms: usize| -> Result<(), TtsError> {
-                emit_expressive_chunk(
-                    seg_pcm,
-                    pause_ms,
-                    sr,
-                    speed,
-                    &stop,
-                    t0,
-                    &mut first_chunk_ms,
-                    &mut total_samples,
-                    &mut seq,
-                    &mut on_event,
-                )
-            };
-            let synth_res = if cfg.expressive_enabled {
-                synth_expressive_into(
-                    exp,
-                    clean,
-                    master_profile,
-                    skin_fx,
-                    utterance_turn,
-                    cfg.temperature,
-                    cfg.randomize_seed,
-                    &stop,
-                    &mut emit,
-                )
-            } else {
-                synth_expressive_neutral_into(
-                    exp,
-                    clean,
-                    master_profile,
-                    skin_fx,
-                    utterance_turn,
-                    cfg.temperature,
-                    cfg.randomize_seed,
-                    &stop,
-                    &mut emit,
-                )
-            };
-            let cancelled = stop.load(Ordering::Relaxed);
-            clear_active_stop_if_matches(&self.active_stop, &stop);
-            synth_res?;
-            let total_audio_secs = total_samples as f32 / sr.get() as f32;
-            let elapsed_ms = t0.elapsed().as_millis() as u64;
-            tracing::info!(
-                audio_secs = format_args!("{total_audio_secs:.2}"),
-                chunks = seq,
-                elapsed_ms,
-                ttfa_ms = first_chunk_ms.unwrap_or_else(|| u128::from(elapsed_ms)),
-                cancelled,
-                mode = if cfg.expressive_enabled {
-                    "emotional"
-                } else {
-                    "normal"
-                },
-                skin = %active_skin,
-                dsp = %master_profile.as_str(),
-                "Streamed expressive TTS audio"
-            );
-            return on_event(TtsStreamEvent::Done {
-                total_chunks: seq,
-                total_audio_secs,
-                elapsed_ms,
-                cancelled,
-            });
-        }
-
-        let stripped = strip_emotion_tags(clean);
-        let normalized = normalize_tts_text(&stripped);
-        if normalized.is_empty() {
-            return Err(TtsError::EmptyInput);
-        }
-
-        let custom = discover_custom_voices(custom_voices);
-        ensure_loaded(&mut guard, cfg, voice_params)?;
-
-        let Some(LoadedBackend::Normal { backend, .. }) = guard.as_mut() else {
-            return Err(TtsError::Backend(
-                "TTS engine failed to remain loaded".to_string(),
-            ));
+        let stream_cfg = StreamRunParams {
+            clean,
+            master_profile,
+            skin_fx,
+            utterance_turn,
+            speed,
+            stop: &stop,
+            active_stop: &self.active_stop,
         };
 
-        let (voice_key, voice_prompt) =
-            resolve_voice_prompt(cfg, active_skin, skin_default_voice, &custom);
-
-        let gen_params = generation_params_for(cfg, voice_params);
-
-        let synth_res = backend.synthesize_stream(
-            &voice_key,
-            &voice_prompt,
-            &normalized,
-            &gen_params,
-            &stop,
-            &mut |chunk_pcm, sample_rate| {
-                if stop.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
-                if first_chunk_ms.is_none() {
-                    first_chunk_ms = Some(t0.elapsed().as_millis());
-                }
-                let mastered = apply_post_synth_fx(
-                    chunk_pcm,
-                    sample_rate.get(),
-                    master_profile,
-                    skin_fx,
-                    utterance_turn.wrapping_add(seq as u64),
-                )
-                .map_err(|e| TtsError::Backend(format!("Audio FX DSP failed: {e:#}")))?;
-                let stretched = apply_speed_stretch(&mastered, speed, sample_rate)?;
-                total_samples += stretched.len();
-                let wav = encode_pcm_f32_to_wav(&stretched, sample_rate)?;
-                let wav_base64 = base64::engine::general_purpose::STANDARD.encode(wav);
-                on_event(TtsStreamEvent::Chunk {
-                    seq,
-                    sample_rate: sample_rate.get(),
-                    wav_base64,
-                })?;
-                seq += 1;
-                Ok(())
-            },
-        );
-
-        let cancelled = stop.load(Ordering::Relaxed);
-        if let Ok(mut active) = self.active_stop.lock()
-            && active.as_ref().is_some_and(|a| Arc::ptr_eq(a, &stop))
-        {
-            *active = None;
+        if let Some(pack) = ctx.expressive_pack {
+            return speak_stream_expressive(&mut guard, pack, ctx, &stream_cfg, &mut on_event);
         }
-
-        synth_res?;
-
-        let sample_rate = backend.sample_rate();
-        let total_audio_secs = total_samples as f32 / sample_rate.get() as f32;
-        let elapsed_ms = t0.elapsed().as_millis() as u64;
-        tracing::info!(
-            audio_secs = format_args!("{total_audio_secs:.2}"),
-            chunks = seq,
-            elapsed_ms,
-            ttfa_ms = first_chunk_ms.unwrap_or_else(|| u128::from(elapsed_ms)),
-            cancelled,
-            voice = %voice_key,
-            dsp = %master_profile.as_str(),
-            "Streamed TTS audio"
-        );
-
-        on_event(TtsStreamEvent::Done {
-            total_chunks: seq,
-            total_audio_secs,
-            elapsed_ms,
-            cancelled,
-        })
+        speak_stream_normal(&mut guard, ctx, &stream_cfg, &mut on_event)
     }
+}
+
+struct StreamRunParams<'a> {
+    clean: &'a str,
+    master_profile: MasterProfile,
+    skin_fx: Option<SkinFxConfig>,
+    utterance_turn: u64,
+    speed: f32,
+    stop: &'a Arc<AtomicBool>,
+    active_stop: &'a Mutex<Option<Arc<AtomicBool>>>,
+}
+
+fn speak_stream_expressive(
+    guard: &mut Option<LoadedBackend>,
+    pack: &ExpressiveVoicePackBytes,
+    ctx: &SpeakContext<'_>,
+    params: &StreamRunParams<'_>,
+    on_event: &mut (impl FnMut(TtsStreamEvent) -> Result<(), TtsError> + Send),
+) -> Result<(), TtsError> {
+    ensure_expressive_loaded(guard, pack, &ctx.cfg.quant, ctx.cfg.quantize_mimi)?;
+    let Some(LoadedBackend::Expressive(exp)) = guard.as_mut() else {
+        return Err(TtsError::Backend(
+            "Expressive TTS engine failed to remain loaded".to_string(),
+        ));
+    };
+
+    let t0 = std::time::Instant::now();
+    let sr = SampleRateHz::new_clamped(24_000);
+    let mut seq = 0usize;
+    let mut total_samples = 0usize;
+    let mut first_chunk_ms: Option<u128> = None;
+
+    let mut emit = |seg_pcm: Vec<f32>, pause_ms: usize| -> Result<(), TtsError> {
+        emit_expressive_chunk(
+            seg_pcm,
+            pause_ms,
+            sr,
+            params.speed,
+            params.stop,
+            t0,
+            &mut first_chunk_ms,
+            &mut total_samples,
+            &mut seq,
+            on_event,
+        )
+    };
+    let synth_res = if ctx.cfg.expressive_enabled {
+        synth_expressive_into(
+            exp,
+            params.clean,
+            params.master_profile,
+            params.skin_fx,
+            params.utterance_turn,
+            ctx.cfg.temperature,
+            ctx.cfg.randomize_seed,
+            params.stop,
+            &mut emit,
+        )
+    } else {
+        synth_expressive_neutral_into(
+            exp,
+            params.clean,
+            params.master_profile,
+            params.skin_fx,
+            params.utterance_turn,
+            ctx.cfg.temperature,
+            ctx.cfg.randomize_seed,
+            params.stop,
+            &mut emit,
+        )
+    };
+    let cancelled = params.stop.load(Ordering::Relaxed);
+    clear_active_stop_if_matches(params.active_stop, params.stop);
+    synth_res?;
+
+    let total_audio_secs = total_samples as f32 / sr.get() as f32;
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+    tracing::info!(
+        audio_secs = format_args!("{total_audio_secs:.2}"),
+        chunks = seq,
+        elapsed_ms,
+        ttfa_ms = first_chunk_ms.unwrap_or_else(|| u128::from(elapsed_ms)),
+        cancelled,
+        mode = if ctx.cfg.expressive_enabled {
+            "emotional"
+        } else {
+            "normal"
+        },
+        skin = %ctx.active_skin,
+        dsp = %params.master_profile.as_str(),
+        "Streamed expressive TTS audio"
+    );
+    on_event(TtsStreamEvent::Done {
+        total_chunks: seq,
+        total_audio_secs,
+        elapsed_ms,
+        cancelled,
+    })
+}
+
+fn speak_stream_normal(
+    guard: &mut Option<LoadedBackend>,
+    ctx: &SpeakContext<'_>,
+    params: &StreamRunParams<'_>,
+    on_event: &mut (impl FnMut(TtsStreamEvent) -> Result<(), TtsError> + Send),
+) -> Result<(), TtsError> {
+    let stripped = strip_emotion_tags(params.clean);
+    let normalized = normalize_tts_text(&stripped);
+    if normalized.is_empty() {
+        return Err(TtsError::EmptyInput);
+    }
+
+    let custom = discover_custom_voices(ctx.custom_voices);
+    ensure_loaded(guard, ctx.cfg, ctx.voice_params)?;
+    let Some(LoadedBackend::Normal { backend, .. }) = guard.as_mut() else {
+        return Err(TtsError::Backend(
+            "TTS engine failed to remain loaded".to_string(),
+        ));
+    };
+
+    let (voice_key, voice_prompt) =
+        resolve_voice_prompt(ctx.cfg, ctx.active_skin, ctx.skin_default_voice, &custom);
+    let gen_params = generation_params_for(ctx.cfg, ctx.voice_params);
+
+    let t0 = std::time::Instant::now();
+    let mut seq = 0usize;
+    let mut total_samples = 0usize;
+    let mut first_chunk_ms: Option<u128> = None;
+
+    let synth_res = backend.synthesize_stream(
+        &voice_key,
+        &voice_prompt,
+        &normalized,
+        &gen_params,
+        params.stop,
+        &mut |chunk_pcm, sample_rate| {
+            if params.stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            if first_chunk_ms.is_none() {
+                first_chunk_ms = Some(t0.elapsed().as_millis());
+            }
+            let mastered = apply_post_synth_fx(
+                chunk_pcm,
+                sample_rate.get(),
+                params.master_profile,
+                params.skin_fx,
+                params.utterance_turn.wrapping_add(seq as u64),
+            )
+            .map_err(|e| TtsError::Backend(format!("Audio FX DSP failed: {e:#}")))?;
+            let stretched = apply_speed_stretch(&mastered, params.speed, sample_rate)?;
+            total_samples += stretched.len();
+            let wav = encode_pcm_f32_to_wav(&stretched, sample_rate)?;
+            let wav_base64 = base64::engine::general_purpose::STANDARD.encode(wav);
+            on_event(TtsStreamEvent::Chunk {
+                seq,
+                sample_rate: sample_rate.get(),
+                wav_base64,
+            })?;
+            seq += 1;
+            Ok(())
+        },
+    );
+
+    let cancelled = params.stop.load(Ordering::Relaxed);
+    clear_active_stop_if_matches(params.active_stop, params.stop);
+    synth_res?;
+
+    let sample_rate = backend.sample_rate();
+    let total_audio_secs = total_samples as f32 / sample_rate.get() as f32;
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+    tracing::info!(
+        audio_secs = format_args!("{total_audio_secs:.2}"),
+        chunks = seq,
+        elapsed_ms,
+        ttfa_ms = first_chunk_ms.unwrap_or_else(|| u128::from(elapsed_ms)),
+        cancelled,
+        voice = %voice_key,
+        dsp = %params.master_profile.as_str(),
+        "Streamed TTS audio"
+    );
+
+    on_event(TtsStreamEvent::Done {
+        total_chunks: seq,
+        total_audio_secs,
+        elapsed_ms,
+        cancelled,
+    })
 }
 
 fn active_model_metadata(model: &str) -> (&'static str, bool, f32, f32) {
@@ -1212,10 +1242,10 @@ fn cache_key_for(cfg: &TtsConfig, voice_params: Option<&SkinVoiceParams>) -> Tts
     }
 }
 
-fn parse_normal_quant(raw: &str) -> Result<crate::pocket_tts::WeightQuant, TtsError> {
+fn parse_normal_quant(raw: &str) -> Result<WeightQuant, TtsError> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "q8" | "q8_0" | "int8" => Ok(crate::pocket_tts::WeightQuant::Q80),
-        "q4" | "q4_0" | "int4" => Ok(crate::pocket_tts::WeightQuant::Q40),
+        "" | "q8" | "q8_0" | "int8" => Ok(WeightQuant::Q80),
+        "q4" | "q4_0" | "int4" => Ok(WeightQuant::Q40),
         other => Err(TtsError::Config(format!(
             "Unsupported tts.quant '{other}' for Pocket TTS v4.0 (expected 'q8_0' or 'q4_0' GGUF)"
         ))),
@@ -1261,7 +1291,7 @@ fn ensure_loaded(
     }
 
     let backend = match quant {
-        crate::pocket_tts::WeightQuant::Q80 => {
+        WeightQuant::Q80 => {
             let m =
                 TtsModel::<xn::quantized::Q80F32>::load(config, origin, &opts).map_err(|e| {
                     TtsError::Backend(format!(
@@ -1270,7 +1300,7 @@ fn ensure_loaded(
                 })?;
             PocketBackend::Q8(m, HashMap::new())
         }
-        crate::pocket_tts::WeightQuant::Q40 => {
+        WeightQuant::Q40 => {
             let m =
                 TtsModel::<xn::quantized::Q40F32>::load(config, origin, &opts).map_err(|e| {
                     TtsError::Backend(format!(
