@@ -851,6 +851,7 @@ fn main() {
             commands::proofread::proofread_pass2_start,
             commands::proofread::proofread_pass2_cancel,
             commands::proofread::proofread_apply_file,
+            commands::proofread::proofread_clear_clipboard,
             commands::proofread::proofread_close_session,
             commands::proofread::proofread_poll_wgb_recovery,
             commands::proofread::proofread_resolve_wgb_orphan,

@@ -22,14 +22,18 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use hf_hub::progress::{DownloadEvent, FileStatus, ProgressEvent, ProgressHandler};
 use sha2::{Digest, Sha256};
+use zip::ZipArchive;
 
 use crate::config::{resolve_data_dir, resolve_repo_root};
 
+/// Zero-compression chunk archive containing `pocket_tts.zip` and all `pocket_tts-*.gguf` weights.
+pub const POCKET_TTS_BUNDLE_ASSET: &str = "pocket_tts_bundle.zip";
 const DEFAULT_GGUF_RELEASE_HOST: &str = "github.com";
 const DEFAULT_GGUF_RELEASE_REPO: &str = "Humiditron/word-gremlin";
 const DEFAULT_GGUF_RELEASE_TAG: &str = "assets-v1";
 const GGUF_ASSETS_URL_ENV: &str = "WORD_GREMLIN_TTS_ASSETS_URL";
 const GGUF_MAGIC: &[u8; 4] = b"GGUF";
+const ZIP_MAGIC: &[u8; 4] = b"PK\x03\x04";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TtsDownloadProgress {
@@ -322,7 +326,29 @@ fn gguf_release_url(asset_name: &str) -> String {
     )
 }
 
-fn stream_gguf_to_file(
+/// Parses a `pocket_tts-<checkpoint>-<q4|q8>.gguf` archive entry name into its
+/// relative path under `.word-gremlin/pocket_tts/` (`languages/<checkpoint>/model.<q>.gguf`).
+#[must_use]
+pub fn parse_release_gguf_entry_rel_path(entry_name: &str) -> Option<String> {
+    let rest = entry_name.strip_prefix("pocket_tts-")?;
+    let (ckpt, gguf_name) = if let Some(ckpt) = rest.strip_suffix("-q8.gguf") {
+        (ckpt, WeightQuant::Q80.gguf_filename())
+    } else if let Some(ckpt) = rest.strip_suffix("-q4.gguf") {
+        (ckpt, WeightQuant::Q40.gguf_filename())
+    } else {
+        return None;
+    };
+    if ckpt.is_empty()
+        || ckpt.contains('/')
+        || ckpt.contains('\\')
+        || ckpt.contains("..")
+    {
+        return None;
+    }
+    Some(format!("languages/{ckpt}/{gguf_name}"))
+}
+
+fn stream_zip_chunk_to_file(
     mut response: reqwest::blocking::Response,
     part_path: &Path,
     display_name: &str,
@@ -344,13 +370,13 @@ fn stream_gguf_to_file(
         if n == 0 {
             break;
         }
-        if header_len < GGUF_MAGIC.len() {
-            let take = (GGUF_MAGIC.len() - header_len).min(n);
+        if header_len < ZIP_MAGIC.len() {
+            let take = (ZIP_MAGIC.len() - header_len).min(n);
             header[header_len..header_len + take].copy_from_slice(&buf[..take]);
             header_len += take;
-            if header_len == GGUF_MAGIC.len() && &header != GGUF_MAGIC {
+            if header_len == ZIP_MAGIC.len() && &header != ZIP_MAGIC {
                 anyhow::bail!(
-                    "Downloaded file '{display_name}' is not a valid GGUF binary (bad magic header)"
+                    "Downloaded file '{display_name}' is not a valid ZIP archive (bad magic header)"
                 );
             }
         }
@@ -373,7 +399,7 @@ fn stream_gguf_to_file(
         }
     }
 
-    if header_len < GGUF_MAGIC.len() {
+    if header_len < ZIP_MAGIC.len() {
         anyhow::bail!("Downloaded file '{display_name}' is truncated ({downloaded} bytes)");
     }
     file.flush()
@@ -388,43 +414,110 @@ fn stream_gguf_to_file(
     Ok(())
 }
 
-fn download_gguf_streaming(url: &str, dest: &Path, display_name: &str) -> Result<()> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
+fn extract_ggufs_from_bundle_zip(zip_path: &Path, pocket_tts_root: &Path) -> Result<usize> {
+    let file = std::fs::File::open(zip_path)
+        .with_context(|| format!("cannot open {}", zip_path.display()))?;
+    let mut archive = ZipArchive::new(file)
+        .with_context(|| format!("invalid Pocket TTS bundle zip: {}", zip_path.display()))?;
+
+    let mut extracted = 0usize;
+    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
+    for idx in 0..archive.len() {
+        let mut entry = archive
+            .by_index(idx)
+            .with_context(|| format!("zip entry error at index {idx}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(rel_path) = parse_release_gguf_entry_rel_path(entry.name()) else {
+            continue;
+        };
+        let dest = pocket_tts_root.join(&rel_path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+        let part_path = dest.with_extension("gguf.part");
+        let _ = std::fs::remove_file(&part_path);
+        let extract_result = (|| -> Result<()> {
+            let mut out = std::fs::File::create(&part_path)
+                .with_context(|| format!("cannot create {}", part_path.display()))?;
+            let mut header = [0u8; 4];
+            let mut header_len = 0usize;
+            loop {
+                let n = entry.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                if header_len < GGUF_MAGIC.len() {
+                    let take = (GGUF_MAGIC.len() - header_len).min(n);
+                    header[header_len..header_len + take].copy_from_slice(&buf[..take]);
+                    header_len += take;
+                    if header_len == GGUF_MAGIC.len() && &header != GGUF_MAGIC {
+                        anyhow::bail!(
+                            "Bundle entry '{}' is not a valid GGUF binary (bad magic header)",
+                            entry.name()
+                        );
+                    }
+                }
+                out.write_all(&buf[..n])?;
+            }
+            if header_len < GGUF_MAGIC.len() {
+                anyhow::bail!("Bundle entry '{}' is truncated", entry.name());
+            }
+            out.flush()?;
+            Ok(())
+        })();
+        if let Err(err) = extract_result {
+            let _ = std::fs::remove_file(&part_path);
+            return Err(err);
+        }
+        if dest.exists() {
+            let _ = std::fs::remove_file(&dest);
+        }
+        std::fs::rename(&part_path, &dest).with_context(|| {
+            format!(
+                "failed moving {} to {}",
+                part_path.display(),
+                dest.display()
+            )
+        })?;
+        extracted += 1;
     }
+
+    Ok(extracted)
+}
+
+fn download_tts_bundle_and_extract(url: &str, pocket_tts_root: &Path) -> Result<usize> {
+    std::fs::create_dir_all(pocket_tts_root)
+        .with_context(|| format!("cannot create {}", pocket_tts_root.display()))?;
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(30))
         .build()
-        .context("cannot initialize HTTP client for Pocket TTS GGUF download")?;
+        .context("cannot initialize HTTP client for Pocket TTS bundle download")?;
     let response = client
         .get(url)
         .send()
         .and_then(reqwest::blocking::Response::error_for_status)
-        .with_context(|| format!("cannot download Pocket TTS GGUF from {url}"))?;
+        .with_context(|| format!("cannot download Pocket TTS bundle from {url}"))?;
 
-    let part_path = dest.with_extension("gguf.part");
+    let part_path = pocket_tts_root.join(".pocket_tts_bundle.zip.part");
     let _ = std::fs::remove_file(&part_path);
-    if let Err(err) = stream_gguf_to_file(response, &part_path, display_name) {
-        let _ = std::fs::remove_file(&part_path);
-        return Err(err);
-    }
-    std::fs::rename(&part_path, dest).with_context(|| {
-        format!(
-            "failed moving {} to {}",
-            part_path.display(),
-            dest.display()
-        )
-    })?;
-    Ok(())
+    let result = (|| -> Result<usize> {
+        stream_zip_chunk_to_file(response, &part_path, POCKET_TTS_BUNDLE_ASSET)?;
+        extract_ggufs_from_bundle_zip(&part_path, pocket_tts_root)
+    })();
+    let _ = std::fs::remove_file(&part_path);
+    result
 }
 
 /// Resolves the local Pocket TTS GGUF checkpoint matching `quant`, or downloads
-/// only that selected GGUF on demand into `.word-gremlin/pocket_tts/`.
+/// the full `pocket_tts_bundle.zip` chunk on demand and extracts all GGUF
+/// checkpoints into `.word-gremlin/pocket_tts/`.
 ///
 /// # Errors
 ///
-/// Returns an error if the checkpoint path is unsupported or the GGUF download
+/// Returns an error if the checkpoint path is unsupported or the chunk download
 /// fails validation or network transfer.
 pub fn ensure_gguf_model_downloaded(rel_path: &str, quant: WeightQuant) -> Result<PathBuf> {
     if let Some(existing) = resolve_bundled_pocket_tts_asset_for_quant(rel_path, quant) {
@@ -435,18 +528,25 @@ pub fn ensure_gguf_model_downloaded(rel_path: &str, quant: WeightQuant) -> Resul
         .next()
         .unwrap_or_else(|| rel_path.to_string());
     let asset_name = release_gguf_asset_name(rel_path, quant)?;
-    let dest = resolve_data_dir().join("pocket_tts").join(&gguf_rel);
-    let url = gguf_release_url(&asset_name);
+    let pocket_tts_root = resolve_data_dir().join("pocket_tts");
+    let dest = pocket_tts_root.join(&gguf_rel);
+    let url = gguf_release_url(POCKET_TTS_BUNDLE_ASSET);
     tracing::info!(
+        bundle = POCKET_TTS_BUNDLE_ASSET,
         %asset_name,
         dest = %dest.display(),
-        "Downloading Pocket TTS GGUF checkpoint on demand"
+        "Downloading Pocket TTS GGUF chunk bundle on demand"
     );
-    download_gguf_streaming(&url, &dest, &asset_name).with_context(|| {
+    let extracted = download_tts_bundle_and_extract(&url, &pocket_tts_root).with_context(|| {
         format!(
-            "Failed to fetch Pocket TTS GGUF checkpoint '{asset_name}' on demand (set {GGUF_ASSETS_URL_ENV} to override the release base URL, or place '{gguf_rel}' under .word-gremlin/pocket_tts/)"
+            "Failed to fetch Pocket TTS chunk '{POCKET_TTS_BUNDLE_ASSET}' (set {GGUF_ASSETS_URL_ENV} to override the release base URL, or place '{gguf_rel}' under .word-gremlin/pocket_tts/)"
         )
     })?;
+    if !dest.is_file() {
+        anyhow::bail!(
+            "Downloaded '{POCKET_TTS_BUNDLE_ASSET}' ({extracted} GGUF files extracted) but requested checkpoint '{asset_name}' was not present"
+        );
+    }
     Ok(dest)
 }
 
@@ -717,5 +817,70 @@ mod tests {
             "pocket_tts-english_2026-10-q4.gguf"
         );
         assert!(release_gguf_asset_name("embeddings/alba.safetensors", WeightQuant::Q80).is_err());
+    }
+
+    #[test]
+    fn parse_release_gguf_entry_maps_and_rejects_traversal() {
+        assert_eq!(
+            parse_release_gguf_entry_rel_path("pocket_tts-english_18m_refl_2026-10-q8.gguf"),
+            Some("languages/english_18m_refl_2026-10/model.q8.gguf".to_string())
+        );
+        assert_eq!(
+            parse_release_gguf_entry_rel_path("pocket_tts-english_2026-10-q4.gguf"),
+            Some("languages/english_2026-10/model.q4.gguf".to_string())
+        );
+        assert_eq!(parse_release_gguf_entry_rel_path("pocket_tts.zip"), None);
+        assert_eq!(
+            parse_release_gguf_entry_rel_path("pocket_tts-../evil-q8.gguf"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_ggufs_from_bundle_zip_unpacks_valid_and_rejects_bad_magic() {
+        use zip::CompressionMethod;
+        use zip::write::SimpleFileOptions;
+
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let bundle_zip = tmp.path().join("pocket_tts_bundle.zip");
+        {
+            let file = std::fs::File::create(&bundle_zip).expect("create bundle");
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            writer.start_file("pocket_tts.zip", opts).expect("start inner");
+            writer.write_all(b"PK\x03\x04inner").expect("write inner");
+            writer
+                .start_file("pocket_tts-english_18m_refl_2026-10-q8.gguf", opts)
+                .expect("start q8");
+            writer.write_all(b"GGUF\x03\x00\x00\x00payload").expect("write q8");
+            writer.finish().expect("finish bundle");
+        }
+
+        let out_root = tmp.path().join("pocket_tts");
+        let count = extract_ggufs_from_bundle_zip(&bundle_zip, &out_root).expect("extract bundle");
+        assert_eq!(count, 1);
+        assert_eq!(
+            std::fs::read(
+                out_root
+                    .join("languages")
+                    .join("english_18m_refl_2026-10")
+                    .join("model.q8.gguf")
+            )
+            .expect("read extracted"),
+            b"GGUF\x03\x00\x00\x00payload"
+        );
+
+        let bad_zip = tmp.path().join("bad_bundle.zip");
+        {
+            let file = std::fs::File::create(&bad_zip).expect("create bad");
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            writer
+                .start_file("pocket_tts-english_2026-10-q4.gguf", opts)
+                .expect("start bad gguf");
+            writer.write_all(b"NOT_A_GGUF").expect("write bad");
+            writer.finish().expect("finish bad");
+        }
+        assert!(extract_ggufs_from_bundle_zip(&bad_zip, &out_root).is_err());
     }
 }

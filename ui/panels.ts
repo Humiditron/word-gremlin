@@ -205,7 +205,7 @@ async function bootstrapPanels(): Promise<void> {
   const workbench = new WorkbenchShell(workbenchEl, {
     onLayoutChange: () => syncHitRegions(),
     onPositionCommit: (x, y) => {
-      void invoke("save_panel_position", { panel: "chat", x, y }).catch((err) =>
+      void invoke("save_panel_position", { panelId: "chat", x, y }).catch((err) =>
         logIpcError("save_panel_position(workbench)", err),
       );
     },
@@ -705,7 +705,7 @@ async function bootstrapPanels(): Promise<void> {
     onResizeEnd: (finalRect) => {
       workbench.setPosition(finalRect.x, finalRect.y);
       void invoke("save_panel_position", {
-        panel: "chat",
+        panelId: "chat",
         x: Math.round(finalRect.x),
         y: Math.round(finalRect.y),
       }).catch((err) => logIpcError("save_panel_position(resize)", err));

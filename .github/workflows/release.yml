@@ -51,10 +51,8 @@ jobs:
 
           gh release download $env:ASSETS_TAG `
             --dir $tmp `
-            --pattern "dict.db.zst" `
-            --pattern "lexicon.fst" `
-            --pattern "phonetic.fst" `
-            --pattern "pocket_tts.zip" `
+            --pattern "lexical.zip" `
+            --pattern "pocket_tts_bundle.zip" `
             --pattern "skins.zip" `
             --pattern "assets.sha256"
 
@@ -70,7 +68,7 @@ jobs:
             }
           }
 
-          foreach ($name in @("dict.db.zst", "lexicon.fst", "phonetic.fst", "pocket_tts.zip", "skins.zip")) {
+          foreach ($name in @("lexical.zip", "pocket_tts_bundle.zip", "skins.zip")) {
             $filePath = Join-Path $tmp $name
             if (-not (Test-Path $filePath)) {
               throw "Missing required asset '$name' from release $env:ASSETS_TAG"
@@ -86,14 +84,13 @@ jobs:
           }
 
           New-Item -ItemType Directory -Path "assets" -Force | Out-Null
-          Move-Item -Path (Join-Path $tmp "dict.db.zst") -Destination "assets/dict.db.zst" -Force
-          Move-Item -Path (Join-Path $tmp "lexicon.fst") -Destination "assets/lexicon.fst" -Force
-          Move-Item -Path (Join-Path $tmp "phonetic.fst") -Destination "assets/phonetic.fst" -Force
+          python -c "import pathlib, zipfile; z = zipfile.ZipFile(r'$tmp\lexical.zip'); z.extractall(pathlib.Path('assets')); z.close()"
+          Write-Host "Extracted lexical.zip -> assets/ (dict.db.zst, lexicon.fst, phonetic.fst)"
 
           $ttsOut = "assets/pocket_tts"
           if (Test-Path $ttsOut) { Remove-Item -Recurse -Force $ttsOut }
-          python -c "import pathlib, zipfile; z = zipfile.ZipFile(r'$tmp\pocket_tts.zip'); z.extractall(pathlib.Path('assets/pocket_tts')); z.close()"
-          Write-Host "Extracted pocket_tts.zip -> assets/pocket_tts"
+          python -c "import io, pathlib, zipfile; outer = zipfile.ZipFile(r'$tmp\pocket_tts_bundle.zip'); inner = zipfile.ZipFile(io.BytesIO(outer.read('pocket_tts.zip'))); inner.extractall(pathlib.Path('assets/pocket_tts')); inner.close(); outer.close()"
+          Write-Host "Extracted pocket_tts.zip from pocket_tts_bundle.zip -> assets/pocket_tts"
 
           $skinsOut = "assets/skins"
           if (Test-Path $skinsOut) { Remove-Item -Recurse -Force $skinsOut }

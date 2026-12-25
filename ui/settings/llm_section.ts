@@ -389,7 +389,7 @@ export class LlmSection {
     this.reasoningValEl = reasoningRow.valEl;
 
     this.tuningNoteEl = document.createElement("div");
-    this.tuningNoteEl.className = "config-status-text";
+    this.tuningNoteEl.className = "config-status-text llm-tuning-note";
     llmSec.appendChild(this.tuningNoteEl);
   }
 
@@ -626,20 +626,20 @@ export class LlmSection {
     flags: { supportsTemp: boolean; supportsTopP: boolean; supportsTopK: boolean },
   ): string {
     if (prov === "local") {
-      return `Local llama.cpp: Temp, Top-K, Top-P, Max Tokens & Think (${this.formatLocalThinkingLabel()}) active.`;
+      return `Local llama.cpp\nActive: Temp, Top-K, Top-P, Max Tokens & Think (${this.formatLocalThinkingLabel()}).`;
     }
     if (prov === "agnes") {
-      return "Agnes AI: Temp, Top-K, Top-P & Max Tokens active.";
+      return "Agnes AI\nActive: Temp, Top-K, Top-P & Max Tokens.";
     }
     if (prov === "openrouter") {
       const modelLabel = activeModel !== "" ? activeModel : "auto";
-      return `OpenRouter (${modelLabel}): ${this.formatOpenRouterParams(flags)} active.`;
+      return `OpenRouter (${modelLabel})\nActive: ${this.formatOpenRouterParams(flags)}.`;
     }
     if (!flags.supportsTemp) {
-      return `Google Gemini (${activeModel}): Temp, Top-P & Top-K omitted (deprecated on 3.6+/4.x); Max Tokens active.`;
+      return `Google Gemini (${activeModel})\nActive: Max Tokens (Temp, Top-P & Top-K deprecated on 3.6+/4.x).`;
     }
     const geminiModel = activeModel !== "" ? activeModel : "3.5-flash-lite";
-    return `Google Gemini (${geminiModel}): Temp, Top-P & Max Tokens active (Top-K unsupported; keep Temp 1.0 on 3.x).`;
+    return `Google Gemini (${geminiModel})\nActive: Temp, Top-P & Max Tokens (Top-K unsupported; keep Temp 1.0 on 3.x).`;
   }
 
   private syncProviderPanels(): void {

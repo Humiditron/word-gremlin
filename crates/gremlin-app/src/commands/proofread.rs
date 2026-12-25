@@ -115,14 +115,11 @@ pub struct ProofreadApplyRequest {
     pub force_overwrite: bool,
 }
 
-/// Opens or focuses the Proofread Review window and delivers an optional [`ProofreadLaunchPayload`].
-///
-/// # Errors
-///
-/// Returns an error if the window fails to spawn or focus.
-pub fn open_proofread_window_internal(
+/// Opens or focuses the Proofread Review window (docked or detached) with an optional [`ProofreadLaunchPayload`].
+fn open_proofread_window_mode(
     app: &AppHandle,
     payload: Option<ProofreadLaunchPayload>,
+    detached: bool,
 ) -> Result<(), String> {
     if let Some(ref launch) = payload
         && let Some(state) = app.try_state::<AppState>()
@@ -131,7 +128,7 @@ pub fn open_proofread_window_internal(
         *slot = Some(launch.clone());
     }
 
-    if let Some(panels_win) = app.get_webview_window("panels") {
+    if !detached && let Some(panels_win) = app.get_webview_window("panels") {
         let _ = panels_win.show();
         let _ = app.emit("proofread:open-docked", payload);
         return Ok(());
@@ -144,6 +141,18 @@ pub fn open_proofread_window_internal(
         let _ = app.emit("proofread:launch", launch);
     }
     Ok(())
+}
+
+/// Opens or focuses the Proofread Review window and delivers an optional [`ProofreadLaunchPayload`].
+///
+/// # Errors
+///
+/// Returns an error if the window fails to spawn or focus.
+pub fn open_proofread_window_internal(
+    app: &AppHandle,
+    payload: Option<ProofreadLaunchPayload>,
+) -> Result<(), String> {
+    open_proofread_window_mode(app, payload, false)
 }
 
 /// Spawns opening or focusing the Proofread Review dialog on Tauri's async runtime.
@@ -164,8 +173,9 @@ pub fn spawn_proofread_window(app: AppHandle, payload: Option<ProofreadLaunchPay
 pub async fn open_proofread_window(
     app: AppHandle,
     payload: Option<ProofreadLaunchPayload>,
+    detached: Option<bool>,
 ) -> Result<(), String> {
-    open_proofread_window_internal(&app, payload)
+    open_proofread_window_mode(&app, payload, detached.unwrap_or(false))
 }
 
 /// Consumes any pending [`ProofreadLaunchPayload`] staged before the Proofread window mounted.
@@ -669,6 +679,20 @@ pub async fn proofread_apply_file(
         let _ = tokio::task::spawn_blocking(move || synthesize_ctrl_v(hwnd)).await;
     }
     Ok(text)
+}
+
+/// Clears the system clipboard while suppressing the clipboard watcher so Proofread Studio's
+/// Clear action never triggers a hot-fix popup.
+///
+/// # Errors
+///
+/// Returns an error if writing the empty string to the system clipboard fails.
+#[tauri::command]
+pub fn proofread_clear_clipboard(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .clipboard
+        .apply_fix("")
+        .map_err(|err| err.to_string())
 }
 
 /// Closes the active Proofread Review session: cancels Pass 2, cleans up any staged `.wgb`,

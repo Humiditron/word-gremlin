@@ -285,11 +285,11 @@ export class ConfigDrawer {
       {
         id: "connections",
         label: "Connections",
-        subtitle: "MCP tool servers, web access, local weather, and Pandora radio daemon.",
+        subtitle: "Local weather, Pandora radio daemon, and MCP tool servers.",
         sections: () => [
-          this.mcpSection.details,
           this.weatherSection.details,
           this.radioSection.details,
+          this.mcpSection.details,
         ],
       },
       {
@@ -480,24 +480,12 @@ export class ConfigDrawer {
     const footerActions = document.createElement("div");
     footerActions.className = "about-footer-actions";
 
-    const benchBtn = document.createElement("button");
-    benchBtn.type = "button";
-    benchBtn.className = "wg-btn wg-btn-ghost";
-    benchBtn.title = "Open runtime TTS, Ranker & LLM benchmarks";
-    benchBtn.appendChild(Icons.bench(12));
-    benchBtn.appendChild(document.createTextNode("Benchmarks"));
-    benchBtn.onclick = () => {
-      this.hideAbout();
-      this.handlers.onOpenBench?.();
-    };
-
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
     doneBtn.className = "wg-btn wg-btn-primary";
     doneBtn.textContent = "Close";
     doneBtn.onclick = () => this.hideAbout();
 
-    footerActions.appendChild(benchBtn);
     footerActions.appendChild(doneBtn);
     footer.appendChild(note);
     footer.appendChild(footerActions);

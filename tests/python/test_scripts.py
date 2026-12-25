@@ -136,25 +136,35 @@ def test_stage_ci_assets_creates_archives_and_checksums(tmp_path: Path) -> None:
     rows = pack_ci_assets.stage_ci_assets(assets_dir, out_dir, quantize=False)
     names = [name for name, _digest, _size in rows]
     assert names == [
-        "dict.db.zst",
-        "lexicon.fst",
-        "phonetic.fst",
-        "pocket_tts.zip",
+        pack_ci_assets.LEXICAL_CHUNK_ZIP,
+        pack_ci_assets.POCKET_TTS_BUNDLE_ZIP,
         "skins.zip",
-        *expected_ggufs,
     ]
 
     sums_lines = (out_dir / "assets.sha256").read_text(encoding="utf-8").splitlines()
-    assert len(sums_lines) == 5 + len(expected_ggufs)
-    with zipfile.ZipFile(out_dir / "pocket_tts.zip") as zf:
-        tts_names = zf.namelist()
-        assert not any(n.endswith((".gguf", "model.safetensors")) for n in tts_names)
+    assert len(sums_lines) == 3
+
+    with zipfile.ZipFile(out_dir / pack_ci_assets.LEXICAL_CHUNK_ZIP) as zf:
+        assert zf.namelist() == ["dict.db.zst", "lexicon.fst", "phonetic.fst"]
+        assert all(info.compress_type == zipfile.ZIP_STORED for info in zf.infolist())
+
+    with zipfile.ZipFile(out_dir / pack_ci_assets.POCKET_TTS_BUNDLE_ZIP) as zf:
+        assert zf.namelist() == ["pocket_tts.zip", *expected_ggufs]
+        assert all(info.compress_type == zipfile.ZIP_STORED for info in zf.infolist())
+        import io
+
+        with zipfile.ZipFile(io.BytesIO(zf.read("pocket_tts.zip"))) as inner:
+            tts_names = inner.namelist()
+            assert not any(
+                n.endswith((".gguf", "model.safetensors")) for n in tts_names
+            )
+
     with zipfile.ZipFile(out_dir / "skins.zip") as zf:
         assert zf.namelist() == ["gremlin.wgs"]
 
 
 def test_stage_ci_assets_includes_decision_models_and_onnx_dll(tmp_path: Path) -> None:
-    """Verify stage_ci_assets stages onnxruntime-win-x64.dll and decision-<id>.zip when present."""
+    """Verify stage_ci_assets bundles decision-<id>.zip inside zero-compression decision_models.zip."""
     assets_dir = tmp_path / "assets"
     tts_dir = assets_dir / "pocket_tts"
     skins_dir = assets_dir / "skins"
@@ -190,10 +200,15 @@ def test_stage_ci_assets_includes_decision_models_and_onnx_dll(tmp_path: Path) -
     names = [name for name, _digest, _size in rows]
     assert "onnxruntime.dll" not in names
     assert "onnxruntime-win-x64.dll" not in names
-    assert "decision-safedecide-140m.zip" in names
+    assert pack_ci_assets.DECISION_MODELS_CHUNK_ZIP in names
 
-    with zipfile.ZipFile(out_dir / "decision-safedecide-140m.zip") as zf:
-        assert sorted(zf.namelist()) == ["model.onnx", "tokenizer.json"]
+    with zipfile.ZipFile(out_dir / pack_ci_assets.DECISION_MODELS_CHUNK_ZIP) as outer:
+        assert outer.namelist() == ["decision-safedecide-140m.zip"]
+        assert all(info.compress_type == zipfile.ZIP_STORED for info in outer.infolist())
+        import io
+
+        with zipfile.ZipFile(io.BytesIO(outer.read("decision-safedecide-140m.zip"))) as inner:
+            assert sorted(inner.namelist()) == ["model.onnx", "tokenizer.json"]
 
 
 def test_fetch_decision_assets_syncs_models(tmp_path: Path) -> None:

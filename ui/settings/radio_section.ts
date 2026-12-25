@@ -12,8 +12,6 @@ export class RadioSection {
   private passEl!: HTMLInputElement;
   private stationEl!: HTMLInputElement;
   private saveBtn!: HTMLButtonElement;
-  private relaunchBtn!: HTMLButtonElement;
-  private stopBtn!: HTMLButtonElement;
   private runningBadgeEl!: HTMLSpanElement;
   private statusEl!: HTMLDivElement;
   private currentSettings: RadioSettings | null = null;
@@ -54,13 +52,9 @@ export class RadioSection {
     if (settings.running) {
       this.runningBadgeEl.textContent = "● Running";
       this.runningBadgeEl.style.color = "var(--gremlin-accent)";
-      this.relaunchBtn.textContent = "↻ Relaunch";
-      this.stopBtn.disabled = false;
     } else {
       this.runningBadgeEl.textContent = "○ Stopped";
       this.runningBadgeEl.style.color = "";
-      this.relaunchBtn.textContent = "▶ Launch";
-      this.stopBtn.disabled = true;
     }
 
     this.statusEl.textContent =
@@ -112,78 +106,37 @@ export class RadioSection {
 
     const saveRow = document.createElement("div");
     saveRow.className = "config-row";
-    saveRow.style.gap = "6px";
-    saveRow.style.flexWrap = "wrap";
 
     this.saveBtn = document.createElement("button");
     this.saveBtn.type = "button";
     this.saveBtn.className = "gremlin-btn";
+    this.saveBtn.style.width = "100%";
+    this.saveBtn.style.flex = "1";
     this.saveBtn.textContent = "Save";
     this.saveBtn.title = "Save Radio settings & encrypt credentials to player.hash";
     this.saveBtn.onclick = async () => {
       await this.persistSettings();
     };
+    saveRow.appendChild(this.saveBtn);
+    body.appendChild(saveRow);
 
-    this.relaunchBtn = document.createElement("button");
-    this.relaunchBtn.type = "button";
-    this.relaunchBtn.className = "gremlin-btn";
-    this.relaunchBtn.textContent = "▶ Launch";
-    this.relaunchBtn.title = "Start or relaunch the background Pandora core";
-    this.relaunchBtn.onclick = async () => {
-      this.relaunchBtn.disabled = true;
-      this.statusEl.textContent = "Connecting to Pandora...";
-      try {
-        const updated = await this.handlers.onRelaunchRadio();
-        this.setRadioSettings(updated);
-        this.statusEl.textContent = updated.running
-          ? "Pandora core running"
-          : "Failed to start — check credentials";
-      } catch (err) {
-        this.statusEl.textContent = `Launch error: ${String(err)}`;
-      } finally {
-        this.relaunchBtn.disabled = false;
-        this.handlers.onLayoutChange?.();
-      }
-    };
+    const statusRow = document.createElement("div");
+    statusRow.className = "config-row";
+    statusRow.style.justifyContent = "space-between";
+    statusRow.style.gap = "8px";
 
-    this.stopBtn = document.createElement("button");
-    this.stopBtn.type = "button";
-    this.stopBtn.className = "gremlin-btn";
-    this.stopBtn.style.display = "inline-flex";
-    this.stopBtn.style.alignItems = "center";
-    this.stopBtn.style.gap = "4px";
-    this.stopBtn.appendChild(Icons.stop(9));
-    this.stopBtn.appendChild(document.createTextNode("Stop"));
-    this.stopBtn.title = "Stop the background Pandora core";
-    this.stopBtn.onclick = async () => {
-      this.stopBtn.disabled = true;
-      try {
-        const updated = await this.handlers.onStopRadio();
-        this.setRadioSettings(updated);
-        this.statusEl.textContent = "Pandora core stopped";
-      } catch (err) {
-        this.statusEl.textContent = `Stop error: ${String(err)}`;
-        this.stopBtn.disabled = false;
-      } finally {
-        this.handlers.onLayoutChange?.();
-      }
-    };
+    this.statusEl = document.createElement("div");
+    this.statusEl.className = "config-status-text";
+    this.statusEl.textContent = "Enter Pandora credentials & click Save";
 
     this.runningBadgeEl = document.createElement("span");
     this.runningBadgeEl.className = "chat-status";
     this.runningBadgeEl.textContent = "○ Stopped";
     this.runningBadgeEl.title = "Background Pandora core status";
 
-    saveRow.appendChild(this.saveBtn);
-    saveRow.appendChild(this.relaunchBtn);
-    saveRow.appendChild(this.stopBtn);
-    saveRow.appendChild(this.runningBadgeEl);
-    body.appendChild(saveRow);
-
-    this.statusEl = document.createElement("div");
-    this.statusEl.className = "config-status-text";
-    this.statusEl.textContent = "Enter Pandora credentials & click Save";
-    body.appendChild(this.statusEl);
+    statusRow.appendChild(this.statusEl);
+    statusRow.appendChild(this.runningBadgeEl);
+    body.appendChild(statusRow);
   }
 
   private async persistSettings(): Promise<void> {

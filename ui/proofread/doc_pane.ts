@@ -313,16 +313,24 @@ export class DocPane {
     const padLeft = Number.parseFloat(style.paddingLeft) || 0;
     const padRight = Number.parseFloat(style.paddingRight) || 0;
     const padTop = Number.parseFloat(style.paddingTop) || 0;
+    const padBottom = Number.parseFloat(style.paddingBottom) || 0;
     const borderTop = Number.parseFloat(style.borderTopWidth) || 0;
+    const borderBottom = Number.parseFloat(style.borderBottomWidth) || 0;
     const contentWidth = Math.max(40, this.editorEl.clientWidth - padLeft - padRight);
-    const lineHeightPx = Number.parseFloat(style.lineHeight) || 22.4;
+    const lineHeightPx = Number.parseFloat(style.lineHeight) || 20.15;
 
     this.editGutterEl.style.paddingTop = `${padTop + borderTop}px`;
+    this.editGutterEl.style.paddingBottom = `${padBottom + borderBottom}px`;
     this.measureMirrorEl.style.width = `${contentWidth}px`;
     this.measureMirrorEl.style.fontFamily = style.fontFamily;
     this.measureMirrorEl.style.fontSize = style.fontSize;
+    this.measureMirrorEl.style.fontWeight = style.fontWeight;
     this.measureMirrorEl.style.lineHeight = style.lineHeight;
     this.measureMirrorEl.style.letterSpacing = style.letterSpacing;
+    this.measureMirrorEl.style.wordSpacing = style.wordSpacing;
+    this.measureMirrorEl.style.tabSize = style.tabSize;
+    this.measureMirrorEl.style.wordBreak = style.wordBreak;
+    this.measureMirrorEl.style.overflowWrap = style.overflowWrap;
 
     this.editGutterEl.innerHTML = "";
     const count = Math.max(1, lines.length);
@@ -333,6 +341,7 @@ export class DocPane {
       const rowH = measuredH > 0 ? Math.max(lineHeightPx, measuredH) : lineHeightPx;
       const btn = this.buildGutterButton(i + 1, readStartLine);
       btn.style.height = `${rowH}px`;
+      btn.style.minHeight = "0";
       btn.style.lineHeight = `${lineHeightPx}px`;
       this.editGutterEl.appendChild(btn);
     }

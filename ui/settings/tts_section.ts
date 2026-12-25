@@ -1,4 +1,3 @@
-import { Icons } from "../icons";
 import type { TtsDownloadProgress, TtsParamOverrides, TtsStatus, TtsVoiceOption } from "../types";
 import {
   type ConfigHandlers,
@@ -46,8 +45,6 @@ export class TtsSection {
   private randomizeSeedLabelEl: HTMLLabelElement | null = null;
   private ttsVoiceSelectEl!: HTMLSelectElement;
   private ttsVoiceDescEl!: HTMLDivElement;
-  private ttsLoadBtnEl!: HTMLButtonElement;
-  private ttsTestBtnEl!: HTMLButtonElement;
   private ttsResetBtnEl!: HTMLButtonElement;
   private ttsStatusEl!: HTMLDivElement;
   private ttsProgressTrackEl!: HTMLDivElement;
@@ -287,35 +284,11 @@ export class TtsSection {
 
     const ttsBtnRow = document.createElement("div");
     ttsBtnRow.className = "config-row";
-    this.ttsLoadBtnEl = document.createElement("button");
-    this.ttsLoadBtnEl.className = "gremlin-btn";
-    this.ttsLoadBtnEl.textContent = "Load TTS Model";
-    this.ttsLoadBtnEl.onclick = async () => {
-      this.ttsLoadBtnEl.disabled = true;
-      setStatusWithSpinner(this.ttsStatusEl, "Loading / downloading active TTS model...", true);
-      try {
-        const next = await this.handlers.onWarmupTts();
-        this.setTtsStatus(next);
-      } catch (err) {
-        this.ttsStatusEl.textContent = `Error: ${String(err)}`;
-      } finally {
-        this.ttsLoadBtnEl.disabled = false;
-        hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
-      }
-    };
-    this.ttsTestBtnEl = document.createElement("button");
-    this.ttsTestBtnEl.className = "gremlin-btn";
-    this.ttsTestBtnEl.textContent = "Test";
-    this.ttsTestBtnEl.title = "Speak a test phrase";
-    this.ttsTestBtnEl.onclick = async () => {
-      try {
-        await this.handlers.onTestSpeak("Hello! Word Gremlin is ready to speak.", "settings-test");
-      } catch (err) {
-        this.ttsStatusEl.textContent = `Error: ${String(err)}`;
-      }
-    };
     this.ttsResetBtnEl = document.createElement("button");
+    this.ttsResetBtnEl.type = "button";
     this.ttsResetBtnEl.className = "gremlin-btn";
+    this.ttsResetBtnEl.style.width = "100%";
+    this.ttsResetBtnEl.style.flex = "1";
     this.ttsResetBtnEl.textContent = "Reset";
     this.ttsResetBtnEl.title = "Reset runtime voice sliders to active skin/model defaults";
     this.ttsResetBtnEl.disabled = true;
@@ -329,8 +302,6 @@ export class TtsSection {
       };
       void this.persistTtsSettings();
     };
-    ttsBtnRow.appendChild(this.ttsLoadBtnEl);
-    ttsBtnRow.appendChild(this.ttsTestBtnEl);
     ttsBtnRow.appendChild(this.ttsResetBtnEl);
     ttsSec.appendChild(ttsBtnRow);
 
@@ -346,7 +317,6 @@ export class TtsSection {
 
   public setTtsLoading(loading: boolean, message?: string): void {
     this.loading = loading;
-    this.ttsLoadBtnEl.disabled = loading;
     if (loading && message !== undefined && message !== "") {
       setStatusWithSpinner(this.ttsStatusEl, message, true);
     }
@@ -356,21 +326,7 @@ export class TtsSection {
     this.syncBusyState();
   }
 
-  public setActiveSpeakId(id: string | null): void {
-    const active = id === "settings-test";
-    this.ttsTestBtnEl.innerHTML = "";
-    if (active) {
-      this.ttsTestBtnEl.style.display = "inline-flex";
-      this.ttsTestBtnEl.style.alignItems = "center";
-      this.ttsTestBtnEl.style.gap = "4px";
-      this.ttsTestBtnEl.appendChild(Icons.stop(9));
-      this.ttsTestBtnEl.appendChild(document.createTextNode("Stop"));
-    } else {
-      this.ttsTestBtnEl.style.display = "";
-      this.ttsTestBtnEl.textContent = "Test";
-    }
-    this.ttsTestBtnEl.title = active ? "Click to stop test audio" : "Speak a test phrase";
-  }
+  public setActiveSpeakId(_id: string | null): void {}
 
   private syncExpressiveControls(status: TtsStatus): void {
     const disabled = !status.expressive_supported;
@@ -567,7 +523,6 @@ export class TtsSection {
     const hasError = status.error !== null && status.error !== undefined && status.error !== "";
     const isLoading = Boolean(status.loading) || (this.loading && !status.loaded && !hasError);
     this.loading = isLoading;
-    this.ttsLoadBtnEl.disabled = isLoading;
     this.syncBusyState();
     this.ttsEnabledInput.checked = status.enabled;
     this.ttsAutoSpeakInput.checked = status.auto_speak;

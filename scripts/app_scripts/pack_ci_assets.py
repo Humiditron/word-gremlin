@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Stage static binary assets (dict.db.zst, lexicon.fst, phonetic.fst, pocket_tts.zip, skins.zip, decision models, assets.sha256) for GitHub Release hosting."""
+"""Stage static binary asset chunks (lexical.zip, pocket_tts_bundle.zip, skins.zip, decision_models.zip, assets.sha256) for GitHub Release hosting."""
 
 __all__ = [
     "DECISION_BUNDLE_ALLOWED_NAMES",
+    "DECISION_MODELS_CHUNK_ZIP",
     "DECISION_MODELS_DIR_NAME",
     "DECISION_MODEL_IDS",
     "GGUF_CHECKPOINTS",
     "GGUF_QUANT_TARGETS",
+    "LEXICAL_CHUNK_ZIP",
+    "POCKET_TTS_BUNDLE_ZIP",
     "REQUIRED_TTS_FILES",
     "ZSTD_MAGIC",
     "ensure_pocket_tts_ggufs",
@@ -14,6 +17,7 @@ __all__ = [
     "pack_decision_model_zip",
     "pack_pocket_tts_zip",
     "pack_skins_zip",
+    "pack_stored_chunk_zip",
     "sha256_file",
     "stage_ci_assets",
     "stage_decision_assets",
@@ -26,6 +30,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -53,6 +58,9 @@ DECISION_BUNDLE_ALLOWED_NAMES = frozenset(
     {"model.onnx", "encoder.onnx", "scorer.onnx", "tokenizer.json", "config.json"}
 )
 MIN_ONNX_FILE_BYTES = 64
+LEXICAL_CHUNK_ZIP = "lexical.zip"
+POCKET_TTS_BUNDLE_ZIP = "pocket_tts_bundle.zip"
+DECISION_MODELS_CHUNK_ZIP = "decision_models.zip"
 
 
 def sha256_file(path: Path) -> str:
@@ -414,20 +422,57 @@ def stage_decision_assets(decision_dir: Path, out_dir: Path) -> list[Path]:
     return staged
 
 
-def stage_ci_assets(
-    assets_dir: Path,
-    out_dir: Path,
-    *,
-    quantize: bool = True,
-    force_quantize: bool = False,
-) -> list[tuple[str, str, int]]:
-    """Stage ``dict.db.zst``, ``lexicon.fst``, ``phonetic.fst``, ``pocket_tts.zip``, ``skins.zip``, optional decision models, and ``assets.sha256``."""
+def pack_stored_chunk_zip(
+    entries: list[tuple[Path, str]],
+    dst_zip: Path,
+) -> Path:
+    """Pack pre-compressed or binary asset files into a zero-compression (ZIP_STORED) chunk archive.
+
+    Args:
+        entries: Sequence of ``(source_path, archive_entry_name)`` pairs to store.
+        dst_zip: Output ZIP path to write atomically.
+
+    Returns:
+        The written ``dst_zip`` path.
+
+    Raises:
+        ValueError: If ``entries`` is empty.
+        FileNotFoundError: If any source file does not exist.
+    """
+    if not entries:
+        raise ValueError(f"Cannot create empty stored chunk archive: {dst_zip}")
+
+    for src_path, _arcname in entries:
+        if not src_path.is_file():
+            raise FileNotFoundError(f"Missing chunk member: {src_path}")
+
+    tmp_zip = dst_zip.with_name(f".{dst_zip.name}.tmp")
+    tmp_zip.unlink(missing_ok=True)
+    try:
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+            for src_path, arcname in entries:
+                zf.write(src_path, arcname=arcname)
+        tmp_zip.replace(dst_zip)
+    except BaseException:
+        tmp_zip.unlink(missing_ok=True)
+        raise
+    return dst_zip
+
+
+def _cleanup_legacy_loose_assets(out_dir: Path) -> None:
+    """Remove superseded loose asset files left over from older release layouts."""
+    for name in ("dict.db.zst", "lexicon.fst", "phonetic.fst", "pocket_tts.zip"):
+        (out_dir / name).unlink(missing_ok=True)
+    for pattern in ("pocket_tts-*.gguf", "decision-*.zip"):
+        for stale in out_dir.glob(pattern):
+            stale.unlink(missing_ok=True)
+
+
+def _validate_lexical_sources(assets_dir: Path) -> tuple[Path, Path, Path]:
+    """Verify ``dict.db.zst``, ``lexicon.fst``, and ``phonetic.fst`` exist and are valid."""
     src_zst = assets_dir / "dict.db.zst"
     src_fst = assets_dir / "lexicon.fst"
     src_phon = assets_dir / "phonetic.fst"
-    src_tts = assets_dir / "pocket_tts"
-    src_skins = assets_dir / "skins"
-
     if not src_zst.is_file():
         raise FileNotFoundError(
             f"Missing {src_zst}. Run package_release.py once or compress assets/dict.db with zstd -19."
@@ -439,38 +484,13 @@ def stage_ci_assets(
         raise FileNotFoundError(f"Missing {src_fst}.")
     if not src_phon.is_file():
         raise FileNotFoundError(f"Missing {src_phon}.")
+    return src_zst, src_fst, src_phon
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    dst_zst = out_dir / "dict.db.zst"
-    dst_fst = out_dir / "lexicon.fst"
-    dst_phon = out_dir / "phonetic.fst"
-    dst_tts = out_dir / "pocket_tts.zip"
-    dst_skins = out_dir / "skins.zip"
 
-    shutil.copy2(src_zst, dst_zst)
-    shutil.copy2(src_fst, dst_fst)
-    shutil.copy2(src_phon, dst_phon)
-    pack_pocket_tts_zip(
-        src_tts,
-        dst_tts,
-        quantize=quantize,
-        force_quantize=force_quantize,
-    )
-    staged_ggufs = stage_standalone_tts_ggufs(src_tts, out_dir)
-    pack_skins_zip(src_skins, dst_skins)
-    staged_decision = stage_decision_assets(
-        assets_dir / DECISION_MODELS_DIR_NAME, out_dir
-    )
-
-    staged = (
-        dst_zst,
-        dst_fst,
-        dst_phon,
-        dst_tts,
-        dst_skins,
-        *staged_ggufs,
-        *staged_decision,
-    )
+def _write_sha256_manifest(
+    staged: list[Path], out_dir: Path
+) -> list[tuple[str, str, int]]:
+    """Compute SHA-256 digests for ``staged`` artifacts and write ``assets.sha256``."""
     manifest_rows: list[tuple[str, str, int]] = []
     lines: list[str] = []
     for artifact in staged:
@@ -478,17 +498,79 @@ def stage_ci_assets(
         size = artifact.stat().st_size
         manifest_rows.append((artifact.name, digest, size))
         lines.append(f"{digest}  {artifact.name}")
-
-    sums_path = out_dir / "assets.sha256"
-    sums_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out_dir / "assets.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return manifest_rows
+
+
+def stage_ci_assets(
+    assets_dir: Path,
+    out_dir: Path,
+    *,
+    quantize: bool = True,
+    force_quantize: bool = False,
+) -> list[tuple[str, str, int]]:
+    """Stage zero-compression release chunks (``lexical.zip``, ``pocket_tts_bundle.zip``, ``skins.zip``, optional ``decision_models.zip``) and ``assets.sha256``."""
+    src_zst, src_fst, src_phon = _validate_lexical_sources(assets_dir)
+    src_tts = assets_dir / "pocket_tts"
+    src_skins = assets_dir / "skins"
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dst_lexical = out_dir / LEXICAL_CHUNK_ZIP
+    dst_tts_bundle = out_dir / POCKET_TTS_BUNDLE_ZIP
+    dst_skins = out_dir / "skins.zip"
+    dst_decision_chunk = out_dir / DECISION_MODELS_CHUNK_ZIP
+
+    pack_stored_chunk_zip(
+        [
+            (src_zst, "dict.db.zst"),
+            (src_fst, "lexicon.fst"),
+            (src_phon, "phonetic.fst"),
+        ],
+        dst_lexical,
+    )
+    staged: list[Path] = [dst_lexical]
+
+    with tempfile.TemporaryDirectory(prefix=".wg-stage-", dir=out_dir) as tmp_name:
+        tmp_dir = Path(tmp_name)
+        tmp_tts_zip = tmp_dir / "pocket_tts.zip"
+        pack_pocket_tts_zip(
+            src_tts,
+            tmp_tts_zip,
+            quantize=quantize,
+            force_quantize=force_quantize,
+        )
+        staged_ggufs = stage_standalone_tts_ggufs(src_tts, tmp_dir)
+        tts_entries: list[tuple[Path, str]] = [
+            (tmp_tts_zip, "pocket_tts.zip"),
+            *((path, path.name) for path in staged_ggufs),
+        ]
+        pack_stored_chunk_zip(tts_entries, dst_tts_bundle)
+        staged.append(dst_tts_bundle)
+
+        pack_skins_zip(src_skins, dst_skins)
+        staged.append(dst_skins)
+
+        staged_decision = stage_decision_assets(
+            assets_dir / DECISION_MODELS_DIR_NAME, tmp_dir
+        )
+        if staged_decision:
+            pack_stored_chunk_zip(
+                [(path, path.name) for path in staged_decision],
+                dst_decision_chunk,
+            )
+            staged.append(dst_decision_chunk)
+        else:
+            dst_decision_chunk.unlink(missing_ok=True)
+
+    _cleanup_legacy_loose_assets(out_dir)
+    return _write_sha256_manifest(staged, out_dir)
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Stage static CI release assets (dict.db.zst, lexicon.fst, phonetic.fst, "
-            "pocket_tts.zip, skins.zip, assets.sha256)."
+            "Stage static CI release asset chunks (lexical.zip, pocket_tts_bundle.zip, "
+            "skins.zip, optional decision_models.zip, assets.sha256)."
         )
     )
     parser.add_argument(

@@ -211,6 +211,14 @@ export class ProofreadWidget implements PanelWidget {
     recheckBtn.title = "Reload settings and re-run Tier 1 + Smart Ranking on current text";
     recheckBtn.onclick = () => void this.rerunPipeline();
 
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "wg-btn wg-btn-ghost";
+    clearBtn.appendChild(Icons.trash(12));
+    clearBtn.appendChild(document.createTextNode("Clear"));
+    clearBtn.title = "Clear both the Proofread editor and system clipboard";
+    clearBtn.onclick = () => void this.clearEditorAndClipboard();
+
     this.telemetryEl = document.createElement("span");
     this.telemetryEl.className = "wg-pr-telemetry";
     this.telemetryEl.setAttribute("role", "status");
@@ -221,6 +229,7 @@ export class ProofreadWidget implements PanelWidget {
     tbLeft.appendChild(openBtn);
     tbLeft.appendChild(pasteBtn);
     tbLeft.appendChild(recheckBtn);
+    tbLeft.appendChild(clearBtn);
     tbLeft.appendChild(this.telemetryEl);
     tbLeft.appendChild(this.fileInputEl);
 
@@ -682,6 +691,44 @@ export class ProofreadWidget implements PanelWidget {
     } catch (err) {
       this.showError(`Clipboard read failed: ${String(err)}`);
     }
+  }
+
+  private async clearEditorAndClipboard(): Promise<void> {
+    this.clearError();
+    if (this.pass2Running) {
+      this.pass2Running = false;
+      void invoke("proofread_pass2_cancel").catch((err) =>
+        logIpcError("proofread_pass2_cancel", err),
+      );
+    }
+    try {
+      await invoke("proofread_clear_clipboard");
+    } catch (err) {
+      logIpcError("proofread_clear_clipboard", err);
+      try {
+        await navigator.clipboard.writeText("");
+      } catch {
+        this.showError(`Failed to clear clipboard: ${String(err)}`);
+      }
+    }
+    this.source = "empty";
+    this.filePath = null;
+    this.text = "";
+    this.report = null;
+    this.overrides.clear();
+    this.decisions.clear();
+    this.undoStack = [];
+    this.activeIssueId = null;
+    this.filterCategory = "all";
+    this.searchQuery = "";
+    this.wgbStaged = false;
+    this.smartRankSummary = null;
+    this.readStartLine = 1;
+    this.smartBadgeEl.textContent = "";
+    this.smartBadgeEl.classList.add("hidden");
+    this.hideProgress();
+    this.ctx?.setBusy(false);
+    this.render();
   }
 
   private async runPass1(): Promise<void> {

@@ -48,8 +48,8 @@ export class DiffBubble {
       if (!this.dragging) {
         return;
       }
-      const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 460;
-      const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 200;
+      const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 368;
+      const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 170;
       const prevLeft = this.pinnedPos ? this.pinnedPos[0] : this.dragOrigLeft;
       const prevTop = this.pinnedPos ? this.pinnedPos[1] : this.dragOrigTop;
       let nextLeft = Math.round(
@@ -157,8 +157,8 @@ export class DiffBubble {
   }
 
   public anchorTo(mascotX: number, mascotY: number, stackAboveRect?: DOMRect | null): void {
-    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 460;
-    const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 200;
+    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 368;
+    const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 170;
     const maxLeft = Math.max(8, window.innerWidth - w - 8);
     const maxTop = Math.max(8, window.innerHeight - h - 8);
 

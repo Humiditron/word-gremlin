@@ -33,6 +33,8 @@ use crate::proofread::pass2::CancelToken;
 
 /// Reserved model ID for user-imported local ONNX bundles.
 pub const CUSTOM_MODEL_ID: &str = "custom";
+/// Zero-compression chunk archive containing all `decision-*.zip` bundles on `assets-v1`.
+pub const DECISION_MODELS_BUNDLE_ASSET: &str = "decision_models.zip";
 const DEFAULT_DECISION_RELEASE_HOST: &str = "github.com";
 const DEFAULT_DECISION_RELEASE_REPO: &str = "Humiditron/word-gremlin";
 const DEFAULT_DECISION_RELEASE_TAG: &str = "assets-v1";
@@ -320,10 +322,20 @@ pub fn decision_assets_base_url() -> String {
     )
 }
 
-/// Returns the canonical `assets-v1` ZIP archive filename for `model_id`.
+/// Returns the canonical inner ZIP archive filename for `model_id` inside `decision_models.zip`.
 #[must_use]
 pub fn decision_bundle_asset_name(model_id: &str) -> String {
     format!("decision-{model_id}.zip")
+}
+
+/// Returns the `assets-v1` download URL for the consolidated `decision_models.zip` chunk.
+#[must_use]
+pub fn decision_models_bundle_release_url() -> String {
+    format!(
+        "{}/{}",
+        decision_assets_base_url(),
+        DECISION_MODELS_BUNDLE_ASSET
+    )
 }
 
 /// Returns the `assets-v1` download URL for `model_id`'s pre-packaged ZIP bundle.
@@ -337,7 +349,8 @@ pub fn decision_bundle_release_url(model_id: &str) -> String {
 }
 
 /// Downloads and validates a cataloged decision model into `<models_root>/<model_id>/`
-/// exclusively from the GitHub `assets-v1` release (`decision-<id>.zip`), streaming
+/// by pulling the consolidated `decision_models.zip` chunk from the GitHub `assets-v1`
+/// release and extracting all bundled decision models into `models_root`, streaming
 /// throttled progress updates via `on_progress`.
 ///
 /// # Returns
@@ -367,7 +380,7 @@ where
         .build()
         .map_err(|err| DecisionInstallError::Http(err.to_string()))?;
 
-    download_release_bundle(&client, spec.id, &target_dir, cancel, &mut on_progress).await?;
+    download_release_bundle(&client, spec.id, models_root, cancel, &mut on_progress).await?;
 
     on_progress(DecisionDownloadProgress {
         model_id: spec.id.to_string(),
@@ -393,7 +406,7 @@ where
 async fn download_release_bundle<F>(
     client: &Client,
     model_id: &str,
-    target_dir: &Path,
+    models_root: &Path,
     cancel: &CancelToken,
     on_progress: &mut F,
 ) -> Result<(), DecisionInstallError>
@@ -403,8 +416,8 @@ where
     if cancel.is_cancelled() {
         return Err(DecisionInstallError::Cancelled);
     }
-    let url = decision_bundle_release_url(model_id);
-    let zip_name = decision_bundle_asset_name(model_id);
+    fs::create_dir_all(models_root)?;
+    let url = decision_models_bundle_release_url();
     let resp = client
         .get(&url)
         .send()
@@ -418,18 +431,85 @@ where
         )));
     }
 
-    let zip_part = target_dir.join(".bundle.zip.part");
+    let zip_part = models_root.join(".decision_models.zip.part");
     let mut guard = PartFileGuard::new(zip_part.clone());
     let meta = StreamMeta {
         dest: &zip_part,
         model_id,
-        file_name: &zip_name,
+        file_name: DECISION_MODELS_BUNDLE_ASSET,
     };
     stream_response_to_file(resp, &meta, cancel, on_progress).await?;
-    extract_decision_bundle_zip(&zip_part, target_dir)?;
+    extract_decision_models_chunk_zip(&zip_part, models_root)?;
     let _ = fs::remove_file(&zip_part);
     guard.defuse();
     Ok(())
+}
+
+fn extract_decision_models_chunk_zip(
+    chunk_zip_path: &Path,
+    models_root: &Path,
+) -> Result<Vec<String>, DecisionInstallError> {
+    let file = File::open(chunk_zip_path)?;
+    let mut archive = ZipArchive::new(file).map_err(|err| {
+        DecisionInstallError::InvalidBundle(format!("invalid decision_models.zip chunk: {err}"))
+    })?;
+
+    let mut extracted_ids = Vec::new();
+    for idx in 0..archive.len() {
+        let mut entry = archive.by_index(idx).map_err(|err| {
+            DecisionInstallError::InvalidBundle(format!("zip entry error: {err}"))
+        })?;
+        if entry.is_dir() {
+            continue;
+        }
+        let enclosed = entry.enclosed_name().ok_or_else(|| {
+            DecisionInstallError::InvalidBundle(format!(
+                "unsafe path in decision_models.zip: {}",
+                entry.name()
+            ))
+        })?;
+        let mut components = enclosed.components();
+        let Some(Component::Normal(file_name)) = components.next() else {
+            return Err(DecisionInstallError::InvalidBundle(format!(
+                "unexpected path in decision_models.zip: {}",
+                entry.name()
+            )));
+        };
+        if components.next().is_some() {
+            return Err(DecisionInstallError::InvalidBundle(format!(
+                "nested path not allowed in decision_models.zip: {}",
+                entry.name()
+            )));
+        }
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        let Some(model_id) = name_str
+            .strip_prefix("decision-")
+            .and_then(|rest| rest.strip_suffix(".zip"))
+        else {
+            continue;
+        };
+        let model_dir = model_dir_for(models_root, model_id)?;
+        fs::create_dir_all(&model_dir)?;
+        let nested_part = model_dir.join(".bundle.zip.part");
+        let mut guard = PartFileGuard::new(nested_part.clone());
+        let mut out = File::create(&nested_part)?;
+        std::io::copy(&mut entry, &mut out)?;
+        out.flush()?;
+        drop(out);
+        extract_decision_bundle_zip(&nested_part, &model_dir)?;
+        let _ = fs::remove_file(&nested_part);
+        guard.defuse();
+        extracted_ids.push(model_id.to_string());
+    }
+
+    if extracted_ids.is_empty() {
+        return Err(DecisionInstallError::InvalidBundle(
+            "decision_models.zip contained no decision-<id>.zip bundles".to_string(),
+        ));
+    }
+    Ok(extracted_ids)
 }
 
 fn extract_decision_bundle_zip(
@@ -977,6 +1057,7 @@ mod tests {
             decision_bundle_asset_name("safedecide-140m"),
             "decision-safedecide-140m.zip"
         );
+        assert!(decision_models_bundle_release_url().ends_with("/decision_models.zip"));
         assert!(decision_bundle_release_url("bekko-68m").ends_with("/decision-bekko-68m.zip"));
         assert!(
             decision_bundle_release_url("decima-small").ends_with("/decision-decima-small.zip")
@@ -985,6 +1066,7 @@ mod tests {
 
     #[test]
     fn extract_decision_bundle_zip_unpacks_valid_and_rejects_traversal() {
+        use zip::CompressionMethod;
         use zip::write::SimpleFileOptions;
 
         let tmp = TempDir::new().expect("tempdir");
@@ -1013,6 +1095,26 @@ mod tests {
         extract_decision_bundle_zip(&valid_zip, &out_dir).expect("extract valid");
         assert!(validate_onnx_bundle(&out_dir).is_ok());
         assert!(!out_dir.join("README.md").exists());
+
+        // Pack into a zero-compression outer decision_models.zip chunk and verify full unpack.
+        let chunk_zip = tmp.path().join("decision_models.zip");
+        {
+            let file = File::create(&chunk_zip).expect("create chunk zip");
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            writer
+                .start_file("decision-safedecide-140m.zip", opts)
+                .expect("start inner");
+            writer
+                .write_all(&fs::read(&valid_zip).expect("read valid zip"))
+                .expect("write inner");
+            writer.finish().expect("finish chunk zip");
+        }
+        let models_root = tmp.path().join("models_root");
+        let ids = extract_decision_models_chunk_zip(&chunk_zip, &models_root)
+            .expect("extract chunk");
+        assert_eq!(ids, vec!["safedecide-140m".to_string()]);
+        assert!(validate_onnx_bundle(&models_root.join("safedecide-140m")).is_ok());
 
         let bad_zip = tmp.path().join("bad.zip");
         {
