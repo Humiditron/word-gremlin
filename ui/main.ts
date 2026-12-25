@@ -5,7 +5,12 @@ import { SpriteAnimator } from "./animator";
 import { DiffBubble } from "./bubble";
 import { fireAndLog, logIpcError } from "./ipc_errors";
 import { DisposableBag } from "./lifecycle";
-import { applyThemeColorVars, clearThemeColorVars } from "./theme_color";
+import {
+  applyThemeColorVars,
+  applyWindowEffects,
+  clearThemeColorVars,
+  glowHueToHex,
+} from "./theme_color";
 import type {
   HitRect,
   LexicalReport,
@@ -50,9 +55,18 @@ async function bootstrap(): Promise<void> {
     saturation: 78,
     value: 90,
     cycle_seconds: 20,
+    border_glow_enabled: false,
+    border_glow_custom: false,
+    border_glow_hue: 199,
+    border_glow_cycle: false,
+    border_glow_cycle_seconds: 20,
+    transparency_enabled: false,
+    window_opacity: 85,
   };
   let liveCycleHue = 199;
   let hueCycleTimer: number | null = null;
+  let liveGlowHue = 199;
+  let glowCycleTimer: number | null = null;
   let radioSquelchEnabled = true;
   let squelchedByTts = false;
   let audioCtx: AudioContext | null = null;
@@ -398,6 +412,47 @@ async function bootstrap(): Promise<void> {
       window.clearInterval(hueCycleTimer);
       hueCycleTimer = null;
     }
+    if (glowCycleTimer !== null) {
+      window.clearInterval(glowCycleTimer);
+      glowCycleTimer = null;
+    }
+  };
+
+  const applyWindowGlowAndTransparency = () => {
+    const glowCustomActive = themeColor.border_glow_enabled && themeColor.border_glow_custom;
+    if (glowCustomActive && themeColor.border_glow_cycle) {
+      const rawGlowCycle =
+        themeColor.border_glow_cycle_seconds > 0 ? themeColor.border_glow_cycle_seconds : 20;
+      const glowCycleSecs = Math.max(10, Math.min(600, rawGlowCycle));
+      const glowStepMs = Math.max(50, Math.round((glowCycleSecs * 1000) / 360));
+      const glowHueStep = Math.max(1, Math.round((360 * glowStepMs) / (glowCycleSecs * 1000)));
+      liveGlowHue = ((Math.round(themeColor.border_glow_hue) % 360) + 360) % 360;
+      applyWindowEffects({
+        borderGlowEnabled: true,
+        borderGlowColor: glowHueToHex(liveGlowHue),
+        transparencyEnabled: themeColor.transparency_enabled,
+        windowOpacity: themeColor.window_opacity,
+      });
+      glowCycleTimer = window.setInterval(() => {
+        if (mascotHidden || bubbleEl.classList.contains("hidden")) {
+          return;
+        }
+        liveGlowHue = (liveGlowHue + glowHueStep) % 360;
+        applyWindowEffects({
+          borderGlowEnabled: true,
+          borderGlowColor: glowHueToHex(liveGlowHue),
+          transparencyEnabled: themeColor.transparency_enabled,
+          windowOpacity: themeColor.window_opacity,
+        });
+      }, glowStepMs);
+      return;
+    }
+    applyWindowEffects({
+      borderGlowEnabled: themeColor.border_glow_enabled,
+      borderGlowColor: glowCustomActive ? glowHueToHex(themeColor.border_glow_hue) : null,
+      transparencyEnabled: themeColor.transparency_enabled,
+      windowOpacity: themeColor.window_opacity,
+    });
   };
 
   const applyThemeColorMode = () => {
@@ -422,6 +477,7 @@ async function bootstrap(): Promise<void> {
     } else {
       clearThemeColorVars();
     }
+    applyWindowGlowAndTransparency();
   };
 
   const reanchorBubble = () => {

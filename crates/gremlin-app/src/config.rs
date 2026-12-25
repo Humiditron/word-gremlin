@@ -148,13 +148,6 @@ impl HueDegrees {
     }
 
     /// Returns the underlying degree value.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Validated HueDegrees accessor for config/test callers"
-        )
-    )]
     #[must_use]
     pub const fn get(self) -> u16 {
         self.0
@@ -178,13 +171,6 @@ impl SaturationPercent {
     }
 
     /// Returns the underlying percentage.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Validated SaturationPercent accessor for config/test callers"
-        )
-    )]
     #[must_use]
     pub const fn get(self) -> u8 {
         self.0
@@ -210,13 +196,31 @@ impl ValuePercent {
     }
 
     /// Returns the underlying percentage.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Validated ValuePercent accessor for config/test callers"
-        )
-    )]
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// Validated window opacity percentage (`35..=100`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WindowOpacityPercent(u8);
+
+impl WindowOpacityPercent {
+    /// Clamps `opacity` to `35..=100` so the window remains readable.
+    #[must_use]
+    pub const fn new(opacity: u8) -> Self {
+        if opacity < 35 {
+            Self(35)
+        } else if opacity > 100 {
+            Self(100)
+        } else {
+            Self(opacity)
+        }
+    }
+
+    /// Returns the underlying opacity percentage.
     #[must_use]
     pub const fn get(self) -> u8 {
         self.0
@@ -242,13 +246,6 @@ impl CycleSeconds {
     }
 
     /// Returns the underlying seconds value.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Validated CycleSeconds accessor for config/test callers"
-        )
-    )]
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
@@ -320,6 +317,10 @@ const fn default_theme_cycle_seconds() -> CycleSeconds {
     CycleSeconds::new(20)
 }
 
+const fn default_window_opacity() -> WindowOpacityPercent {
+    WindowOpacityPercent::new(85)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThemeColorConfig {
     #[serde(default)]
@@ -334,6 +335,20 @@ pub struct ThemeColorConfig {
     pub value: ValuePercent,
     #[serde(default = "default_theme_cycle_seconds")]
     pub cycle_seconds: CycleSeconds,
+    #[serde(default)]
+    pub border_glow_enabled: bool,
+    #[serde(default)]
+    pub border_glow_custom: bool,
+    #[serde(default = "default_theme_hue")]
+    pub border_glow_hue: HueDegrees,
+    #[serde(default)]
+    pub border_glow_cycle: bool,
+    #[serde(default = "default_theme_cycle_seconds")]
+    pub border_glow_cycle_seconds: CycleSeconds,
+    #[serde(default)]
+    pub transparency_enabled: bool,
+    #[serde(default = "default_window_opacity")]
+    pub window_opacity: WindowOpacityPercent,
 }
 
 impl Default for ThemeColorConfig {
@@ -345,6 +360,13 @@ impl Default for ThemeColorConfig {
             saturation: default_theme_saturation(),
             value: default_theme_value(),
             cycle_seconds: default_theme_cycle_seconds(),
+            border_glow_enabled: false,
+            border_glow_custom: false,
+            border_glow_hue: default_theme_hue(),
+            border_glow_cycle: false,
+            border_glow_cycle_seconds: default_theme_cycle_seconds(),
+            transparency_enabled: false,
+            window_opacity: default_window_opacity(),
         }
     }
 }

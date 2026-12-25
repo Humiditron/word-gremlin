@@ -66,6 +66,8 @@ export class WorkbenchShell {
   private radioHideTimer: number | null = null;
   private radioPinned = false;
   private radioActive = false;
+  private radioHovered = false;
+  private radioLaunchPending = false;
 
   private readonly llmDotEl: HTMLElement;
   private readonly llmLabelEl: HTMLElement;
@@ -206,9 +208,13 @@ export class WorkbenchShell {
   }
 
   public setRadioState(active: boolean, playing: boolean, trackLabel?: string): void {
+    const wasActive = this.radioActive;
     this.radioActive = active;
     if (!active) {
       this.hideRadioPopoverImmediate();
+    } else if (!wasActive && (this.radioLaunchPending || this.radioHovered)) {
+      this.radioLaunchPending = false;
+      this.showRadioPopover();
     }
     this.radioTileBtn.classList.toggle("active", active);
     this.radioTileBtn.classList.toggle("playing", playing);
@@ -473,8 +479,14 @@ export class WorkbenchShell {
     radioPopoverEl.setAttribute("role", "region");
     radioPopoverEl.setAttribute("aria-label", "Pandora Radio Controls");
 
-    radioTileBtn.addEventListener("mouseenter", () => this.showRadioPopover());
-    radioTileBtn.addEventListener("mouseleave", () => this.scheduleRadioPopoverHide());
+    radioTileBtn.addEventListener("mouseenter", () => {
+      this.radioHovered = true;
+      this.showRadioPopover();
+    });
+    radioTileBtn.addEventListener("mouseleave", () => {
+      this.radioHovered = false;
+      this.scheduleRadioPopoverHide();
+    });
     radioTileBtn.onclick = () => {
       if (this.radioActive) {
         this.radioPinned = !this.radioPinned;
@@ -483,6 +495,8 @@ export class WorkbenchShell {
         } else {
           this.hideRadioPopoverImmediate();
         }
+      } else {
+        this.radioLaunchPending = true;
       }
       this.handlers.onRadioToggle?.();
     };

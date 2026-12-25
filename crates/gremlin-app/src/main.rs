@@ -844,7 +844,6 @@ fn main() {
             commands::proofread::proofread_list_decision_models,
             commands::proofread::proofread_smart_rank,
             commands::proofread::proofread_set_smart_ranking,
-            commands::proofread::proofread_download_decision_model,
             commands::proofread::proofread_import_decision_model,
             commands::proofread::proofread_pass2_start,
             commands::proofread::proofread_pass2_cancel,

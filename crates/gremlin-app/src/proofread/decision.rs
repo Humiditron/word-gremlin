@@ -34,10 +34,10 @@ const SAFEDECIDE_TEMP_CHOICE: f32 = 1.113_461_2;
 const SAFEDECIDE_TEMP_NOUL: f32 = 1.100_643_2;
 const DECIMA_TEMP: f32 = 0.936;
 const DECIMA_STATE_MAX_TOKENS: usize = 512;
-const DECIMA_OPTION_MAX_TOKENS: usize = 64;
+const DECIMA_OPTION_MAX_TOKENS: usize = 128;
 const DECIMA_OPTION_CACHE_CAP: usize = 256;
 const CROSS_ENCODER_MAX_TOKENS: usize = 512;
-const PILL_CONTEXT_WINDOW_CHARS: usize = 120;
+const MAX_SENTENCE_SIDE_BYTES: usize = 480;
 const MAX_RANKED_ALTERNATIVES: usize = 4;
 
 /// Recoverable errors returned by Tier 1.5 ONNX decision backends.
@@ -1318,23 +1318,42 @@ fn build_pill_rerank_request(
     issue: &ProofreadIssue,
     threshold: f32,
 ) -> DecisionRequest {
-    let context = extract_context_window(text, issue.start_byte, issue.end_byte);
+    let (sent_start, sent_end) = extract_sentence_span(text, issue.start_byte, issue.end_byte);
+    let sentence = text.get(sent_start..sent_end).unwrap_or("").trim();
+    let rel_start = issue.start_byte.saturating_sub(sent_start);
+    let rel_end = issue.end_byte.saturating_sub(sent_start);
+    let raw_slice = text.get(sent_start..sent_end).unwrap_or("");
     let options = issue
         .alternatives
         .iter()
         .take(MAX_RANKED_ALTERNATIVES)
         .enumerate()
-        .map(|(idx, alt)| DecisionOption {
-            id: format!("alt_{idx}"),
-            label: alt.clone(),
-            description: Some(format!("Replace '{}' with '{}'", issue.original, alt)),
+        .map(|(idx, alt)| {
+            let candidate_sentence = if rel_start <= rel_end
+                && rel_end <= raw_slice.len()
+                && raw_slice.is_char_boundary(rel_start)
+                && raw_slice.is_char_boundary(rel_end)
+            {
+                let mut s = String::with_capacity(raw_slice.len() + alt.len());
+                s.push_str(&raw_slice[..rel_start]);
+                s.push_str(alt);
+                s.push_str(&raw_slice[rel_end..]);
+                s.trim().to_string()
+            } else {
+                format!("Replace '{}' with '{}'", issue.original, alt)
+            };
+            DecisionOption {
+                id: format!("alt_{idx}"),
+                label: alt.clone(),
+                description: Some(candidate_sentence),
+            }
         })
         .collect();
 
     DecisionRequest {
-        state: context,
+        state: sentence.to_string(),
         question: format!(
-            "Which replacement best fits '{}' in this context?",
+            "Choose the most natural, grammatically correct sentence replacing '{}' in context.",
             issue.original
         ),
         options,
@@ -1343,21 +1362,56 @@ fn build_pill_rerank_request(
     }
 }
 
-fn extract_context_window(text: &str, start_byte: usize, end_byte: usize) -> String {
-    let clamped_start = start_byte.min(text.len());
-    let clamped_end = end_byte.min(text.len());
+fn extract_sentence_span(text: &str, start_byte: usize, end_byte: usize) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let clamped_start = start_byte.min(len);
+    let clamped_end = end_byte.min(len);
 
-    let mut win_start = clamped_start.saturating_sub(PILL_CONTEXT_WINDOW_CHARS);
-    while win_start > 0 && !text.is_char_boundary(win_start) {
-        win_start -= 1;
+    let min_start = clamped_start.saturating_sub(MAX_SENTENCE_SIDE_BYTES);
+    let mut sent_start = min_start;
+    let mut idx = clamped_start;
+    while idx > min_start {
+        idx -= 1;
+        if bytes[idx] == b'\n' && idx > 0 && bytes[idx - 1] == b'\n' {
+            sent_start = idx + 1;
+            break;
+        }
+        if matches!(bytes[idx], b'.' | b'!' | b'?')
+            && bytes.get(idx + 1).is_some_and(u8::is_ascii_whitespace)
+        {
+            sent_start = idx + 1;
+            break;
+        }
+    }
+    while sent_start < clamped_start && !text.is_char_boundary(sent_start) {
+        sent_start += 1;
+    }
+    while sent_start < clamped_start && bytes[sent_start].is_ascii_whitespace() {
+        sent_start += 1;
     }
 
-    let mut win_end = (clamped_end + PILL_CONTEXT_WINDOW_CHARS).min(text.len());
-    while win_end < text.len() && !text.is_char_boundary(win_end) {
-        win_end += 1;
+    let max_end = (clamped_end + MAX_SENTENCE_SIDE_BYTES).min(len);
+    let mut sent_end = max_end;
+    let mut fwd = clamped_end;
+    while fwd < max_end {
+        if bytes[fwd] == b'\n' && bytes.get(fwd + 1) == Some(&b'\n') {
+            sent_end = fwd;
+            break;
+        }
+        if matches!(bytes[fwd], b'.' | b'!' | b'?')
+            && (fwd + 1 == len || bytes.get(fwd + 1).is_some_and(u8::is_ascii_whitespace))
+        {
+            sent_end = fwd + 1;
+            break;
+        }
+        fwd += 1;
+    }
+    while sent_end > clamped_end && !text.is_char_boundary(sent_end) {
+        sent_end -= 1;
     }
 
-    text.get(win_start..win_end).unwrap_or("").to_string()
+    (sent_start, sent_end)
 }
 
 fn reorder_alternatives(alternatives: &[String], scores: &[f32]) -> Vec<String> {
@@ -1605,5 +1659,45 @@ mod tests {
             apply_smart_ranking(text, &mut report, &backend, &ctx, |_| {}).expect("cancelled");
         assert_eq!(applied, 0);
         assert_eq!(report.issues[0].origin, IssueOrigin::Tier1);
+    }
+
+    #[test]
+    fn pill_rerank_request_uses_full_sentence_and_substituted_candidates() {
+        let text = "Intro sentence here. Yesterday, my colleage and I tried to accommodate an unexpected client who arrived at our separate downtown office without an appointment. Next sentence follows.";
+        let target = "colleage";
+        let start = text.find(target).expect("target offset");
+        let end = start + target.len();
+        let issue = ProofreadIssue {
+            id: 0,
+            block_id: 0,
+            start_byte: start,
+            end_byte: end,
+            original: target.to_string(),
+            suggestion: "collage".to_string(),
+            alternatives: vec!["collage".to_string(), "colleague".to_string()],
+            category: "spelling".to_string(),
+            message: "Unknown word".to_string(),
+            origin: IssueOrigin::Tier1,
+            rank_note: None,
+        };
+
+        let req = build_pill_rerank_request(text, &issue, 0.70);
+        assert_eq!(
+            req.state,
+            "Yesterday, my colleage and I tried to accommodate an unexpected client who arrived at our separate downtown office without an appointment."
+        );
+        assert_eq!(req.options.len(), 2);
+        assert_eq!(
+            req.options[0].description.as_deref(),
+            Some(
+                "Yesterday, my collage and I tried to accommodate an unexpected client who arrived at our separate downtown office without an appointment."
+            )
+        );
+        assert_eq!(
+            req.options[1].description.as_deref(),
+            Some(
+                "Yesterday, my colleague and I tried to accommodate an unexpected client who arrived at our separate downtown office without an appointment."
+            )
+        );
     }
 }

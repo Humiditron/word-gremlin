@@ -62,8 +62,22 @@ body {
   outline-offset: 1px;
 }
 
+button:focus:not(:focus-visible),
+a:focus:not(:focus-visible),
+summary:focus:not(:focus-visible) {
+  outline: none;
+}
+
+input:focus,
+input:focus-visible,
+select:focus,
+select:focus-visible,
+textarea:focus,
+textarea:focus-visible {
+  outline: none;
+}
+
 :where(input, select, textarea):focus-visible {
-  outline-color: transparent;
   border-color: var(--wb-accent-border, color-mix(in srgb, var(--gremlin-accent) 55%, transparent));
 }
 
@@ -1434,7 +1448,7 @@ input[type="range"]:hover::-webkit-slider-thumb {
 
 .theme-slider-row {
   display: grid;
-  grid-template-columns: 34px 1fr 42px;
+  grid-template-columns: 52px 1fr 44px;
   align-items: center;
   gap: 6px;
   font-size: 11px;

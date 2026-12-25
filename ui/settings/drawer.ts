@@ -261,8 +261,12 @@ export class ConfigDrawer {
       {
         id: "theme",
         label: "Theme & Colors",
-        subtitle: "HSV hue cycle and custom accent palette overrides.",
-        sections: () => [this.themeSection.details],
+        subtitle: "Accent palette, window border glow, and transparency effects.",
+        sections: () => [
+          this.themeSection.details,
+          this.themeSection.glowDetails,
+          this.themeSection.transparencyDetails,
+        ],
       },
       {
         id: "models",

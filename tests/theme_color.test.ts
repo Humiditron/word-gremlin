@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   applyThemeColorVars,
+  applyWindowEffects,
   clearThemeColorVars,
   deriveThemePalette,
+  glowHueToHex,
   hsvToHex,
 } from "../ui/theme_color.ts";
 
@@ -70,6 +72,75 @@ describe("theme_color", () => {
         assert.equal(props.size, 5);
 
         clearThemeColorVars();
+        assert.equal(props.size, 0);
+      } finally {
+        if (prevDoc === undefined) {
+          delete (globalThis as { document?: unknown }).document;
+        } else {
+          (globalThis as { document?: unknown }).document = prevDoc;
+        }
+      }
+    });
+  });
+
+  describe("applyWindowEffects / glowHueToHex", () => {
+    it("toggles border glow and window transparency attributes and CSS vars", () => {
+      const props = new Map<string, string>();
+      const attrs = new Map<string, string>();
+      const prevDoc = (globalThis as { document?: unknown }).document;
+      (globalThis as { document?: unknown }).document = {
+        documentElement: {
+          setAttribute(name: string, val: string) {
+            attrs.set(name, val);
+          },
+          removeAttribute(name: string) {
+            attrs.delete(name);
+          },
+          style: {
+            setProperty(name: string, val: string) {
+              props.set(name, val);
+            },
+            removeProperty(name: string) {
+              props.delete(name);
+            },
+          },
+        },
+      };
+
+      try {
+        const cyan = glowHueToHex(199);
+        assert.match(cyan, HEX_RE);
+
+        applyWindowEffects({
+          borderGlowEnabled: true,
+          borderGlowColor: cyan,
+          transparencyEnabled: true,
+          windowOpacity: 72,
+        });
+        assert.equal(attrs.get("data-border-glow"), "on");
+        assert.equal(props.get("--wb-glow-color"), cyan);
+        assert.equal(attrs.get("data-window-transparency"), "on");
+        assert.equal(props.get("--wb-window-alpha"), "72%");
+
+        // Solid theme-matched glow clears custom override and clamps low opacity to 35%
+        applyWindowEffects({
+          borderGlowEnabled: true,
+          borderGlowColor: null,
+          transparencyEnabled: true,
+          windowOpacity: 10,
+        });
+        assert.equal(attrs.get("data-border-glow"), "on");
+        assert.equal(props.has("--wb-glow-color"), false);
+        assert.equal(props.get("--wb-window-alpha"), "35%");
+
+        applyWindowEffects({
+          borderGlowEnabled: false,
+          borderGlowColor: null,
+          transparencyEnabled: false,
+          windowOpacity: 85,
+        });
+        assert.equal(attrs.has("data-border-glow"), false);
+        assert.equal(attrs.has("data-window-transparency"), false);
         assert.equal(props.size, 0);
       } finally {
         if (prevDoc === undefined) {

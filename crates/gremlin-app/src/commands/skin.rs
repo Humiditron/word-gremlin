@@ -18,6 +18,7 @@ use tauri::State;
 use crate::AppState;
 use crate::config::{
     CycleSeconds, HueDegrees, MascotPosition, SaturationPercent, ThemeColorConfig, ValuePercent,
+    WindowOpacityPercent,
 };
 use crate::skins::{LoadedSkin, SkinPreview};
 
@@ -222,33 +223,30 @@ pub fn get_theme_color(state: State<'_, AppState>) -> Result<ThemeColorConfig, S
     Ok(cfg.theme_color.clone())
 }
 
-/// Normalizes and persists HSV theme color and hue-cycle settings.
+/// Normalizes and persists HSV theme color, border glow, and window transparency settings.
 ///
 /// # Errors
 ///
 /// Returns an error if the config mutex is poisoned or saving config fails.
 #[tauri::command]
-#[expect(
-    clippy::too_many_arguments,
-    clippy::fn_params_excessive_bools,
-    reason = "Tauri IPC command arguments match flat frontend invoke payload"
-)]
 pub async fn save_theme_color(
     state: State<'_, AppState>,
-    hue_cycle: bool,
-    custom_enabled: bool,
-    hue: u16,
-    saturation: u8,
-    value: u8,
-    cycle_seconds: u32,
+    settings: ThemeColorConfig,
 ) -> Result<ThemeColorConfig, String> {
     let next = ThemeColorConfig {
-        hue_cycle,
-        custom_enabled,
-        hue: HueDegrees::new(hue),
-        saturation: SaturationPercent::new(saturation),
-        value: ValuePercent::new(value),
-        cycle_seconds: CycleSeconds::new(cycle_seconds),
+        hue_cycle: settings.hue_cycle,
+        custom_enabled: settings.custom_enabled,
+        hue: HueDegrees::new(settings.hue.get()),
+        saturation: SaturationPercent::new(settings.saturation.get()),
+        value: ValuePercent::new(settings.value.get()),
+        cycle_seconds: CycleSeconds::new(settings.cycle_seconds.get()),
+        border_glow_enabled: settings.border_glow_enabled,
+        border_glow_custom: settings.border_glow_custom,
+        border_glow_hue: HueDegrees::new(settings.border_glow_hue.get()),
+        border_glow_cycle: settings.border_glow_cycle,
+        border_glow_cycle_seconds: CycleSeconds::new(settings.border_glow_cycle_seconds.get()),
+        transparency_enabled: settings.transparency_enabled,
+        window_opacity: WindowOpacityPercent::new(settings.window_opacity.get()),
     };
     let snapshot = {
         let mut cfg = state

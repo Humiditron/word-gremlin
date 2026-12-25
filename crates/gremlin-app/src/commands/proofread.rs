@@ -373,13 +373,16 @@ pub async fn proofread_smart_rank(
 }
 
 /// Updates Tier 1.5 Smart Ranking settings, deterministically unloading ONNX memory when
-/// disabled and eagerly reloading the selected model when enabled and installed on disk.
+/// disabled, auto-fetching the ONNX Runtime and `decision_models.zip` bundle when enabled
+/// and not yet installed on disk, and eagerly loading the selected decision model.
 ///
 /// # Errors
 ///
-/// Returns an error if the config mutex is poisoned or loading an installed decision model fails.
+/// Returns an error if the config mutex is poisoned, auto-fetching fails, or loading the
+/// decision model fails.
 #[tauri::command]
 pub async fn proofread_set_smart_ranking(
+    app: AppHandle,
     state: State<'_, AppState>,
     config: SmartRankingConfig,
 ) -> Result<SmartRankingConfig, String> {
@@ -403,12 +406,38 @@ pub async fn proofread_set_smart_ranking(
         return Ok(saved);
     }
 
-    let proofread = Arc::clone(&state.proofread);
     let model_id = saved.model_id.clone();
     let kind = resolve_model_kind(&model_id);
     let models_root = decision_models_root(&resolve_data_dir());
     let model_dir = model_dir_for(&models_root, &model_id).ok();
 
+    let ort_ready = resolve_onnx_runtime_dll_path().is_some();
+    let bundle_ready = model_dir
+        .as_ref()
+        .is_some_and(|dir| validate_onnx_bundle(dir).is_ok());
+
+    if !ort_ready || (model_id != "custom" && !bundle_ready) {
+        let ort_dir = resolve_onnx_runtime_dir();
+        let cancel = CancelToken::new();
+
+        if !ort_ready {
+            ensure_onnx_runtime_installed(&ort_dir, &cancel, |progress| {
+                let _ = app.emit("proofread:model-download-progress", progress);
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+        }
+
+        if model_id != "custom" && !bundle_ready {
+            download_decision_model(&models_root, &model_id, &cancel, |progress| {
+                let _ = app.emit("proofread:model-download-progress", progress);
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+        }
+    }
+
+    let proofread = Arc::clone(&state.proofread);
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         let mut session = proofread
             .lock()
@@ -422,7 +451,7 @@ pub async fn proofread_set_smart_ranking(
         if validate_onnx_bundle(&dir).is_err() {
             tracing::info!(
                 %model_id,
-                "Tier 1.5 Smart Ranking enabled, but model bundle is not downloaded yet"
+                "Tier 1.5 Smart Ranking enabled, but model bundle is not available on disk"
             );
             return Ok(());
         }
@@ -437,47 +466,6 @@ pub async fn proofread_set_smart_ranking(
     .map_err(|err| format!("Smart Ranking reload worker join error: {err}"))??;
 
     Ok(saved)
-}
-
-/// Downloads a cataloged Tier 1.5 ONNX decision model asynchronously, streaming
-/// `proofread:model-download-progress` events.
-///
-/// # Errors
-///
-/// Returns an error if the download, checksum verification, or bundle validation fails.
-#[tauri::command]
-pub async fn proofread_download_decision_model(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    model_id: String,
-) -> Result<DecisionModelStatus, String> {
-    let models_root = decision_models_root(&resolve_data_dir());
-    let ort_dir = resolve_onnx_runtime_dir();
-    let cancel = CancelToken::new();
-
-    ensure_onnx_runtime_installed(&ort_dir, &cancel, |progress| {
-        let _ = app.emit("proofread:model-download-progress", progress);
-    })
-    .await
-    .map_err(|err| err.to_string())?;
-
-    download_decision_model(&models_root, &model_id, &cancel, |progress| {
-        let _ = app.emit("proofread:model-download-progress", progress);
-    })
-    .await
-    .map_err(|err| err.to_string())?;
-
-    let active_id = {
-        let cfg = state
-            .config
-            .lock()
-            .map_err(|_| "Config lock poisoned".to_string())?;
-        cfg.proofread.smart_ranking.model_id.clone()
-    };
-    list_decision_models(&models_root, &active_id)
-        .into_iter()
-        .find(|row| row.id == model_id)
-        .ok_or_else(|| format!("Downloaded model '{model_id}' not found in catalog"))
 }
 
 /// Validates and imports a local `.onnx` + `tokenizer.json` bundle into `models/decision/custom/`.

@@ -39,7 +39,6 @@ export class ProofreadSection {
 
   private smartEnabledToggle!: HTMLInputElement;
   private modelSelectEl!: HTMLSelectElement;
-  private fetchBtnEl!: HTMLButtonElement;
   private statusEl!: HTMLDivElement;
   private progressTrackEl!: HTMLDivElement;
   private progressFillEl!: HTMLDivElement;
@@ -183,7 +182,6 @@ export class ProofreadSection {
     this.modelSelectEl.style.flex = "1";
     this.modelSelectEl.style.minWidth = "0";
     this.modelSelectEl.onchange = () => {
-      this.syncFetchButton();
       if (!this.config) {
         return;
       }
@@ -193,21 +191,14 @@ export class ProofreadSection {
       });
     };
 
-    this.fetchBtnEl = document.createElement("button");
-    this.fetchBtnEl.type = "button";
-    this.fetchBtnEl.className = "wg-btn";
-    this.fetchBtnEl.textContent = "Fetch";
-    this.fetchBtnEl.onclick = () => void this.downloadSelectedModel();
-
     modelRow.appendChild(modelLbl);
     modelRow.appendChild(this.modelSelectEl);
-    modelRow.appendChild(this.fetchBtnEl);
     sec.appendChild(modelRow);
 
     this.statusEl = document.createElement("div");
     this.statusEl.className = "config-status-text";
     this.statusEl.textContent =
-      "Select a decision model to auto-fetch or upload a local ONNX bundle.";
+      "Enabling Smart Ranking auto-downloads all bundled decision models and loads the selected model.";
     const bar = makeProgressBar();
     this.progressTrackEl = bar.trackEl;
     this.progressFillEl = bar.fillEl;
@@ -265,23 +256,11 @@ export class ProofreadSection {
     for (const m of this.models) {
       const opt = document.createElement("option");
       opt.value = m.id;
-      const prefix = m.downloaded ? "[ready] " : "[fetch] ";
+      const prefix = m.downloaded ? "[ready] " : "[auto] ";
       opt.textContent = `${prefix}${m.label} (${m.size_hint})`;
       this.modelSelectEl.appendChild(opt);
     }
     this.modelSelectEl.value = this.config.smart_ranking.model_id;
-    this.syncFetchButton();
-  }
-
-  private syncFetchButton(): void {
-    const selected = this.models.find((m) => m.id === this.modelSelectEl.value);
-    if (!selected || selected.custom) {
-      this.fetchBtnEl.disabled = true;
-      this.fetchBtnEl.textContent = selected?.downloaded === true ? "Ready" : "Import";
-      return;
-    }
-    this.fetchBtnEl.disabled = false;
-    this.fetchBtnEl.textContent = selected.downloaded ? "Re-fetch" : "Fetch";
   }
 
   private async saveConfig(next: ProofreadConfig): Promise<void> {
@@ -300,7 +279,12 @@ export class ProofreadSection {
     } else if (selected?.downloaded === true) {
       setStatusWithSpinner(this.statusEl, `Loading ${selected.label}...`, true);
     } else {
-      this.statusEl.textContent = `Selected ${selected?.label ?? next.model_id} (click Fetch to download).`;
+      setStatusWithSpinner(
+        this.statusEl,
+        `Downloading decision models & loading ${selected?.label ?? next.model_id}...`,
+        true,
+      );
+      setProgressBar(this.progressTrackEl, this.progressFillEl, null);
     }
     this.smartEnabledToggle.disabled = true;
     this.modelSelectEl.disabled = true;
@@ -311,43 +295,22 @@ export class ProofreadSection {
       if (this.config) {
         this.config = { ...this.config, smart_ranking: saved };
       }
+      hideProgressBar(this.progressTrackEl, this.progressFillEl);
+      this.models = await invoke<DecisionModelStatus[]>("proofread_list_decision_models");
       this.syncUi();
+      const activeModel = this.models.find((m) => m.id === saved.model_id);
       if (!saved.enabled) {
         this.statusEl.textContent = "Smart Ranking off (model unloaded, 0 B RAM).";
-      } else if (selected?.downloaded === true) {
-        this.statusEl.textContent = `Loaded ${selected.label} (active).`;
       } else {
-        this.statusEl.textContent = `Smart Ranking on — click Fetch to download ${selected?.label ?? saved.model_id}.`;
+        this.statusEl.textContent = `Loaded ${activeModel?.label ?? saved.model_id} (active).`;
       }
     } catch (err) {
+      hideProgressBar(this.progressTrackEl, this.progressFillEl);
       this.statusEl.textContent = `Smart Ranking update failed: ${String(err)}`;
       this.syncUi();
     } finally {
       this.smartEnabledToggle.disabled = false;
       this.modelSelectEl.disabled = false;
-    }
-  }
-
-  private async downloadSelectedModel(): Promise<void> {
-    const modelId = this.modelSelectEl.value;
-    if (modelId === "" || modelId === "custom") {
-      return;
-    }
-    this.fetchBtnEl.disabled = true;
-    setStatusWithSpinner(this.statusEl, `Downloading ${modelId}...`, true);
-    setProgressBar(this.progressTrackEl, this.progressFillEl, null);
-    try {
-      const updated = await invoke<DecisionModelStatus>("proofread_download_decision_model", {
-        modelId,
-      });
-      this.statusEl.textContent = `Ready: ${updated.label}`;
-      hideProgressBar(this.progressTrackEl, this.progressFillEl);
-      await this.refresh();
-    } catch (err) {
-      this.statusEl.textContent = `Download error: ${String(err)}`;
-      hideProgressBar(this.progressTrackEl, this.progressFillEl);
-    } finally {
-      this.syncFetchButton();
     }
   }
 

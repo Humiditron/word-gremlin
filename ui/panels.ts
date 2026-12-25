@@ -9,7 +9,12 @@ import { ProofreadWidget } from "./proofread/proofread_widget";
 import type { ProofreadLaunchPayload } from "./proofread/types";
 import { BenchWidget } from "./settings/bench_widget";
 import { ConfigDrawer } from "./settings/drawer";
-import { applyThemeColorVars, clearThemeColorVars } from "./theme_color";
+import {
+  applyThemeColorVars,
+  applyWindowEffects,
+  clearThemeColorVars,
+  glowHueToHex,
+} from "./theme_color";
 import type {
   ChatReply,
   ExternalBadge,
@@ -108,9 +113,18 @@ async function bootstrapPanels(): Promise<void> {
     saturation: 78,
     value: 90,
     cycle_seconds: 20,
+    border_glow_enabled: false,
+    border_glow_custom: false,
+    border_glow_hue: 199,
+    border_glow_cycle: false,
+    border_glow_cycle_seconds: 20,
+    transparency_enabled: false,
+    window_opacity: 85,
   };
   let liveCycleHue = 199;
   let hueCycleTimer: number | null = null;
+  let liveGlowHue = 199;
+  let glowCycleTimer: number | null = null;
   let themeStyleEl: HTMLStyleElement | null = null;
 
   let hitSyncRaf: number | null = null;
@@ -237,6 +251,47 @@ async function bootstrapPanels(): Promise<void> {
       window.clearInterval(hueCycleTimer);
       hueCycleTimer = null;
     }
+    if (glowCycleTimer !== null) {
+      window.clearInterval(glowCycleTimer);
+      glowCycleTimer = null;
+    }
+  };
+
+  const applyWindowGlowAndTransparency = (): void => {
+    const glowCustomActive = themeColor.border_glow_enabled && themeColor.border_glow_custom;
+    if (glowCustomActive && themeColor.border_glow_cycle) {
+      const rawGlowCycle =
+        themeColor.border_glow_cycle_seconds > 0 ? themeColor.border_glow_cycle_seconds : 20;
+      const glowCycleSecs = Math.max(10, Math.min(600, rawGlowCycle));
+      const glowStepMs = Math.max(50, Math.round((glowCycleSecs * 1000) / 360));
+      const glowHueStep = Math.max(1, Math.round((360 * glowStepMs) / (glowCycleSecs * 1000)));
+      liveGlowHue = ((Math.round(themeColor.border_glow_hue) % 360) + 360) % 360;
+      applyWindowEffects({
+        borderGlowEnabled: true,
+        borderGlowColor: glowHueToHex(liveGlowHue),
+        transparencyEnabled: themeColor.transparency_enabled,
+        windowOpacity: themeColor.window_opacity,
+      });
+      glowCycleTimer = window.setInterval(() => {
+        if (mascotHidden || !workbench.isVisible() || configDrawer.isScrollingActive()) {
+          return;
+        }
+        liveGlowHue = (liveGlowHue + glowHueStep) % 360;
+        applyWindowEffects({
+          borderGlowEnabled: true,
+          borderGlowColor: glowHueToHex(liveGlowHue),
+          transparencyEnabled: themeColor.transparency_enabled,
+          windowOpacity: themeColor.window_opacity,
+        });
+      }, glowStepMs);
+      return;
+    }
+    applyWindowEffects({
+      borderGlowEnabled: themeColor.border_glow_enabled,
+      borderGlowColor: glowCustomActive ? glowHueToHex(themeColor.border_glow_hue) : null,
+      transparencyEnabled: themeColor.transparency_enabled,
+      windowOpacity: themeColor.window_opacity,
+    });
   };
 
   const applyThemeColorMode = (): void => {
@@ -262,6 +317,7 @@ async function bootstrapPanels(): Promise<void> {
     } else {
       clearThemeColorVars();
     }
+    applyWindowGlowAndTransparency();
   };
 
   const warmupTtsInBackground = async (currentStatus: TtsStatus): Promise<void> => {
@@ -556,12 +612,7 @@ async function bootstrapPanels(): Promise<void> {
         if (persist) {
           try {
             themeColor = await invoke<ThemeColorSettings>("save_theme_color", {
-              hueCycle: settings.hue_cycle,
-              customEnabled: settings.custom_enabled,
-              hue: settings.hue,
-              saturation: settings.saturation,
-              value: settings.value,
-              cycleSeconds: settings.cycle_seconds,
+              settings,
             });
             applyThemeColorMode();
             emitToMain({ type: "theme-color", themeColor });

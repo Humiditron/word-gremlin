@@ -89,3 +89,40 @@ export function clearThemeColorVars(): void {
     rootStyle.removeProperty(prop);
   }
 }
+
+export interface WindowVisualEffects {
+  borderGlowEnabled: boolean;
+  borderGlowColor: string | null;
+  transparencyEnabled: boolean;
+  windowOpacity: number;
+}
+
+export function glowHueToHex(hue: number): string {
+  return hsvToHex(hue, 86, 100);
+}
+
+export function applyWindowEffects(effects: WindowVisualEffects): void {
+  const root = document.documentElement;
+  const rootStyle = root.style;
+
+  if (effects.borderGlowEnabled) {
+    root.setAttribute("data-border-glow", "on");
+    if (effects.borderGlowColor !== null && effects.borderGlowColor !== "") {
+      rootStyle.setProperty("--wb-glow-color", effects.borderGlowColor);
+    } else {
+      rootStyle.removeProperty("--wb-glow-color");
+    }
+  } else {
+    root.removeAttribute("data-border-glow");
+    rootStyle.removeProperty("--wb-glow-color");
+  }
+
+  if (effects.transparencyEnabled) {
+    const pct = clamp(Math.round(effects.windowOpacity), 35, 100);
+    root.setAttribute("data-window-transparency", "on");
+    rootStyle.setProperty("--wb-window-alpha", `${pct}%`);
+  } else {
+    root.removeAttribute("data-window-transparency");
+    rootStyle.removeProperty("--wb-window-alpha");
+  }
+}
