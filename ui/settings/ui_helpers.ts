@@ -1,3 +1,4 @@
+import { Icons } from "../icons";
 import type {
   GeocodeCandidate,
   GremlinState,
@@ -13,6 +14,34 @@ import type {
   TtsStatus,
   WeatherSettings,
 } from "../types";
+
+/**
+ * Render status text with an optional inline profile-themed monochrome spinner.
+ *
+ * @param el - Target status container element.
+ * @param text - Status message text to display.
+ * @param spinning - Whether to prepend an animated monochrome spinner icon.
+ */
+export function setStatusWithSpinner(el: HTMLElement, text: string, spinning: boolean): void {
+  if (spinning) {
+    const existingText = el.querySelector<HTMLSpanElement>(".wg-busy-inline > .wg-busy-text");
+    if (existingText) {
+      existingText.textContent = text;
+      return;
+    }
+    el.innerHTML = "";
+    const wrap = document.createElement("span");
+    wrap.className = "wg-busy-inline";
+    wrap.appendChild(Icons.spinner(11));
+    const textEl = document.createElement("span");
+    textEl.className = "wg-busy-text";
+    textEl.textContent = text;
+    wrap.appendChild(textEl);
+    el.appendChild(wrap);
+  } else {
+    el.textContent = text;
+  }
+}
 
 export const ACTION_STATES = [
   "idle",
@@ -116,18 +145,21 @@ export interface ConfigHandlers {
 
 export function makeCollapsibleSection(
   titleText: string,
-  defaultOpen: boolean,
-  onToggle?: () => void,
+  _defaultOpen: boolean,
+  _onToggle?: () => void,
   iconEl?: SVGSVGElement,
 ): { details: HTMLDetailsElement; body: HTMLDivElement } {
   const details = document.createElement("details");
   details.className = "config-accordion";
-  details.open = defaultOpen;
+  details.open = true;
   details.addEventListener("toggle", () => {
-    onToggle?.();
+    if (!details.open) {
+      details.open = true;
+    }
   });
   const summary = document.createElement("summary");
   summary.className = "config-accordion-summary";
+  summary.tabIndex = -1;
   if (iconEl) {
     summary.appendChild(iconEl);
   }

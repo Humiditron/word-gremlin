@@ -21,6 +21,9 @@ use tauri::{
     AppHandle, Manager, PhysicalPosition, Position, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
+#[cfg(target_os = "windows")]
+use crate::win32_ffi::apply_rounded_corners;
+
 /// Maximum length for a tool-window registry identifier / Tauri window label.
 /// Keep in sync with `MAX_WIDGET_ID_LEN` / `isValidWidgetId` in `ui/tool_window.ts`.
 pub const MAX_TOOL_WINDOW_ID_LEN: usize = 32;
@@ -48,19 +51,34 @@ pub struct ToolWindowSpec {
 }
 
 /// Registered tool windows. Every `window_label` must also appear in `capabilities/default.json`.
-pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[ToolWindowSpec {
-    id: "benchmark",
-    window_label: "benchmark",
-    title: "Word Gremlin — Runtime Benchmarks",
-    inner_width: 780.0,
-    inner_height: 620.0,
-    min_width: 520.0,
-    min_height: 420.0,
-    resizable: true,
-    decorations: true,
-    transparent: false,
-    always_on_top: false,
-}];
+pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
+    ToolWindowSpec {
+        id: "benchmark",
+        window_label: "benchmark",
+        title: "Word Gremlin — Runtime Benchmarks",
+        inner_width: 780.0,
+        inner_height: 620.0,
+        min_width: 520.0,
+        min_height: 420.0,
+        resizable: true,
+        decorations: false,
+        transparent: false,
+        always_on_top: false,
+    },
+    ToolWindowSpec {
+        id: "proofread",
+        window_label: "proofread",
+        title: "Word Gremlin — Proofread Review",
+        inner_width: 1120.0,
+        inner_height: 700.0,
+        min_width: 780.0,
+        min_height: 520.0,
+        resizable: true,
+        decorations: false,
+        transparent: false,
+        always_on_top: false,
+    },
+];
 
 /// Cardinal snap edge relative to an anchor window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -536,9 +554,11 @@ pub fn detach_tool_window_bonds(label: String) -> Result<(), String> {
 }
 
 /// Opens a registered tool window, or focuses and unminimizes it if already open.
-#[tauri::command]
-pub fn open_tool_window(app: AppHandle, id: String) -> Result<(), String> {
-    let spec = find_tool_window_spec(&id)?;
+///
+/// Must be called off the Windows `WebView2` UI thread (e.g. from an `async` Tauri
+/// command or background task) to avoid `WebView2` creation deadlocks.
+pub fn open_tool_window_sync(app: &AppHandle, id: &str) -> Result<(), String> {
+    let spec = find_tool_window_spec(id)?;
 
     if let Some(existing) = app.get_webview_window(spec.window_label) {
         let _ = existing.show();
@@ -551,8 +571,8 @@ pub fn open_tool_window(app: AppHandle, id: String) -> Result<(), String> {
         "window.__WG_WIDGET_ID__ = {};",
         serde_json::to_string(spec.id).map_err(|e| e.to_string())?
     );
-    let win = WebviewWindowBuilder::new(
-        &app,
+    let mut builder = WebviewWindowBuilder::new(
+        app,
         spec.window_label,
         WebviewUrl::App("tool_window.html".into()),
     )
@@ -563,13 +583,25 @@ pub fn open_tool_window(app: AppHandle, id: String) -> Result<(), String> {
     .decorations(spec.decorations)
     .transparent(spec.transparent)
     .always_on_top(spec.always_on_top)
-    .initialization_script(&init_script)
-    .build()
-    .map_err(|e| format!("Failed to open tool window '{}': {e}", spec.id))?;
+    .initialization_script(&init_script);
+    if !spec.transparent {
+        builder = builder.background_color(tauri::window::Color(22, 20, 31, 255));
+    }
+    let win = builder
+        .build()
+        .map_err(|e| format!("Failed to open tool window '{}': {e}", spec.id))?;
+
+    #[cfg(target_os = "windows")]
+    if !spec.decorations
+        && !spec.transparent
+        && let Ok(hwnd) = win.hwnd()
+    {
+        apply_rounded_corners(hwnd.0 as isize);
+    }
 
     let app_handle = app.clone();
     let label = spec.window_label.to_string();
-    if let Some((rect, _)) = read_window_rect(&app, &label)
+    if let Some((rect, _)) = read_window_rect(app, &label)
         && let Ok(mut st) = snap_state().lock()
     {
         st.last_rects.insert(label.clone(), rect);
@@ -588,6 +620,12 @@ pub fn open_tool_window(app: AppHandle, id: String) -> Result<(), String> {
     });
 
     Ok(())
+}
+
+/// Opens a registered tool window, or focuses and unminimizes it if already open.
+#[tauri::command]
+pub async fn open_tool_window(app: AppHandle, id: String) -> Result<(), String> {
+    open_tool_window_sync(&app, &id)
 }
 
 #[cfg(test)]

@@ -20,10 +20,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arboard::Clipboard;
-use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use std::collections::HashMap;
 
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::AppState;
+use crate::commands::proofread::{ProofreadLaunchPayload, open_proofread_window_internal};
 use crate::lexical::{LexicalEngine, LexicalError, LexicalReport};
+use crate::proofread::{GraderConfig, ParagraphKind, segment_document};
 #[cfg(windows)]
 use crate::win32_ffi::GetClipboardSequenceNumber;
 
@@ -48,6 +53,15 @@ pub enum ClipboardError {
 #[derive(Debug, Clone, Serialize)]
 pub struct ClipboardFindingEvent {
     pub report: LexicalReport,
+}
+
+/// Result of inspecting a newly copied clipboard text payload.
+#[derive(Debug, Clone)]
+pub enum ClipboardPollOutcome {
+    /// Short text (`<= auto_escalate_chars`) handled by the Quick-Fix bubble.
+    Bubble(Box<LexicalReport>),
+    /// Long prose/mixed text (`> auto_escalate_chars`) escalated to the Proofread Review dialog.
+    EscalateProofread(String),
 }
 
 fn hash_text(s: &str) -> u64 {
@@ -266,10 +280,12 @@ impl ClipboardSentinel {
     /// # Errors
     ///
     /// Returns an error if the clipboard state mutex is poisoned or reading clipboard text fails.
-    pub fn poll_once(
+    pub fn poll_once_with_escalation(
         &self,
         engine: &LexicalEngine,
-    ) -> Result<Option<LexicalReport>, ClipboardError> {
+        auto_escalate_chars: usize,
+        grader_cfg: GraderConfig,
+    ) -> Result<Option<ClipboardPollOutcome>, ClipboardError> {
         let enabled = self.enabled.lock().is_ok_and(|g| *g);
         if !enabled {
             return Ok(None);
@@ -310,20 +326,70 @@ impl ClipboardSentinel {
             action
         };
 
+        if auto_escalate_chars > 0 && text.chars().count() > auto_escalate_chars {
+            let empty_overrides = HashMap::new();
+            let blocks = segment_document(
+                &text,
+                &|w| engine.contains_known_word(w),
+                grader_cfg,
+                &empty_overrides,
+            );
+            let has_prose = blocks.iter().any(|b| b.kind != ParagraphKind::Code);
+            if has_prose {
+                return Ok(Some(ClipboardPollOutcome::EscalateProofread(text)));
+            }
+            return Ok(None);
+        }
+
         let report = engine.inspect(&text)?;
         if report.skipped_as_noise {
             return Ok(None);
         }
 
-        if !report.issues.is_empty() {
-            return Ok(Some(report));
-        }
-
-        if action == CopyAction::DoubleCopy {
-            return Ok(Some(report));
+        if !report.issues.is_empty() || action == CopyAction::DoubleCopy {
+            return Ok(Some(ClipboardPollOutcome::Bubble(Box::new(report))));
         }
 
         Ok(None)
+    }
+}
+
+fn read_proofread_escalation_settings(app: &AppHandle) -> (usize, GraderConfig) {
+    if let Some(state) = app.try_state::<AppState>()
+        && let Ok(cfg) = state.config.lock()
+    {
+        return (
+            cfg.proofread.auto_escalate_chars,
+            GraderConfig {
+                code_threshold: cfg.proofread.code_threshold,
+                prose_threshold: cfg.proofread.prose_threshold,
+            },
+        );
+    }
+    (250, GraderConfig::default())
+}
+
+fn dispatch_clipboard_outcome(app: &AppHandle, outcome: ClipboardPollOutcome) {
+    match outcome {
+        ClipboardPollOutcome::Bubble(report) => {
+            if let Err(err) = app.emit(
+                "gremlin://lexical-finding",
+                ClipboardFindingEvent { report: *report },
+            ) {
+                tracing::warn!(error = %err, "Failed emitting lexical-finding event");
+            }
+        }
+        ClipboardPollOutcome::EscalateProofread(text) => {
+            let payload = ProofreadLaunchPayload {
+                source: "clipboard".to_string(),
+                text: Some(text),
+                file_path: None,
+                orphans: Vec::new(),
+            };
+            if let Err(err) = open_proofread_window_internal(app, Some(payload)) {
+                tracing::warn!(error = %err, "Failed escalating clipboard text to Proofread dialog");
+            }
+        }
     }
 }
 
@@ -530,8 +596,9 @@ pub const fn signal_clipboard_shutdown() {}
 #[cfg(windows)]
 mod win_listener {
     use super::{
-        AppHandle, Arc, AtomicBool, CLIPBOARD_LISTENER_HWND, ClipboardFindingEvent,
-        ClipboardSentinel, Emitter, LexicalEngine, Mutex, Ordering, signal_clipboard_shutdown,
+        AppHandle, Arc, AtomicBool, CLIPBOARD_LISTENER_HWND, ClipboardSentinel, LexicalEngine,
+        Mutex, Ordering, dispatch_clipboard_outcome, read_proofread_escalation_settings,
+        signal_clipboard_shutdown,
     };
     use crate::win32_ffi::{
         AddClipboardFormatListener, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -552,23 +619,23 @@ mod win_listener {
         if ctx.shutdown.load(Ordering::Relaxed) {
             return;
         }
+        let (escalate_chars, grader_cfg) = read_proofread_escalation_settings(&ctx.app);
         let Ok(eng) = ctx.engine.lock() else {
             return;
         };
-        let report = match ctx.sentinel.poll_once(&eng) {
-            Ok(Some(report)) => report,
+        let outcome = match ctx
+            .sentinel
+            .poll_once_with_escalation(&eng, escalate_chars, grader_cfg)
+        {
+            Ok(Some(outcome)) => outcome,
             Ok(None) => return,
             Err(err) => {
                 tracing::debug!(error = %err, "Clipboard inspection skipped");
                 return;
             }
         };
-        if let Err(err) = ctx.app.emit(
-            "gremlin://lexical-finding",
-            ClipboardFindingEvent { report },
-        ) {
-            tracing::warn!(error = %err, "Failed emitting lexical-finding event");
-        }
+        drop(eng);
+        dispatch_clipboard_outcome(&ctx.app, outcome);
     }
 
     unsafe extern "system" fn wnd_proc(
@@ -715,10 +782,12 @@ fn run_polling_clipboard_loop(
         if shutdown.load(Ordering::Relaxed) {
             break;
         }
+        let (escalate_chars, grader_cfg) = read_proofread_escalation_settings(app);
         let Ok(eng) = engine.lock() else {
             continue;
         };
-        let report_opt = match sentinel.poll_once(&eng) {
+        let outcome_opt = match sentinel.poll_once_with_escalation(&eng, escalate_chars, grader_cfg)
+        {
             Ok(opt) => opt,
             Err(err) => {
                 tracing::debug!(error = %err, "Clipboard poll skipped");
@@ -726,14 +795,8 @@ fn run_polling_clipboard_loop(
             }
         };
         drop(eng);
-        let Some(report) = report_opt else {
-            continue;
-        };
-        if let Err(err) = app.emit(
-            "gremlin://lexical-finding",
-            ClipboardFindingEvent { report },
-        ) {
-            tracing::warn!(error = %err, "Failed emitting lexical-finding event");
+        if let Some(outcome) = outcome_opt {
+            dispatch_clipboard_outcome(app, outcome);
         }
     }
 }

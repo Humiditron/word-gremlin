@@ -248,3 +248,23 @@ pub async fn get_tool_call_logs(limit: Option<usize>) -> Result<Vec<ToolCallReco
     .await
     .map_err(|e| format!("Tool call log task failed: {e}"))?
 }
+
+/// Reads up to `limit` (default `150`) recent log lines from `logs/word-gremlin.log`.
+///
+/// # Errors
+///
+/// Returns an error if reading the system log file fails due to an I/O error.
+#[tauri::command]
+pub async fn get_system_logs(limit: Option<usize>) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        let log_path = resolve_data_dir().join("logs").join("word-gremlin.log");
+        if !log_path.is_file() {
+            return Ok(Vec::new());
+        }
+        let max_lines = limit.unwrap_or(150).clamp(1, 500);
+        read_tail_lines(&log_path, max_lines, 512 * 1024)
+            .map_err(|e| format!("Failed to read {}: {e}", log_path.display()))
+    })
+    .await
+    .map_err(|e| format!("System log task failed: {e}"))?
+}

@@ -18,7 +18,9 @@ import type {
 } from "../types";
 import { GeneralSection } from "./general_section";
 import { LlmSection } from "./llm_section";
+import { LogsSection } from "./logs_section";
 import { McpSection } from "./mcp_section";
+import { ProofreadSection } from "./proofread_section";
 import { RadioSection } from "./radio_section";
 import { SpeedsSection } from "./speeds_section";
 import { ThemeSection } from "./theme_section";
@@ -26,17 +28,27 @@ import { TtsSection } from "./tts_section";
 import type { ConfigHandlers } from "./ui_helpers";
 import { WeatherSection } from "./weather_section";
 
+type SettingsCategory =
+  "general" | "theme" | "models" | "proofread" | "voice" | "connections" | "logs";
+
+interface CategoryDef {
+  id: SettingsCategory;
+  label: string;
+  subtitle: string;
+  sections: () => HTMLElement[];
+}
+
 export class ConfigDrawer {
-  private pinnedPos: [number, number] | null = null;
-  private dragging = false;
   private scrolling = false;
   private scrollIdleTimer: number | null = null;
-  private bag = new DisposableBag();
-  private aboutOverlayEl: HTMLElement | null = null;
+  private readonly bag = new DisposableBag();
+  private aboutOverlayEl!: HTMLElement;
   private aboutTitleEl: HTMLElement | null = null;
   private currentVersion = "";
+  private activeCategory: SettingsCategory = "general";
 
   private generalSection!: GeneralSection;
+  private proofreadSection!: ProofreadSection;
   private mcpSection!: McpSection;
   private llmSection!: LlmSection;
   private ttsSection!: TtsSection;
@@ -44,63 +56,31 @@ export class ConfigDrawer {
   private weatherSection!: WeatherSection;
   private themeSection!: ThemeSection;
   private speedsSection!: SpeedsSection;
+  private logsSection!: LogsSection;
 
-  private el: HTMLElement;
-  private handlers: ConfigHandlers;
+  private readonly navButtons = new Map<SettingsCategory, HTMLButtonElement>();
+  private readonly categoryPanes = new Map<SettingsCategory, HTMLElement>();
+  private readonly el: HTMLElement;
+  private readonly handlers: ConfigHandlers;
+  private readonly onVersionReady: ((version: string) => void) | undefined;
 
-  constructor(el: HTMLElement, handlers: ConfigHandlers) {
+  constructor(
+    el: HTMLElement,
+    handlers: ConfigHandlers,
+    onVersionReady?: (version: string) => void,
+  ) {
     this.el = el;
     this.handlers = handlers;
+    this.onVersionReady = onVersionReady;
     this.render();
   }
 
-  public setPosition(x: number, y: number): void {
-    this.pinnedPos = [x, y];
-  }
-
-  public anchorTo(
-    ox: number,
-    oy: number,
-    chatRect?: { left: number; right: number; top: number } | null,
-  ): void {
-    if (this.dragging) {
-      return;
+  public dispose(): void {
+    if (this.scrollIdleTimer !== null) {
+      window.clearTimeout(this.scrollIdleTimer);
+      this.scrollIdleTimer = null;
     }
-    if (this.pinnedPos) {
-      const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 344;
-      const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 480;
-      const clampedX = Math.max(8, Math.min(this.pinnedPos[0], window.innerWidth - w - 8));
-      const clampedY = Math.max(8, Math.min(this.pinnedPos[1], window.innerHeight - h - 8));
-      this.el.style.left = `${clampedX}px`;
-      this.el.style.top = `${clampedY}px`;
-      return;
-    }
-    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 344;
-    const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 480;
-    let left = ox + 140;
-    let top = Math.max(8, Math.min(oy - 80, window.innerHeight - h - 8));
-    if (chatRect) {
-      const rightCandidate = Math.round(chatRect.right);
-      if (rightCandidate + w <= window.innerWidth - 8) {
-        left = rightCandidate;
-      } else {
-        left = Math.round(chatRect.left - w);
-      }
-      top = Math.max(8, Math.min(Math.round(chatRect.top), window.innerHeight - h - 8));
-    }
-    if (left < 8) {
-      left = Math.min(window.innerWidth - w - 8, ox + 140);
-    }
-    this.el.style.left = `${left}px`;
-    this.el.style.top = `${top}px`;
-  }
-
-  public isVisible(): boolean {
-    return !this.el.classList.contains("hidden");
-  }
-
-  public isDragging(): boolean {
-    return this.dragging;
+    this.bag.dispose();
   }
 
   public isScrollingActive(): boolean {
@@ -111,21 +91,19 @@ export class ConfigDrawer {
     return this.generalSection.getExtraHitRects();
   }
 
-  public async open(): Promise<void> {
-    this.el.classList.remove("hidden");
-    await this.generalSection.refreshSkins();
+  public getAboutOverlayEl(): HTMLElement {
+    return this.aboutOverlayEl;
   }
 
-  public close(): void {
-    this.hideAbout();
-    this.generalSection.closeSkinPicker(false);
-    this.el.classList.add("hidden");
-  }
-
-  private showAbout(): void {
-    if (!this.aboutOverlayEl) {
-      return;
+  public toggleAbout(): void {
+    if (this.aboutOverlayEl.classList.contains("hidden")) {
+      this.showAbout();
+    } else {
+      this.hideAbout();
     }
+  }
+
+  public showAbout(): void {
     if (this.aboutTitleEl) {
       this.aboutTitleEl.textContent =
         this.currentVersion !== "" ? `Word Gremlin ${this.currentVersion}` : "Word Gremlin";
@@ -133,16 +111,12 @@ export class ConfigDrawer {
     this.aboutOverlayEl.classList.remove("hidden");
   }
 
-  private hideAbout(): void {
-    this.aboutOverlayEl?.classList.add("hidden");
+  public hideAbout(): void {
+    this.aboutOverlayEl.classList.add("hidden");
   }
 
-  public async toggle(): Promise<void> {
-    if (this.isVisible()) {
-      this.close();
-    } else {
-      await this.open();
-    }
+  public onTabDeactivated(): void {
+    this.generalSection.closeSkinPicker(false);
   }
 
   public setActiveSkin(skinId: string): void {
@@ -198,7 +172,7 @@ export class ConfigDrawer {
   }
 
   public syncLiveHue(hue: number): void {
-    if (!this.isVisible() || this.scrolling) {
+    if (this.scrolling) {
       return;
     }
     this.themeSection.syncLiveHue(hue);
@@ -232,58 +206,117 @@ export class ConfigDrawer {
     await this.generalSection.refreshSkins();
   }
 
+  public openCategory(cat: SettingsCategory): void {
+    this.setCategory(cat);
+  }
+
+  private setCategory(cat: SettingsCategory): void {
+    this.activeCategory = cat;
+    this.generalSection.closeSkinPicker(false);
+    for (const [id, btn] of this.navButtons.entries()) {
+      const active = id === cat;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-current", active ? "page" : "false");
+    }
+    for (const [id, pane] of this.categoryPanes.entries()) {
+      pane.classList.toggle("hidden", id !== cat);
+    }
+    if (cat === "logs") {
+      void this.logsSection.refresh();
+    }
+  }
+
   private render(): void {
     this.el.innerHTML = "";
+    this.aboutOverlayEl = this.buildAboutOverlay();
 
-    const header = document.createElement("div");
-    header.className = "chat-header";
-    const titleWrap = document.createElement("span");
-    titleWrap.className = "config-title-wrap";
-    const title = document.createElement("span");
-    title.className = "chat-title";
-    title.style.display = "inline-flex";
-    title.style.alignItems = "center";
-    title.style.gap = "5px";
-    title.appendChild(Icons.gear(12));
-    title.appendChild(document.createTextNode("Settings & Speeds"));
-    const versionBadge = document.createElement("button");
-    versionBadge.type = "button";
-    versionBadge.className = "config-version";
-    versionBadge.title = "Credits & Thank You";
-    versionBadge.onclick = () => {
-      if (this.aboutOverlayEl?.classList.contains("hidden") === true) {
-        this.showAbout();
-      } else {
-        this.hideAbout();
-      }
-    };
     void getVersion()
       .then((v) => {
         this.currentVersion = `v${v}`;
-        versionBadge.textContent = this.currentVersion;
         if (this.aboutTitleEl) {
           this.aboutTitleEl.textContent = `Word Gremlin ${this.currentVersion}`;
         }
+        this.onVersionReady?.(this.currentVersion);
       })
       .catch((err) => logIpcError("getVersion", err));
-    titleWrap.appendChild(title);
-    titleWrap.appendChild(versionBadge);
-    const closeBtn = document.createElement("button");
-    closeBtn.className = "gremlin-btn";
-    closeBtn.textContent = "×";
-    closeBtn.onclick = () => {
-      this.hideAbout();
-      this.generalSection.closeSkinPicker(false);
-      this.el.classList.add("hidden");
-      this.handlers.onLayoutChange?.();
-    };
-    header.appendChild(titleWrap);
-    header.appendChild(closeBtn);
-    this.bindDrag(header, closeBtn, versionBadge);
-    this.el.appendChild(header);
+
+    this.generalSection = new GeneralSection(this.handlers);
+    this.proofreadSection = new ProofreadSection(this.handlers);
+    this.mcpSection = new McpSection(this.handlers);
+    this.llmSection = new LlmSection(this.handlers);
+    this.ttsSection = new TtsSection(this.handlers);
+    this.radioSection = new RadioSection(this.handlers);
+    this.weatherSection = new WeatherSection(this.handlers);
+    this.themeSection = new ThemeSection(this.handlers);
+    this.speedsSection = new SpeedsSection(this.handlers);
+    this.logsSection = new LogsSection();
+
+    const categories: CategoryDef[] = [
+      {
+        id: "general",
+        label: "General & Skins",
+        subtitle: "Mascot skin, scale, clipboard inspector, and animation speeds.",
+        sections: () => [this.generalSection.details, this.speedsSection.details],
+      },
+      {
+        id: "theme",
+        label: "Theme & Colors",
+        subtitle: "HSV hue cycle and custom accent palette overrides.",
+        sections: () => [this.themeSection.details],
+      },
+      {
+        id: "models",
+        label: "Models & LLM",
+        subtitle: "Local sidecar runtime, active model profile, and download manager.",
+        sections: () => [this.llmSection.details],
+      },
+      {
+        id: "proofread",
+        label: "Proofread & Ranker",
+        subtitle: "Deterministic spellcheck, Smart Ranker (Decima), and Deep Pass options.",
+        sections: () => [this.proofreadSection.details],
+      },
+      {
+        id: "voice",
+        label: "Voice & TTS",
+        subtitle: "Local Pocket TTS voice selection, speed, and expressive speech settings.",
+        sections: () => [this.ttsSection.details],
+      },
+      {
+        id: "connections",
+        label: "Connections",
+        subtitle: "MCP tool servers, web access, local weather, and Pandora radio daemon.",
+        sections: () => [
+          this.mcpSection.details,
+          this.weatherSection.details,
+          this.radioSection.details,
+        ],
+      },
+      {
+        id: "logs",
+        label: "Logs",
+        subtitle: "Recent MCP tool calls, timings, and output previews.",
+        sections: () => [this.logsSection.el],
+      },
+    ];
+
+    const layout = document.createElement("div");
+    layout.className = "wb-settings-layout";
+
+    const sidebar = document.createElement("aside");
+    sidebar.className = "wb-settings-nav";
+    sidebar.setAttribute("aria-label", "Settings categories");
+
+    const navHeading = document.createElement("div");
+    navHeading.className = "wb-settings-nav-title";
+    navHeading.textContent = "Settings";
+    sidebar.appendChild(navHeading);
+
+    const contentWrap = document.createElement("div");
+    contentWrap.className = "wb-settings-content";
 
     const scrollBody = document.createElement("div");
-    scrollBody.className = "config-scroll";
+    scrollBody.className = "wb-settings-scroll";
     scrollBody.addEventListener(
       "scroll",
       () => {
@@ -300,46 +333,64 @@ export class ConfigDrawer {
       { passive: true },
     );
 
-    this.generalSection = new GeneralSection(this.handlers);
-    this.mcpSection = new McpSection(this.handlers);
-    this.llmSection = new LlmSection(this.handlers);
-    this.ttsSection = new TtsSection(this.handlers);
-    this.radioSection = new RadioSection(this.handlers);
-    this.weatherSection = new WeatherSection(this.handlers);
-    this.themeSection = new ThemeSection(this.handlers);
-    this.speedsSection = new SpeedsSection(this.handlers);
+    for (const cat of categories) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "wb-settings-nav-btn";
+      btn.textContent = cat.label;
+      btn.onclick = () => this.setCategory(cat.id);
+      this.navButtons.set(cat.id, btn);
+      sidebar.appendChild(btn);
 
-    scrollBody.appendChild(this.generalSection.details);
-    scrollBody.appendChild(this.mcpSection.details);
-    scrollBody.appendChild(this.llmSection.details);
-    scrollBody.appendChild(this.ttsSection.details);
-    scrollBody.appendChild(this.radioSection.details);
-    scrollBody.appendChild(this.weatherSection.details);
-    scrollBody.appendChild(this.themeSection.details);
-    scrollBody.appendChild(this.speedsSection.details);
-    this.el.appendChild(scrollBody);
+      const pane = document.createElement("div");
+      pane.className = "wb-settings-pane";
+
+      const header = document.createElement("div");
+      header.className = "wb-settings-pane-header";
+      const h2 = document.createElement("h2");
+      h2.className = "wb-view-title";
+      h2.textContent = cat.label;
+      const sub = document.createElement("p");
+      sub.className = "wb-view-subtitle";
+      sub.textContent = cat.subtitle;
+      header.appendChild(h2);
+      header.appendChild(sub);
+      pane.appendChild(header);
+
+      const sections = cat.sections();
+      for (const sec of sections) {
+        if (sec instanceof HTMLDetailsElement) {
+          sec.open = true;
+        }
+        pane.appendChild(sec);
+      }
+      this.categoryPanes.set(cat.id, pane);
+      scrollBody.appendChild(pane);
+    }
 
     const footer = document.createElement("div");
-    footer.className = "config-actions";
+    footer.className = "wb-settings-footer";
     const mkBtn = (label: string, fn: () => Promise<void>, icon?: SVGSVGElement) => {
       const b = document.createElement("button");
-      b.className = "gremlin-btn";
+      b.type = "button";
+      b.className = "wg-btn wg-btn-ghost";
       if (icon) {
-        b.style.display = "inline-flex";
-        b.style.alignItems = "center";
-        b.style.gap = "4px";
         b.appendChild(icon);
       }
       b.appendChild(document.createTextNode(label));
       b.onclick = () => void fn();
       footer.appendChild(b);
     };
-    mkBtn("Sample", this.handlers.onQuickInspect);
-    mkBtn("Logs", this.handlers.onShowLogs, Icons.clipboard(11));
+    mkBtn("Sample Check", this.handlers.onQuickInspect);
     mkBtn("Unload LLM", this.handlers.onStopSidecar);
-    mkBtn("Quit", this.handlers.onQuitApp);
-    this.el.appendChild(footer);
-    this.el.appendChild(this.buildAboutOverlay());
+
+    contentWrap.appendChild(scrollBody);
+    contentWrap.appendChild(footer);
+
+    layout.appendChild(sidebar);
+    layout.appendChild(contentWrap);
+    this.el.appendChild(layout);
+    this.setCategory(this.activeCategory);
   }
 
   private buildAboutOverlay(): HTMLElement {
@@ -364,8 +415,10 @@ export class ConfigDrawer {
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
-    closeBtn.className = "gremlin-btn";
-    closeBtn.textContent = "×";
+    closeBtn.className = "wg-win-ctrl wg-win-ctrl-close";
+    closeBtn.title = "Close Credits";
+    closeBtn.setAttribute("aria-label", "Close Credits");
+    closeBtn.appendChild(Icons.close(12));
     closeBtn.onclick = () => this.hideAbout();
     head.appendChild(title);
     head.appendChild(closeBtn);
@@ -373,7 +426,7 @@ export class ConfigDrawer {
 
     const meta = document.createElement("div");
     meta.className = "about-meta";
-    meta.textContent = `Built ${__BUILD_DATE__} • Maintainers & Devs: Humiditron & Antigravity (Google DeepMind)`;
+    meta.textContent = `Built ${__BUILD_DATE__} • Maintainers & Devs: Humiditron & Gemini`;
     card.appendChild(meta);
 
     const intro = document.createElement("p");
@@ -399,7 +452,7 @@ export class ConfigDrawer {
       ],
       [
         "Google & Google DeepMind Developers",
-        "Thank you to the engineers & researchers behind Gemini (Nano Banana 2.1, Omni 1.2 Flash), Antigravity, and the developer tools that made building Word Gremlin possible.",
+        "Thank you to the engineers & researchers behind Gemini and the developer tools that made building Word Gremlin possible.",
       ],
       [
         "MET Norway (api.met.no) & OpenStreetMap Nominatim",
@@ -426,33 +479,24 @@ export class ConfigDrawer {
     note.textContent = "Full licenses & notices: THIRD_PARTY_NOTICES.md";
     const footerActions = document.createElement("div");
     footerActions.className = "about-footer-actions";
+
     const benchBtn = document.createElement("button");
     benchBtn.type = "button";
-    benchBtn.className = "gremlin-btn bench-btn";
-    benchBtn.title = "Open runtime TTS & LLM benchmarks";
-    const benchSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    benchSvg.setAttribute("viewBox", "0 0 24 24");
-    benchSvg.setAttribute("width", "12");
-    benchSvg.setAttribute("height", "12");
-    benchSvg.setAttribute("fill", "none");
-    benchSvg.setAttribute("stroke", "currentColor");
-    benchSvg.setAttribute("stroke-width", "2");
-    benchSvg.setAttribute("stroke-linecap", "round");
-    benchSvg.setAttribute("stroke-linejoin", "round");
-    const benchPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    benchPath.setAttribute("d", "M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0");
-    benchSvg.appendChild(benchPath);
-    benchBtn.appendChild(benchSvg);
+    benchBtn.className = "wg-btn wg-btn-ghost";
+    benchBtn.title = "Open runtime TTS, Ranker & LLM benchmarks";
+    benchBtn.appendChild(Icons.bench(12));
     benchBtn.appendChild(document.createTextNode("Benchmarks"));
     benchBtn.onclick = () => {
       this.hideAbout();
       this.handlers.onOpenBench?.();
     };
+
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
-    doneBtn.className = "gremlin-btn primary";
+    doneBtn.className = "wg-btn wg-btn-primary";
     doneBtn.textContent = "Close";
     doneBtn.onclick = () => this.hideAbout();
+
     footerActions.appendChild(benchBtn);
     footerActions.appendChild(doneBtn);
     footer.appendChild(note);
@@ -460,84 +504,6 @@ export class ConfigDrawer {
     card.appendChild(footer);
 
     overlay.appendChild(card);
-    this.aboutOverlayEl = overlay;
     return overlay;
-  }
-
-  private bindDrag(handle: HTMLElement, closeBtn: HTMLElement, versionBadge: HTMLElement): void {
-    let startX = 0;
-    let startY = 0;
-    let origLeft = 0;
-    let origTop = 0;
-    let dragDetach = false;
-
-    this.bag.listen(handle, "mousedown", (ev: MouseEvent) => {
-      if (ev.target === closeBtn || ev.target === versionBadge || ev.button !== 0) {
-        return;
-      }
-      ev.preventDefault();
-      this.dragging = true;
-      dragDetach = ev.altKey;
-      const rect = this.el.getBoundingClientRect();
-      startX = ev.clientX;
-      startY = ev.clientY;
-      origLeft = rect.left;
-      origTop = rect.top;
-      this.handlers.onLayoutChange?.();
-    });
-
-    this.bag.listen(window, "mousemove", (ev: MouseEvent) => {
-      if (!this.dragging) {
-        return;
-      }
-      const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 344;
-      const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 480;
-      const prevLeft = this.pinnedPos ? this.pinnedPos[0] : origLeft;
-      const prevTop = this.pinnedPos ? this.pinnedPos[1] : origTop;
-      let nextLeft = Math.round(
-        Math.max(8, Math.min(origLeft + (ev.clientX - startX), window.innerWidth - w - 8)),
-      );
-      let nextTop = Math.round(
-        Math.max(8, Math.min(origTop + (ev.clientY - startY), window.innerHeight - h - 8)),
-      );
-      const snapped = this.handlers.onSnapPreview?.(nextLeft, nextTop);
-      if (snapped) {
-        nextLeft = Math.round(snapped.x);
-        nextTop = Math.round(snapped.y);
-      }
-      this.pinnedPos = [nextLeft, nextTop];
-      this.el.style.left = `${nextLeft}px`;
-      this.el.style.top = `${nextTop}px`;
-      const dx = nextLeft - prevLeft;
-      const dy = nextTop - prevTop;
-      if (dx !== 0 || dy !== 0) {
-        this.handlers.onDragDelta?.(dx, dy, dragDetach);
-      }
-      this.handlers.onLayoutChange?.();
-    });
-
-    this.bag.listen(window, "mouseup", () => {
-      if (!this.dragging) {
-        return;
-      }
-      this.dragging = false;
-      dragDetach = false;
-      if (this.pinnedPos) {
-        this.handlers.onPositionCommit?.(
-          Math.round(this.pinnedPos[0]),
-          Math.round(this.pinnedPos[1]),
-        );
-      }
-      this.handlers.onLayoutChange?.();
-    });
-  }
-
-  public dispose(): void {
-    if (this.scrollIdleTimer !== null) {
-      window.clearTimeout(this.scrollIdleTimer);
-      this.scrollIdleTimer = null;
-    }
-    this.generalSection.dispose();
-    this.bag.dispose();
   }
 }

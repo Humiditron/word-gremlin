@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::proofread::SmartRankingConfig;
+
 /// Coalesce window for [`AppConfig::save_debounced`] background writes.
 pub const CONFIG_SAVE_DEBOUNCE_MS: u64 = 150;
 
@@ -809,6 +811,78 @@ impl Default for WeatherConfig {
     }
 }
 
+const fn default_auto_escalate_chars() -> usize {
+    250
+}
+
+fn default_proofread_hotkey() -> String {
+    "CommandOrControl+Shift+P".to_string()
+}
+
+const fn default_prose_threshold() -> f32 {
+    0.60
+}
+
+const fn default_code_threshold() -> f32 {
+    0.35
+}
+
+const fn default_chunk_max_chars() -> usize {
+    1200
+}
+
+/// Persistent configuration for the Proofread Review dialog and Tier 1.5 Smart Ranking.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProofreadConfig {
+    /// Character threshold above which clipboard prose auto-escalates to the Proofread dialog.
+    #[serde(default = "default_auto_escalate_chars")]
+    pub auto_escalate_chars: usize,
+    /// Global shortcut that opens the Proofread Review dialog.
+    #[serde(default = "default_proofread_hotkey")]
+    pub hotkey: String,
+    /// Grader threshold above which a paragraph block classifies as `Prose`.
+    #[serde(default = "default_prose_threshold")]
+    pub prose_threshold: f32,
+    /// Grader threshold at or below which a paragraph block classifies as `Code`.
+    #[serde(default = "default_code_threshold")]
+    pub code_threshold: f32,
+    /// Enables Hooked-on-Phonics Double Metaphone candidate lookup during Pass 1.
+    #[serde(default = "default_true")]
+    pub phonetic_enabled: bool,
+    /// Soft character budget for Pass 2 LLM paragraph-gated chunks.
+    #[serde(default = "default_chunk_max_chars")]
+    pub chunk_max_chars: usize,
+    /// Synthesize `Ctrl+V` after applying clipboard/raw-paste fixes.
+    #[serde(default)]
+    pub auto_paste_on_apply: bool,
+    /// Poll recent document directories for orphaned `.wgb` crash backups on startup.
+    #[serde(default = "default_true")]
+    pub poll_wgb_on_startup: bool,
+    /// Most-recent directories where `.wgb` backups were staged (capped at 16).
+    #[serde(default)]
+    pub recent_doc_dirs: Vec<String>,
+    /// Optional Tier 1.5 ONNX Smart Ranking configuration.
+    #[serde(default)]
+    pub smart_ranking: SmartRankingConfig,
+}
+
+impl Default for ProofreadConfig {
+    fn default() -> Self {
+        Self {
+            auto_escalate_chars: default_auto_escalate_chars(),
+            hotkey: default_proofread_hotkey(),
+            prose_threshold: default_prose_threshold(),
+            code_threshold: default_code_threshold(),
+            phonetic_enabled: true,
+            chunk_max_chars: default_chunk_max_chars(),
+            auto_paste_on_apply: false,
+            poll_wgb_on_startup: true,
+            recent_doc_dirs: Vec::new(),
+            smart_ranking: SmartRankingConfig::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[cfg_attr(
@@ -845,6 +919,8 @@ pub struct AppConfig {
     pub radio: RadioConfig,
     #[serde(default)]
     pub weather: WeatherConfig,
+    #[serde(default)]
+    pub proofread: ProofreadConfig,
 }
 
 fn current_utc_iso8601() -> String {
@@ -1368,6 +1444,26 @@ pub fn resolve_skins_dirs() -> Vec<PathBuf> {
         dirs.push(user_skins);
     }
     dirs
+}
+
+/// Returns the runtime directory for the downloaded ONNX Runtime backend
+/// (`<data_dir>/backends/onnxruntime`), mirroring `llama.cpp` sidecar binaries.
+#[must_use]
+pub fn resolve_onnx_runtime_dir() -> PathBuf {
+    resolve_data_dir().join("backends").join("onnxruntime")
+}
+
+/// Resolves the Windows `onnxruntime.dll` binary from `<data_dir>/backends/onnxruntime/`
+/// or alongside the executable (never stored in the repository).
+#[must_use]
+pub fn resolve_onnx_runtime_dll_path() -> Option<PathBuf> {
+    let mut candidates = vec![resolve_onnx_runtime_dir().join("onnxruntime.dll")];
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        candidates.push(exe_dir.join("onnxruntime.dll"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 #[cfg(test)]

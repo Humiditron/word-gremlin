@@ -2,6 +2,7 @@ import { DisposableBag } from "../lifecycle";
 import { attachResizeHandles, type SizeBounds } from "./resize_controller";
 import type { Rect } from "./snap_solver";
 import type { PanelWidget, WindowHostContext } from "./widget";
+import { createWindowShell, type WindowShell } from "./window_shell";
 
 export type ExpandDirection = "up" | "down" | "left" | "right" | "center";
 
@@ -86,10 +87,11 @@ export class OverlayPanel {
   public readonly id: string;
   private pinnedPos: [number, number] | null = null;
   private dragging = false;
+  private resizing = false;
   private mounted = false;
-  private titleEl!: HTMLElement;
+  private shell!: WindowShell;
   private bodyEl!: HTMLElement;
-  private resizeHandle: { dispose: () => void } | null = null;
+  private resizeHandle: { dispose: () => void; isResizing: () => boolean } | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private bag = new DisposableBag();
   private lastSize: { w: number; h: number } | null = null;
@@ -128,6 +130,10 @@ export class OverlayPanel {
 
   public isDragging(): boolean {
     return this.dragging;
+  }
+
+  public isResizing(): boolean {
+    return this.resizing || (this.resizeHandle?.isResizing() ?? false);
   }
 
   public setPosition(x: number, y: number): void {
@@ -173,7 +179,7 @@ export class OverlayPanel {
           await this.close();
         },
         setTitle: (title: string) => {
-          this.titleEl.textContent = title;
+          this.shell.setTitle(title);
           return Promise.resolve();
         },
         setBusy: (busy: boolean) => {
@@ -190,6 +196,19 @@ export class OverlayPanel {
     this.lastSize = { w: r.width, h: r.height };
     this.suppressAnchorAdjust = false;
     this.handlers.onLayoutChange?.();
+  }
+
+  public async requestClose(): Promise<void> {
+    if (!this.isVisible()) {
+      return;
+    }
+    if (this.widget.onCloseRequested) {
+      const allowed = await this.widget.onCloseRequested();
+      if (!allowed) {
+        return;
+      }
+    }
+    await this.close();
   }
 
   public async close(): Promise<void> {
@@ -215,32 +234,15 @@ export class OverlayPanel {
 
   private buildChrome(): void {
     this.el.innerHTML = "";
-
-    const header = document.createElement("div");
-    header.className = "chat-header overlay-panel-header";
-
-    this.titleEl = document.createElement("span");
-    this.titleEl.className = "chat-title";
-    this.titleEl.textContent = this.widget.defaultTitle;
-
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "gremlin-btn";
-    closeBtn.textContent = "×";
-    closeBtn.title = "Close";
-    closeBtn.onclick = () => {
-      void this.close();
-    };
-
-    header.appendChild(this.titleEl);
-    header.appendChild(closeBtn);
-    this.bindDrag(header, closeBtn);
-
-    this.bodyEl = document.createElement("div");
-    this.bodyEl.className = "overlay-panel-body";
-
-    this.el.appendChild(header);
-    this.el.appendChild(this.bodyEl);
+    this.shell = createWindowShell({
+      mode: "docked",
+      title: this.widget.displayTitle ?? this.widget.defaultTitle,
+      icon: this.widget.icon?.(),
+      onClose: () => void this.requestClose(),
+    });
+    this.bindDrag(this.shell.titlebarEl, this.shell.closeBtn);
+    this.bodyEl = this.shell.bodyEl;
+    this.el.appendChild(this.shell.rootEl);
   }
 
   private bindDrag(handle: HTMLElement, closeBtn: HTMLElement): void {
@@ -325,6 +327,10 @@ export class OverlayPanel {
           h: r.height,
         };
       },
+      onResizeStart: () => {
+        this.resizing = true;
+        this.handlers.onLayoutChange?.();
+      },
       onResize: (next) => {
         this.suppressAnchorAdjust = true;
         this.pinnedPos = [next.x, next.y];
@@ -337,6 +343,7 @@ export class OverlayPanel {
         this.handlers.onLayoutChange?.();
       },
       onResizeEnd: (finalRect) => {
+        this.resizing = false;
         this.suppressAnchorAdjust = false;
         this.handlers.onResizeCommit?.(finalRect);
         this.handlers.onLayoutChange?.();

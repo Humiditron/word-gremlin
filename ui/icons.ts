@@ -150,10 +150,74 @@ export const Icons = {
       size,
     ),
   check: (size = 11) => strokeSvgIcon(["M20 6L9 17l-5-5"], size),
+  minimize: (size = 12) => strokeSvgIcon(["M5 12h14"], size, 1.5),
+  maximize: (size = 12) => strokeSvgIcon(["M4 4h16v16H4z"], size, 1.5),
+  restore: (size = 12) => strokeSvgIcon(["M8 4h12v12h-4", "M4 8h12v12H4z"], size, 1.5),
+  close: (size = 12) => strokeSvgIcon(["M6 6l12 12", "M18 6L6 18"], size, 1.5),
+  chat: (size = 15) =>
+    strokeSvgIcon(["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"], size, 1.6),
+  bench: (size = 15) => strokeSvgIcon(["M18 20V10", "M12 20V4", "M6 20v-6"], size, 1.6),
+  popOut: (size = 12) =>
+    strokeSvgIcon(
+      ["M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6", "M15 3h6v6", "M10 14L21 3"],
+      size,
+      1.6,
+    ),
+  spinner: (size = 12) => blocksShuffleSpinner(size),
+  proofread: (size = 13) =>
+    strokeSvgIcon(
+      ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6", "M9 15l2 2 4-4"],
+      size,
+      1.5,
+    ),
+  fileOpen: (size = 13) =>
+    strokeSvgIcon(
+      [
+        "M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v2H2V6z",
+        "M2 10h20l-2 9a2 2 0 0 1-2 1H6a2 2 0 0 1-2-1l-2-9z",
+      ],
+      size,
+      1.5,
+    ),
+  paste: (size = 13) =>
+    strokeSvgIcon(
+      [
+        "M15 2H9a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1z",
+        "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2",
+        "M9 12h6",
+        "M9 16h6",
+      ],
+      size,
+      1.5,
+    ),
+  undo: (size = 12) =>
+    strokeSvgIcon(["M9 14L4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"], size, 1.5),
+  refresh: (size = 12) => strokeSvgIcon(["M21 12a9 9 0 1 1-2.64-6.36", "M21 3v6h-6"], size, 1.5),
+  bookPlus: (size = 12) =>
+    strokeSvgIcon(
+      [
+        "M4 19.5A2.5 2.5 0 0 1 6.5 17H20",
+        "M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z",
+        "M12 7v6",
+        "M9 10h6",
+      ],
+      size,
+      1.5,
+    ),
+  codeBlock: (size = 12) =>
+    strokeSvgIcon(["M8 6l-6 6 6 6", "M16 6l6 6-6 6", "M14 4l-4 16"], size, 1.5),
+  upload: (size = 12) =>
+    strokeSvgIcon(
+      ["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "M17 8l-5-5-5 5", "M12 3v12"],
+      size,
+      1.5,
+    ),
+  stopCircle: (size = 12) =>
+    strokeSvgIcon(["M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z", "M9 9h6v6H9z"], size, 1.5),
   weather: (code: string, size = 12) => weatherSvgIcon(code, size),
 };
 
-function strokeSvgIcon(paths: string[], size = 12): SVGSVGElement {
+function strokeSvgIcon(paths: string[], size = 12, strokeWidth = 2): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
@@ -161,7 +225,7 @@ function strokeSvgIcon(paths: string[], size = 12): SVGSVGElement {
   svg.setAttribute("height", String(size));
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-width", String(strokeWidth));
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");
@@ -170,6 +234,33 @@ function strokeSvgIcon(paths: string[], size = 12): SVGSVGElement {
     const path = document.createElementNS(ns, "path");
     path.setAttribute("d", d);
     svg.appendChild(path);
+  }
+  return svg;
+}
+
+function blocksShuffleSpinner(size = 12): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "currentColor");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("gremlin-icon", "wg-spinner");
+  const blockClasses: readonly (readonly string[])[] = [
+    ["wg-spinner-block"],
+    ["wg-spinner-block", "wg-spinner-block-2"],
+    ["wg-spinner-block", "wg-spinner-block-3"],
+  ];
+  for (const classes of blockClasses) {
+    const rect = document.createElementNS(ns, "rect");
+    rect.setAttribute("x", "1");
+    rect.setAttribute("y", "1");
+    rect.setAttribute("rx", "1");
+    rect.setAttribute("width", "10");
+    rect.setAttribute("height", "10");
+    rect.classList.add(...classes);
+    svg.appendChild(rect);
   }
   return svg;
 }

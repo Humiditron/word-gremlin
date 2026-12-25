@@ -15,7 +15,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(not(windows))]
 use std::time::Duration;
 
 use clipboard::{ClipboardSentinel, spawn_clipboard_watcher};
@@ -39,7 +38,9 @@ mod expressive_tts;
 mod job_object;
 mod lexical;
 mod logging;
+mod phonetic;
 mod pocket_tts;
+mod proofread;
 mod sidecar;
 mod skins;
 mod tts;
@@ -103,6 +104,8 @@ pub(crate) struct AppState {
     pub clipboard: Arc<ClipboardSentinel>,
     pub sidecar: Arc<SidecarSupervisor>,
     pub tts: Arc<tts::TtsSupervisor>,
+    pub proofread: Arc<Mutex<proofread::ProofreadSessionState>>,
+    pub proofread_launch_payload: Mutex<Option<commands::proofread::ProofreadLaunchPayload>>,
     pub startup_alert: Option<String>,
     pub hit_rects: Arc<Mutex<Vec<HitRect>>>,
     pub is_dragging: Arc<Mutex<bool>>,
@@ -306,6 +309,36 @@ fn spawn_radio_autostart(
         });
     if let Ok(handle) = spawned {
         track_worker_handle(worker_handles, handle);
+    }
+}
+
+fn spawn_wgb_startup_poll(
+    app_handle: tauri::AppHandle,
+    worker_handles: &Mutex<Vec<std::thread::JoinHandle<()>>>,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("gremlin-wgb-poll".to_string())
+        .spawn(move || {
+            let registry_path = commands::proofread::wgb_registry_path();
+            let current_pid = std::process::id();
+            let Ok(orphans) =
+                proofread::poll_orphans_on_startup(&registry_path, &|pid| pid == current_pid)
+            else {
+                return;
+            };
+            if orphans.is_empty() {
+                return;
+            }
+            let payload = commands::proofread::ProofreadLaunchPayload {
+                source: "crash_recovery".to_string(),
+                text: None,
+                file_path: None,
+                orphans,
+            };
+            let _ = commands::proofread::open_proofread_window_internal(&app_handle, Some(payload));
+        });
+    if let Ok(worker) = spawned {
+        track_worker_handle(worker_handles, worker);
     }
 }
 
@@ -549,15 +582,29 @@ fn log_frontend_error(level: String, context: String, message: String) {
 }
 
 #[tauri::command]
-fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+async fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.shutdown.store(true, Ordering::Relaxed);
     state.shutdown_notify.notify_waiters();
     clipboard::signal_clipboard_shutdown();
     signal_hittest_shutdown();
+    if let Ok(mut handles) = state.async_handles.lock() {
+        for handle in handles.drain(..) {
+            handle.abort();
+        }
+    }
+    let _ = commands::proofread::proofread_close_session(state.clone());
     state.sidecar.stop();
     commands::radio::stop_radio_daemon_if_running();
     config::AppConfig::flush_pending_saves();
+    for (_, win) in app.webview_windows() {
+        let _ = win.destroy();
+    }
     app.exit(0);
+    // Watchdog ensures a wedged WebView2 window can never strand the process.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(1200));
+        std::process::exit(0);
+    });
     Ok(())
 }
 
@@ -611,6 +658,11 @@ fn main() {
     let accept_shortcut = accept_hotkey
         .parse::<tauri_plugin_global_shortcut::Shortcut>()
         .ok();
+    let proofread_hotkey = cfg.proofread.hotkey.clone();
+    let proofread_shortcut = proofread_hotkey
+        .parse::<tauri_plugin_global_shortcut::Shortcut>()
+        .ok();
+    let poll_wgb_on_startup = cfg.proofread.poll_wgb_on_startup;
     let idle_ttl = cfg.llm.idle_unload_seconds;
     let radio_autostart_cfg = if cfg.radio.enabled && cfg.radio.autostart {
         Some(cfg.clone())
@@ -629,6 +681,7 @@ fn main() {
     let is_dragging = Arc::new(Mutex::new(false));
     let panels_hit_rects = Arc::new(Mutex::new(Vec::new()));
     let panels_is_dragging = Arc::new(Mutex::new(false));
+    let proofread_state = Arc::new(Mutex::new(proofread::ProofreadSessionState::default()));
 
     let app_state = AppState {
         shutdown: Arc::clone(&shutdown),
@@ -641,6 +694,8 @@ fn main() {
         clipboard: Arc::clone(&clipboard),
         sidecar: Arc::clone(&sidecar),
         tts,
+        proofread: proofread_state,
+        proofread_launch_payload: Mutex::new(None),
         startup_alert: startup_alert.clone(),
         hit_rects: Arc::clone(&hit_rects),
         is_dragging: Arc::clone(&is_dragging),
@@ -701,6 +756,8 @@ fn main() {
                     if event.state == ShortcutState::Pressed {
                         if accept_shortcut.as_ref() == Some(shortcut) {
                             let _ = app.emit("gremlin://quick-accept", ());
+                        } else if proofread_shortcut.as_ref() == Some(shortcut) {
+                            commands::proofread::spawn_proofread_window(app.clone(), None);
                         } else {
                             let _ = app.emit("gremlin://toggle-chat", ());
                         }
@@ -732,6 +789,7 @@ fn main() {
             commands::mcp::add_mcp_server,
             commands::mcp::remove_mcp_server,
             commands::mcp::get_tool_call_logs,
+            commands::mcp::get_system_logs,
             commands::lexical::get_clipboard_watch,
             commands::lexical::set_clipboard_watch,
             commands::lexical::get_auto_paste,
@@ -766,6 +824,7 @@ fn main() {
             commands::bench::bench_run_tts,
             commands::bench::bench_run_llm,
             commands::bench::bench_run_e2e,
+            commands::bench::bench_run_ranker,
             commands::radio::get_radio_settings,
             commands::radio::get_radio_state,
             commands::radio::radio_control,
@@ -779,6 +838,25 @@ fn main() {
             commands::weather::lookup_weather_location,
             commands::windows::open_tool_window,
             commands::windows::detach_tool_window_bonds,
+            commands::proofread::open_proofread_window,
+            commands::proofread::proofread_take_launch_payload,
+            commands::proofread::proofread_get_settings,
+            commands::proofread::proofread_save_settings,
+            commands::proofread::proofread_pass1,
+            commands::proofread::proofread_list_decision_models,
+            commands::proofread::proofread_smart_rank,
+            commands::proofread::proofread_set_smart_ranking,
+            commands::proofread::proofread_download_decision_model,
+            commands::proofread::proofread_import_decision_model,
+            commands::proofread::proofread_pass2_start,
+            commands::proofread::proofread_pass2_cancel,
+            commands::proofread::proofread_apply_file,
+            commands::proofread::proofread_close_session,
+            commands::proofread::proofread_poll_wgb_recovery,
+            commands::proofread::proofread_resolve_wgb_orphan,
+            commands::proofread::proofread_pick_open_file,
+            commands::proofread::proofread_read_file_path,
+            commands::proofread::proofread_pick_save_file,
             set_overlay_always_on_top,
             log_frontend_error,
             quit_app,
@@ -817,6 +895,14 @@ fn main() {
                 && let Err(e) = handle.global_shortcut().register(accept_hotkey.as_str())
             {
                 let msg = format!("Could not register accept shortcut '{accept_hotkey}': {e}");
+                tracing::warn!("{msg}");
+                let _ = handle.emit("gremlin://startup-alert", msg);
+            }
+            if !proofread_hotkey.trim().is_empty()
+                && let Err(e) = handle.global_shortcut().register(proofread_hotkey.as_str())
+            {
+                let msg =
+                    format!("Could not register proofread shortcut '{proofread_hotkey}': {e}");
                 tracing::warn!("{msg}");
                 let _ = handle.emit("gremlin://startup-alert", msg);
             }
@@ -876,6 +962,9 @@ fn main() {
             );
             if let Some(radio_cfg) = radio_autostart_cfg {
                 spawn_radio_autostart(&worker_handles_setup, radio_cfg);
+            }
+            if poll_wgb_on_startup {
+                spawn_wgb_startup_poll(handle.clone(), &worker_handles_setup);
             }
             spawn_clipboard_watcher(handle, clipboard, lexical, Arc::clone(&shutdown));
             let reaper_handle = spawn_idle_reaper(

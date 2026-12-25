@@ -191,8 +191,8 @@ export class McpSection {
     for (const srv of users) {
       const opt = document.createElement("option");
       opt.value = srv.name;
-      const badge = srv.enabled ? "✓" : "○";
-      opt.textContent = `${badge} ${srv.name} (${srv.tools.length} tools)`;
+      const statusTag = srv.enabled ? "on" : "off";
+      opt.textContent = `${srv.name} (${srv.tools.length} tools, ${statusTag})`;
       this.userSelectEl.appendChild(opt);
     }
     if (!users.some((u) => u.name === this.selectedUserServer)) {

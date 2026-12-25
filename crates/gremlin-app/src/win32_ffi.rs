@@ -43,6 +43,9 @@ pub const SM_YVIRTUALSCREEN: i32 = 77;
 pub const SM_CXVIRTUALSCREEN: i32 = 78;
 pub const SM_CYVIRTUALSCREEN: i32 = 79;
 
+pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+pub const DWMWCP_ROUND: u32 = 2;
+
 // ---------------------------------------------------------------------------
 // Hooks and synchronization constants
 // ---------------------------------------------------------------------------
@@ -286,9 +289,210 @@ unsafe extern "system" {
     pub fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
 }
 
+// ---------------------------------------------------------------------------
+// comdlg32.dll — Native Open / Save As File Dialogs
+// ---------------------------------------------------------------------------
+
+pub const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+pub const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+pub const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+pub const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
+pub const OFN_EXPLORER: u32 = 0x0008_0000;
+
+#[repr(C)]
+pub struct OPENFILENAMEW {
+    pub l_struct_size: u32,
+    pub hwnd_owner: isize,
+    pub h_instance: isize,
+    pub lpstr_filter: *const u16,
+    pub lpstr_custom_filter: *mut u16,
+    pub n_max_cust_filter: u32,
+    pub n_filter_index: u32,
+    pub lpstr_file: *mut u16,
+    pub n_max_file: u32,
+    pub lpstr_file_title: *mut u16,
+    pub n_max_file_title: u32,
+    pub lpstr_initial_dir: *const u16,
+    pub lpstr_title: *const u16,
+    pub flags: u32,
+    pub n_file_offset: u16,
+    pub n_file_extension: u16,
+    pub lpstr_def_ext: *const u16,
+    pub l_cust_data: isize,
+    pub lpfn_hook: isize,
+    pub lp_template_name: *const u16,
+    pub pv_reserved: *mut c_void,
+    pub dw_reserved: u32,
+    pub flags_ex: u32,
+}
+
+// SAFETY: Signatures match the documented Win32 comdlg32.dll C ABI on Windows.
+#[link(name = "comdlg32")]
+unsafe extern "system" {
+    pub fn GetOpenFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
+    pub fn GetSaveFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
+}
+
+// ---------------------------------------------------------------------------
+// dwmapi.dll — Native Windows 11 Rounded Corners for Frameless Tool Windows
+// ---------------------------------------------------------------------------
+
+// SAFETY: Signature matches the documented Win32 dwmapi.dll C ABI on Windows.
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    pub fn DwmSetWindowAttribute(
+        hwnd: isize,
+        dw_attribute: u32,
+        pv_attribute: *const c_void,
+        cb_attribute: u32,
+    ) -> i32;
+}
+
+/// Requests native Windows 11 rounded corners (`DWMWCP_ROUND`) on a frameless top-level window.
+/// Harmless no-op on Windows 10 or non-DWM surfaces.
+pub fn apply_rounded_corners(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    let pref = DWMWCP_ROUND;
+    let size = u32::try_from(std::mem::size_of::<u32>()).unwrap_or(4);
+    // SAFETY: `pref` is a valid stack-allocated `u32` whose byte length matches `size`, and `hwnd` is non-null.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const pref).cast::<c_void>(),
+            size,
+        )
+    };
+}
+
+fn encode_utf16_z(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn build_text_filter_utf16() -> Vec<u16> {
+    let mut out = Vec::new();
+    for part in [
+        "Text & Markdown (*.txt;*.md;*.markdown;*.rst;*.tex;*.json;*.toml;*.yaml;*.yml;*.html;*.csv)",
+        "*.txt;*.md;*.markdown;*.rst;*.tex;*.json;*.toml;*.yaml;*.yml;*.html;*.csv",
+        "All Files (*.*)",
+        "*.*",
+    ] {
+        out.extend(part.encode_utf16());
+        out.push(0);
+    }
+    out.push(0);
+    out
+}
+
+/// Opens a native Windows file-open dialog and returns the selected path, or `None` if cancelled.
+#[must_use]
+pub fn pick_open_file_dialog(title: &str) -> Option<std::path::PathBuf> {
+    let filter = build_text_filter_utf16();
+    let title_w = encode_utf16_z(title);
+    let mut file_buf = vec![0u16; 4096];
+    let struct_size = u32::try_from(std::mem::size_of::<OPENFILENAMEW>()).unwrap_or(0);
+    let max_file = u32::try_from(file_buf.len()).unwrap_or(0);
+    let mut ofn = OPENFILENAMEW {
+        l_struct_size: struct_size,
+        hwnd_owner: 0,
+        h_instance: 0,
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: max_file,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title_w.as_ptr(),
+        flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: std::ptr::null(),
+        l_cust_data: 0,
+        lpfn_hook: 0,
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+    // SAFETY: `ofn` and all referenced buffers remain valid and pinned on the stack for the duration of the modal dialog call.
+    let ok = unsafe { GetOpenFileNameW(&raw mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let nul = file_buf
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(file_buf.len());
+    let path_str = String::from_utf16_lossy(&file_buf[..nul]);
+    if path_str.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(path_str))
+    }
+}
+
+/// Opens a native Windows Save As dialog and returns the selected destination path, or `None` if cancelled.
+#[must_use]
+pub fn pick_save_file_dialog(title: &str, default_name: &str) -> Option<std::path::PathBuf> {
+    let filter = build_text_filter_utf16();
+    let title_w = encode_utf16_z(title);
+    let def_ext = encode_utf16_z("txt");
+    let mut file_buf = vec![0u16; 4096];
+    for (dst, src) in file_buf.iter_mut().zip(default_name.encode_utf16()) {
+        *dst = src;
+    }
+    let struct_size = u32::try_from(std::mem::size_of::<OPENFILENAMEW>()).unwrap_or(0);
+    let max_file = u32::try_from(file_buf.len()).unwrap_or(0);
+    let mut ofn = OPENFILENAMEW {
+        l_struct_size: struct_size,
+        hwnd_owner: 0,
+        h_instance: 0,
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: max_file,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title_w.as_ptr(),
+        flags: OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: def_ext.as_ptr(),
+        l_cust_data: 0,
+        lpfn_hook: 0,
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+    // SAFETY: `ofn` and all referenced buffers remain valid and pinned on the stack for the duration of the modal dialog call.
+    let ok = unsafe { GetSaveFileNameW(&raw mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let nul = file_buf
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(file_buf.len());
+    let path_str = String::from_utf16_lossy(&file_buf[..nul]);
+    if path_str.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(path_str))
+    }
+}
+
 #[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
-    use super::{INPUT, JobObjectExtendedLimitInformation, MSG, WNDCLASSEXW};
+    use super::{INPUT, JobObjectExtendedLimitInformation, MSG, OPENFILENAMEW, WNDCLASSEXW};
     use std::mem::size_of;
 
     #[test]
@@ -297,5 +501,6 @@ mod tests {
         assert_eq!(size_of::<JobObjectExtendedLimitInformation>(), 144);
         assert_eq!(size_of::<MSG>(), 48);
         assert_eq!(size_of::<WNDCLASSEXW>(), 80);
+        assert_eq!(size_of::<OPENFILENAMEW>(), 152);
     }
 }

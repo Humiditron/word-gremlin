@@ -85,9 +85,9 @@ python scripts/app_scripts/package_release.py
 Pass `--zip` to also generate `release/WordGremlin-v<version>-Portable.zip` and its matching `.sha256` checksum sidecar (`release/WordGremlin-v<version>-Portable.zip.sha256`), or `--include-model` to bundle the configured `.gguf` model. Release packaging automatically resets window coordinates, strips API keys, and enables `clipboard_watch` and `mcp.enabled` (with `hue_cycle`, `allow_web`, `tts.enabled`, and `auto_speak` defaulting to `false`).
 
 ### Hosting Static Assets (`assets-v1`) & Automated Windows Releases
-Large binary assets (`dict.db.zst`, `lexicon.fst`, `assets/pocket_tts/`, standalone Pocket TTS GGUF weights, and `assets/skins/*.wgs`) are gitignored and hosted outside Git history on the dedicated **`assets-v1`** GitHub Release. The [Windows Portable Release workflow](.github/workflows/release.yml) downloads the static bundle (`dict.db.zst`, `lexicon.fst`, `pocket_tts.zip` metadata/tokenizers/voice embeddings, and `skins.zip`), verifies their SHA-256 digests against `SHA256SUMS.txt`, builds the app, and publishes a lightweight portable `.zip` without bundled model checkpoints—the app downloads only the selected Pocket TTS GGUF (`q8_0` or `q4_0`) on startup/selection.
+Large binary assets (`dict.db.zst`, `lexicon.fst`, `assets/pocket_tts/`, standalone Pocket TTS GGUF weights, and `assets/skins/*.wgs`) are gitignored and hosted outside Git history on the dedicated **`assets-v1`** GitHub Release. The [Windows Portable Release workflow](.github/workflows/release.yml) downloads the static bundle (`dict.db.zst`, `lexicon.fst`, `pocket_tts.zip` metadata/tokenizers/voice embeddings, and `skins.zip`), verifies their SHA-256 digests against `assets.sha256`, builds the app, and publishes a lightweight portable `.zip` without bundled model checkpoints—the app downloads only the selected Pocket TTS GGUF (`q8_0` or `q4_0`) on startup/selection.
 
-1. **Stage the `assets-v1` upload bundle locally** (auto-quantizes `model.q8.gguf` and `model.q4.gguf` from local `model.safetensors` with SHA-256 hash-skip, packs `pocket_tts.zip` without model checkpoints, copies the 4 standalone `pocket_tts-*.gguf` files, packs `skins.zip`, and writes `SHA256SUMS.txt` in `release/ci-assets/`):
+1. **Stage the `assets-v1` upload bundle locally** (auto-quantizes `model.q8.gguf` and `model.q4.gguf` from local `model.safetensors` with SHA-256 hash-skip, packs `pocket_tts.zip` without model checkpoints, copies the 4 standalone `pocket_tts-*.gguf` files, packs `skins.zip`, and writes `assets.sha256` in `release/ci-assets/`):
    ```powershell
    python scripts/app_scripts/pack_ci_assets.py
    ```
@@ -102,11 +102,11 @@ Large binary assets (`dict.db.zst`, `lexicon.fst`, `assets/pocket_tts/`, standal
      "release/ci-assets/pocket_tts-english_18m_refl_2026-10-q4.gguf" `
      "release/ci-assets/pocket_tts-english_2026-10-q8.gguf" `
      "release/ci-assets/pocket_tts-english_2026-10-q4.gguf" `
-     "release/ci-assets/SHA256SUMS.txt" `
+     "release/ci-assets/assets.sha256" `
      --title "Static Assets (assets-v1)" `
      --notes "Pre-built dictionary, FST lexicon, Pocket TTS metadata/embeddings, standalone on-demand GGUF weights, and .wgs skins."
    ```
-3. **Update one or more static assets later** (always re-run `pack_ci_assets.py` first so `SHA256SUMS.txt` stays in sync; pass `--skip-quantize` when only updating skins or dictionary assets to skip Pocket TTS GGUF conversion):
+3. **Update one or more static assets later** (always re-run `pack_ci_assets.py` first so `assets.sha256` stays in sync; pass `--skip-quantize` when only updating skins or dictionary assets to skip Pocket TTS GGUF conversion):
    ```powershell
    .\.venv\Scripts\python.exe scripts\app_scripts\pack_ci_assets.py --skip-quantize
    .\scripts\app_scripts\upload_ci_assets.ps1

@@ -4,6 +4,7 @@ import type { RadioPlayerState } from "../types";
 
 export interface RadioDeckCallbacks {
   onControl?: (action: string, value?: string) => Promise<void> | void;
+  onOpenSettings?: () => void;
   onStateChange: (active: boolean, notifyLayout: boolean) => void;
 }
 
@@ -129,6 +130,9 @@ export class RadioDeck {
       void this.callbacks.onControl?.("volume", this.volEl.value);
     };
 
+    const settingsBtn = mkCtrl(Icons.gear(12), "Radio & Pandora settings", () => {
+      this.callbacks.onOpenSettings?.();
+    });
     const quitBtn = mkCtrl(Icons.stop(), "Quit radio player", () => {
       void this.callbacks.onControl?.("quit");
     });
@@ -138,6 +142,7 @@ export class RadioDeck {
     ctrlRow.appendChild(this.loveBtn);
     ctrlRow.appendChild(banBtn);
     ctrlRow.appendChild(this.volEl);
+    ctrlRow.appendChild(settingsBtn);
     ctrlRow.appendChild(quitBtn);
 
     this.el.appendChild(mainRow);

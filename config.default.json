@@ -8,7 +8,7 @@
     "hue": 199,
     "saturation": 78,
     "value": 90,
-    "cycle_seconds": 20
+    "cycle_seconds": 60
   },
   "state_fps": {
     "fixed": 4,
@@ -129,5 +129,23 @@
     "longitude": null,
     "place_label": "",
     "unit": "fahrenheit"
+  },
+  "proofread": {
+    "auto_escalate_chars": 250,
+    "hotkey": "CommandOrControl+Shift+P",
+    "prose_threshold": 0.60,
+    "code_threshold": 0.35,
+    "phonetic_enabled": true,
+    "chunk_max_chars": 1200,
+    "auto_paste_on_apply": false,
+    "poll_wgb_on_startup": true,
+    "recent_doc_dirs": [],
+    "smart_ranking": {
+      "enabled": false,
+      "model_id": "safedecide-140m",
+      "automate_threshold": 0.70,
+      "rank_code_vs_prose": true,
+      "rank_selection_pills": true
+    }
   }
 }

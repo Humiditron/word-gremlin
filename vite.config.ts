@@ -1,6 +1,7 @@
 /** @fileoverview Vite 8 multi-entry frontend build configuration for Word Gremlin. */
 
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
 function readPackageVersion(): string | undefined {
@@ -41,9 +42,9 @@ export default defineConfig({
     target: "es2023",
     rollupOptions: {
       input: {
-        main: "ui/index.html",
-        panels: "ui/panels.html",
-        tool_window: "ui/tool_window.html",
+        main: fileURLToPath(new URL("./ui/index.html", import.meta.url)),
+        panels: fileURLToPath(new URL("./ui/panels.html", import.meta.url)),
+        tool_window: fileURLToPath(new URL("./ui/tool_window.html", import.meta.url)),
       },
     },
   },

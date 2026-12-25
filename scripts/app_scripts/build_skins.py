@@ -2,8 +2,7 @@
 r"""Master zero-arg video-to-skin pipeline for Word Gremlin.
 
 Discovers every skin under ``work/src_skin/<skin_id>/`` that contains
-``videos/<state>_green.mp4`` clips (leaving grandfathered skins such as
-``kitty`` untouched in ``work/staged/``) and runs the complete pipeline:
+``videos/<state>_green.mp4`` clips and runs the complete pipeline:
 
   1. Extract smart keyframes from ``videos/<state>_green.mp4`` -> ``key_color/green/``
   2. Agnes two-pass B&W difference matting -> ``key_color/{white,black,alphas}/``
@@ -15,7 +14,11 @@ Discovers every skin under ``work/src_skin/<skin_id>/`` that contains
   6. Pack & verify ``assets/skins/<skin>.wgs`` via ``pack_wgs.py --preset``
      (ephemeral paired-cell affine CIELAB normalizer + 12-bit RGB444 Bayer dither)
 
-Run with zero arguments to build every video-backed skin::
+Also discovers staged-only skins under ``work/staged/<skin_id>/`` (such as
+``kitty``, which have ``skin.json`` + ``sprites/`` but no source videos) and
+runs step 6 directly so theme/manifest edits repack cleanly.
+
+Run with zero arguments to build all video-backed and staged-only skins::
 
     .\\.venv\\Scripts\\python.exe scripts\\app_scripts\\build_skins.py
 """
@@ -29,6 +32,7 @@ __all__ = [
     "BuildConfig",
     "SkinPlan",
     "clamp_exports_tree",
+    "discover_staged_only_skins",
     "discover_video_skins",
     "extract_skin_videos",
     "load_frame_picks",
@@ -169,6 +173,58 @@ def discover_video_skins(
                 f"FAIL: No canonical <state>_green.mp4 clips in {vid_dir}"
             )
     return found
+
+
+def _has_staged_skin(work_root: Path, skin_id: str) -> bool:
+    staged_dir = work_root / "staged" / skin_id
+    return (staged_dir / "skin.json").is_file() and (staged_dir / "sprites").is_dir()
+
+
+def discover_staged_only_skins(
+    work_root: Path,
+    *,
+    exclude: set[str] | None = None,
+) -> list[str]:
+    """Return sorted skin IDs under ``work/staged/`` that have no source videos.
+
+    Args:
+        work_root: Path to the repository ``work/`` directory.
+        exclude: Optional set of video-backed skin IDs to omit.
+
+    Returns:
+        Sorted list of staged-only skin directory names ready to pack.
+    """
+    staged_root = work_root / "staged"
+    if not staged_root.is_dir():
+        return []
+    excluded = exclude or set()
+    return sorted(
+        p.name
+        for p in staged_root.iterdir()
+        if p.is_dir() and p.name not in excluded and _has_staged_skin(work_root, p.name)
+    )
+
+
+def _discover_requested_skins(
+    work_root: Path,
+    requested: list[str],
+) -> tuple[list[str], list[str]]:
+    video_skins: list[str] = []
+    staged_only: list[str] = []
+    for skin_id in dict.fromkeys(requested):
+        vid_dir = work_root / "src_skin" / skin_id / "videos"
+        if vid_dir.is_dir() and any(
+            (vid_dir / f"{st}_green.mp4").is_file() for st in STATE_ORDER
+        ):
+            video_skins.append(skin_id)
+        elif _has_staged_skin(work_root, skin_id):
+            staged_only.append(skin_id)
+        else:
+            raise FileNotFoundError(
+                f"FAIL: Skin '{skin_id}' has neither videos in {vid_dir} "
+                f"nor staged assets in {work_root / 'staged' / skin_id}"
+            )
+    return video_skins, staged_only
 
 
 def resolve_state_frame_counts(
@@ -511,6 +567,12 @@ def _build_one_skin(plan: SkinPlan, config: BuildConfig) -> None:
     print(f"  [stage  ] Mirrored {copied} frame(s) -> {staged_root / 'sprites'}")
 
     # 6. Pack & verify .wgs via ephemeral normalize + 12-bit Bayer dither
+    _pack_staged_skin(skin, config)
+
+
+def _pack_staged_skin(skin: str, config: BuildConfig) -> None:
+    staged_root = config.work_root / "staged" / skin
+    py = sys.executable
     if config.skip_pack:
         print(f"  [pack   ] Skipped (--skip-pack). Staged ready at {staged_root}")
         return
@@ -608,25 +670,39 @@ def main(argv: list[str] | None = None) -> int:
         skip_pack=args.skip_pack,
         dry_run=args.dry_run,
     )
-    skins = discover_video_skins(config.work_root, requested=args.skin)
-    if not skins:
-        print("No video-backed skins found under work/src_skin/. Nothing to do.")
+    if args.skin:
+        skins, staged_only = _discover_requested_skins(config.work_root, args.skin)
+    else:
+        src_skin_dir = config.work_root / "src_skin"
+        skins = (
+            discover_video_skins(config.work_root) if src_skin_dir.is_dir() else []
+        )
+        staged_only = discover_staged_only_skins(config.work_root, exclude=set(skins))
+
+    if not skins and not staged_only:
+        print("No video-backed or staged skins found under work/. Nothing to do.")
         return 0
 
     plans = [plan_skin_build(s, config) for s in skins]
-    total_calls = sum(p.pending_api_calls for p in plans)
-    print(f"Discovered {len(plans)} video-backed skin(s): {', '.join(skins)}")
-    for p in plans:
+    if plans:
+        total_calls = sum(p.pending_api_calls for p in plans)
+        print(f"Discovered {len(plans)} video-backed skin(s): {', '.join(skins)}")
+        for p in plans:
+            print(
+                f"  - {p.skin_id:12s}: {len(p.states)} states, {p.total_frames} frames | "
+                f"extract={len(p.states_to_extract)} state(s) | "
+                f"Agnes pending={p.pending_matte_frames}f ({p.pending_api_calls} calls, "
+                f"${AGNES_COST_PER_CALL_USD:.2f} free @ {config.agnes_size})"
+            )
         print(
-            f"  - {p.skin_id:12s}: {len(p.states)} states, {p.total_frames} frames | "
-            f"extract={len(p.states_to_extract)} state(s) | "
-            f"Agnes pending={p.pending_matte_frames}f ({p.pending_api_calls} calls, "
-            f"${AGNES_COST_PER_CALL_USD:.2f} free @ {config.agnes_size})"
+            f"Total pending Agnes API calls: {total_calls} "
+            f"(${AGNES_COST_PER_CALL_USD:.2f} free @ {config.agnes_size})"
         )
-    print(
-        f"Total pending Agnes API calls: {total_calls} "
-        f"(${AGNES_COST_PER_CALL_USD:.2f} free @ {config.agnes_size})"
-    )
+    if staged_only:
+        print(
+            f"Discovered {len(staged_only)} staged-only skin(s) (pack only): "
+            f"{', '.join(staged_only)}"
+        )
 
     if config.dry_run:
         print("DRY RUN: No files modified and zero API calls issued.")
@@ -634,7 +710,11 @@ def main(argv: list[str] | None = None) -> int:
 
     for plan in plans:
         _build_one_skin(plan, config)
-    print(f"\nPASS: Completed video-to-skin pipeline for {len(plans)} skin(s).")
+    for skin in staged_only:
+        print(f"\n=== Packing staged-only skin: {skin} ===")
+        _pack_staged_skin(skin, config)
+    total_built = len(plans) + len(staged_only)
+    print(f"\nPASS: Completed skin pipeline for {total_built} skin(s).")
     return 0
 
 

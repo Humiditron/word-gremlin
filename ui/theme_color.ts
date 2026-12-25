@@ -64,7 +64,7 @@ export function deriveThemePalette(
     fg: hsvToHex(h, clamp(2 * sRatio, 0, 100), 97),
     accent: hsvToHex(h, clamp(78 * sRatio, 0, 100), clamp(90 * vRatio, 0, 100)),
     border: hsvToHex(h, clamp(80 * sRatio, 0, 100), clamp(64 * vRatio, 0, 100)),
-    ok: hsvToHex(h, clamp(86 * sRatio, 0, 100), clamp(93 * vRatio, 0, 100)),
+    ok: "#4ade80",
   };
 }
 

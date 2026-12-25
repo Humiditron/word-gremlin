@@ -108,10 +108,10 @@ MIN_FST_BYTES = 1 * 1024 * 1024
 
 
 def verify_dict_assets(dict_dir: Path) -> None:
-    """Validate dictionary assets (``dict.db`` or pre-compressed ``dict.db.zst``) and ``lexicon.fst``.
+    """Validate dictionary assets (``dict.db`` or ``dict.db.zst``), ``lexicon.fst``, and ``phonetic.fst``.
 
     Args:
-        dict_dir: Directory containing ``lexicon.fst`` and ``dict.db`` or ``dict.db.zst``.
+        dict_dir: Directory containing ``lexicon.fst``, ``phonetic.fst``, and ``dict.db`` or ``dict.db.zst``.
 
     Raises:
         RuntimeError: If required files are missing, malformed, or below minimum size/count.
@@ -119,17 +119,20 @@ def verify_dict_assets(dict_dir: Path) -> None:
     db_path = dict_dir / "dict.db"
     zst_path = dict_dir / "dict.db.zst"
     fst_path = dict_dir / "lexicon.fst"
-    if not fst_path.is_file():
-        raise RuntimeError(
-            f"Missing {fst_path}. Run: python scripts/app_scripts/build_dict_db.py "
-            "--out-dir assets"
-        )
-    fst_size = fst_path.stat().st_size
-    if fst_size < MIN_FST_BYTES:
-        raise RuntimeError(
-            f"{fst_path} is too small ({fst_size} bytes; expected >= {MIN_FST_BYTES})"
-        )
-    fst_mb = fst_size / (1024 * 1024)
+    phon_path = dict_dir / "phonetic.fst"
+    for idx_path in (fst_path, phon_path):
+        if not idx_path.is_file():
+            raise RuntimeError(
+                f"Missing {idx_path}. Run: python scripts/app_scripts/build_dict_db.py "
+                "--out-dir assets"
+            )
+        idx_size = idx_path.stat().st_size
+        if idx_size < MIN_FST_BYTES:
+            raise RuntimeError(
+                f"{idx_path} is too small ({idx_size} bytes; expected >= {MIN_FST_BYTES})"
+            )
+    fst_mb = fst_path.stat().st_size / (1024 * 1024)
+    phon_mb = phon_path.stat().st_size / (1024 * 1024)
 
     if db_path.is_file():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -142,7 +145,8 @@ def verify_dict_assets(dict_dir: Path) -> None:
             )
         print(
             f"Verified dictionary assets: {count:,} SQLite entries, "
-            f"{lex_count:,} lexicon keys, {fst_path.name} ({fst_mb:.1f} MB)"
+            f"{lex_count:,} lexicon keys, {fst_path.name} ({fst_mb:.1f} MB), "
+            f"{phon_path.name} ({phon_mb:.1f} MB)"
         )
         return
 
@@ -161,7 +165,8 @@ def verify_dict_assets(dict_dir: Path) -> None:
         zst_mb = zst_size / (1024 * 1024)
         print(
             f"Verified pre-compressed dictionary assets: {zst_path.name} "
-            f"({zst_mb:.1f} MB), {fst_path.name} ({fst_mb:.1f} MB)"
+            f"({zst_mb:.1f} MB), {fst_path.name} ({fst_mb:.1f} MB), "
+            f"{phon_path.name} ({phon_mb:.1f} MB)"
         )
         return
 
@@ -292,6 +297,7 @@ def _required_release_paths(out_dir: Path, ext: str) -> tuple[Path, ...]:
         out_dir / "THIRD_PARTY_NOTICES.md",
         data_dir / "dict.db.zst",
         data_dir / "lexicon.fst",
+        data_dir / "phonetic.fst",
         data_dir / "pocket_tts" / "LICENSE-POCKET-TTS.md",
         tts_lang / "english_18m_refl_2026-10" / "tokenizer.model",
         tts_lang / "english_2026-09" / "tokenizer.model",
@@ -516,6 +522,7 @@ def _stage_files(
         print(f"Staging pre-compressed {src_zst} -> {out_data / 'dict.db.zst'}")
         shutil.copy2(src_zst, out_data / "dict.db.zst")
     shutil.copy2(dict_assets_dir / "lexicon.fst", out_data / "lexicon.fst")
+    shutil.copy2(dict_assets_dir / "phonetic.fst", out_data / "phonetic.fst")
 
 
 def _stage_pocket_tts(repo_root: Path, data_dir: Path, out_data: Path) -> None:

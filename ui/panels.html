@@ -3,13 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Word Gremlin Panels</title>
+    <title>Word Gremlin Workbench</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <div id="overlay-root">
-      <div id="chat-drawer" class="gremlin-panel hidden" role="dialog" aria-label="Word Gremlin Chat"></div>
-      <div id="config-drawer" class="gremlin-panel hidden" role="dialog" aria-label="Word Gremlin Config"></div>
+      <div
+        id="workbench-root"
+        class="overlay-panel hidden"
+        role="application"
+        aria-label="Word Gremlin Workbench"
+      ></div>
     </div>
     <script type="module" src="./panels.ts"></script>
   </body>

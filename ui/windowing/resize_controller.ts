@@ -63,8 +63,14 @@ export interface ResizeControllerOptions {
   readonly getBounds?: () => SizeBounds;
   readonly handles?: readonly ResizeHandle[];
   readonly getRect: () => Rect;
+  readonly onResizeStart?: (handle: ResizeHandle) => void;
   readonly onResize: (nextRect: Rect, handle: ResizeHandle) => void;
   readonly onResizeEnd?: (finalRect: Rect, handle: ResizeHandle) => void;
+}
+
+export interface ResizeHandleController {
+  dispose: () => void;
+  isResizing: () => boolean;
 }
 
 /**
@@ -74,11 +80,12 @@ export interface ResizeControllerOptions {
 export function attachResizeHandles(
   el: HTMLElement,
   options: ResizeControllerOptions,
-): { dispose: () => void } {
+): ResizeHandleController {
   const handles = options.handles ?? ALL_RESIZE_HANDLES;
   const nodes: HTMLElement[] = [];
   const controller = new AbortController();
   const listenerOpts = { signal: controller.signal };
+  let resizing = false;
 
   for (const handle of handles) {
     const grip = document.createElement("div");
@@ -103,7 +110,9 @@ export function attachResizeHandles(
       startRect = options.getRect();
       activeBounds = options.getBounds?.() ?? options.bounds;
       activePointerId = ev.pointerId;
+      resizing = true;
       grip.setPointerCapture(ev.pointerId);
+      options.onResizeStart?.(handle);
     };
 
     const onPointerMove = (ev: PointerEvent) => {
@@ -137,6 +146,7 @@ export function attachResizeHandles(
       }
       activePointerId = null;
       startRect = null;
+      resizing = false;
       options.onResizeEnd?.(finalRect, handle);
     };
 
@@ -149,7 +159,9 @@ export function attachResizeHandles(
   }
 
   return {
+    isResizing: () => resizing,
     dispose: () => {
+      resizing = false;
       controller.abort();
       for (const n of nodes) {
         n.remove();

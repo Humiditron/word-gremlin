@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
+import "./workbench/workbench.css";
 import { SpriteAnimator } from "./animator";
 import { DiffBubble } from "./bubble";
 import { fireAndLog, logIpcError } from "./ipc_errors";
@@ -331,6 +332,22 @@ async function bootstrap(): Promise<void> {
   let lastHitSignature = "";
   let wasDragging = false;
 
+  let bubbleResize: { dispose: () => void; isResizing: () => boolean } | null = null;
+
+  const collectMainHitRects = (): HitRect[] => {
+    const rects: HitRect[] = [animator.getBounds()];
+    if (!bubbleEl.classList.contains("hidden")) {
+      const r = bubbleEl.getBoundingClientRect();
+      rects.push({
+        x: r.left - 6,
+        y: r.top - 6,
+        width: r.width + 12,
+        height: r.height + 12,
+      });
+    }
+    return rects;
+  };
+
   const flushHitRegions = () => {
     if (mascotHidden) {
       if (lastHitSignature === "hidden") {
@@ -343,17 +360,14 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
-    const anyDragging = animator.isDragging() || bubble.isDragging();
+    const anyDragging =
+      animator.isDragging() || bubble.isDragging() || (bubbleResize?.isResizing() ?? false);
     if (anyDragging && wasDragging) {
       return;
     }
     wasDragging = anyDragging;
 
-    const rects: HitRect[] = [animator.getBounds()];
-    if (!bubbleEl.classList.contains("hidden")) {
-      const r = bubbleEl.getBoundingClientRect();
-      rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
-    }
+    const rects = collectMainHitRects();
     const sig = `${anyDragging ? 1 : 0}|${rects
       .map(
         (r) =>
@@ -536,7 +550,7 @@ async function bootstrap(): Promise<void> {
     maxW: Math.max(260, Math.floor(window.innerWidth * 0.9)),
     maxH: Math.max(140, Math.floor(window.innerHeight * 0.85)),
   });
-  const bubbleResize = attachResizeHandles(bubbleEl, {
+  const attachedBubbleResize = attachResizeHandles(bubbleEl, {
     bounds: getDynamicBounds(),
     getBounds: getDynamicBounds,
     getRect: () => {
@@ -549,6 +563,9 @@ async function bootstrap(): Promise<void> {
         w: r.width,
         h: r.height,
       };
+    },
+    onResizeStart: () => {
+      syncHitRegions();
     },
     onResize: (nextRect: Rect) => {
       bubbleEl.style.left = `${Math.round(nextRect.x)}px`;
@@ -570,7 +587,8 @@ async function bootstrap(): Promise<void> {
       syncHitRegions();
     },
   });
-  bag.add(() => bubbleResize.dispose());
+  bubbleResize = attachedBubbleResize;
+  bag.add(() => attachedBubbleResize.dispose());
 
   try {
     const [

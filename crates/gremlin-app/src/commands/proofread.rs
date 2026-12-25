@@ -1,0 +1,873 @@
+/*
+######################################################
+||                                                  ||
+||  File:       proofread.rs                        ||
+||  Abstract:   Proofread Review Tauri IPC.         ||
+||  Date:       12/24/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
+//! Off-thread Tauri IPC commands for the Proofread Review dialog: Pass 1 lexical/phonetic
+//! inspection, Tier 1.5 ONNX Smart Ranking & asset management, Pass 2 chunked LLM review,
+//! atomic `.wgb` file patching, and startup crash-recovery resolution.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::AppState;
+use crate::clipboard::synthesize_ctrl_v;
+use crate::commands::windows::open_tool_window_sync;
+use crate::config::{
+    ProofreadConfig, resolve_data_dir, resolve_onnx_runtime_dir, resolve_onnx_runtime_dll_path,
+};
+use crate::proofread::{
+    BlockOverride, BytePatch, CancelToken, DecisionModelStatus, GraderConfig, MAX_RECENT_DOC_DIRS,
+    OrphanResolution, ParagraphBlock, Pass2AnchoredIssue, ProofreadIssue, ProofreadReport,
+    SmartRankContext, SmartRankingConfig, WgbOrphan, apply_patches_to_file, apply_smart_ranking,
+    cleanup_wgb_session, decision_models_root, deduplicate_pass2_against_pass1,
+    download_decision_model, ensure_onnx_runtime_installed, import_custom_decision_model,
+    list_decision_models, model_dir_for, pack_chunks, parse_and_anchor_issues, parse_wgb_file,
+    poll_orphans_on_startup, resolve_model_kind, resolve_orphan, run_pass1, sha256_hex,
+    stage_wgb_backup,
+};
+
+const PASS2_SYSTEM_PROMPT: &str = "You are a strict copy-editor. Inspect ONLY the provided text \
+and return a JSON array of objects with keys: original (exact verbatim substring from the text), \
+suggestion (corrected text), category (one of spelling, grammar, style, punctuation, capitalization), \
+message (brief explanation). Return [] if no edits are needed. Do not add markdown fences or prose.";
+
+/// Returns the path to the `.wgb` active-session registry JSON file.
+#[must_use]
+pub fn wgb_registry_path() -> PathBuf {
+    resolve_data_dir().join("active_wgb_sessions.json")
+}
+
+/// Initial payload delivered when launching or focusing the Proofread Review window.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProofreadLaunchPayload {
+    /// Launch source (`"clipboard"`, `"file"`, `"raw_paste"`, `"crash_recovery"`, `"empty"`).
+    pub source: String,
+    /// Optional initial buffer text.
+    pub text: Option<String>,
+    /// Optional local UTF-8 file path.
+    pub file_path: Option<String>,
+    /// Optional orphaned `.wgb` recovery records discovered on startup.
+    #[serde(default)]
+    pub orphans: Vec<WgbOrphan>,
+}
+
+/// Request payload for [`proofread_pass1`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProofreadPass1Request {
+    /// Full UTF-8 buffer text to segment and inspect.
+    pub text: String,
+    /// Optional local file path (triggers `.wgb` backup staging when provided).
+    pub file_path: Option<String>,
+    /// Manual user block overrides (`block_id -> BlockOverride`).
+    #[serde(default)]
+    pub overrides: HashMap<usize, BlockOverride>,
+}
+
+/// Response payload returned by [`proofread_pass1`].
+#[derive(Debug, Clone, Serialize)]
+pub struct ProofreadPass1Response {
+    /// Deterministic Pass 1 proofreading report.
+    pub report: ProofreadReport,
+    /// Whether a `.wgb` backup was staged for the active file.
+    pub wgb_staged: bool,
+    /// Path to the staged `.wgb` backup file, if any.
+    pub wgb_path: Option<String>,
+}
+
+/// Progress event emitted on `proofread:pass2-chunk` during Pass 2 LLM review.
+#[derive(Debug, Clone, Serialize)]
+pub struct Pass2ChunkEvent {
+    /// One-based completed chunk index.
+    pub chunk_index: usize,
+    /// Total chunks scheduled for this document.
+    pub total_chunks: usize,
+    /// Verified, deduplicated issues anchored from this chunk.
+    pub issues: Vec<Pass2AnchoredIssue>,
+    /// `true` once the final chunk completes or cancellation halts the run.
+    pub done: bool,
+    /// `true` if halted via [`proofread_pass2_cancel`].
+    pub cancelled: bool,
+}
+
+/// Request payload for [`proofread_apply_file`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProofreadApplyRequest {
+    /// Accepted byte patches for file-backed patching.
+    #[serde(default)]
+    pub patches: Vec<BytePatch>,
+    /// Resulting full buffer text (used for clipboard/raw-paste apply or fallback Save As).
+    pub edited_text: Option<String>,
+    /// Optional destination file path.
+    pub target_path: Option<String>,
+    /// Bypass `.wgb` SHA-256 external-edit guard when explicitly confirmed by the user.
+    #[serde(default)]
+    pub force_overwrite: bool,
+}
+
+/// Opens or focuses the Proofread Review window and delivers an optional [`ProofreadLaunchPayload`].
+///
+/// # Errors
+///
+/// Returns an error if the window fails to spawn or focus.
+pub fn open_proofread_window_internal(
+    app: &AppHandle,
+    payload: Option<ProofreadLaunchPayload>,
+) -> Result<(), String> {
+    if let Some(ref launch) = payload
+        && let Some(state) = app.try_state::<AppState>()
+        && let Ok(mut slot) = state.proofread_launch_payload.lock()
+    {
+        *slot = Some(launch.clone());
+    }
+
+    if let Some(panels_win) = app.get_webview_window("panels") {
+        let _ = panels_win.show();
+        let _ = app.emit("proofread:open-docked", payload);
+        return Ok(());
+    }
+
+    let already_open = app.get_webview_window("proofread").is_some();
+    open_tool_window_sync(app, "proofread")?;
+
+    if already_open && let Some(launch) = payload {
+        let _ = app.emit("proofread:launch", launch);
+    }
+    Ok(())
+}
+
+/// Spawns opening or focusing the Proofread Review dialog on Tauri's async runtime.
+///
+/// Safe to invoke from synchronous UI/hotkey callbacks on Windows without deadlocking `WebView2`.
+pub fn spawn_proofread_window(app: AppHandle, payload: Option<ProofreadLaunchPayload>) {
+    tauri::async_runtime::spawn(async move {
+        let _ = open_proofread_window_internal(&app, payload);
+    });
+}
+
+/// Opens or focuses the Proofread Review dialog window with an optional launch payload.
+///
+/// # Errors
+///
+/// Returns an error if the window cannot be created or focused.
+#[tauri::command]
+pub async fn open_proofread_window(
+    app: AppHandle,
+    payload: Option<ProofreadLaunchPayload>,
+) -> Result<(), String> {
+    open_proofread_window_internal(&app, payload)
+}
+
+/// Consumes any pending [`ProofreadLaunchPayload`] staged before the Proofread window mounted.
+///
+/// # Errors
+///
+/// Returns an error if the launch-payload mutex is poisoned.
+#[tauri::command]
+pub fn proofread_take_launch_payload(
+    state: State<'_, AppState>,
+) -> Result<Option<ProofreadLaunchPayload>, String> {
+    let mut slot = state
+        .proofread_launch_payload
+        .lock()
+        .map_err(|_| "Proofread launch payload lock poisoned".to_string())?;
+    Ok(slot.take())
+}
+
+/// Returns the current [`ProofreadConfig`] snapshot.
+///
+/// # Errors
+///
+/// Returns an error if the config mutex is poisoned.
+#[tauri::command]
+pub fn proofread_get_settings(state: State<'_, AppState>) -> Result<ProofreadConfig, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?;
+    Ok(cfg.proofread.clone())
+}
+
+/// Updates and persists [`ProofreadConfig`], unloading the ONNX runtime if Smart Ranking is turned off.
+///
+/// # Errors
+///
+/// Returns an error if the config mutex is poisoned.
+#[tauri::command]
+pub fn proofread_save_settings(
+    state: State<'_, AppState>,
+    settings: ProofreadConfig,
+) -> Result<ProofreadConfig, String> {
+    let should_unload = !settings.smart_ranking.enabled;
+    let saved = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.proofread = settings;
+        cfg.save_debounced();
+        cfg.proofread.clone()
+    };
+    if should_unload && let Ok(mut session) = state.proofread.lock() {
+        session.decision_runtime.unload();
+    }
+    Ok(saved)
+}
+
+/// Executes deterministic Stage 2 + Pass 1 inspection off the UI thread and stages a `.wgb`
+/// backup when `request.file_path` is provided.
+///
+/// # Errors
+///
+/// Returns an error if lexical inspection or `.wgb` staging fails.
+#[tauri::command]
+pub async fn proofread_pass1(
+    state: State<'_, AppState>,
+    request: ProofreadPass1Request,
+) -> Result<ProofreadPass1Response, String> {
+    let grader_cfg = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        GraderConfig {
+            code_threshold: cfg.proofread.code_threshold,
+            prose_threshold: cfg.proofread.prose_threshold,
+        }
+    };
+
+    let lexical = Arc::clone(&state.lexical);
+    let proofread = Arc::clone(&state.proofread);
+    let file_path = request.file_path.clone();
+    let registry_path = wgb_registry_path();
+
+    let (report, wgb_staged, wgb_path, doc_dir) = tokio::task::spawn_blocking(move || {
+        let report = {
+            let eng = lexical
+                .lock()
+                .map_err(|_| "LexicalEngine lock poisoned".to_string())?;
+            run_pass1(&request.text, &eng, grader_cfg, &request.overrides)
+                .map_err(|err| err.to_string())?
+        };
+
+        let (wgb_staged, wgb_path, doc_dir) = match file_path {
+            Some(raw_path) => stage_file_backup_if_needed(&proofread, &raw_path, &registry_path)?,
+            None => (false, None, None),
+        };
+
+        Ok::<_, String>((report, wgb_staged, wgb_path, doc_dir))
+    })
+    .await
+    .map_err(|err| format!("Pass 1 worker join error: {err}"))??;
+
+    if let Some(dir) = doc_dir
+        && let Ok(mut cfg) = state.config.lock()
+    {
+        record_recent_doc_dir(&mut cfg.proofread.recent_doc_dirs, dir);
+        cfg.save_debounced();
+    }
+
+    Ok(ProofreadPass1Response {
+        report,
+        wgb_staged,
+        wgb_path,
+    })
+}
+
+/// Lists all built-in and custom Tier 1.5 decision models with local installation status.
+///
+/// # Errors
+///
+/// Returns an error if the config mutex is poisoned.
+#[tauri::command]
+pub fn proofread_list_decision_models(
+    state: State<'_, AppState>,
+) -> Result<Vec<DecisionModelStatus>, String> {
+    let active_id = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.proofread.smart_ranking.model_id.clone()
+    };
+    let root = decision_models_root(&resolve_data_dir());
+    Ok(list_decision_models(&root, &active_id))
+}
+
+/// Runs the post-Pass-1 Tier 1.5 Smart Ranking cascade off the UI thread, emitting
+/// `proofread:smart-rank-update` progress events.
+///
+/// # Errors
+///
+/// Returns an error if the configured decision model is missing or ONNX inference fails.
+#[tauri::command]
+pub async fn proofread_smart_rank(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+    mut report: ProofreadReport,
+) -> Result<ProofreadReport, String> {
+    let sr_cfg = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.proofread.smart_ranking.clone()
+    };
+
+    if !sr_cfg.enabled {
+        return Ok(report);
+    }
+
+    let kind = resolve_model_kind(&sr_cfg.model_id)
+        .ok_or_else(|| format!("Unknown decision model id: {}", sr_cfg.model_id))?;
+    let models_root = decision_models_root(&resolve_data_dir());
+    let model_dir = model_dir_for(&models_root, &sr_cfg.model_id).map_err(|err| err.to_string())?;
+    if resolve_onnx_runtime_dll_path().is_none() {
+        let ort_dir = resolve_onnx_runtime_dir();
+        let cancel = CancelToken::new();
+        ensure_onnx_runtime_installed(&ort_dir, &cancel, |progress| {
+            let _ = app.emit("proofread:model-download-progress", progress);
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+    }
+    let proofread = Arc::clone(&state.proofread);
+
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let cancel = CancelToken::new();
+        let mut session = proofread
+            .lock()
+            .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+        session
+            .decision_runtime
+            .load_from_dir(&sr_cfg.model_id, kind, &model_dir)
+            .map_err(|err| err.to_string())?;
+
+        let Some(backend) = session.decision_runtime.backend() else {
+            return Err("Decision runtime failed to initialize".to_string());
+        };
+        let ctx = SmartRankContext {
+            config: &sr_cfg,
+            cancel: &cancel,
+        };
+        let applied = apply_smart_ranking(&text, &mut report, backend, &ctx, |update| {
+            let _ = app.emit("proofread:smart-rank-update", update);
+        })
+        .map_err(|err| err.to_string())?;
+        tracing::info!(
+            model_id = %sr_cfg.model_id,
+            applied,
+            issues = report.issues.len(),
+            elapsed_ms = started.elapsed().as_millis(),
+            "Tier 1.5 Smart Ranking pass complete"
+        );
+        Ok(report)
+    })
+    .await
+    .map_err(|err| format!("Smart Ranking worker join error: {err}"))?
+}
+
+/// Updates Tier 1.5 Smart Ranking settings, unloading ONNX memory immediately if disabled or swapped.
+///
+/// # Errors
+///
+/// Returns an error if the config mutex is poisoned.
+#[tauri::command]
+pub fn proofread_set_smart_ranking(
+    state: State<'_, AppState>,
+    config: SmartRankingConfig,
+) -> Result<SmartRankingConfig, String> {
+    let (saved, must_unload) = {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        let model_changed = cfg.proofread.smart_ranking.model_id != config.model_id;
+        let must_unload = !config.enabled || model_changed;
+        cfg.proofread.smart_ranking = config;
+        cfg.save_debounced();
+        (cfg.proofread.smart_ranking.clone(), must_unload)
+    };
+
+    if must_unload && let Ok(mut session) = state.proofread.lock() {
+        session.decision_runtime.unload();
+    }
+    Ok(saved)
+}
+
+/// Downloads a cataloged Tier 1.5 ONNX decision model asynchronously, streaming
+/// `proofread:model-download-progress` events.
+///
+/// # Errors
+///
+/// Returns an error if the download, checksum verification, or bundle validation fails.
+#[tauri::command]
+pub async fn proofread_download_decision_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<DecisionModelStatus, String> {
+    let models_root = decision_models_root(&resolve_data_dir());
+    let ort_dir = resolve_onnx_runtime_dir();
+    let cancel = CancelToken::new();
+
+    ensure_onnx_runtime_installed(&ort_dir, &cancel, |progress| {
+        let _ = app.emit("proofread:model-download-progress", progress);
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+
+    download_decision_model(&models_root, &model_id, &cancel, |progress| {
+        let _ = app.emit("proofread:model-download-progress", progress);
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+
+    let active_id = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.proofread.smart_ranking.model_id.clone()
+    };
+    list_decision_models(&models_root, &active_id)
+        .into_iter()
+        .find(|row| row.id == model_id)
+        .ok_or_else(|| format!("Downloaded model '{model_id}' not found in catalog"))
+}
+
+/// Validates and imports a local `.onnx` + `tokenizer.json` bundle into `models/decision/custom/`.
+///
+/// # Errors
+///
+/// Returns an error if either file is missing, invalid, or cannot be copied.
+#[tauri::command]
+pub async fn proofread_import_decision_model(
+    state: State<'_, AppState>,
+    onnx_path: String,
+    tokenizer_path: String,
+) -> Result<DecisionModelStatus, String> {
+    let models_root = decision_models_root(&resolve_data_dir());
+    let models_root_worker = models_root.clone();
+
+    tokio::task::spawn_blocking(move || {
+        import_custom_decision_model(
+            &models_root_worker,
+            &PathBuf::from(onnx_path),
+            &PathBuf::from(tokenizer_path),
+        )
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("Custom model import join error: {err}"))??;
+
+    let active_id = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.proofread.smart_ranking.model_id.clone()
+    };
+    list_decision_models(&models_root, &active_id)
+        .into_iter()
+        .find(|row| row.custom)
+        .ok_or_else(|| "Custom model status unavailable after import".to_string())
+}
+
+/// Runs sequential paragraph-gated Pass 2 LLM proofreading, emitting `proofread:pass2-chunk`
+/// events after each chunk and honoring [`proofread_pass2_cancel`].
+///
+/// # Errors
+///
+/// Returns an error if the LLM sidecar fails on a chunk.
+#[tauri::command]
+pub async fn proofread_pass2_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+    blocks: Vec<ParagraphBlock>,
+    pass1_issues: Vec<ProofreadIssue>,
+) -> Result<Vec<Pass2AnchoredIssue>, String> {
+    let chunk_max_chars = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.proofread.chunk_max_chars
+    };
+
+    let cancel = CancelToken::new();
+    {
+        let mut session = state
+            .proofread
+            .lock()
+            .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+        if let Some(prev) = session.pass2_cancel.take() {
+            prev.cancel();
+        }
+        session.pass2_cancel = Some(cancel.clone());
+    }
+
+    let chunks = pack_chunks(&text, &blocks, chunk_max_chars);
+    let total_chunks = chunks.len();
+    let pass1_spans: Vec<(usize, usize)> = pass1_issues
+        .iter()
+        .map(|i| (i.start_byte, i.end_byte))
+        .collect();
+    let mut all_issues: Vec<Pass2AnchoredIssue> = Vec::new();
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        if cancel.is_cancelled() {
+            let _ = app.emit(
+                "proofread:pass2-chunk",
+                Pass2ChunkEvent {
+                    chunk_index: idx,
+                    total_chunks,
+                    issues: Vec::new(),
+                    done: true,
+                    cancelled: true,
+                },
+            );
+            return Ok(all_issues);
+        }
+
+        let prompt = format!(
+            "Proofread the following excerpt and return JSON issues only:\n\n{}",
+            chunk.body
+        );
+        let reply = state
+            .sidecar
+            .chat_completion(&prompt, PASS2_SYSTEM_PROMPT, false)
+            .await
+            .map_err(|err| err.to_string())?;
+
+        let anchored = parse_and_anchor_issues(&reply.content, chunk).unwrap_or_default();
+        let deduped = deduplicate_pass2_against_pass1(&pass1_spans, anchored);
+        all_issues.extend(deduped.clone());
+
+        let is_last = idx + 1 == total_chunks;
+        let _ = app.emit(
+            "proofread:pass2-chunk",
+            Pass2ChunkEvent {
+                chunk_index: idx + 1,
+                total_chunks,
+                issues: deduped,
+                done: is_last,
+                cancelled: false,
+            },
+        );
+    }
+
+    if total_chunks == 0 {
+        let _ = app.emit(
+            "proofread:pass2-chunk",
+            Pass2ChunkEvent {
+                chunk_index: 0,
+                total_chunks: 0,
+                issues: Vec::new(),
+                done: true,
+                cancelled: false,
+            },
+        );
+    }
+
+    Ok(all_issues)
+}
+
+/// Signals cooperative cancellation for any in-flight Pass 2 LLM review.
+///
+/// # Errors
+///
+/// Returns an error if the session mutex is poisoned.
+#[tauri::command]
+pub fn proofread_pass2_cancel(state: State<'_, AppState>) -> Result<(), String> {
+    let session = state
+        .proofread
+        .lock()
+        .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+    if let Some(ref cancel) = session.pass2_cancel {
+        cancel.cancel();
+    }
+    Ok(())
+}
+
+/// Applies accepted patches atomically to a file on disk (verifying `.wgb` SHA-256 and cleaning
+/// up `.wgb`) or copies the resulting text to the system clipboard (with optional auto-paste).
+///
+/// # Errors
+///
+/// Returns an error on SHA-256 conflict, invalid patch spans, file I/O failure, or clipboard error.
+#[tauri::command]
+pub async fn proofread_apply_file(
+    state: State<'_, AppState>,
+    request: ProofreadApplyRequest,
+) -> Result<String, String> {
+    let auto_paste = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        cfg.proofread.auto_paste_on_apply
+    };
+
+    if let Some(target_raw) = request.target_path {
+        let target = PathBuf::from(target_raw);
+        let proofread = Arc::clone(&state.proofread);
+        let patches = request.patches;
+        let edited_text = request.edited_text;
+        let force = request.force_overwrite;
+        let registry_path = wgb_registry_path();
+
+        return tokio::task::spawn_blocking(move || {
+            let mut session = proofread
+                .lock()
+                .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+
+            let result_text = if let Some(wgb) = session.active_wgb.as_ref()
+                && wgb.meta.source_path == target
+                && !patches.is_empty()
+            {
+                apply_patches_to_file(wgb, &patches, force).map_err(|err| err.to_string())?
+            } else if let Some(full) = edited_text {
+                std::fs::write(&target, full.as_bytes()).map_err(|err| err.to_string())?;
+                full
+            } else {
+                return Err("No patches or edited_text provided for file apply".to_string());
+            };
+
+            if let Some(wgb) = session.active_wgb.take() {
+                let _ = cleanup_wgb_session(&wgb.wgb_path, &registry_path);
+            }
+            Ok(result_text)
+        })
+        .await
+        .map_err(|err| format!("File apply worker join error: {err}"))?;
+    }
+
+    let text = request
+        .edited_text
+        .ok_or_else(|| "edited_text is required when applying to clipboard".to_string())?;
+    state
+        .clipboard
+        .apply_fix(&text)
+        .map_err(|err| err.to_string())?;
+
+    if auto_paste {
+        let hwnd = state.clipboard.last_source_hwnd();
+        let _ = tokio::task::spawn_blocking(move || synthesize_ctrl_v(hwnd)).await;
+    }
+    Ok(text)
+}
+
+/// Closes the active Proofread Review session: cancels Pass 2, cleans up any staged `.wgb`,
+/// and deterministically unloads the Tier 1.5 ONNX runtime (`0 B` retained).
+///
+/// # Errors
+///
+/// Returns an error if the session mutex is poisoned.
+#[tauri::command]
+pub fn proofread_close_session(state: State<'_, AppState>) -> Result<(), String> {
+    let registry_path = wgb_registry_path();
+    let mut session = state
+        .proofread
+        .lock()
+        .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+    if let Some(cancel) = session.pass2_cancel.take() {
+        cancel.cancel();
+    }
+    if let Some(wgb) = session.active_wgb.take() {
+        let _ = cleanup_wgb_session(&wgb.wgb_path, &registry_path);
+    }
+    session.decision_runtime.unload();
+    Ok(())
+}
+
+/// Polls the `.wgb` registry and recent document directories for orphaned crash-recovery backups.
+///
+/// # Errors
+///
+/// Returns an error if the registry poll fails or the worker thread fails to join.
+#[tauri::command]
+pub async fn proofread_poll_wgb_recovery() -> Result<Vec<WgbOrphan>, String> {
+    let registry_path = wgb_registry_path();
+    let current_pid = std::process::id();
+
+    tokio::task::spawn_blocking(move || {
+        poll_orphans_on_startup(&registry_path, &|pid| pid == current_pid)
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("WGB orphan poll join error: {err}"))?
+}
+
+/// Resolves an orphaned `.wgb` backup (`restore_original`, `keep_live_and_resume`, or `discard_backup`).
+///
+/// # Errors
+///
+/// Returns an error if the `.wgb` file cannot be parsed or the resolution fails.
+#[tauri::command]
+pub async fn proofread_resolve_wgb_orphan(
+    wgb_path: String,
+    resolution: OrphanResolution,
+) -> Result<Option<String>, String> {
+    let path = PathBuf::from(wgb_path);
+    let registry_path = wgb_registry_path();
+    tokio::task::spawn_blocking(move || {
+        let (meta, _body) = parse_wgb_file(&path).map_err(|err| err.to_string())?;
+        let (live_exists, live_matches_original) = match std::fs::read(&meta.source_path) {
+            Ok(bytes) => (true, sha256_hex(&bytes) == meta.sha256_original),
+            Err(_) => (false, false),
+        };
+        let orphan = WgbOrphan {
+            wgb_path: path,
+            meta,
+            live_exists,
+            live_matches_original,
+        };
+        resolve_orphan(&orphan, resolution, &registry_path).map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("WGB resolve join error: {err}"))?
+}
+
+/// Payload returned when opening a local UTF-8 document via native dialog or drag-and-drop.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProofreadOpenedFile {
+    /// Absolute filesystem path to the opened document.
+    pub path: String,
+    /// Decoded UTF-8 file contents.
+    pub text: String,
+}
+
+/// Opens a native OS file picker and reads the chosen UTF-8 document along with its real path.
+///
+/// # Errors
+///
+/// Returns an error if the dialog is unsupported on the current platform or the file is not valid UTF-8.
+#[tauri::command]
+pub async fn proofread_pick_open_file() -> Result<Option<ProofreadOpenedFile>, String> {
+    tokio::task::spawn_blocking(move || -> Result<Option<ProofreadOpenedFile>, String> {
+        #[cfg(windows)]
+        let selected = crate::win32_ffi::pick_open_file_dialog("Open Document for Proofread");
+        #[cfg(not(windows))]
+        let selected: Option<PathBuf> = None;
+
+        let Some(path) = selected else {
+            return Ok(None);
+        };
+        let text = std::fs::read_to_string(&path)
+            .map_err(|err| format!("Failed to read UTF-8 file '{}': {err}", path.display()))?;
+        Ok(Some(ProofreadOpenedFile {
+            path: path.to_string_lossy().to_string(),
+            text,
+        }))
+    })
+    .await
+    .map_err(|err| format!("Open file dialog join error: {err}"))?
+}
+
+/// Reads a local UTF-8 document from a native filesystem path (used by OS drag-and-drop).
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read as UTF-8.
+#[tauri::command]
+pub async fn proofread_read_file_path(path: String) -> Result<ProofreadOpenedFile, String> {
+    let pb = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || -> Result<ProofreadOpenedFile, String> {
+        let text = std::fs::read_to_string(&pb)
+            .map_err(|err| format!("Failed to read UTF-8 file '{}': {err}", pb.display()))?;
+        Ok(ProofreadOpenedFile {
+            path: pb.to_string_lossy().to_string(),
+            text,
+        })
+    })
+    .await
+    .map_err(|err| format!("Read file worker join error: {err}"))?
+}
+
+/// Opens a native OS Save As dialog and writes `text` atomically to the selected path.
+///
+/// # Errors
+///
+/// Returns an error if writing or renaming the destination file fails.
+#[tauri::command]
+pub async fn proofread_pick_save_file(
+    default_name: String,
+    text: String,
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
+        #[cfg(windows)]
+        let selected =
+            crate::win32_ffi::pick_save_file_dialog("Save Proofread Document As", &default_name);
+        #[cfg(not(windows))]
+        let selected: Option<PathBuf> = {
+            let _ = &default_name;
+            None
+        };
+
+        let Some(path) = selected else {
+            return Ok(None);
+        };
+        let tmp = path.with_extension("wg.tmp");
+        std::fs::write(&tmp, text.as_bytes())
+            .map_err(|err| format!("Failed to write '{}': {err}", tmp.display()))?;
+        if let Err(err) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Failed to replace '{}': {err}", path.display()));
+        }
+        Ok(Some(path.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|err| format!("Save file dialog join error: {err}"))?
+}
+
+fn stage_file_backup_if_needed(
+    proofread: &std::sync::Mutex<crate::proofread::ProofreadSessionState>,
+    raw_path: &str,
+    registry_path: &std::path::Path,
+) -> Result<(bool, Option<String>, Option<String>), String> {
+    let path = PathBuf::from(raw_path);
+    let mut session = proofread
+        .lock()
+        .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+    let same_file = session
+        .active_wgb
+        .as_ref()
+        .is_some_and(|w| w.meta.source_path == path);
+    let wgb_path = if same_file {
+        session
+            .active_wgb
+            .as_ref()
+            .map(|w| w.wgb_path.display().to_string())
+    } else {
+        if let Some(old) = session.active_wgb.take() {
+            let _ = cleanup_wgb_session(&old.wgb_path, registry_path);
+        }
+        let (staged, _contents) =
+            stage_wgb_backup(&path, registry_path).map_err(|err| err.to_string())?;
+        let p = staged.wgb_path.display().to_string();
+        session.active_wgb = Some(staged);
+        Some(p)
+    };
+    let doc_dir = path.parent().map(|p| p.display().to_string());
+    Ok((wgb_path.is_some(), wgb_path, doc_dir))
+}
+
+fn record_recent_doc_dir(recent: &mut Vec<String>, dir: String) {
+    recent.retain(|existing| !existing.eq_ignore_ascii_case(&dir));
+    recent.insert(0, dir);
+    recent.truncate(MAX_RECENT_DOC_DIRS);
+}

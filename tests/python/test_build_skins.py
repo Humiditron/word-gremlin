@@ -288,3 +288,28 @@ def test_extract_exact_keyframes_and_contact_sheet(tmp_path: Path) -> None:
     assert [p.name for p in extracted] == ["f1.png", "f2.png", "f3.png", "f4.png"]
     stamp = json.loads((out_dir / ".extracted_frames.json").read_text(encoding="utf-8"))
     assert stamp == {"indices": [2, 5, 8, 5]}
+
+
+def test_discover_and_dry_run_includes_staged_only_skins(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify staged-only skins like kitty are discovered and accepted via --skin."""
+    work_root = tmp_path / "work"
+    _touch_video(work_root / "src_skin" / "gremlin" / "videos" / "idle_green.mp4")
+    staged_kitty = work_root / "staged" / "kitty"
+    (staged_kitty / "sprites" / "idle").mkdir(parents=True)
+    (staged_kitty / "skin.json").write_text('{"id": "kitty"}\n', encoding="utf-8")
+
+    assert bs.discover_staged_only_skins(work_root, exclude={"gremlin"}) == ["kitty"]
+
+    rc_all = bs.main(["--work-root", str(work_root), "--dry-run"])
+    assert rc_all == 0
+    out_all = capsys.readouterr().out
+    assert "Discovered 1 video-backed skin(s): gremlin" in out_all
+    assert "Discovered 1 staged-only skin(s) (pack only): kitty" in out_all
+
+    rc_one = bs.main(["--work-root", str(work_root), "--skin", "kitty", "--dry-run"])
+    assert rc_one == 0
+    out_one = capsys.readouterr().out
+    assert "Discovered 1 staged-only skin(s) (pack only): kitty" in out_one
+    assert "DRY RUN:" in out_one

@@ -4,6 +4,7 @@
 __all__ = [
     "CURATED_OVERRIDES",
     "compile_fst",
+    "double_metaphone",
     "extract_domain",
     "extract_example",
     "extract_hyphenation",
@@ -1009,18 +1010,162 @@ def _write_sqlite_db(
     return total_entries, total_lexicon, too_few
 
 
-def compile_fst(db_path: Path, fst_path: Path) -> int:
-    """Invoke the Rust ``build_lexicon_fst`` binary to compile ``lexicon.fst``.
+_MAX_PHONETIC_LEN = 12
+_PHONETIC_VOWELS = frozenset("aeiouy")
+_SILENT_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("kn", "N"),
+    ("gn", "N"),
+    ("pn", "N"),
+    ("wr", "R"),
+    ("ps", "S"),
+    ("wh", "W"),
+)
+_MULTI_CHAR_RULES: tuple[tuple[str, str, bool], ...] = (
+    ("ough", "F", True),
+    ("augh", "F", True),
+    ("tion", "XN", False),
+    ("sion", "XN", False),
+    ("cion", "XN", False),
+    ("igh", "", False),
+    ("dge", "J", False),
+    ("dgi", "J", False),
+    ("dgy", "J", False),
+    ("dg", "J", False),
+    ("ph", "F", False),
+    ("ck", "K", False),
+    ("ch", "X", False),
+    ("sh", "X", False),
+    ("th", "0", False),
+)
+_SINGLE_CHAR_CODES: dict[str, str] = {
+    "b": "B",
+    "d": "D",
+    "f": "F",
+    "v": "F",
+    "j": "J",
+    "k": "K",
+    "q": "K",
+    "l": "L",
+    "m": "M",
+    "n": "N",
+    "p": "P",
+    "r": "R",
+    "s": "S",
+    "z": "S",
+    "t": "T",
+    "x": "KS",
+}
+
+
+def _push_phonetic(buf: list[str], code: str) -> None:
+    for ch in code:
+        if len(buf) >= _MAX_PHONETIC_LEN:
+            break
+        if not buf or buf[-1] != ch:
+            buf.append(ch)
+
+
+def _match_multi_char(
+    clean: str, idx: int, *, primary: list[str], alt: list[str]
+) -> int:
+    tail = clean[idx:]
+    for prefix, code, primary_only in _MULTI_CHAR_RULES:
+        if tail.startswith(prefix):
+            if code:
+                _push_phonetic(primary, code)
+                if not primary_only:
+                    _push_phonetic(alt, code)
+            return len(prefix)
+    if tail.startswith("gh"):
+        prev_vowel = idx > 0 and clean[idx - 1] in _PHONETIC_VOWELS
+        if not prev_vowel and not tail.startswith("ght"):
+            _push_phonetic(primary, "K")
+            _push_phonetic(alt, "K")
+        return 2
+    return 0
+
+
+def _single_char_code(clean: str, idx: int) -> str:
+    ch = clean[idx]
+    nxt = clean[idx + 1] if idx + 1 < len(clean) else ""
+    if ch in _PHONETIC_VOWELS:
+        return "A" if idx == 0 else ""
+    if ch == "c":
+        return "S" if nxt in ("e", "i", "y") else "K"
+    if ch == "g":
+        return "J" if nxt in ("e", "i", "y") else "K"
+    if ch in ("h", "w"):
+        return ch.upper() if idx == 0 and nxt in _PHONETIC_VOWELS else ""
+    return _SINGLE_CHAR_CODES.get(ch, "")
+
+
+def _step_phonetic(clean: str, idx: int, *, primary: list[str], alt: list[str]) -> int:
+    consumed = _match_multi_char(clean, idx, primary=primary, alt=alt)
+    if consumed > 0:
+        return consumed
+    code = _single_char_code(clean, idx)
+    if code:
+        _push_phonetic(primary, code)
+        _push_phonetic(alt, code)
+    return 1
+
+
+def double_metaphone(word: str) -> tuple[str, str]:
+    """Compute primary and alternate English phonetic keys mirroring ``phonetic.rs``.
+
+    Args:
+        word: Input English word or phonetic misspelling.
+
+    Returns:
+        Tuple of ``(primary, alternate)`` uppercase ASCII phonetic codes.
+    """
+    clean = "".join(ch.lower() for ch in word if ch.isascii() and ch.isalpha())
+    if not clean:
+        return ("", "")
+
+    primary: list[str] = []
+    alt: list[str] = []
+    idx = 0
+    for prefix, code in _SILENT_PREFIXES:
+        if clean.startswith(prefix):
+            _push_phonetic(primary, code)
+            _push_phonetic(alt, code)
+            idx = len(prefix)
+            break
+    else:
+        if clean.startswith("x"):
+            _push_phonetic(primary, "S")
+            _push_phonetic(alt, "S")
+            idx = 1
+
+    while idx < len(clean) and (
+        len(primary) < _MAX_PHONETIC_LEN or len(alt) < _MAX_PHONETIC_LEN
+    ):
+        idx += _step_phonetic(clean, idx, primary=primary, alt=alt)
+
+    return ("".join(primary), "".join(alt))
+
+
+def compile_fst(
+    db_path: Path,
+    fst_path: Path,
+    *,
+    phonetic_fst_path: Path | None = None,
+) -> int:
+    """Invoke the Rust ``build_lexicon_fst`` binary to compile ``lexicon.fst`` and ``phonetic.fst``.
 
     Args:
         db_path: Path to source ``dict.db``.
         fst_path: Destination path for ``lexicon.fst``.
+        phonetic_fst_path: Optional destination path for ``phonetic.fst`` (defaults to
+            sibling ``phonetic.fst`` next to ``fst_path``).
 
     Returns:
         Exit code returned by Cargo.
     """
     repo_root = Path(__file__).resolve().parents[2]
     manifest = repo_root / "crates" / "gremlin-app" / "Cargo.toml"
+    phon_out = phonetic_fst_path or fst_path.with_name("phonetic.fst")
     cmd = [
         "cargo",
         "run",
@@ -1034,6 +1179,8 @@ def compile_fst(db_path: Path, fst_path: Path) -> int:
         str(db_path),
         "--out",
         str(fst_path),
+        "--phonetic-out",
+        str(phon_out),
     ]
     print(f"Compiling FST: {' '.join(cmd)}")
     return subprocess.run(cmd, cwd=repo_root, check=False).returncode

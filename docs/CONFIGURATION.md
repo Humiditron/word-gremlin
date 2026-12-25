@@ -104,6 +104,25 @@ Default settings live in the immutable [`config.default.json`](../config.default
 | `weather.place_label` | `string` | `""` | Display label for the saved location (populated via ZIP/city lookup or manual entry). |
 | `weather.unit` | `string` | `"fahrenheit"` | Display temperature unit (`"fahrenheit"` or `"celsius"`). |
 
+### `proofread` Section (Proofread Review Dialog & Tier 1.5 Smart Ranking)
+
+| Key | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `proofread.auto_escalate_chars` | `int` | `250` | Clipboard length threshold (chars) that opens the Proofread Review Dialog instead of the quick-fix bubble. |
+| `proofread.hotkey` | `string` | `"CommandOrControl+Shift+P"` | Global shortcut to open the Proofread Review Dialog. |
+| `proofread.prose_threshold` | `number` | `0.60` | Upper hysteresis threshold (`P_prose >= 0.60`) classifying a paragraph as prose. |
+| `proofread.code_threshold` | `number` | `0.35` | Lower hysteresis threshold (`P_prose <= 0.35`) classifying a paragraph as code/markup. |
+| `proofread.phonetic_enabled` | `bool` | `true` | Enables Double-Metaphone `phonetic.fst` lookup alongside `lexicon.fst` in Tier 1+ ranking. |
+| `proofread.chunk_max_chars` | `int` | `1200` | Maximum target character size per paragraph-gated Tier 2 LLM Deep Pass chunk. |
+| `proofread.auto_paste_on_apply` | `bool` | `false` | Automatically pastes corrected clipboard text on **Apply & Copy**. |
+| `proofread.poll_wgb_on_startup` | `bool` | `true` | Scans `.word-gremlin/active_wgb_sessions.json` and `recent_doc_dirs` on startup for orphaned `.wgb` crash backups. |
+| `proofread.recent_doc_dirs` | `string[]` | `[]` | Recently opened document parent directories (capped at `16`) scanned during startup `.wgb` recovery polling. |
+| `proofread.smart_ranking.enabled` | `bool` | `false` | Master toggle for optional Tier 1.5 local ONNX decision reranking (lazy-loaded under `.word-gremlin/models/decision/`). |
+| `proofread.smart_ranking.model_id` | `string` | `"safedecide-140m"` | Active Tier 1.5 decision model (`"safedecide-140m"`, `"decima-small"`, `"bekko-17m"`, `"bekko-68m"`). |
+| `proofread.smart_ranking.automate_threshold` | `number` | `0.70` | Confidence threshold for automated Tier 1.5 tie-breaking decisions. |
+| `proofread.smart_ranking.rank_code_vs_prose` | `bool` | `true` | Uses Tier 1.5 to disambiguate `MIXED` prose-vs-code paragraphs. |
+| `proofread.smart_ranking.rank_selection_pills` | `bool` | `true` | Uses Tier 1.5 to rerank ambiguous spelling/grammar suggestion chips. |
+
 ## 3. `mcp_servers.default.json` Schema
 
 Manage built-in (`gremlin_tools`, `radio`) and user-installed stdio MCP servers via **Settings → MCP Tools Manager** or by editing `mcp_servers.default.json`:

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       assets_tag:
-        description: "GitHub Release tag hosting static CI assets (dict.db.zst, lexicon.fst, pocket_tts.zip, skins.zip, SHA256SUMS.txt)"
+        description: "GitHub Release tag hosting static CI assets (dict.db.zst, lexicon.fst, phonetic.fst, pocket_tts.zip, skins.zip, assets.sha256)"
         required: false
         default: "assets-v1"
         type: string
@@ -53,13 +53,14 @@ jobs:
             --dir $tmp `
             --pattern "dict.db.zst" `
             --pattern "lexicon.fst" `
+            --pattern "phonetic.fst" `
             --pattern "pocket_tts.zip" `
             --pattern "skins.zip" `
-            --pattern "SHA256SUMS.txt"
+            --pattern "assets.sha256"
 
-          $sumsPath = Join-Path $tmp "SHA256SUMS.txt"
+          $sumsPath = Join-Path $tmp "assets.sha256"
           if (-not (Test-Path $sumsPath)) {
-            throw "Missing SHA256SUMS.txt in release $env:ASSETS_TAG"
+            throw "Missing assets.sha256 in release $env:ASSETS_TAG"
           }
 
           $expected = @{}
@@ -69,13 +70,13 @@ jobs:
             }
           }
 
-          foreach ($name in @("dict.db.zst", "lexicon.fst", "pocket_tts.zip", "skins.zip")) {
+          foreach ($name in @("dict.db.zst", "lexicon.fst", "phonetic.fst", "pocket_tts.zip", "skins.zip")) {
             $filePath = Join-Path $tmp $name
             if (-not (Test-Path $filePath)) {
               throw "Missing required asset '$name' from release $env:ASSETS_TAG"
             }
             if (-not $expected.ContainsKey($name)) {
-              throw "Asset '$name' is missing from SHA256SUMS.txt"
+              throw "Asset '$name' is missing from assets.sha256"
             }
             $actual = (Get-FileHash -Path $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($actual -ne $expected[$name]) {
@@ -87,6 +88,7 @@ jobs:
           New-Item -ItemType Directory -Path "assets" -Force | Out-Null
           Move-Item -Path (Join-Path $tmp "dict.db.zst") -Destination "assets/dict.db.zst" -Force
           Move-Item -Path (Join-Path $tmp "lexicon.fst") -Destination "assets/lexicon.fst" -Force
+          Move-Item -Path (Join-Path $tmp "phonetic.fst") -Destination "assets/phonetic.fst" -Force
 
           $ttsOut = "assets/pocket_tts"
           if (Test-Path $ttsOut) { Remove-Item -Recurse -Force $ttsOut }

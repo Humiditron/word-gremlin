@@ -11,6 +11,7 @@ import {
   makeProgressBar,
   makeTuningSliderRow,
   setProgressBar,
+  setStatusWithSpinner,
 } from "./ui_helpers";
 
 export class LlmSection {
@@ -149,7 +150,11 @@ export class LlmSection {
       }
       this.backendInstallBtnEl.disabled = true;
       this.pushBusy();
-      this.modelStatusEl.textContent = `Fetching latest llama.cpp ${backendName} release...`;
+      setStatusWithSpinner(
+        this.modelStatusEl,
+        `Fetching latest llama.cpp ${backendName} release...`,
+        true,
+      );
       try {
         const updated = await this.handlers.onInstallBackend(backendName);
         this.setLlmSettings(updated);
@@ -186,7 +191,7 @@ export class LlmSection {
       }
       this.modelBtnEl.disabled = true;
       this.pushBusy();
-      this.modelStatusEl.textContent = "Checking / downloading model...";
+      setStatusWithSpinner(this.modelStatusEl, "Checking / downloading model...", true);
       try {
         const updated = await this.handlers.onSelectOrDownloadModel(key);
         this.setLlmSettings(updated);
@@ -394,8 +399,12 @@ export class LlmSection {
       const opt = document.createElement("option");
       opt.value = b.name;
       const kind = b.n_gpu_layers > 0 ? "GPU" : "CPU";
-      const icon = b.available ? "✓ " : b.installable === true ? "↓ " : "[!] ";
-      opt.textContent = `${icon}${b.name} (${kind})`;
+      const statusTag = b.available
+        ? "installed"
+        : b.installable === true
+          ? "download"
+          : "unavailable";
+      opt.textContent = `${b.name} (${kind}, ${statusTag})`;
       opt.title =
         b.server_exe !== ""
           ? `${b.server_exe} (n_gpu_layers=${b.n_gpu_layers})`
@@ -428,7 +437,8 @@ export class LlmSection {
     for (const p of profiles) {
       const opt = document.createElement("option");
       opt.value = p.key;
-      opt.textContent = `${p.downloaded ? "✓ " : "↓ "}${p.label} (${p.size_hint})`;
+      const statusTag = p.downloaded ? "installed" : "download";
+      opt.textContent = `${p.label} (${p.size_hint}, ${statusTag})`;
       opt.title = p.filename;
       this.modelSelectEl.appendChild(opt);
     }

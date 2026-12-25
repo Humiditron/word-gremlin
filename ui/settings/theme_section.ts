@@ -177,11 +177,9 @@ export class ThemeSection {
 
   public syncLiveHue(hue: number): void {
     const h = ((Math.round(hue) % 360) + 360) % 360;
-    this.themeColorState.hue = h;
-    if (!this.details.open) {
-      return;
-    }
-    this.syncHueControlsOnly();
+    const hex = hsvToHex(h, this.themeColorState.saturation, this.themeColorState.value);
+    this.colorSwatchEl.style.backgroundColor = hex;
+    this.colorHexEl.textContent = hex;
   }
 
   private syncHueControlsOnly(): void {

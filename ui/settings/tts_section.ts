@@ -8,6 +8,7 @@ import {
   makeToggle,
   makeTuningSliderRow,
   setProgressBar,
+  setStatusWithSpinner,
 } from "./ui_helpers";
 
 function formatVoiceDisplayName(voiceId: string, voices: TtsVoiceOption[]): string {
@@ -291,7 +292,7 @@ export class TtsSection {
     this.ttsLoadBtnEl.textContent = "Load TTS Model";
     this.ttsLoadBtnEl.onclick = async () => {
       this.ttsLoadBtnEl.disabled = true;
-      this.ttsStatusEl.textContent = "Loading / downloading active TTS model...";
+      setStatusWithSpinner(this.ttsStatusEl, "Loading / downloading active TTS model...", true);
       try {
         const next = await this.handlers.onWarmupTts();
         this.setTtsStatus(next);
@@ -347,7 +348,7 @@ export class TtsSection {
     this.loading = loading;
     this.ttsLoadBtnEl.disabled = loading;
     if (loading && message !== undefined && message !== "") {
-      this.ttsStatusEl.textContent = message;
+      setStatusWithSpinner(this.ttsStatusEl, message, true);
     }
     if (!loading) {
       hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
@@ -500,7 +501,7 @@ export class TtsSection {
       return v.label;
     }
     if (v.language === "custom") {
-      return `★ ${v.name} (custom)`;
+      return `${v.name} (custom)`;
     }
     if (v.language !== "") {
       return `${v.name} (${v.language})`;
@@ -582,12 +583,12 @@ export class TtsSection {
 
   public updateTtsDownloadProgress(prog: TtsDownloadProgress): void {
     if (prog.done) {
-      this.ttsStatusEl.textContent = "Loading Pocket TTS...";
+      setStatusWithSpinner(this.ttsStatusEl, "Loading Pocket TTS...", true);
       hideProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl);
     } else {
       const mb = (prog.downloaded_bytes / (1024 * 1024)).toFixed(1);
       const pct = prog.percent !== null ? ` (${prog.percent}%)` : "";
-      this.ttsStatusEl.textContent = `Downloading ${prog.filename}: ${mb} MB${pct}`;
+      setStatusWithSpinner(this.ttsStatusEl, `Downloading ${prog.filename}: ${mb} MB${pct}`, true);
       setProgressBar(this.ttsProgressTrackEl, this.ttsProgressFillEl, prog.percent);
     }
   }

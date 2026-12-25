@@ -23,15 +23,16 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
   * **Multi-Window Shell:**
     * `index.html` + `main.ts`: Transparent, always-on-top mascot overlay with decoupled OS-level cursor hit-testing (`gremlin-mouse-hook` signaling `gremlin-hittest`) and `animator.ts` (exact-interval sprite sheet state machine).
     * `panels.html` + `panels.ts`: Floating panel host (`bubble.ts` diff/dictionary popover, `chat.ts` lazy-loaded `markdown-it-ts` LLM + MCP trace drawer with cycling marquee weather pill & attached top-expanding forecast hood, and `ui/settings/*` drawer) coordinated by `ui/windowing/` (`overlay_panel.ts`, `snap_solver.ts`, `resize_controller.ts`) for magnetic edge snapping, persistent `SnapBond` clusters, and directional resizing.
-    * `tool_window.html` + `tool_window.ts`: Generic standalone decorated tool-window host (`?widget=<id>`) booting registered `PanelWidget` modules (`ui/windowing/widget.ts`, e.g. `ui/settings/bench_widget.ts`) backed by `crates/gremlin-app/src/commands/windows.rs`.
-  * **Shared Utilities:** `lifecycle.ts` (`DisposableBag`), `ipc_errors.ts` (`logIpcError` / `fireAndLog`), `icons.ts` (monochrome inline SVGs), `theme_color.ts` (HSV hue cycling + `--gremlin-*` CSS vars), `types.ts` (consolidated IPC/event contracts), and modular `ui/settings/*` (`drawer.ts`, `bench_widget.ts`, `general_section.ts`, `mcp_section.ts`, `llm_section.ts`, `radio_section.ts`, `tts_section.ts`, `weather_section.ts`, `theme_section.ts`, `speeds_section.ts`).
+    * `tool_window.html` + `tool_window.ts`: Generic standalone decorated tool-window host (`?widget=<id>`) with live profile skin theme sync (`ToolWindowThemeController`) booting registered `PanelWidget` modules (`ui/windowing/widget.ts`, including `ui/settings/bench_widget.ts` and `ui/proofread/proofread_widget.ts`) backed by `crates/gremlin-app/src/commands/windows.rs`.
+  * **Shared Utilities:** `lifecycle.ts` (`DisposableBag`), `ipc_errors.ts` (`logIpcError` / `fireAndLog`), `icons.ts` (monochrome inline SVGs + `blocks-shuffle-3` `.wg-spinner`), `theme_color.ts` (HSV hue cycling + `--gremlin-*` CSS vars), `types.ts` (consolidated IPC/event contracts), `ui/proofread/*` (`proofread_widget.ts`, `doc_pane.ts`, `triage_pane.ts`, `keyboard.ts`, `types.ts`), and modular `ui/settings/*` (`drawer.ts`, `bench_widget.ts`, `general_section.ts`, `proofread_section.ts`, `mcp_section.ts`, `llm_section.ts`, `radio_section.ts`, `tts_section.ts`, `weather_section.ts`, `theme_section.ts`, `speeds_section.ts`).
 * **Core Daemon (`crates/gremlin-app/src/` — Rust Edition 2024, MSRV 1.92+ + Tauri v2):**
-  * `main.rs`: Tauri app bootstrap, managed `AppState`, and structured lifecycle cleanup (`AppState.async_handles` tracks and aborts background `JoinHandle`s such as `spawn_weather_refresh_loop` and `spawn_idle_reaper` on exit).
+  * `main.rs`: Tauri app bootstrap, managed `AppState`, global shortcuts (`Ctrl+Shift+G` chat, `Ctrl+Shift+P` proofread), startup `.wgb` orphan crash-recovery polling, and structured lifecycle cleanup (`AppState.async_handles` tracks and aborts background `JoinHandle`s such as `spawn_weather_refresh_loop` and `spawn_idle_reaper` on exit).
   * `logging.rs`: Structured `tracing` logs with `5 MiB` size-capped rotation (`.log` → `.log.1`, closing the active handle before rename on Windows) and bounded `read_tail_lines` under `.word-gremlin/logs/`.
   * `job_object.rs`: Windows Job Object guard (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) binding `llama-server` and `gremlin-radio-mcp` child processes.
-  * `commands/*`: Modular Tauri IPC handlers (`skin.rs`, `lexical.rs`, `llm.rs`, `mcp.rs`, `tts.rs`, `radio.rs`, `bench.rs`, `weather.rs`, `windows.rs`), offloading blocking disk/process calls onto `tokio::task::spawn_blocking`.
-  * `lexical.rs`: Persistent `Mutex<Connection>` SQLite handle (`dict.db`, auto-inflated from `dict.db.zst`) + memory-mapped `fst` (`lexicon.fst`) + `harper-core`.
-  * `clipboard.rs`: Clipboard listener with noise/code filter, unconditional Win32 foreground focus restoration on Accept, and optional `Ctrl+V` auto-paste.
+  * `commands/*`: Modular Tauri IPC handlers (`skin.rs`, `lexical.rs`, `proofread.rs`, `llm.rs`, `mcp.rs`, `tts.rs`, `radio.rs`, `bench.rs`, `weather.rs`, `windows.rs`), offloading blocking disk/process calls onto `tokio::task::spawn_blocking`.
+  * `lexical.rs`: Persistent `Mutex<Connection>` SQLite handle (`dict.db`, auto-inflated from `dict.db.zst`) + memory-mapped `fst` (`lexicon.fst` and Double-Metaphone `phonetic.fst`) + `harper-core`.
+  * `proofread/*`: Document proofing engine (`mod.rs`, `segmenter.rs`, `wgb.rs`, `pass2.rs`, `decision.rs`, `decision_assets.rs`) providing format-agnostic prose-vs-code grading, paragraph-gated Tier 2 LLM chunking, session-scoped `.wgb` atomic backup staging & crash recovery, and pluggable Tier 1.5 ONNX Smart Ranking (`ort` dynamic loader + `tokenizers`).
+  * `clipboard.rs`: Clipboard listener with noise/code filter, auto-escalation to the Proofread Review Dialog (`> 250 chars`), unconditional Win32 foreground focus restoration on Accept, and optional `Ctrl+V` auto-paste.
   * `skins.rs` + `wgs.rs`: Hot-reloadable `.wgs` v1 skin archive loader (`assets/skins/*.wgs` in dev, `skins/*.wgs` in portable builds) over `wgs://` serving zstd-compressed PNG frames, `theme.css`, `manifest.json`, and 64-byte-aligned raw safetensors voice buffers via `memmap2`.
   * `sidecar/*`: Modular LLM & MCP supervisor (`mod.rs`, `process.rs`, `installer.rs`, `mcp.rs`, `chat.rs`) with persistent `McpSessionPool`, 5-turn multi-tool chat loop, dynamic system-prompt tool & prosody injection, and cross-platform `llama.cpp` installer.
   * `tts.rs` + `pocket_tts/` + `expressive_tts/`: In-process Kyutai Pocket TTS v4.0 using GGUF-only (`q8_0` / `q4_0`) checkpoints fetched on demand on startup/selection (`18m-refl` LT + `100m-v2` HQ expressive prosody), universal 10-slot `SPEC-DSP-ORCH-001` studio mastering, 32-slot skin-only character FX (`Proto-VOX #3`), and pipelined sentence streaming.
@@ -89,6 +90,7 @@ word-gremlin/
 │   │       ├── bin/
 │   │       │   └── build_lexicon_fst.rs
 │   │       ├── commands/
+│   │       ├── proofread/
 │   │       ├── sidecar/
 │   │       ├── expressive_tts/
 │   │       └── pocket_tts/
@@ -107,6 +109,7 @@ word-gremlin/
 │   │   └── 0001-strict-workspace-clippy-baseline.md
 │   └── specs/
 │       ├── SPEC-REPO-001.md
+│       ├── SPEC-WG-PROOF-001.md
 │       └── SPEC-WORK-001.md
 ├── scripts/
 │   ├── app_scripts/
@@ -121,6 +124,7 @@ word-gremlin/
 │   └── skin_tools/
 ├── tests/
 │   ├── lifecycle.test.ts
+│   ├── proofread_utf8.test.ts
 │   ├── snap_solver.test.ts
 │   ├── theme_color.test.ts
 │   └── python/
@@ -137,6 +141,7 @@ word-gremlin/
 │   │   └── sourCherry.wgs
 │   ├── dict.db                     # Gitignored dev dictionary
 │   ├── lexicon.fst                 # Gitignored dev FST index
+│   ├── phonetic.fst                # Gitignored dev Double-Metaphone FST index
 │   ├── pocket_tts/                 # Gitignored Pocket TTS tokenizers, voice embeddings & local GGUF cache
 │   └── .kaikki/                    # Gitignored Wiktionary source cache
 └── ui/
@@ -158,6 +163,12 @@ word-gremlin/
     ├── chat/
     │   ├── radio_deck.ts
     │   └── weather_hood.ts
+    ├── proofread/
+    │   ├── doc_pane.ts
+    │   ├── keyboard.ts
+    │   ├── proofread_widget.ts
+    │   ├── triage_pane.ts
+    │   └── types.ts
     ├── windowing/
     │   ├── overlay_panel.ts
     │   ├── resize_controller.ts
@@ -168,6 +179,7 @@ word-gremlin/
         ├── bench_widget.ts
         ├── ui_helpers.ts
         ├── general_section.ts
+        ├── proofread_section.ts
         ├── mcp_section.ts
         ├── llm_section.ts
         ├── radio_section.ts

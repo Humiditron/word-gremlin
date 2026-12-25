@@ -48,7 +48,7 @@ export class DiffBubble {
       if (!this.dragging) {
         return;
       }
-      const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 340;
+      const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 460;
       const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 200;
       const prevLeft = this.pinnedPos ? this.pinnedPos[0] : this.dragOrigLeft;
       const prevTop = this.pinnedPos ? this.pinnedPos[1] : this.dragOrigTop;
@@ -157,7 +157,7 @@ export class DiffBubble {
   }
 
   public anchorTo(mascotX: number, mascotY: number, stackAboveRect?: DOMRect | null): void {
-    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 340;
+    const w = this.el.offsetWidth > 0 ? this.el.offsetWidth : 460;
     const h = this.el.offsetHeight > 0 ? this.el.offsetHeight : 200;
     const maxLeft = Math.max(8, window.innerWidth - w - 8);
     const maxTop = Math.max(8, window.innerHeight - h - 8);
@@ -208,11 +208,19 @@ export class DiffBubble {
     return this.acceptTrigger();
   }
 
+  private clearContent(): void {
+    for (const child of Array.from(this.el.children)) {
+      if (!child.classList.contains("wg-resize-handle")) {
+        child.remove();
+      }
+    }
+  }
+
   public hide(): void {
     this.clearAutoHideTimer();
     this.el.classList.add("hidden");
     this.el.classList.remove("alert-mode");
-    this.el.innerHTML = "";
+    this.clearContent();
     this.acceptTrigger = null;
   }
 
@@ -223,7 +231,7 @@ export class DiffBubble {
   ): void {
     logFrontendError(opts?.level ?? "error", `ALERT: ${title}`, detail);
     this.clearAutoHideTimer();
-    this.el.innerHTML = "";
+    this.clearContent();
     this.el.classList.add("alert-mode");
     this.acceptTrigger = null;
 
@@ -256,25 +264,20 @@ export class DiffBubble {
     this.el.classList.remove("hidden");
   }
 
-  private formatReportHeader(report: LexicalReport, issueCount: number): string {
+  private formatReportSubtitle(report: LexicalReport): string {
     const tierLabel =
-      report.tier_used === 1
-        ? "Tier 1"
-        : report.tier_used === 3
-          ? "Tier 3 (LLM)"
-          : "Tier 2 (Harper)";
-    const fixCount = issueCount > 0 ? ` • ${issueCount} fix${issueCount > 1 ? "es" : ""}` : "";
-    return `Word Gremlin • ${tierLabel} • ${(report.elapsed_micros / 1000).toFixed(1)}ms${fixCount}`;
+      report.tier_used === 1 ? "Tier 1" : report.tier_used === 3 ? "Smart Fix" : "Harper";
+    return `Hot-Fix Suggestion · ${tierLabel} · ${(report.elapsed_micros / 1000).toFixed(1)}ms`;
   }
 
   private formatAcceptButtonLabel(totalIssues: number, selectedCount: number): string {
     if (selectedCount === 0) {
       return "Keep Original";
     }
-    if (totalIssues === 1) {
-      return "Accept Fix";
+    if (totalIssues === 1 || selectedCount === 1) {
+      return "Apply 1 fix";
     }
-    return `Apply Selected (${selectedCount})`;
+    return `Apply ${selectedCount} fixes`;
   }
 
   private appendDictOverflowNotice(list: HTMLElement, total: number): void {
@@ -373,10 +376,9 @@ export class DiffBubble {
 
   private createAddDictButton(word: string, onAdded: () => void): HTMLButtonElement {
     const addBtn = document.createElement("button");
-    addBtn.className = "gremlin-btn";
-    addBtn.style.padding = "1px 4px";
-    addBtn.style.fontSize = "10px";
-    addBtn.textContent = "+Dict";
+    addBtn.type = "button";
+    addBtn.className = "diff-dict-btn";
+    addBtn.textContent = "+ Dict";
     addBtn.title = `Add '${word}' to user dictionary`;
     addBtn.onclick = async (ev) => {
       ev.preventDefault();
@@ -413,63 +415,91 @@ export class DiffBubble {
     return altRow;
   }
 
+  private createCustomWriteInRow(
+    currentSelection: string,
+    onApply: (customText: string) => void,
+  ): HTMLDivElement {
+    const row = document.createElement("div");
+    row.className = "diff-custom-row";
+    row.addEventListener("click", (ev) => ev.stopPropagation());
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = 256;
+    input.className = "diff-custom-input";
+    input.placeholder = "Custom fix...";
+    input.value = "";
+    input.setAttribute("aria-label", "Custom replacement text");
+    input.title = `Type a custom replacement (current: ${currentSelection})`;
+
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "wg-btn wg-btn-chip";
+    applyBtn.textContent = "Use";
+    applyBtn.title = "Use custom replacement";
+
+    const commit = () => {
+      const trimmed = input.value.trim();
+      if (trimmed.length === 0) {
+        return;
+      }
+      onApply(trimmed);
+    };
+
+    input.addEventListener("keydown", (ev: KeyboardEvent) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        commit();
+      }
+    });
+    applyBtn.onclick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      commit();
+    };
+
+    row.appendChild(input);
+    row.appendChild(applyBtn);
+    return row;
+  }
+
   private createDiffFixToken(
     issue: LexicalIssue,
     isEnabled: boolean,
+    isFocused: boolean,
     replacement: string,
-    onToggle: () => void,
+    onClick: () => void,
   ): HTMLSpanElement {
     const token = document.createElement("span");
-    token.className = isEnabled ? "diff-fix-token" : "diff-fix-token skipped";
-    token.title = isEnabled ? "Click to skip this fix" : "Click to include this fix";
-    token.onclick = onToggle;
+    token.className = ["diff-fix-token", isEnabled ? "" : "skipped", isFocused ? "focused" : ""]
+      .filter(Boolean)
+      .join(" ");
+    token.title = isFocused
+      ? isEnabled
+        ? "Click to skip this fix"
+        : "Click to include this fix"
+      : "Click to inspect alternatives for this fix";
+    token.onclick = onClick;
 
     if (isEnabled) {
-      const oldSpan = document.createElement("span");
-      oldSpan.className = "diff-old";
-      oldSpan.textContent = issue.original;
-      const newSpan = document.createElement("span");
-      newSpan.className = "diff-new";
-      newSpan.textContent = replacement;
-      token.appendChild(oldSpan);
-      token.appendChild(newSpan);
+      const oldPill = document.createElement("span");
+      oldPill.className = "diff-old-pill";
+      oldPill.textContent = issue.original;
+      const arrow = document.createElement("span");
+      arrow.className = "diff-arrow";
+      arrow.textContent = "→";
+      const newPill = document.createElement("span");
+      newPill.className = "diff-new-pill";
+      newPill.textContent = replacement;
+      token.append(oldPill, arrow, newPill);
     } else {
-      token.textContent = issue.original;
+      const skippedPill = document.createElement("span");
+      skippedPill.className = "diff-skipped-pill";
+      skippedPill.textContent = issue.original;
+      token.appendChild(skippedPill);
     }
     return token;
-  }
-
-  private createDiffFixChip(
-    issue: LexicalIssue,
-    isEnabled: boolean,
-    replacement: string,
-    callbacks: {
-      onCheckedChange: (checked: boolean) => void;
-      onWordAdded: () => void;
-      onSelectAlt: (alt: string) => void;
-    },
-  ): HTMLLabelElement {
-    const chip = document.createElement("label");
-    chip.className = isEnabled ? "diff-fix-chip" : "diff-fix-chip skipped";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = isEnabled;
-    cb.onchange = () => callbacks.onCheckedChange(cb.checked);
-    const txt = document.createElement("span");
-    txt.textContent = `${issue.original} → ${replacement}`;
-    chip.appendChild(cb);
-    chip.appendChild(txt);
-
-    const trimmedWord = issue.original.trim();
-    if (/^[a-zA-Z-]{2,48}$/.test(trimmedWord)) {
-      chip.appendChild(this.createAddDictButton(trimmedWord, callbacks.onWordAdded));
-    }
-
-    const alts = issue.alternatives ?? [];
-    if (alts.length > 1) {
-      chip.appendChild(this.createAltRow(alts, replacement, callbacks.onSelectAlt));
-    }
-    return chip;
   }
 
   private applySelectedIssueEdits(
@@ -501,12 +531,17 @@ export class DiffBubble {
       return null;
     }
     const speakBtn = document.createElement("button");
+    speakBtn.type = "button";
     speakBtn.className = "gremlin-btn";
     const isPlaying = this.activeSpeakId === "bubble";
     speakBtn.style.display = "inline-flex";
     speakBtn.style.alignItems = "center";
     speakBtn.appendChild(isPlaying ? Icons.stop(10) : Icons.volume(12));
     speakBtn.title = isPlaying ? "Click to stop speaking" : "Speak aloud via local Pocket TTS";
+    speakBtn.setAttribute(
+      "aria-label",
+      isPlaying ? "Stop speaking" : "Speak aloud via local Pocket TTS",
+    );
     speakBtn.onclick = () => {
       const spokenText = report.dict_entry
         ? `${report.dict_entry.word}. ${this.splitDefinitions(report.dict_entry.definition)[0] ?? ""}`
@@ -519,21 +554,85 @@ export class DiffBubble {
     return speakBtn;
   }
 
+  private renderActiveIssueBar(
+    altBarWrap: HTMLElement,
+    opts: {
+      issue: LexicalIssue;
+      totalIssues: number;
+      isEnabled: boolean;
+      currentSel: string;
+      customOpen: boolean;
+      onSelectAlt: (alt: string) => void;
+      onToggleCustom: () => void;
+      onToggleSkip: () => void;
+      onWordAdded: () => void;
+    },
+  ): void {
+    const bar = document.createElement("div");
+    bar.className = "diff-alt-bar";
+
+    const alts = opts.issue.alternatives ?? [];
+    if (alts.length > 0) {
+      const lbl = document.createElement("span");
+      lbl.className = "diff-alt-label";
+      lbl.textContent = "Alternatives:";
+      bar.appendChild(lbl);
+      bar.appendChild(this.createAltRow(alts, opts.currentSel, opts.onSelectAlt));
+    }
+
+    const customToggle = document.createElement("button");
+    customToggle.type = "button";
+    customToggle.className = opts.customOpen ? "diff-alt-pill active" : "diff-alt-pill";
+    customToggle.textContent = "Edit";
+    customToggle.title = "Type a custom replacement";
+    customToggle.onclick = opts.onToggleCustom;
+    bar.appendChild(customToggle);
+
+    if (opts.totalIssues > 1) {
+      const skipToggle = document.createElement("button");
+      skipToggle.type = "button";
+      skipToggle.className = opts.isEnabled ? "diff-alt-pill" : "diff-alt-pill active";
+      skipToggle.textContent = opts.isEnabled ? "Skip" : "Include";
+      skipToggle.title = opts.isEnabled ? "Skip this fix" : "Include this fix when applying";
+      skipToggle.onclick = opts.onToggleSkip;
+      bar.appendChild(skipToggle);
+    }
+
+    const trimmedWord = opts.issue.original.trim();
+    if (/^[a-zA-Z-]{2,48}$/.test(trimmedWord)) {
+      bar.appendChild(this.createAddDictButton(trimmedWord, opts.onWordAdded));
+    }
+
+    altBarWrap.appendChild(bar);
+    if (opts.customOpen) {
+      altBarWrap.appendChild(this.createCustomWriteInRow(opts.currentSel, opts.onSelectAlt));
+    }
+  }
+
   public showReport(report: LexicalReport): void {
     const target = this.el;
     target.classList.remove("alert-mode");
-    target.innerHTML = "";
+    this.clearContent();
     this.acceptTrigger = null;
 
     const sortedIssues = [...report.issues].sort((a, b) => a.start - b.start);
     const enabled = sortedIssues.map(() => true);
     const selectedText = sortedIssues.map((i) => i.suggestion);
-    const hasAlternatives = sortedIssues.some((i) => (i.alternatives?.length ?? 0) > 1);
-    const showChips = sortedIssues.length > 1 || hasAlternatives;
+    let activeIdx = 0;
+    let customOpen = false;
 
     const header = document.createElement("div");
     header.className = "bubble-header";
-    header.textContent = this.formatReportHeader(report, sortedIssues.length);
+    const headerTitle = document.createElement("span");
+    headerTitle.className = "bubble-header-title";
+    headerTitle.textContent = this.formatReportSubtitle(report);
+    header.appendChild(headerTitle);
+    if (sortedIssues.length > 0) {
+      const badge = document.createElement("span");
+      badge.className = "bubble-issue-badge";
+      badge.textContent = `${sortedIssues.length} issue${sortedIssues.length === 1 ? "" : "s"}`;
+      header.appendChild(badge);
+    }
     this.bindDrag(header);
     target.appendChild(header);
 
@@ -541,36 +640,38 @@ export class DiffBubble {
     preview.className = "diff-preview";
     target.appendChild(preview);
 
-    const chipList = document.createElement("div");
-    chipList.className = "diff-fix-list";
-    if (showChips) {
-      target.appendChild(chipList);
-    }
+    const altBarWrap = document.createElement("div");
+    altBarWrap.className = "diff-alt-wrap";
+    target.appendChild(altBarWrap);
 
     const actions = document.createElement("div");
     actions.className = "bubble-actions";
     target.appendChild(actions);
 
     const acceptBtn = document.createElement("button");
-    acceptBtn.className = "gremlin-btn primary";
+    acceptBtn.type = "button";
+    acceptBtn.className = "gremlin-btn primary diff-apply-btn";
 
     const buildSelectedText = (): string =>
       this.applySelectedIssueEdits(report.original, sortedIssues, enabled, selectedText);
 
     const renderDiffContent = () => {
       preview.innerHTML = "";
-      chipList.innerHTML = "";
+      altBarWrap.innerHTML = "";
 
       if (report.dict_entry && sortedIssues.length === 0) {
         this.renderDictReport(preview, report.dict_entry);
+        altBarWrap.classList.add("hidden");
         return;
       }
 
       if (sortedIssues.length === 0) {
         this.renderCleanReport(preview, report.original);
+        altBarWrap.classList.add("hidden");
         return;
       }
 
+      altBarWrap.classList.remove("hidden");
       const chars = Array.from(report.original);
       let cursor = 0;
       sortedIssues.forEach((issue: LexicalIssue, idx: number) => {
@@ -580,47 +681,57 @@ export class DiffBubble {
         const isEnabled = Boolean(enabled[idx]);
         const replacement = selectedText[idx] ?? "";
         preview.appendChild(
-          this.createDiffFixToken(issue, isEnabled, replacement, () => {
-            enabled[idx] = enabled[idx] !== true;
+          this.createDiffFixToken(issue, isEnabled, idx === activeIdx, replacement, () => {
+            if (activeIdx !== idx) {
+              activeIdx = idx;
+              customOpen = false;
+            } else {
+              enabled[idx] = enabled[idx] !== true;
+            }
             renderDiffContent();
           }),
         );
         cursor = issue.end;
-
-        if (showChips) {
-          chipList.appendChild(
-            this.createDiffFixChip(issue, isEnabled, replacement, {
-              onCheckedChange: (checked) => {
-                enabled[idx] = checked;
-                renderDiffContent();
-              },
-              onWordAdded: () => {
-                enabled[idx] = false;
-                renderDiffContent();
-              },
-              onSelectAlt: (alt) => {
-                selectedText[idx] = alt;
-                enabled[idx] = true;
-                renderDiffContent();
-              },
-            }),
-          );
-        }
       });
 
       if (cursor < chars.length) {
         preview.appendChild(document.createTextNode(chars.slice(cursor).join("")));
       }
 
-      const msgDiv = document.createElement("div");
-      msgDiv.className = "diff-issue-msg";
-      const selectedCount = enabled.filter(Boolean).length;
-      msgDiv.textContent =
-        sortedIssues.length === 1
-          ? (sortedIssues[0]?.message ?? "")
-          : `Click any fix above or uncheck chips below (${selectedCount}/${sortedIssues.length} selected)`;
-      preview.appendChild(msgDiv);
+      const activeIssue = sortedIssues[activeIdx];
+      if (activeIssue) {
+        this.renderActiveIssueBar(altBarWrap, {
+          issue: activeIssue,
+          totalIssues: sortedIssues.length,
+          isEnabled: Boolean(enabled[activeIdx]),
+          currentSel: selectedText[activeIdx] ?? activeIssue.suggestion,
+          customOpen,
+          onSelectAlt: (alt) => {
+            selectedText[activeIdx] = alt;
+            enabled[activeIdx] = true;
+            customOpen = false;
+            renderDiffContent();
+          },
+          onToggleCustom: () => {
+            customOpen = !customOpen;
+            renderDiffContent();
+          },
+          onToggleSkip: () => {
+            enabled[activeIdx] = !enabled[activeIdx];
+            renderDiffContent();
+          },
+          onWordAdded: () => {
+            enabled[activeIdx] = false;
+            if (sortedIssues.length === 1) {
+              this.hide();
+            } else {
+              renderDiffContent();
+            }
+          },
+        });
+      }
 
+      const selectedCount = enabled.filter(Boolean).length;
       acceptBtn.textContent = this.formatAcceptButtonLabel(sortedIssues.length, selectedCount);
       acceptBtn.disabled = false;
     };
@@ -650,15 +761,6 @@ export class DiffBubble {
       this.acceptTrigger = performAccept;
       acceptBtn.onclick = () => void performAccept();
       actions.appendChild(acceptBtn);
-
-      const singleWord = sortedIssues.length === 1 ? (sortedIssues[0]?.original.trim() ?? "") : "";
-      if (/^[a-zA-Z-]{2,48}$/.test(singleWord)) {
-        actions.appendChild(
-          this.createAddDictButton(singleWord, () => {
-            this.hide();
-          }),
-        );
-      }
     }
 
     this.speakBtnEl = this.createReportSpeakButton(report, buildSelectedText);
@@ -679,7 +781,9 @@ export class DiffBubble {
       smartBtn.onclick = async () => {
         const t0 = performance.now();
         smartBtn.disabled = true;
-        smartBtn.textContent = "Fixing...";
+        smartBtn.innerHTML = "";
+        smartBtn.appendChild(Icons.spinner(11));
+        smartBtn.appendChild(document.createTextNode("Fixing..."));
         try {
           const fixed = await onSmartFix(report.original);
           const elapsedMicros = Math.round((performance.now() - t0) * 1000);
@@ -715,7 +819,8 @@ export class DiffBubble {
     }
 
     const dismissBtn = document.createElement("button");
-    dismissBtn.className = "gremlin-btn";
+    dismissBtn.type = "button";
+    dismissBtn.className = "diff-dismiss-btn";
     dismissBtn.textContent = "Dismiss";
     dismissBtn.onclick = () => this.handlers.onDismiss();
     actions.appendChild(dismissBtn);

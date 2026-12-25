@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Stage static binary assets (dict.db.zst, lexicon.fst, pocket_tts.zip, skins.zip, SHA256SUMS.txt) for GitHub Release hosting."""
+"""Stage static binary assets (dict.db.zst, lexicon.fst, phonetic.fst, pocket_tts.zip, skins.zip, decision models, assets.sha256) for GitHub Release hosting."""
 
 __all__ = [
+    "DECISION_BUNDLE_ALLOWED_NAMES",
+    "DECISION_MODELS_DIR_NAME",
+    "DECISION_MODEL_IDS",
     "GGUF_CHECKPOINTS",
     "GGUF_QUANT_TARGETS",
     "REQUIRED_TTS_FILES",
     "ZSTD_MAGIC",
     "ensure_pocket_tts_ggufs",
     "main",
+    "pack_decision_model_zip",
     "pack_pocket_tts_zip",
     "pack_skins_zip",
     "sha256_file",
     "stage_ci_assets",
+    "stage_decision_assets",
     "stage_standalone_tts_ggufs",
 ]
 
@@ -42,6 +47,12 @@ REQUIRED_TTS_FILES = (
     Path("languages/english_2026-09/tokenizer.model"),
 )
 EXCLUDED_TTS_NAMES = frozenset({"model.safetensors", GGUF_HASH_MANIFEST})
+DECISION_MODELS_DIR_NAME = "decision_models"
+DECISION_MODEL_IDS = ("safedecide-140m", "decima-small", "bekko-17m", "bekko-68m")
+DECISION_BUNDLE_ALLOWED_NAMES = frozenset(
+    {"model.onnx", "encoder.onnx", "scorer.onnx", "tokenizer.json", "config.json"}
+)
+MIN_ONNX_FILE_BYTES = 64
 
 
 def sha256_file(path: Path) -> str:
@@ -321,6 +332,88 @@ def pack_skins_zip(skins_dir: Path, dst_zip: Path) -> Path:
     return dst_zip
 
 
+def _validate_onnx_payload(path: Path) -> None:
+    if path.stat().st_size < MIN_ONNX_FILE_BYTES:
+        raise ValueError(
+            f"ONNX file is too small ({path.stat().st_size} bytes): {path}"
+        )
+    with path.open("rb") as fh:
+        prefix = fh.read(64).decode("utf-8", errors="ignore").lstrip().lower()
+    if prefix.startswith(("<!doctype", "<html")):
+        raise ValueError(f"ONNX file looks like an HTML error page: {path}")
+
+
+def pack_decision_model_zip(model_dir: Path, dst_zip: Path) -> Path:
+    """Pack a validated Tier 1.5 ONNX decision model directory into a flat ZIP archive.
+
+    Args:
+        model_dir: Directory containing ``model.onnx`` (or ``encoder.onnx``) and ``tokenizer.json``.
+        dst_zip: Output ZIP path to write atomically.
+
+    Returns:
+        The written ``dst_zip`` path.
+
+    Raises:
+        FileNotFoundError: If required ONNX or tokenizer files are missing.
+        ValueError: If the ONNX payload is truncated or HTML-corrupted.
+    """
+    primary_onnx = (
+        model_dir / "model.onnx"
+        if (model_dir / "model.onnx").is_file()
+        else model_dir / "encoder.onnx"
+    )
+    if not primary_onnx.is_file():
+        raise FileNotFoundError(
+            f"Missing model.onnx or encoder.onnx in decision model directory: {model_dir}"
+        )
+    _validate_onnx_payload(primary_onnx)
+    if not (model_dir / "tokenizer.json").is_file():
+        raise FileNotFoundError(
+            f"Missing tokenizer.json in decision model directory: {model_dir}"
+        )
+
+    files = sorted(
+        p
+        for p in model_dir.iterdir()
+        if p.is_file() and p.name in DECISION_BUNDLE_ALLOWED_NAMES
+    )
+    tmp_zip = dst_zip.with_name(f".{dst_zip.name}.tmp")
+    tmp_zip.unlink(missing_ok=True)
+    try:
+        with zipfile.ZipFile(
+            tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
+        ) as zf:
+            for file_path in files:
+                zf.write(file_path, arcname=file_path.name)
+        tmp_zip.replace(dst_zip)
+    except BaseException:
+        tmp_zip.unlink(missing_ok=True)
+        raise
+    return dst_zip
+
+
+def stage_decision_assets(decision_dir: Path, out_dir: Path) -> list[Path]:
+    """Stage optional Tier 1.5 ONNX decision model ZIP bundles into ``out_dir``.
+
+    Returns an empty list when ``decision_dir`` does not exist so minimal asset
+    builds without local ONNX bundles continue to succeed. Does not stage
+    ``onnxruntime.dll`` (fetched directly from upstream ``microsoft/onnxruntime``).
+    """
+    if not decision_dir.is_dir():
+        return []
+
+    staged: list[Path] = []
+    for model_id in DECISION_MODEL_IDS:
+        model_dir = decision_dir / model_id
+        if not model_dir.is_dir():
+            continue
+        dst_zip = out_dir / f"decision-{model_id}.zip"
+        pack_decision_model_zip(model_dir, dst_zip)
+        staged.append(dst_zip)
+
+    return staged
+
+
 def stage_ci_assets(
     assets_dir: Path,
     out_dir: Path,
@@ -328,9 +421,10 @@ def stage_ci_assets(
     quantize: bool = True,
     force_quantize: bool = False,
 ) -> list[tuple[str, str, int]]:
-    """Stage ``dict.db.zst``, ``lexicon.fst``, ``pocket_tts.zip``, ``skins.zip``, and ``SHA256SUMS.txt``."""
+    """Stage ``dict.db.zst``, ``lexicon.fst``, ``phonetic.fst``, ``pocket_tts.zip``, ``skins.zip``, optional decision models, and ``assets.sha256``."""
     src_zst = assets_dir / "dict.db.zst"
     src_fst = assets_dir / "lexicon.fst"
+    src_phon = assets_dir / "phonetic.fst"
     src_tts = assets_dir / "pocket_tts"
     src_skins = assets_dir / "skins"
 
@@ -343,15 +437,19 @@ def stage_ci_assets(
             raise ValueError(f"{src_zst} is not a valid Zstd archive.")
     if not src_fst.is_file():
         raise FileNotFoundError(f"Missing {src_fst}.")
+    if not src_phon.is_file():
+        raise FileNotFoundError(f"Missing {src_phon}.")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     dst_zst = out_dir / "dict.db.zst"
     dst_fst = out_dir / "lexicon.fst"
+    dst_phon = out_dir / "phonetic.fst"
     dst_tts = out_dir / "pocket_tts.zip"
     dst_skins = out_dir / "skins.zip"
 
     shutil.copy2(src_zst, dst_zst)
     shutil.copy2(src_fst, dst_fst)
+    shutil.copy2(src_phon, dst_phon)
     pack_pocket_tts_zip(
         src_tts,
         dst_tts,
@@ -360,8 +458,19 @@ def stage_ci_assets(
     )
     staged_ggufs = stage_standalone_tts_ggufs(src_tts, out_dir)
     pack_skins_zip(src_skins, dst_skins)
+    staged_decision = stage_decision_assets(
+        assets_dir / DECISION_MODELS_DIR_NAME, out_dir
+    )
 
-    staged = (dst_zst, dst_fst, dst_tts, dst_skins, *staged_ggufs)
+    staged = (
+        dst_zst,
+        dst_fst,
+        dst_phon,
+        dst_tts,
+        dst_skins,
+        *staged_ggufs,
+        *staged_decision,
+    )
     manifest_rows: list[tuple[str, str, int]] = []
     lines: list[str] = []
     for artifact in staged:
@@ -370,7 +479,7 @@ def stage_ci_assets(
         manifest_rows.append((artifact.name, digest, size))
         lines.append(f"{digest}  {artifact.name}")
 
-    sums_path = out_dir / "SHA256SUMS.txt"
+    sums_path = out_dir / "assets.sha256"
     sums_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return manifest_rows
 
@@ -378,8 +487,8 @@ def stage_ci_assets(
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Stage static CI release assets (dict.db.zst, lexicon.fst, "
-            "pocket_tts.zip, skins.zip, SHA256SUMS.txt)."
+            "Stage static CI release assets (dict.db.zst, lexicon.fst, phonetic.fst, "
+            "pocket_tts.zip, skins.zip, assets.sha256)."
         )
     )
     parser.add_argument(
@@ -435,11 +544,11 @@ def main(argv: list[str] | None = None) -> int:
             f"  - {name:<44} {size / (1024 * 1024):6.2f} MiB  sha256:{digest[:16]}..."
         )
     print(
-        f"  - {'SHA256SUMS.txt':<44} ({len(rows)} entries) | Total: {total_bytes / (1024 * 1024):.2f} MiB"
+        f"  - {'assets.sha256':<44} ({len(rows)} entries) | Total: {total_bytes / (1024 * 1024):.2f} MiB"
     )
     upload_args = (
         " ".join(f'"{out_rel / name}"' for name, _, _ in rows)
-        + f' "{out_rel / "SHA256SUMS.txt"}"'
+        + f' "{out_rel / "assets.sha256"}"'
     )
     print("\nCreate the GitHub Release (first time):")
     print(

@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { PanelWidget, WindowHostContext } from "../windowing/widget";
+import { setStatusWithSpinner } from "./ui_helpers";
 
 interface BenchHardwareInfo {
   cpuModel: string;
@@ -32,7 +33,7 @@ interface BenchSummary {
   rowCount: number;
 }
 
-type BenchSuite = "tts" | "tts-ab" | "llm" | "e2e";
+type BenchSuite = "tts" | "tts-ab" | "llm" | "e2e" | "ranker";
 
 function svgIcon(pathD: string): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
@@ -60,7 +61,7 @@ function makeIconButton(
 ): HTMLButtonElement {
   const btn = document.createElement("button");
   btn.type = "button";
-  btn.className = "gremlin-btn bench-btn";
+  btn.className = "wg-btn wg-btn-ghost bench-btn";
   btn.title = titleText;
   btn.appendChild(svgIcon(iconPath));
   btn.appendChild(document.createTextNode(label));
@@ -81,11 +82,15 @@ const ICONS = {
 export class BenchWidget implements PanelWidget {
   public readonly id = "benchmark";
   public readonly defaultTitle = "Word Gremlin — Runtime Benchmarks";
+  public readonly displayTitle = "Runtime Benchmarks";
+  public readonly icon = (): SVGSVGElement => svgIcon(ICONS.gauge);
 
   private ctx: WindowHostContext | null = null;
   private rootEl: HTMLElement | null = null;
   private envEl!: HTMLElement;
   private statusEl!: HTMLElement;
+  private progressWrapEl!: HTMLDivElement;
+  private progressFillEl!: HTMLDivElement;
   private tableWrapEl!: HTMLElement;
   private detailsEl!: HTMLElement;
   private playAudioCb!: HTMLInputElement;
@@ -107,7 +112,7 @@ export class BenchWidget implements PanelWidget {
   public mount(container: HTMLElement, ctx: WindowHostContext): void {
     this.ctx = ctx;
     this.runButtons = [];
-    const el = this.build(ctx);
+    const el = this.build();
     this.rootEl = el;
     container.appendChild(el);
   }
@@ -133,49 +138,9 @@ export class BenchWidget implements PanelWidget {
     this.ctx = null;
   }
 
-  private build(ctx: WindowHostContext): HTMLElement {
-    const isWindow = ctx.mode === "window";
-    const isDocked = ctx.mode === "docked";
-    const overlay = document.createElement("div");
-    overlay.className = isWindow
-      ? "tool-window-overlay"
-      : isDocked
-        ? "bench-docked-wrap"
-        : "about-overlay";
-    if (!isWindow && !isDocked) {
-      overlay.addEventListener("click", (ev) => {
-        if (ev.target === overlay && !this.running) {
-          void ctx.close();
-        }
-      });
-    }
-
+  private build(): HTMLElement {
     const card = document.createElement("div");
-    card.className = isWindow
-      ? "about-card bench-card tool-window-card"
-      : isDocked
-        ? "bench-docked-card"
-        : "about-card bench-card";
-
-    if (!isDocked) {
-      const head = document.createElement("div");
-      head.className = "about-header";
-      const title = document.createElement("span");
-      title.className = "chat-title bench-title";
-      title.appendChild(svgIcon(ICONS.gauge));
-      title.appendChild(document.createTextNode("Runtime Benchmarks"));
-      head.appendChild(title);
-
-      if (!isWindow) {
-        const closeBtn = document.createElement("button");
-        closeBtn.type = "button";
-        closeBtn.className = "gremlin-btn";
-        closeBtn.textContent = "×";
-        closeBtn.onclick = () => void ctx.close();
-        head.appendChild(closeBtn);
-      }
-      card.appendChild(head);
-    }
+    card.className = "wg-bench-root";
 
     const controls = document.createElement("div");
     controls.className = "bench-controls";
@@ -193,6 +158,7 @@ export class BenchWidget implements PanelWidget {
     );
     addRun(ICONS.cpu, "LLM Bench", "Exact llama.cpp timings + prosody tag check", "llm");
     addRun(ICONS.play, "E2E", "Combined LLM -> TTS prompt-to-audio benchmark", "e2e");
+    addRun(ICONS.scale, "Ranker", "Benchmark active Tier 1.5 ONNX decision ranker", "ranker");
 
     this.stopBtn = makeIconButton(ICONS.stop, "Stop", "Cancel active benchmark", () => {
       void this.stop();
@@ -218,8 +184,20 @@ export class BenchWidget implements PanelWidget {
 
     this.statusEl = document.createElement("div");
     this.statusEl.className = "bench-status";
-    this.statusEl.textContent = "Ready. Select a benchmark above.";
+    this.statusEl.setAttribute("role", "status");
+    this.statusEl.setAttribute("aria-live", "polite");
+    this.statusEl.textContent = "Ready. Choose a suite above to measure live local latency.";
     card.appendChild(this.statusEl);
+
+    this.progressWrapEl = document.createElement("div");
+    this.progressWrapEl.className = "wg-progress hidden";
+    const progressTrack = document.createElement("div");
+    progressTrack.className = "wg-progress-track";
+    this.progressFillEl = document.createElement("div");
+    this.progressFillEl.className = "wg-progress-fill indeterminate";
+    progressTrack.appendChild(this.progressFillEl);
+    this.progressWrapEl.appendChild(progressTrack);
+    card.appendChild(this.progressWrapEl);
 
     this.tableWrapEl = document.createElement("div");
     this.tableWrapEl.className = "bench-results";
@@ -241,7 +219,7 @@ export class BenchWidget implements PanelWidget {
 
     const clearBtn = document.createElement("button");
     clearBtn.type = "button";
-    clearBtn.className = "gremlin-btn";
+    clearBtn.className = "wg-btn wg-btn-ghost";
     clearBtn.textContent = "Clear";
     clearBtn.onclick = () => this.resetView();
 
@@ -249,8 +227,7 @@ export class BenchWidget implements PanelWidget {
     footer.appendChild(clearBtn);
     card.appendChild(footer);
 
-    overlay.appendChild(card);
-    return overlay;
+    return card;
   }
 
   private resetView(): void {
@@ -271,6 +248,7 @@ export class BenchWidget implements PanelWidget {
   private setRunning(active: boolean): void {
     this.running = active;
     this.ctx?.setBusy(active);
+    this.progressWrapEl.classList.toggle("hidden", !active);
     for (const btn of this.runButtons) {
       btn.disabled = active;
     }
@@ -279,7 +257,7 @@ export class BenchWidget implements PanelWidget {
 
   private async stop(): Promise<void> {
     this.stopAudio();
-    this.statusEl.textContent = "Stopping benchmark...";
+    setStatusWithSpinner(this.statusEl, "Stopping benchmark...", true);
     try {
       await invoke("tts_stop");
     } catch {
@@ -401,7 +379,7 @@ export class BenchWidget implements PanelWidget {
     this.stopAudio();
     this.resetView();
     this.setRunning(true);
-    this.statusEl.textContent = `Starting ${suite.toUpperCase()} benchmark...`;
+    setStatusWithSpinner(this.statusEl, `Starting ${suite.toUpperCase()} benchmark...`, true);
 
     const onEvent = new Channel<BenchEvent>();
     onEvent.onmessage = (msg) => {
@@ -413,7 +391,7 @@ export class BenchWidget implements PanelWidget {
       } else if (msg.event === "tableRow") {
         this.appendTableRow(msg.pass, msg.cols, msg.detail);
       } else if (msg.event === "progress") {
-        this.statusEl.textContent = `${msg.step}: ${msg.detail}`;
+        setStatusWithSpinner(this.statusEl, `${msg.step}: ${msg.detail}`, true);
       } else if (msg.event === "audioChunk") {
         this.enqueueWavChunk(msg.wav_base64);
       }
@@ -429,6 +407,8 @@ export class BenchWidget implements PanelWidget {
         });
       } else if (suite === "llm") {
         summary = await invoke<BenchSummary>("bench_run_llm", { onEvent });
+      } else if (suite === "ranker") {
+        summary = await invoke<BenchSummary>("bench_run_ranker", { onEvent });
       } else {
         summary = await invoke<BenchSummary>("bench_run_e2e", {
           playAudio: this.playAudioCb.checked,

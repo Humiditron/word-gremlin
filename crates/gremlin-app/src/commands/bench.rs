@@ -1015,6 +1015,229 @@ pub async fn bench_run_e2e(
     })
 }
 
+/// Benchmarks the active Tier 1.5 ONNX decision ranker (cold load, mixed prose-vs-code
+/// tie-breaking, 4-pill reranking, and option-order invariance).
+///
+/// # Errors
+///
+/// Returns an error if the configured decision model is missing, ONNX Runtime cannot be
+/// installed/loaded, or inference fails.
+#[tauri::command]
+pub async fn bench_run_ranker(
+    state: State<'_, AppState>,
+    on_event: tauri::ipc::Channel<BenchEvent>,
+) -> Result<BenchSummary, String> {
+    use crate::config::{
+        resolve_data_dir, resolve_onnx_runtime_dir, resolve_onnx_runtime_dll_path,
+    };
+    use crate::proofread::{
+        CancelToken, DecisionKind, DecisionOption, DecisionRequest, decision_models_root,
+        ensure_onnx_runtime_installed, model_dir_for, resolve_model_kind,
+    };
+    type BenchRow = (String, Vec<String>, Option<String>);
+
+    let (active_skin, tts_cfg, llm_cfg, sr_cfg) = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        (
+            cfg.active_skin.clone(),
+            cfg.tts.clone(),
+            cfg.llm.clone(),
+            cfg.proofread.smart_ranking.clone(),
+        )
+    };
+    let (_, _, _, _, expressive_pack, _) = active_skin_voice_info(&state)?;
+    let hw = build_hardware_info(&active_skin, &tts_cfg, &llm_cfg, expressive_pack.as_ref());
+    let _ = on_event.send(BenchEvent::Environment { hw: Box::new(hw) });
+
+    let suite_t0 = Instant::now();
+    let mut row_count = 0usize;
+    emit_header(
+        &on_event,
+        &[
+            "Pass",
+            "Model",
+            "Latency (ms)",
+            "Top Pick / Conf",
+            "Details",
+        ],
+    );
+
+    let model_id = sr_cfg.model_id.clone();
+    let kind = resolve_model_kind(&model_id)
+        .ok_or_else(|| format!("Unknown decision model id: {model_id}"))?;
+    let models_root = decision_models_root(&resolve_data_dir());
+    let model_dir = model_dir_for(&models_root, &model_id).map_err(|err| err.to_string())?;
+
+    if resolve_onnx_runtime_dll_path().is_none() {
+        send_progress(
+            &on_event,
+            "Setup",
+            "Downloading Microsoft ONNX Runtime release...",
+        );
+        let ort_dir = resolve_onnx_runtime_dir();
+        let cancel = CancelToken::new();
+        ensure_onnx_runtime_installed(&ort_dir, &cancel, |_| {})
+            .await
+            .map_err(|err| err.to_string())?;
+    }
+
+    send_progress(
+        &on_event,
+        "Step 1/4",
+        &format!("Loading ONNX decision model '{model_id}'..."),
+    );
+
+    let proofread = Arc::clone(&state.proofread);
+    let on_event_worker = on_event.clone();
+    let model_id_worker = model_id.clone();
+    let threshold = sr_cfg.automate_threshold;
+
+    let rows = tokio::task::spawn_blocking(move || -> Result<Vec<BenchRow>, String> {
+        let mut out_rows = Vec::new();
+        let load_t0 = Instant::now();
+        let mut session = proofread
+            .lock()
+            .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+        session.decision_runtime.unload();
+        session
+            .decision_runtime
+            .load_from_dir(&model_id_worker, kind, &model_dir)
+            .map_err(|err| err.to_string())?;
+        let load_ms = load_t0.elapsed().as_millis() as u64;
+        out_rows.push((
+            "1. Cold Load".to_string(),
+            vec![
+                "1. Cold Load".to_string(),
+                model_id_worker.clone(),
+                load_ms.to_string(),
+                "Loaded".to_string(),
+                format!("threshold={:.0}%", threshold * 100.0),
+            ],
+            None,
+        ));
+
+        let Some(backend) = session.decision_runtime.backend() else {
+            return Err("Decision runtime failed to initialize".to_string());
+        };
+
+        send_progress(&on_event_worker, "Step 2/4", "Scoring MIXED block prose vs code...");
+        let mix_req = DecisionRequest {
+            state: "Call `proofread_pass1` in crates/gremlin-app/src/main.rs, then review the spelling suggestions carefully.".to_string(),
+            question: "Should this paragraph be proofread as natural-language prose or skipped as source code?".to_string(),
+            options: vec![
+                DecisionOption {
+                    id: "prose".to_string(),
+                    label: "Prose".to_string(),
+                    description: Some("Natural-language prose that should be proofread".to_string()),
+                },
+                DecisionOption {
+                    id: "code".to_string(),
+                    label: "Code".to_string(),
+                    description: Some("Source code, CLI commands, or structured config to skip".to_string()),
+                },
+            ],
+            kind: DecisionKind::Choice,
+            automate_threshold: threshold,
+        };
+        let mix_res = backend.decide(&mix_req).map_err(|err| err.to_string())?;
+        let mix_pick = mix_req.options[mix_res.best_index].label.clone();
+        out_rows.push((
+            "2. Code vs Prose".to_string(),
+            vec![
+                "2. Code vs Prose".to_string(),
+                model_id_worker.clone(),
+                mix_res.elapsed_ms.to_string(),
+                format!("{mix_pick} ({:.0}%)", mix_res.best_confidence * 100.0),
+                format!("{:?}", mix_res.action),
+            ],
+            None,
+        ));
+
+        send_progress(&on_event_worker, "Step 3/4", "Reranking 4 candidate replacement pills...");
+        let pill_labels = ["receive", "relieve", "deceive", "achieve"];
+        let pill_req = DecisionRequest {
+            state: "Please recieve the updated schematic before Friday morning.".to_string(),
+            question: "Which replacement best fits 'recieve' in this sentence?".to_string(),
+            options: pill_labels
+                .iter()
+                .map(|w| DecisionOption {
+                    id: (*w).to_string(),
+                    label: (*w).to_string(),
+                    description: None,
+                })
+                .collect(),
+            kind: DecisionKind::Choice,
+            automate_threshold: threshold,
+        };
+        let pill_res = backend.decide(&pill_req).map_err(|err| err.to_string())?;
+        let pill_pick = pill_req.options[pill_res.best_index].label.clone();
+        out_rows.push((
+            "3. Pill Rerank (4)".to_string(),
+            vec![
+                "3. Pill Rerank (4)".to_string(),
+                model_id_worker.clone(),
+                pill_res.elapsed_ms.to_string(),
+                format!("{pill_pick} ({:.0}%)", pill_res.best_confidence * 100.0),
+                format!("{:?}", pill_res.action),
+            ],
+            Some(format!("Candidates: {}", pill_labels.join(", "))),
+        ));
+
+        send_progress(&on_event_worker, "Step 4/4", "Checking reversed-order invariance...");
+        let rev_labels = ["achieve", "deceive", "relieve", "receive"];
+        let rev_req = DecisionRequest {
+            state: pill_req.state,
+            question: pill_req.question,
+            options: rev_labels
+                .iter()
+                .map(|w| DecisionOption {
+                    id: (*w).to_string(),
+                    label: (*w).to_string(),
+                    description: None,
+                })
+                .collect(),
+            kind: DecisionKind::Choice,
+            automate_threshold: threshold,
+        };
+        let rev_res = backend.decide(&rev_req).map_err(|err| err.to_string())?;
+        let rev_pick = rev_req.options[rev_res.best_index].label.clone();
+        let invariant = if rev_pick == pill_pick {
+            "0% flip (consistent)"
+        } else {
+            "ORDER FLIP"
+        };
+        out_rows.push((
+            "4. Order Invariance".to_string(),
+            vec![
+                "4. Order Invariance".to_string(),
+                model_id_worker,
+                rev_res.elapsed_ms.to_string(),
+                format!("{rev_pick} ({:.0}%)", rev_res.best_confidence * 100.0),
+                invariant.to_string(),
+            ],
+            None,
+        ));
+
+        Ok(out_rows)
+    })
+    .await
+    .map_err(|err| format!("Ranker benchmark task failed: {err}"))??;
+
+    for (pass, cols, detail) in rows {
+        emit_row(&on_event, &mut row_count, &pass, cols, detail);
+    }
+
+    Ok(BenchSummary {
+        suite: "ranker".to_string(),
+        total_ms: suite_t0.elapsed().as_millis() as u64,
+        cancelled: false,
+        row_count,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{TtsPassMetrics, format_llm_cols, summarize_prosody_tags, tts_cols};

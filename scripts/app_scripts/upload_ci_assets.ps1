@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Companion upload script for scripts\app_scripts\pack_ci_assets.py.
-    Verifies that release\ci-assets\ and SHA256SUMS.txt exist, checks GitHub CLI
+    Verifies that release\ci-assets\ and assets.sha256 exist, checks GitHub CLI
     authentication, and uploads all staged bundles with --clobber.
 
 .EXAMPLE
@@ -30,9 +30,9 @@ if (-not (Test-Path -LiteralPath $AssetDir -PathType Container)) {
     throw "FAIL: CI asset directory not found: $AssetDir. Run pack_ci_assets.py first."
 }
 
-$ShaFile = Join-Path $AssetDir "SHA256SUMS.txt"
+$ShaFile = Join-Path $AssetDir "assets.sha256"
 if (-not (Test-Path -LiteralPath $ShaFile -PathType Leaf)) {
-    throw "FAIL: SHA256SUMS.txt not found in $AssetDir. Run pack_ci_assets.py first."
+    throw "FAIL: assets.sha256 not found in $AssetDir. Run pack_ci_assets.py first."
 }
 
 $Files = Get-ChildItem -LiteralPath $AssetDir -File | Sort-Object Name

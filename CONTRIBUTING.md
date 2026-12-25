@@ -44,6 +44,55 @@ pytest tests/python
 - **Python (`pyproject.toml`):** Ruff (`target-version = "py314"`, Google docstrings), `ty`, and `pyright` across `scripts/` and `tests/python/`.
 - **Architectural decisions:** Record significant, lasting architectural trade-offs as numbered MADR records in [`docs/decisions/`](docs/decisions/). Never rewrite accepted ADRs—supersede them with a new numbered record.
 
+## From-Scratch Asset Build & Release Workflow
+
+### One-Time Git Hook Setup
+
+Activate the versioned `.githooks/pre-push` hook once per clone so pushing any `v*` release tag automatically packs `release/ci-assets/` and uploads to `assets-v1` when `assets.sha256` changes (normal branch pushes exit immediately):
+
+```powershell
+git config core.hooksPath .githooks
+```
+
+### Rebuilding Dictionary & FST Assets (`lexicon.fst` + `phonetic.fst`)
+
+```powershell
+# Fast path: recompile both FSTs from existing assets/dict.db
+cargo run --release --manifest-path crates/gremlin-app/Cargo.toml --bin build_lexicon_fst -- --db assets/dict.db --out assets/lexicon.fst --phonetic-out assets/phonetic.fst
+
+# Full from-scratch rebuild: rebuild dict.db, dict.db.zst, lexicon.fst, and phonetic.fst from Kaikki
+.\.venv\Scripts\python.exe scripts/app_scripts/build_dict_db.py
+
+# Rebuild skins (only when source art changes) and frontend bundle
+.\.venv\Scripts\python.exe scripts/app_scripts/build_skins.py
+npm ci
+npm run build
+```
+
+### Cutting a Release (`dev` → `main` → `vX.Y.Z`)
+
+From a clean `dev` branch, run `cut_release.ps1` to bump the version across all manifests + `Cargo.lock`, push `dev`, merge into `main`, sync changed CI assets to `assets-v1`, tag `main` HEAD, push `main` + tag (triggering `.github/workflows/release.yml`), and leave `HEAD` on `main`:
+
+```powershell
+# Dry-run preview (no git mutations or uploads)
+.\scripts\app_scripts\cut_release.ps1 -Target patch -DryRun
+
+# Real release (patch | minor | major | explicit X.Y.Z)
+.\scripts\app_scripts\cut_release.ps1 -Target patch
+```
+
+Manual CI asset staging/upload (or skipping the pre-push hook for a one-off tag push):
+
+```powershell
+# Optional: sync local Tier 1.5 ONNX model repos into assets/decision_models/
+.\.venv\Scripts\python.exe scripts/app_scripts/fetch_decision_assets.py
+
+.\.venv\Scripts\python.exe scripts/app_scripts/pack_ci_assets.py
+.\scripts\app_scripts\upload_ci_assets.ps1
+# Bypass pre-push hook on a single push if needed:
+git push --no-verify origin vX.Y.Z
+```
+
 ## Code Review Rubric (Conventional Comments)
 
 Prefix review comments with a [Conventional Comments](https://conventionalcomments.org/) label and optional `(blocking)` / `(non-blocking)` decoration:

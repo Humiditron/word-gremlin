@@ -189,7 +189,7 @@ release/                                       # [GITIGNORED] CI asset bundles &
 | `STAGED_ROOT` | `work/staged/<id>/` | Stage 4 (`build_skins.py`) | Permanent | `skin.json`, `theme.css`, `voice/`, undithered `sprites/<state>/1..N.png` | `sprites_norm/`, `sprites_clamped/`, dithered PNGs |
 | `AB_TESTS` | `work/ab_tests/<id>/` | QA / Edit / Align tools | Ephemeral | `align/`, `aligned/`, `edits_out/`, `edits_work/`, `previews/`, A/B reports | Sole copy of any master |
 | `RUNTIME_WGS` | `assets/skins/<id>.wgs` | `pack_wgs.py` / `build_skins.py` | Runtime artifact | Verified `.wgs` v1 binary (`<= 64 MiB` per entry) | `work/out/*.wgs` |
-| `RELEASE_OUT` | `release/` | `pack_ci_assets.py`, `package_release.py` | Build artifact | `ci-assets/*`, `SHA256SUMS.txt`, portable `.zip` | Raw source PNGs |
+| `RELEASE_OUT` | `release/` | `pack_ci_assets.py`, `package_release.py` | Build artifact | `ci-assets/*`, `assets.sha256`, portable `.zip` | Raw source PNGs |
 
 ---
 
@@ -277,6 +277,6 @@ def init_skin(skin_id: str, work_root: Path) -> Path:
 | `scripts/skin_tools/scripts/agnes_frame_edit.py` | `exports/` (or `--source-dir`) | `work/ab_tests/<id>/{edits_out,edits_work,previews}/` |
 | `scripts/skin_tools/scripts/test_skin_pipeline.py` | `work/staged/<id>/` | `work/ab_tests/<id>/` |
 | `scripts/skin_tools/scripts/pack_wgs.py --preset` | `work/staged/<id>/` (via OS temp dir) | `assets/skins/<id>.wgs` |
-| `scripts/app_scripts/pack_ci_assets.py` | `assets/` | `release/ci-assets/` (`skins.zip`, `SHA256SUMS.txt`, GGUFs) |
+| `scripts/app_scripts/pack_ci_assets.py` | `assets/` | `release/ci-assets/` (`skins.zip`, `assets.sha256`, GGUFs) |
 | `scripts/app_scripts/upload_ci_assets.ps1` | `release/ci-assets/` | GitHub Release `assets-v1` |
 | `scripts/app_scripts/package_release.py` | `assets/`, `dist/`, `target/` | `release/` (portable `.zip`) |

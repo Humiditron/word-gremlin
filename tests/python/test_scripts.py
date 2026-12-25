@@ -105,7 +105,7 @@ def test_pack_wgs_png_ihdr_and_theme_css_validation() -> None:
 
 
 def test_stage_ci_assets_creates_archives_and_checksums(tmp_path: Path) -> None:
-    """Verify stage_ci_assets builds pocket_tts.zip, skins.zip, and SHA256SUMS.txt."""
+    """Verify stage_ci_assets builds pocket_tts.zip, skins.zip, and assets.sha256."""
     assets_dir = tmp_path / "assets"
     tts_dir = assets_dir / "pocket_tts"
     skins_dir = assets_dir / "skins"
@@ -115,6 +115,7 @@ def test_stage_ci_assets_creates_archives_and_checksums(tmp_path: Path) -> None:
     skins_dir.mkdir()
     (assets_dir / "dict.db.zst").write_bytes(pack_wgs.compress_zstd(b"sqlite-data"))
     (assets_dir / "lexicon.fst").write_bytes(b"fst-bytes")
+    (assets_dir / "phonetic.fst").write_bytes(b"phon-fst-bytes")
     (skins_dir / "gremlin.wgs").write_bytes(b"WGSKIN\x00\x01payload")
 
     for rel in pack_ci_assets.REQUIRED_TTS_FILES:
@@ -137,18 +138,107 @@ def test_stage_ci_assets_creates_archives_and_checksums(tmp_path: Path) -> None:
     assert names == [
         "dict.db.zst",
         "lexicon.fst",
+        "phonetic.fst",
         "pocket_tts.zip",
         "skins.zip",
         *expected_ggufs,
     ]
 
-    sums_lines = (out_dir / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()
-    assert len(sums_lines) == 4 + len(expected_ggufs)
+    sums_lines = (out_dir / "assets.sha256").read_text(encoding="utf-8").splitlines()
+    assert len(sums_lines) == 5 + len(expected_ggufs)
     with zipfile.ZipFile(out_dir / "pocket_tts.zip") as zf:
         tts_names = zf.namelist()
         assert not any(n.endswith((".gguf", "model.safetensors")) for n in tts_names)
     with zipfile.ZipFile(out_dir / "skins.zip") as zf:
         assert zf.namelist() == ["gremlin.wgs"]
+
+
+def test_stage_ci_assets_includes_decision_models_and_onnx_dll(tmp_path: Path) -> None:
+    """Verify stage_ci_assets stages onnxruntime-win-x64.dll and decision-<id>.zip when present."""
+    assets_dir = tmp_path / "assets"
+    tts_dir = assets_dir / "pocket_tts"
+    skins_dir = assets_dir / "skins"
+    decision_dir = assets_dir / "decision_models"
+    out_dir = tmp_path / "out"
+
+    assets_dir.mkdir()
+    skins_dir.mkdir()
+    (assets_dir / "dict.db.zst").write_bytes(pack_wgs.compress_zstd(b"sqlite-data"))
+    (assets_dir / "lexicon.fst").write_bytes(b"fst-bytes")
+    (assets_dir / "phonetic.fst").write_bytes(b"phon-fst-bytes")
+    (skins_dir / "gremlin.wgs").write_bytes(b"WGSKIN\x00\x01payload")
+
+    for rel in pack_ci_assets.REQUIRED_TTS_FILES:
+        file_path = tts_dir / rel
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_bytes(b"tensor-data")
+
+    for ckpt in pack_ci_assets.GGUF_CHECKPOINTS:
+        ckpt_dir = tts_dir / ckpt
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        for _quant_arg, filename in pack_ci_assets.GGUF_QUANT_TARGETS:
+            (ckpt_dir / filename).write_bytes(b"GGUF\x03\x00\x00\x00")
+
+    sd_dir = decision_dir / "safedecide-140m"
+    sd_dir.mkdir(parents=True)
+    (decision_dir / "onnxruntime.dll").write_bytes(b"MZ" + b"\x00" * 128)
+    (sd_dir / "model.onnx").write_bytes(b"\x08\x03" * 64)
+    (sd_dir / "tokenizer.json").write_text('{"version":"1.0"}', encoding="utf-8")
+    (sd_dir / "ignored.tmp").write_bytes(b"skip-me")
+
+    rows = pack_ci_assets.stage_ci_assets(assets_dir, out_dir, quantize=False)
+    names = [name for name, _digest, _size in rows]
+    assert "onnxruntime.dll" not in names
+    assert "onnxruntime-win-x64.dll" not in names
+    assert "decision-safedecide-140m.zip" in names
+
+    with zipfile.ZipFile(out_dir / "decision-safedecide-140m.zip") as zf:
+        assert sorted(zf.namelist()) == ["model.onnx", "tokenizer.json"]
+
+
+def test_fetch_decision_assets_syncs_models(tmp_path: Path) -> None:
+    """Verify local decision model clone layouts sync cleanly into assets/decision_models/."""
+    fetch_mod = _load_script(
+        "scripts/app_scripts/fetch_decision_assets.py", "wg_fetch_decision_assets"
+    )
+    decision_dir = tmp_path / "assets" / "decision_models"
+
+    repos_root = tmp_path / "github_clones"
+    sd_onnx = repos_root / "safedecide-140m" / "onnx"
+    sd_onnx.mkdir(parents=True)
+    (sd_onnx / "model_quantized.onnx").write_bytes(b"\x08" * 128)
+    (repos_root / "safedecide-140m" / "tokenizer.json").write_text(
+        "{}", encoding="utf-8"
+    )
+
+    dec_int8 = repos_root / "decima-small" / "onnx" / "int8"
+    (dec_int8 / "tokenizer").mkdir(parents=True)
+    (dec_int8 / "encoder.onnx").write_bytes(b"\x08" * 128)
+    (dec_int8 / "scorer.onnx").write_bytes(b"\x08" * 128)
+    (dec_int8 / "tokenizer" / "tokenizer.json").write_text("{}", encoding="utf-8")
+
+    bekko_17 = repos_root / "bekko-system-one-v0-17m" / "onnx_browser"
+    bekko_17.mkdir(parents=True)
+    (bekko_17 / "model.onnx").write_bytes(b"\x08" * 128)
+    (repos_root / "bekko-system-one-v0-17m" / "tokenizer.json").write_text(
+        "{}", encoding="utf-8"
+    )
+
+    synced = fetch_mod.sync_decision_models(repos_root, decision_dir)
+    assert synced == ["safedecide-140m", "decima-small", "bekko-17m"]
+    assert sorted(p.name for p in (decision_dir / "safedecide-140m").iterdir()) == [
+        "model.onnx",
+        "tokenizer.json",
+    ]
+    assert sorted(p.name for p in (decision_dir / "decima-small").iterdir()) == [
+        "encoder.onnx",
+        "scorer.onnx",
+        "tokenizer.json",
+    ]
+    assert sorted(p.name for p in (decision_dir / "bekko-17m").iterdir()) == [
+        "model.onnx",
+        "tokenizer.json",
+    ]
 
 
 def test_normalize_sprites_paired_affine_bimodal_invariance() -> None:
