@@ -5,7 +5,9 @@ Bundled datasets, neural model weights, artwork, and third-party libraries remai
 
 ---
 
-## 1. Dictionary & Lexicon Data (`assets/dict.db`, `assets/lexicon.fst`, `assets/phonetic.fst`, portable `dict.db.zst`)
+## 1. Dictionary, Lexicon & Homophone Data (`assets/dict.db`, `assets/lexicon.fst`, `assets/phonetic.fst`, `assets/confusables.fst`, portable `dict.db.zst`)
+
+### English Dictionary & Lexicon (`dict.db`, `dict.db.zst`, `lexicon.fst`, `phonetic.fst`)
 
 * **Source:** [Kaikki.org English Wiktionary JSONL](https://kaikki.org/dictionary/English/) (`kaikki.org-dictionary-English-words.jsonl`), extracted from [English Wiktionary](https://en.wiktionary.org/) using [`tatuylonen/wiktextract`](https://github.com/tatuylonen/wiktextract).
 * **License:** **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)** (<https://creativecommons.org/licenses/by-sa/4.0/>) and GNU Free Documentation License (GFDL).
@@ -13,6 +15,22 @@ Bundled datasets, neural model weights, artwork, and third-party libraries remai
   * Compiled from English Wiktionary entries contributed by Wiktionary authors and structured by Kaikki.org / `wiktextract`.
   * Processed by [`scripts/app_scripts/build_dict_db.py`](scripts/app_scripts/build_dict_db.py) and `build_lexicon_fst` to filter noise, normalize parts of speech, IPA, hyphenation, and `short_gloss` definitions, and compile into SQLite (`dict.db` / `dict.db.zst`) plus `fst` Levenshtein and Double-Metaphone automatons (`lexicon.fst`, `phonetic.fst`).
   * Separate from the MIT-licensed Word Gremlin source code, the compiled dictionary and lexicon data files are distributed under **CC BY-SA 4.0**.
+
+### Homophone & Confusable Index (`confusables.fst`)
+
+* **Source:** [CMUdict (The Carnegie Mellon Pronouncing Dictionary)](https://github.com/cmusphinx/cmudict), maintained by the Speech Group in the School of Computer Science at Carnegie Mellon University.
+* **License:** **BSD-2-Clause License** (`Copyright (C) 1993-2015 Carnegie Mellon University. All rights reserved.`).
+* **Attribution & Modifications:**
+  * Stress markers are stripped from ARPAbet pronunciations, variant entries are collapsed, and shared-pronunciation English words are grouped and compiled into `confusables.fst` via `build_lexicon_fst` for Stage 1.5 contextual homophone ranking.
+  * Required BSD-2-Clause notice and disclaimer:
+
+> Copyright (C) 1993-2015 Carnegie Mellon University. All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+> 1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+> 2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+>
+> THIS SOFTWARE IS PROVIDED BY CARNEGIE MELLON UNIVERSITY ``AS IS'' AND ANY EXPRESSED OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL CARNEGIE MELLON UNIVERSITY NOR ITS EMPLOYEES BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 

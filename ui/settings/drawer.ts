@@ -447,9 +447,9 @@ export class ConfigDrawer {
       link?: { label: string; href: string };
     }> = [
       {
-        name: "Tauri v2, Vite 8 & markdown-it-ts",
+        name: "Tauri v2, Vite 8, TypeScript & markdown-it-ts",
         detail:
-          "Desktop shell & global shortcuts (MIT/Apache-2.0), frontend bundler (MIT), and chat Markdown renderer (MIT).",
+          "Desktop shell & global shortcuts (MIT/Apache-2.0), frontend bundler (MIT), static typing (Apache-2.0), and chat Markdown renderer (MIT).",
       },
       {
         name: "Font Awesome Free 7.x",
@@ -463,6 +463,14 @@ export class ConfigDrawer {
         name: "Harper, BurntSushi fst, rusqlite & Kaikki.org",
         detail:
           "Offline English grammar (Apache-2.0), FST indexes (Unlicense/MIT), embedded SQLite (MIT), and Wiktionary corpus (CC BY-SA 4.0).",
+      },
+      {
+        name: "CMUdict (Carnegie Mellon University Speech Group)",
+        detail: "Pronunciation dictionary powering the homophone confusables FST (BSD-2-Clause) — ",
+        link: {
+          label: "github.com/cmusphinx/cmudict",
+          href: "https://github.com/cmusphinx/cmudict",
+        },
       },
       {
         name: "DistilBERT (Hugging Face), pyke ort & ONNX Runtime",
