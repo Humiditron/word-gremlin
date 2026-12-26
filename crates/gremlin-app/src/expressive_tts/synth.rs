@@ -272,7 +272,7 @@ fn analyze_and_trim_clause(pcm: &mut Vec<f32>, word_count: usize, trim_tail: boo
 
     let voiced_ms = (voiced_frames * 10) as f32;
     let ms_per_word = (voiced_ms / word_count.max(1) as f32).clamp(160.0, 520.0);
-    let internal_gap_ms = (gap_count > 0).then(|| gap_sum_ms / gap_count as f32);
+    let internal_gap_ms = (gap_count > 0).then_some(gap_sum_ms / gap_count as f32);
 
     if trim_tail {
         let last_audible = db_frames

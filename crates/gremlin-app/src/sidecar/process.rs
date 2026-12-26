@@ -245,11 +245,7 @@ impl SidecarSupervisor {
             inspect_running_sidecar(&mut guard, &cfg.llm.model_filename)
         };
 
-        let healthy = if running {
-            self.check_health().await
-        } else {
-            false
-        };
+        let healthy = running && self.check_health().await;
 
         SidecarStatus {
             running,

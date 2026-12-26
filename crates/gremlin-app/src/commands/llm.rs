@@ -161,11 +161,8 @@ pub async fn chat_send(
             .map_err(|_| "Config lock poisoned".to_string())?;
         (cfg.tts.enabled, cfg.tts.expressive_enabled)
     };
-    let expressive_prosody = if tts_enabled && expressive_enabled {
-        is_active_voice_expressive(&state).unwrap_or(false)
-    } else {
-        false
-    };
+    let expressive_prosody =
+        tts_enabled && expressive_enabled && is_active_voice_expressive(&state).unwrap_or(false);
     state
         .sidecar
         .chat_completion(&prompt, &sys, expressive_prosody)
