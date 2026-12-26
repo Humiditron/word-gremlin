@@ -216,7 +216,7 @@ fn char_to_byte(text: &str, char_idx: usize) -> usize {
         .map_or(text.len(), |(b, _)| b)
 }
 
-fn build_prompts(rec: &CalibRecord) -> Vec<(String, String)> {
+fn build_prompts(rec: &CalibRecord) -> Vec<(String, String, String)> {
     let raw = rec.sentence.as_bytes();
     let trimmed = rec.sentence.trim();
     let question = format!(
@@ -235,11 +235,8 @@ fn build_prompts(rec: &CalibRecord) -> Vec<(String, String)> {
             Some(g) if !g.is_empty() => format!("{cs} | {} {g}", cand.word),
             _ => cs.to_string(),
         };
-        let text = format!(
-            "State: {trimmed}\nQuestion: {question}\nOption: {} — {desc}",
-            cand.word
-        );
-        prompts.push((format!("alt_{idx}"), text));
+        let text_a = format!("[choice] option: {} — {desc} || question: {question}", cand.word);
+        prompts.push((format!("alt_{idx}"), text_a, trimmed.to_string()));
     }
 
     let has_orig = rec
@@ -256,11 +253,8 @@ fn build_prompts(rec: &CalibRecord) -> Vec<(String, String)> {
             }
             _ => format!("Keep '{}' unchanged: {trimmed}", rec.original),
         };
-        let text = format!(
-            "State: {trimmed}\nQuestion: {question}\nOption: {} — {desc}",
-            rec.original
-        );
-        prompts.push((KEEP_ORIGINAL_OPTION_ID.to_string(), text));
+        let text_a = format!("[choice] option: {} — {desc} || question: {question}", rec.original);
+        prompts.push((KEEP_ORIGINAL_OPTION_ID.to_string(), text_a, trimmed.to_string()));
     }
 
     prompts
@@ -292,7 +286,7 @@ impl OnnxScorer {
         Ok(Self { session, tokenizer })
     }
 
-    fn score_prompts(&mut self, prompts: &[(String, String)]) -> Result<Vec<f32>, String> {
+    fn score_prompts(&mut self, prompts: &[(String, String, String)]) -> Result<Vec<f32>, String> {
         let expects_types = self
             .session
             .inputs()
@@ -300,10 +294,10 @@ impl OnnxScorer {
             .any(|i| i.name() == "token_type_ids");
         let mut logits = Vec::with_capacity(prompts.len());
 
-        for (_id, text) in prompts {
+        for (_id, text_a, text_b) in prompts {
             let enc = self
                 .tokenizer
-                .encode(text.as_str(), true)
+                .encode((text_a.as_str(), text_b.as_str()), true)
                 .map_err(|e| e.to_string())?;
             let len = enc.get_ids().len().clamp(1, CROSS_ENCODER_MAX_TOKENS);
             let ids: Vec<i64> = enc
@@ -502,7 +496,7 @@ fn run() -> Result<(), String> {
         for rec in &mut admitted {
             let prompts = build_prompts(rec);
             let logits = scorer.score_prompts(&prompts)?;
-            rec.option_ids = Some(prompts.into_iter().map(|(id, _)| id).collect());
+            rec.option_ids = Some(prompts.into_iter().map(|(id, _, _)| id).collect());
             rec.raw_logits = Some(logits);
         }
     }

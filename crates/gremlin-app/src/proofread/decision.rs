@@ -254,8 +254,8 @@ impl DecisionBackend for CrossEncoderAdapter {
             .map_err(|err| DecisionError::OnnxRuntime(format!("session lock poisoned: {err}")))?;
 
         for option in &req.options {
-            let prompt = format_cross_encoder_input(req, option);
-            let encoded = encode_truncated(&self.tokenizer, &prompt, self.max_tokens)?;
+            let (text_a, text_b) = format_cross_encoder_pair(req, option);
+            let encoded = encode_pair_truncated(&self.tokenizer, &text_a, &text_b, self.max_tokens)?;
             let out = run_sequence_session(&mut session, encoded)?;
             let logit = extract_scalar_logit(&out)?;
             logits.push(logit);
@@ -697,13 +697,14 @@ fn load_tokenizer(path: &Path) -> Result<Tokenizer, DecisionError> {
     Tokenizer::from_file(path).map_err(|err| DecisionError::TokenizerLoad(err.to_string()))
 }
 
-fn encode_truncated(
+fn encode_pair_truncated(
     tokenizer: &Tokenizer,
-    text: &str,
+    text_a: &str,
+    text_b: &str,
     max_tokens: usize,
 ) -> Result<EncodedSequence, DecisionError> {
     let encoding = tokenizer
-        .encode(text, true)
+        .encode((text_a, text_b), true)
         .map_err(|err| DecisionError::TokenizerEncode(err.to_string()))?;
     let ids = encoding.get_ids();
     let mask = encoding.get_attention_mask();
@@ -789,11 +790,15 @@ fn validate_request(req: &DecisionRequest) -> Result<(), DecisionError> {
     Ok(())
 }
 
-fn format_cross_encoder_input(req: &DecisionRequest, option: &DecisionOption) -> String {
+fn format_cross_encoder_pair(req: &DecisionRequest, option: &DecisionOption) -> (String, String) {
+    let kind = match req.kind {
+        DecisionKind::Choice => "choice",
+        DecisionKind::Noul => "noul",
+    };
     let opt = format_option_text(option);
-    format!(
-        "State: {}\nQuestion: {}\nOption: {}",
-        req.state, req.question, opt
+    (
+        format!("[{kind}] option: {opt} || question: {}", req.question),
+        req.state.clone(),
     )
 }
 
