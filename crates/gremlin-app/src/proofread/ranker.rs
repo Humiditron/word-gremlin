@@ -28,6 +28,7 @@ use thiserror::Error;
 use tokenizers::Tokenizer;
 
 use crate::config::{default_smart_ranking_config, resolve_onnx_runtime_dll_path};
+use crate::phonetic::preserve_query_casing;
 use crate::proofread::pass2::CancelToken;
 use crate::proofread::segmenter::{ParagraphBlock, ParagraphKind};
 use crate::proofread::{AuthorizationTier, IssueOrigin, ProofreadIssue, ProofreadReport};
@@ -144,6 +145,10 @@ pub struct RankerResult {
     pub elapsed_ms: u64,
 }
 
+const fn default_rank_hotfix() -> bool {
+    true
+}
+
 /// User-facing configuration for Tier 1.5 Smart Ranking.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SmartRankingConfig {
@@ -157,6 +162,9 @@ pub struct SmartRankingConfig {
     pub rank_code_vs_prose: bool,
     /// Whether to rerank Tier 1 selection pills (`<= 4` chips).
     pub rank_selection_pills: bool,
+    /// Whether to automatically run Stage 1.5 Smart Ranking on multi-word Hot-Fix clips.
+    #[serde(default = "default_rank_hotfix")]
+    pub rank_hotfix: bool,
 }
 
 impl Default for SmartRankingConfig {
@@ -448,7 +456,13 @@ where
         Vec::new()
     };
 
-    let total = mixed_indices.len() + pill_indices.len();
+    let confusable_probes = if ctx.config.rank_selection_pills {
+        collect_confusable_probes(text, &report.blocks, &report.issues)
+    } else {
+        Vec::new()
+    };
+
+    let total = mixed_indices.len() + pill_indices.len() + confusable_probes.len();
     if total == 0 {
         return Ok(0);
     }
@@ -482,10 +496,32 @@ where
         return Ok(applied);
     }
 
+    let new_confusable_issues = probe_confusable_words(
+        text,
+        &confusable_probes,
+        backend,
+        ctx,
+        total,
+        &mut completed,
+        &mut on_update,
+    )?;
+    let added_confusables = !new_confusable_issues.is_empty();
+    applied += new_confusable_issues.len();
+
     // Stage 4 suppression: remove issues where the 3-tier gate chose Retain (Keep Original / low confidence).
     report
         .issues
         .retain(|issue| issue.auth_tier != AuthorizationTier::Retain);
+
+    if added_confusables {
+        report.issues.extend(new_confusable_issues);
+        report
+            .issues
+            .sort_by_key(|issue| (issue.start_byte, issue.end_byte));
+        for (idx, issue) in report.issues.iter_mut().enumerate() {
+            issue.id = idx;
+        }
+    }
 
     Ok(applied)
 }
@@ -1032,6 +1068,16 @@ pub fn fuse_candidate_scores(
         .collect();
 
     let is_oov_spelling = issue.category == "spelling" && !issue.candidate_features.is_empty();
+    let orig_suffix = is_oov_spelling
+        .then(|| inflection_suffix(&issue.original))
+        .flatten();
+    let has_tight_same_suffix_match = orig_suffix.is_some_and(|sfx| {
+        issue.candidate_features.iter().any(|feat| {
+            feat.in_core_dict
+                && feat.edit_distance <= 1
+                && inflection_suffix(&feat.word) == Some(sfx)
+        })
+    });
     let gamma = if is_oov_spelling {
         params.gamma_oov
     } else {
@@ -1049,8 +1095,19 @@ pub fn fuse_candidate_scores(
         } else {
             0.0
         };
+        let inflection_penalty = if !is_keep && has_tight_same_suffix_match {
+            if inflection_suffix(&opt.label) == orig_suffix {
+                0.0
+            } else {
+                INFLECTION_MISMATCH_PENALTY
+            }
+        } else {
+            0.0
+        };
         let change_penalty = if is_keep { 0.0 } else { gamma };
-        let s_final = params.beta.mul_add(p_ai.ln(), params.alpha * centered_stat) - change_penalty;
+        let s_final = params.beta.mul_add(p_ai.ln(), params.alpha * centered_stat)
+            - change_penalty
+            - inflection_penalty;
         raw_fused.push(s_final);
     }
 
@@ -1224,6 +1281,293 @@ fn extract_sentence_span(text: &str, start_byte: usize, end_byte: usize) -> (usi
     }
 
     (sent_start, sent_end)
+}
+
+const INFLECTION_MISMATCH_PENALTY: f64 = 2.4;
+const GAMMA_CONFUSABLE: f64 = 1.65;
+const MAX_CONFUSABLE_PROBES: usize = 32;
+
+const CONFUSABLE_GROUPS: &[&[&str]] = &[
+    &["affect", "effect"],
+    &["complement", "compliment"],
+    &["principal", "principle"],
+    &["stationary", "stationery"],
+    &["weather", "whether"],
+    &["elicit", "illicit"],
+    &["they're", "their", "there"],
+    &["it's", "its"],
+    &["you're", "your"],
+    &["who's", "whose"],
+    &["ensure", "insure"],
+    &["accept", "except"],
+    &["allowed", "aloud"],
+    &["altar", "alter"],
+    &["brake", "break"],
+    &["council", "counsel"],
+    &["desert", "dessert"],
+    &["discreet", "discrete"],
+    &["loose", "lose"],
+    &["passed", "past"],
+    &["peace", "piece"],
+    &["plain", "plane"],
+    &["sight", "site", "cite"],
+    &["thorough", "through", "threw"],
+    &["waist", "waste"],
+    &["weak", "week"],
+];
+
+fn inflection_suffix(word: &str) -> Option<&'static str> {
+    let lower = word.trim().to_ascii_lowercase();
+    let len = lower.len();
+    if len >= 6 && lower.ends_with("ing") {
+        return Some("ing");
+    }
+    if len >= 5 && lower.ends_with("ed") {
+        return Some("ed");
+    }
+    if len >= 5 && lower.ends_with("ly") {
+        return Some("ly");
+    }
+    if len >= 5 && lower.ends_with("es") {
+        return Some("es");
+    }
+    if len >= 4
+        && lower.ends_with('s')
+        && !lower.ends_with("ss")
+        && !lower.ends_with("us")
+        && !lower.ends_with("is")
+    {
+        return Some("s");
+    }
+    None
+}
+
+struct ConfusableProbe {
+    block_id: usize,
+    start_byte: usize,
+    end_byte: usize,
+    original: String,
+    alternatives: Vec<String>,
+}
+
+fn confusable_alternatives_for(lower_word: &str) -> Option<Vec<String>> {
+    let group = CONFUSABLE_GROUPS
+        .iter()
+        .find(|grp| grp.contains(&lower_word))?;
+    let alts: Vec<String> = group
+        .iter()
+        .filter(|&&w| w != lower_word)
+        .map(|&w| w.to_string())
+        .collect();
+    (!alts.is_empty()).then_some(alts)
+}
+
+fn scan_word_end(slice: &str, start: usize) -> usize {
+    let mut end = start;
+    for ch in slice[start..].chars() {
+        if ch.is_ascii_alphabetic() || matches!(ch, '\'' | '\u{2019}') {
+            end += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn collect_confusable_probes(
+    text: &str,
+    blocks: &[ParagraphBlock],
+    existing_issues: &[ProofreadIssue],
+) -> Vec<ConfusableProbe> {
+    let mut probes = Vec::new();
+    for block in blocks {
+        if block.kind == ParagraphKind::Code {
+            continue;
+        }
+        let Some(slice) = text.get(block.start_byte..block.end_byte) else {
+            continue;
+        };
+        let mut idx = 0usize;
+        while idx < slice.len() && probes.len() < MAX_CONFUSABLE_PROBES {
+            let Some(ch) = slice[idx..].chars().next() else {
+                break;
+            };
+            if !ch.is_ascii_alphabetic() {
+                idx += ch.len_utf8();
+                continue;
+            }
+            let tok_start = idx;
+            let tok_end = scan_word_end(slice, tok_start);
+            idx = tok_end;
+            let trimmed_tok = slice[tok_start..tok_end].trim_matches(['\'', '\u{2019}']);
+            if trimmed_tok.is_empty() {
+                continue;
+            }
+            let rel_trim_start = tok_start
+                + (trimmed_tok.as_ptr() as usize - slice[tok_start..tok_end].as_ptr() as usize);
+            let rel_trim_end = rel_trim_start + trimmed_tok.len();
+            let abs_start = block.start_byte + rel_trim_start;
+            let abs_end = block.start_byte + rel_trim_end;
+
+            let in_masked = block
+                .masked_spans
+                .iter()
+                .any(|sp| rel_trim_start < sp.end_byte && rel_trim_end > sp.start_byte);
+            if in_masked {
+                continue;
+            }
+            let overlaps_issue = existing_issues
+                .iter()
+                .any(|iss| abs_start < iss.end_byte && abs_end > iss.start_byte);
+            if overlaps_issue {
+                continue;
+            }
+
+            let normalized = trimmed_tok.replace('\u{2019}', "'").to_ascii_lowercase();
+            let Some(raw_alts) = confusable_alternatives_for(&normalized) else {
+                continue;
+            };
+            let alternatives: Vec<String> = raw_alts
+                .into_iter()
+                .map(|alt| preserve_query_casing(trimmed_tok, &alt))
+                .collect();
+            probes.push(ConfusableProbe {
+                block_id: block.id,
+                start_byte: abs_start,
+                end_byte: abs_end,
+                original: trimmed_tok.to_string(),
+                alternatives,
+            });
+        }
+    }
+    probes
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal smart-ranking sub-stage threads shared progress counters and callback"
+)]
+fn probe_confusable_words<F>(
+    text: &str,
+    probes: &[ConfusableProbe],
+    backend: &dyn RankerBackend,
+    ctx: &SmartRankContext<'_>,
+    total: usize,
+    completed: &mut usize,
+    on_update: &mut F,
+) -> Result<Vec<ProofreadIssue>, RankerError>
+where
+    F: FnMut(SmartRankUpdate),
+{
+    let mut found = Vec::new();
+    let tau_auto = ctx.config.automate_threshold.clamp(0.1, 0.99);
+    for probe in probes {
+        if ctx.cancel.is_cancelled() {
+            return Ok(found);
+        }
+        let temp_issue = ProofreadIssue {
+            id: 0,
+            block_id: probe.block_id,
+            start_byte: probe.start_byte,
+            end_byte: probe.end_byte,
+            original: probe.original.clone(),
+            suggestion: probe.alternatives[0].clone(),
+            alternatives: probe.alternatives.clone(),
+            category: "wordchoice".to_string(),
+            message: String::new(),
+            origin: IssueOrigin::SmartRanked,
+            rank_note: None,
+            fast_resolved: false,
+            auth_tier: AuthorizationTier::Suggest,
+            candidate_features: Vec::new(),
+        };
+        let req = build_pill_rerank_request(
+            text,
+            &temp_issue,
+            ctx.config.automate_threshold,
+            ctx.glosses,
+        );
+        let res = backend.decide(&req)?;
+        *completed += 1;
+
+        let mut raw_fused: Vec<f64> = Vec::with_capacity(req.options.len());
+        for (idx, opt) in req.options.iter().enumerate() {
+            let p_ai = f64::from(res.scores.get(idx).copied().unwrap_or(1e-6)).clamp(1e-6, 1.0);
+            let penalty = if opt.id == KEEP_ORIGINAL_OPTION_ID {
+                0.0
+            } else {
+                GAMMA_CONFUSABLE
+            };
+            raw_fused.push(p_ai.ln() - penalty);
+        }
+        let max_val = raw_fused.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let exps: Vec<f64> = raw_fused.iter().map(|&v| (v - max_val).exp()).collect();
+        let sum_exp: f64 = exps.iter().sum::<f64>().max(1e-12);
+        let probs: Vec<f32> = exps.iter().map(|&e| (e / sum_exp) as f32).collect();
+        let (best_idx, best_prob) = probs
+            .iter()
+            .copied()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap_or((0, 0.0));
+        let keep_won = req
+            .options
+            .get(best_idx)
+            .is_some_and(|opt| opt.id == KEEP_ORIGINAL_OPTION_ID);
+
+        let mut reranked_out = None;
+        if !keep_won && best_prob >= tau_auto {
+            let mut alt_pairs: Vec<(usize, f32)> = req
+                .options
+                .iter()
+                .enumerate()
+                .filter(|(_, opt)| opt.id != KEEP_ORIGINAL_OPTION_ID)
+                .map(|(idx, _)| (idx, probs.get(idx).copied().unwrap_or(0.0)))
+                .collect();
+            alt_pairs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let ordered_alts: Vec<String> = alt_pairs
+                .into_iter()
+                .map(|(idx, _)| req.options[idx].label.clone())
+                .collect();
+            if let Some(best_word) = ordered_alts.first().cloned() {
+                let pct = (best_prob * 100.0).round() as u32;
+                let orig = &probe.original;
+                found.push(ProofreadIssue {
+                    id: 0,
+                    block_id: probe.block_id,
+                    start_byte: probe.start_byte,
+                    end_byte: probe.end_byte,
+                    original: orig.clone(),
+                    suggestion: best_word.clone(),
+                    alternatives: ordered_alts.clone(),
+                    category: "wordchoice".to_string(),
+                    message: format!(
+                        "Contextual homophone: did you mean '{best_word}' instead of '{orig}'?"
+                    ),
+                    origin: IssueOrigin::SmartRanked,
+                    rank_note: Some(format!(
+                        "Auto-picked \"{best_word}\" over \"{orig}\" ({pct}%)"
+                    )),
+                    fast_resolved: false,
+                    auth_tier: AuthorizationTier::AutoCorrect,
+                    candidate_features: Vec::new(),
+                });
+                reranked_out = Some(ordered_alts);
+            }
+        }
+
+        on_update(SmartRankUpdate {
+            stage: "confusable_words".to_string(),
+            completed: *completed,
+            total,
+            block_id: Some(probe.block_id),
+            resolved_kind: None,
+            issue_id: None,
+            reranked_alternatives: reranked_out,
+            confidence: Some(best_prob),
+        });
+    }
+    Ok(found)
 }
 
 fn elapsed_ms(t0: Instant) -> u64 {
@@ -1652,5 +1996,116 @@ mod tests {
             "Conservatism penalty should prefer keeping original on near-tie: {fused:?}"
         );
         assert_eq!(fused.auth_tier, AuthorizationTier::Retain);
+    }
+
+    #[test]
+    fn inflection_guard_keeps_occurred_over_occurs_on_oov_ed_typo() {
+        let text =
+            "If an unexpected electrical short occured during testing, disconnect the cable.";
+        let start = text.find("occured").expect("offset");
+        let end = start + "occured".len();
+        let issue = ProofreadIssue {
+            id: 0,
+            block_id: 0,
+            start_byte: start,
+            end_byte: end,
+            original: "occured".to_string(),
+            suggestion: "occurred".to_string(),
+            alternatives: vec!["occurred".to_string(), "occurs".to_string()],
+            category: "spelling".to_string(),
+            message: "Possible typo".to_string(),
+            origin: IssueOrigin::Tier1,
+            rank_note: None,
+            fast_resolved: false,
+            auth_tier: AuthorizationTier::Suggest,
+            candidate_features: vec![
+                crate::lexical::CandidateFeatures {
+                    word: "occurred".to_string(),
+                    stat_score: -0.4,
+                    edit_distance: 1,
+                    phonetic_distance: 0,
+                    qwerty_penalty: 0.0,
+                    weight: 4_000,
+                    in_core_dict: true,
+                    from_fst_edit: true,
+                    from_transposition: false,
+                    from_phonetic: true,
+                    from_harper: true,
+                    from_split_merge: false,
+                    doc_occurrences: 0,
+                },
+                crate::lexical::CandidateFeatures {
+                    word: "occurs".to_string(),
+                    stat_score: -1.4,
+                    edit_distance: 2,
+                    phonetic_distance: 1,
+                    qwerty_penalty: 0.5,
+                    weight: 6_000,
+                    in_core_dict: true,
+                    from_fst_edit: true,
+                    from_transposition: false,
+                    from_phonetic: false,
+                    from_harper: false,
+                    from_split_merge: false,
+                    doc_occurrences: 0,
+                },
+            ],
+        };
+        let req = build_pill_rerank_request(text, &issue, 0.85, None);
+        // Simulate MLM strongly favoring present-tense "occurs" (85%) over past-tense "occurred" (14%).
+        let ai_probs = vec![0.14, 0.85, 0.01];
+        let fused = fuse_candidate_scores(&issue, &req, &ai_probs, &FusionParams::default());
+        assert_eq!(
+            fused.ordered_alternatives.first().map(String::as_str),
+            Some("occurred"),
+            "Inflection guard must keep past-tense 'occurred' over 'occurs': {fused:?}"
+        );
+    }
+
+    #[test]
+    fn confusable_probe_flags_contextual_homophones_and_preserves_valid_usage() {
+        let text = "The new plaza would compliment the brick facades, and attendees must submit they're feedback.";
+        let mut report = ProofreadReport {
+            blocks: vec![ParagraphBlock {
+                id: 0,
+                start_byte: 0,
+                end_byte: text.len(),
+                prose_score: 0.95,
+                kind: ParagraphKind::Prose,
+                manual_override: None,
+                masked_spans: Vec::new(),
+            }],
+            issues: Vec::new(),
+            elapsed_ms: 1,
+            prose_word_count: 15,
+        };
+        let backend = MockRankerBackend::new(&[
+            ("complement", 6.0),
+            ("compliment", -2.0),
+            ("their", 6.0),
+            ("there", -1.0),
+            ("they're", -2.5),
+        ]);
+        let cfg = SmartRankingConfig {
+            enabled: true,
+            ..SmartRankingConfig::default()
+        };
+        let cancel = CancelToken::new();
+        let ctx = SmartRankContext {
+            config: &cfg,
+            cancel: &cancel,
+            glosses: None,
+        };
+
+        let applied =
+            apply_smart_ranking(text, &mut report, &backend, &ctx, |_| {}).expect("smart rank");
+        assert_eq!(applied, 2);
+        assert_eq!(report.issues.len(), 2);
+        assert_eq!(report.issues[0].original, "compliment");
+        assert_eq!(report.issues[0].suggestion, "complement");
+        assert_eq!(report.issues[0].origin, IssueOrigin::SmartRanked);
+        assert_eq!(report.issues[1].original, "they're");
+        assert_eq!(report.issues[1].suggestion, "their");
+        assert_eq!(report.issues[1].origin, IssueOrigin::SmartRanked);
     }
 }

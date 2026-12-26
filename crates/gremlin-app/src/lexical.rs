@@ -206,6 +206,9 @@ pub struct LexicalReport {
     pub corrected: String,
     pub issues: Vec<LexicalIssue>,
     pub dict_entry: Option<DictEntry>,
+    /// `true` when Stage 1.5 ONNX Smart Ranking processed this Hot-Fix report.
+    #[serde(default)]
+    pub smart_ranked: bool,
 }
 
 pub struct LexicalEngine {
@@ -738,6 +741,7 @@ impl LexicalEngine {
                 corrected: text.to_string(),
                 issues: Vec::new(),
                 dict_entry: None,
+                smart_ranked: false,
             });
         }
 
@@ -783,6 +787,7 @@ impl LexicalEngine {
                 corrected: word.to_string(),
                 issues: Vec::new(),
                 dict_entry,
+                smart_ranked: false,
             });
         }
 
@@ -817,6 +822,7 @@ impl LexicalEngine {
                 corrected: best_owned,
                 issues: vec![issue],
                 dict_entry: None,
+                smart_ranked: false,
             });
         }
 
@@ -828,6 +834,7 @@ impl LexicalEngine {
             corrected: word.to_string(),
             issues: Vec::new(),
             dict_entry: None,
+            smart_ranked: false,
         })
     }
 
@@ -872,6 +879,7 @@ impl LexicalEngine {
             corrected,
             issues,
             dict_entry: None,
+            smart_ranked: false,
         })
     }
 
@@ -1003,6 +1011,7 @@ impl LexicalEngine {
                 corrected: suggestion,
                 issues: vec![issue],
                 dict_entry: None,
+                smart_ranked: false,
             }));
         }
         let is_obsolete_only = (flags & FLAG_OBSOLETE_ARCHAIC) != 0;
@@ -1019,6 +1028,7 @@ impl LexicalEngine {
             corrected: word.to_string(),
             issues: Vec::new(),
             dict_entry,
+            smart_ranked: false,
         }))
     }
 
@@ -1416,10 +1426,10 @@ impl LexicalEngine {
         if !alternate.is_empty() && alternate != primary {
             Self::insert_phonetic_exact(phonetic_fst, alternate, lower, pool, &mut added);
         }
-        if added < 4 && primary.len() >= 2 {
+        if added < 8 && primary.len() >= 2 {
             Self::insert_phonetic_fuzzy(phonetic_fst, (primary, 1), lower, pool, &mut added);
         }
-        if added < 4 && primary.len() >= 6 {
+        if added < 6 && primary.len() >= 6 {
             Self::insert_phonetic_fuzzy(phonetic_fst, (primary, 2), lower, pool, &mut added);
         }
     }
@@ -1874,12 +1884,11 @@ fn score_spelling_candidate(
     // Alignment-aware QWERTY-weighted OSA directly rewards adjacent-key slips,
     // transpositions, and doubled-letter omissions without misalignment on inserts/deletes.
     let mut cost = qwerty_osa.mul_add(1.65, (d_phon.min(4) as f64) * 0.45);
-    if lower.len() >= 4 {
-        if d_phon == 0 {
-            cost -= 0.75;
-        } else if d_phon == 1 {
-            cost -= 0.30;
-        }
+    if lower.len() >= 4 && d_phon == 0 {
+        // Reward exact phonetic matches in the core dictionary strongly enough that
+        // silent-letter words (e.g. "nolidge" -> "knowledge") beat edit-dist-2 rivals
+        // like "foliage" without promoting obscure non-core homophones.
+        cost -= if item.in_core_dict { 1.85 } else { 0.55 };
     }
     if item.in_core_dict {
         cost -= 0.95;
@@ -2445,6 +2454,57 @@ mod tests {
             colleague_feat.doc_occurrences >= 1,
             "Expected doc_occurrences >= 1 for 'colleague', got {}",
             colleague_feat.doc_occurrences
+        );
+    }
+
+    #[test]
+    fn phonetic_scoring_ranks_knowledge_above_foliage_for_nolidge() {
+        let lower = "nolidge";
+        let ipa_map = HashMap::new();
+        let knowledge = score_spelling_candidate(
+            PreRankedCandidate {
+                word: "knowledge".to_string(),
+                d_phon: 0,
+                in_core_dict: true,
+                doc_occurrences: 0,
+                entry: PoolEntry::new(osa_distance(lower, "knowledge"), 1_000, 0x0010),
+            },
+            lower,
+            &ipa_map,
+        );
+        let foliage = score_spelling_candidate(
+            PreRankedCandidate {
+                word: "foliage".to_string(),
+                d_phon: 1,
+                in_core_dict: true,
+                doc_occurrences: 0,
+                entry: PoolEntry::new(osa_distance(lower, "foliage"), 500, 0x0010),
+            },
+            lower,
+            &ipa_map,
+        );
+        let noedge = score_spelling_candidate(
+            PreRankedCandidate {
+                word: "noedge".to_string(),
+                d_phon: 1,
+                in_core_dict: false,
+                doc_occurrences: 0,
+                entry: PoolEntry::new(osa_distance(lower, "noedge"), 10, 0),
+            },
+            lower,
+            &ipa_map,
+        );
+        assert!(
+            knowledge.stat_score > foliage.stat_score,
+            "Expected 'knowledge' ({}) to beat 'foliage' ({}) for 'nolidge'",
+            knowledge.stat_score,
+            foliage.stat_score
+        );
+        assert!(
+            knowledge.stat_score > noedge.stat_score,
+            "Expected 'knowledge' ({}) to beat 'noedge' ({}) for 'nolidge'",
+            knowledge.stat_score,
+            noedge.stat_score
         );
     }
 }

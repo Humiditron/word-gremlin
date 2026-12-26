@@ -1220,6 +1220,7 @@ fn main() {
             commands::proofread::proofread_pass1,
             commands::proofread::proofread_list_ranker_models,
             commands::proofread::proofread_smart_rank,
+            commands::proofread::hotfix_smart_rank,
             commands::proofread::proofread_set_smart_ranking,
             commands::proofread::proofread_pass2_start,
             commands::proofread::proofread_pass2_cancel,

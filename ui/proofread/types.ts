@@ -86,6 +86,7 @@ export interface SmartRankingConfig {
   automate_threshold: number;
   rank_code_vs_prose: boolean;
   rank_selection_pills: boolean;
+  rank_hotfix: boolean;
 }
 
 export interface ProofreadConfig {

@@ -18,6 +18,7 @@ import type { LexicalIssue, LexicalReport } from "./types";
 export interface BubbleHandlers {
   onAcceptFix: (corrected: string) => Promise<void>;
   onAddWord: (word: string) => Promise<void>;
+  onSmartRank?: (report: LexicalReport) => Promise<LexicalReport>;
   onSmartFix?: (original: string) => Promise<string>;
   onSpeak?: (text: string, sourceId?: string) => Promise<void>;
   onDismiss: () => void;
@@ -305,7 +306,13 @@ export class DiffBubble {
 
   private formatReportSubtitle(report: LexicalReport): string {
     const tierLabel =
-      report.tier_used === 1 ? "Tier 1" : report.tier_used === 3 ? "Smart Fix" : "Harper";
+      report.smart_ranked === true
+        ? "Tier 1.5"
+        : report.tier_used === 1
+          ? "Tier 1"
+          : report.tier_used === 3
+            ? "Smart Fix"
+            : "Harper";
     return `Hot-Fix Suggestion · ${tierLabel} · ${(report.elapsed_micros / 1000).toFixed(1)}ms`;
   }
 
@@ -848,6 +855,12 @@ export class DiffBubble {
       actions.appendChild(this.speakBtnEl);
     }
 
+    const onSmartRank = this.handlers.onSmartRank;
+    const isMultiWord = /\s/.test(report.original.trim());
+    if (onSmartRank && !report.dict_entry && report.smart_ranked !== true && isMultiWord) {
+      actions.appendChild(this.createSmartRankButton(report, onSmartRank));
+    }
+
     const onSmartFix = this.handlers.onSmartFix;
     if (onSmartFix && !report.dict_entry) {
       actions.appendChild(this.createSmartFixButton(report.original, onSmartFix));
@@ -859,6 +872,36 @@ export class DiffBubble {
     dismissBtn.textContent = "Dismiss";
     dismissBtn.onclick = () => this.handlers.onDismiss();
     actions.appendChild(dismissBtn);
+  }
+
+  private createSmartRankButton(
+    report: LexicalReport,
+    onSmartRank: (report: LexicalReport) => Promise<LexicalReport>,
+  ): HTMLButtonElement {
+    const rankBtn = document.createElement("button");
+    rankBtn.type = "button";
+    rankBtn.className = "gremlin-btn";
+    rankBtn.style.display = "inline-flex";
+    rankBtn.style.alignItems = "center";
+    rankBtn.style.gap = "4px";
+    rankBtn.appendChild(Icons.sparkles(11));
+    rankBtn.appendChild(document.createTextNode("Smart Rank"));
+    rankBtn.title = "Run Stage 1.5 ONNX Smart Ranking & homophone check (fast, local)";
+    rankBtn.onclick = async () => {
+      rankBtn.disabled = true;
+      rankBtn.innerHTML = "";
+      rankBtn.appendChild(Icons.spinner(11));
+      rankBtn.appendChild(document.createTextNode("Ranking..."));
+      try {
+        const ranked = await onSmartRank(report);
+        this.showReport(ranked);
+      } catch (err) {
+        this.showAlert("Smart Rank Unavailable", String(err));
+      } finally {
+        this.handlers.onLayoutChange?.();
+      }
+    };
+    return rankBtn;
   }
 
   private createSmartFixButton(

@@ -158,7 +158,8 @@
       "model_id": "distilbert-mlm-int8",
       "automate_threshold": 0.85,
       "rank_code_vs_prose": true,
-      "rank_selection_pills": true
+      "rank_selection_pills": true,
+      "rank_hotfix": true
     }
   }
 }

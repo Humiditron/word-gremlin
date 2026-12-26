@@ -650,6 +650,17 @@ async function bootstrap(): Promise<void> {
       animator.setState("fixed");
       syncHitRegions();
     },
+    onSmartRank: async (report) => {
+      animator.setState("thinking");
+      try {
+        const ranked = await invoke<LexicalReport>("hotfix_smart_rank", { report });
+        animator.setState("fixed");
+        return ranked;
+      } catch (err) {
+        animator.setState("idle");
+        throw err;
+      }
+    },
     onSmartFix: async (original) => {
       animator.setState("thinking");
       try {

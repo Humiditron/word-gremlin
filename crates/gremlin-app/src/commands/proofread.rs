@@ -26,7 +26,7 @@ use crate::clipboard::synthesize_ctrl_v;
 use crate::config::{
     ProofreadConfig, resolve_data_dir, resolve_onnx_runtime_dir, resolve_onnx_runtime_dll_path,
 };
-use crate::lexical::LexicalReport;
+use crate::lexical::{LexicalIssue, LexicalReport};
 use crate::proofread::{
     AuthorizationTier, BlockOverride, BytePatch, CancelToken, GraderConfig, IssueOrigin,
     MAX_RECENT_DOC_DIRS, OrphanResolution, ParagraphBlock, ParagraphKind, Pass2AnchoredIssue,
@@ -902,6 +902,11 @@ fn char_idx_to_byte(text: &str, char_idx: usize) -> usize {
         .map_or(text.len(), |(byte_idx, _)| byte_idx)
 }
 
+fn byte_to_char_idx(text: &str, byte_idx: usize) -> usize {
+    let clamped = byte_idx.min(text.len());
+    text.get(..clamped).map_or(0, |s| s.chars().count())
+}
+
 fn build_hotfix_proofread_report(report: &LexicalReport) -> ProofreadReport {
     let issues: Vec<ProofreadIssue> = report
         .issues
@@ -953,52 +958,67 @@ fn build_hotfix_proofread_report(report: &LexicalReport) -> ProofreadReport {
 }
 
 fn apply_hotfix_ranked_issues(report: &mut LexicalReport, ranked: &ProofreadReport) {
-    let by_id: HashMap<usize, &ProofreadIssue> = ranked.issues.iter().map(|i| (i.id, i)).collect();
-    let mut kept = Vec::with_capacity(ranked.issues.len());
-    for (idx, mut orig_issue) in std::mem::take(&mut report.issues).into_iter().enumerate() {
-        let Some(updated) = by_id.get(&idx) else {
-            continue;
-        };
-        orig_issue.suggestion.clone_from(&updated.suggestion);
-        orig_issue.alternatives.clone_from(&updated.alternatives);
-        kept.push(orig_issue);
+    let orig_by_span: HashMap<(usize, usize), LexicalIssue> = std::mem::take(&mut report.issues)
+        .into_iter()
+        .map(|issue| ((issue.start, issue.end), issue))
+        .collect();
+    let mut merged = Vec::with_capacity(ranked.issues.len());
+    for pr_issue in &ranked.issues {
+        let start = byte_to_char_idx(&report.original, pr_issue.start_byte);
+        let end = byte_to_char_idx(&report.original, pr_issue.end_byte);
+        if let Some(mut existing) = orig_by_span.get(&(start, end)).cloned() {
+            existing.suggestion.clone_from(&pr_issue.suggestion);
+            existing.alternatives.clone_from(&pr_issue.alternatives);
+            if let Some(note) = &pr_issue.rank_note {
+                existing.message.clone_from(note);
+            }
+            merged.push(existing);
+        } else {
+            merged.push(LexicalIssue {
+                start,
+                end,
+                original: pr_issue.original.clone(),
+                suggestion: pr_issue.suggestion.clone(),
+                message: pr_issue
+                    .rank_note
+                    .clone()
+                    .unwrap_or_else(|| pr_issue.message.clone()),
+                kind: pr_issue.category.clone(),
+                alternatives: pr_issue.alternatives.clone(),
+                is_oov: false,
+                candidate_features: pr_issue.candidate_features.clone(),
+            });
+        }
     }
+    merged.sort_by_key(|issue| (issue.start, issue.end));
     let mut corrected_chars: Vec<char> = report.original.chars().collect();
-    for issue in kept.iter().rev() {
+    for issue in merged.iter().rev() {
         if issue.end <= corrected_chars.len() && issue.start <= issue.end {
             let repl: Vec<char> = issue.suggestion.chars().collect();
             corrected_chars.splice(issue.start..issue.end, repl);
         }
     }
     report.corrected = corrected_chars.into_iter().collect();
-    report.issues = kept;
+    report.issues = merged;
+    report.smart_ranked = true;
 }
 
 /// Routes multi-word Hot-Fix clipboard reports through Stage 2 (`gate.rs`) and Stage 3–4
-/// Tier 1.5 ONNX + `short_gloss` fusion when any issue is ambiguous and a ranker model
-/// is installed locally. Routine single-edit typos fast-exit without invoking ONNX.
+/// Tier 1.5 ONNX + `short_gloss` fusion (including contextual homophone probing) when
+/// Smart Ranking and Hot-Fix Stage 1.5 are enabled and a ranker model is installed locally.
 pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) {
-    if report.tier_used != 2 || report.issues.is_empty() {
+    if report.tier_used != 2 {
         return;
     }
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    let mut pr_report = build_hotfix_proofread_report(report);
-    let has_ambiguous = pr_report
-        .issues
-        .iter()
-        .any(|i| !i.fast_resolved && i.alternatives.len() > 1);
-    if !has_ambiguous {
-        return;
-    }
-
     let mut sr_cfg = match state.config.lock() {
         Ok(cfg) => cfg.proofread.smart_ranking.clone(),
         Err(_) => return,
     };
     sr_cfg.model_id = normalize_ranker_model_id(&sr_cfg.model_id);
-    if !sr_cfg.enabled || !sr_cfg.rank_selection_pills {
+    if !sr_cfg.enabled || !sr_cfg.rank_hotfix || !sr_cfg.rank_selection_pills {
         return;
     }
     let Some(kind) = resolve_model_kind(&sr_cfg.model_id) else {
@@ -1012,6 +1032,7 @@ pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) 
         return;
     }
 
+    let mut pr_report = build_hotfix_proofread_report(report);
     let gloss_words: Vec<String> = pr_report
         .issues
         .iter()
@@ -1050,11 +1071,100 @@ pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) 
         cancel: &cancel,
         glosses: Some(&glosses),
     };
-    if let Err(err) = apply_smart_ranking(&report.original, &mut pr_report, backend, &ctx, |_| {}) {
-        tracing::debug!(error = %err, "Hot-fix Tier 1.5 reranking skipped");
+    let Ok(applied) = apply_smart_ranking(&report.original, &mut pr_report, backend, &ctx, |_| {})
+    else {
         return;
+    };
+    if applied > 0 || pr_report.issues.len() != report.issues.len() {
+        apply_hotfix_ranked_issues(report, &pr_report);
     }
-    apply_hotfix_ranked_issues(report, &pr_report);
+}
+
+/// On-demand Stage 1.5 ONNX Smart Ranking for the Hot-Fix floating bubble.
+///
+/// Reranks ambiguous candidates and probes contextual homophones on multi-word Hot-Fix clips
+/// without invoking the full Pass 2 / Smart Fix LLM.
+#[tauri::command]
+pub async fn hotfix_smart_rank(
+    state: State<'_, AppState>,
+    mut report: LexicalReport,
+) -> Result<LexicalReport, String> {
+    if !report.original.trim().contains(char::is_whitespace) {
+        return Err(
+            "Stage 1.5 Smart Rank needs surrounding sentence context (2+ words); single words use phonetic ranking or Smart Fix."
+                .to_string(),
+        );
+    }
+    let mut sr_cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .proofread
+        .smart_ranking
+        .clone();
+    sr_cfg.model_id = normalize_ranker_model_id(&sr_cfg.model_id);
+    sr_cfg.enabled = true;
+    sr_cfg.rank_selection_pills = true;
+
+    let kind = resolve_model_kind(&sr_cfg.model_id)
+        .ok_or_else(|| format!("Unknown ranker model '{}'", sr_cfg.model_id))?;
+    let models_root = ranker_models_root(&resolve_data_dir());
+    let model_dir = model_dir_for(&models_root, &sr_cfg.model_id).map_err(|e| e.to_string())?;
+    if resolve_onnx_runtime_dll_path().is_none() || validate_onnx_bundle(&model_dir).is_err() {
+        return Err(
+            "Smart Ranking model is not installed yet — enable Tier 1.5 Smart Ranking in Settings → Proofread first."
+                .to_string(),
+        );
+    }
+
+    let proofread = Arc::clone(&state.proofread);
+    let lexical = Arc::clone(&state.lexical);
+
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let mut pr_report = build_hotfix_proofread_report(&report);
+        let gloss_words: Vec<String> = pr_report
+            .issues
+            .iter()
+            .filter(|i| !i.fast_resolved && i.alternatives.len() > 1)
+            .flat_map(|i| {
+                i.alternatives
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .chain(std::iter::once(i.original.clone()))
+            })
+            .collect();
+        let glosses = lexical
+            .lock()
+            .ok()
+            .map(|eng| eng.lookup_short_gloss_batch(&gloss_words))
+            .unwrap_or_default();
+
+        let mut session = proofread
+            .lock()
+            .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+        session
+            .ranker_runtime
+            .load_from_dir(&sr_cfg.model_id, kind, &model_dir)
+            .map_err(|err| err.to_string())?;
+        let Some(backend) = session.ranker_runtime.backend() else {
+            return Err("Ranker runtime failed to initialize".to_string());
+        };
+        let cancel = CancelToken::new();
+        let ctx = SmartRankContext {
+            config: &sr_cfg,
+            cancel: &cancel,
+            glosses: Some(&glosses),
+        };
+        apply_smart_ranking(&report.original, &mut pr_report, backend, &ctx, |_| {})
+            .map_err(|err| err.to_string())?;
+        apply_hotfix_ranked_issues(&mut report, &pr_report);
+        report.elapsed_micros = started.elapsed().as_micros();
+        Ok(report)
+    })
+    .await
+    .map_err(|err| format!("Hot-Fix Smart Rank worker join error: {err}"))?
 }
 
 fn stage_file_backup_if_needed(

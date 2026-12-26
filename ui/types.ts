@@ -233,6 +233,7 @@ export interface LexicalReport {
   corrected: string;
   issues: LexicalIssue[];
   dict_entry: DictEntry | null;
+  smart_ranked?: boolean;
 }
 
 export interface SidecarStatus {

@@ -54,6 +54,7 @@ export class ProofreadSection {
   private pollWgbToggle!: HTMLInputElement;
 
   private smartEnabledToggle!: HTMLInputElement;
+  private hotfixRankToggle!: HTMLInputElement;
   private modelSelectEl!: HTMLSelectElement;
   private statusEl!: HTMLDivElement;
   private progressTrackEl!: HTMLDivElement;
@@ -204,6 +205,12 @@ export class ProofreadSection {
       }
       void this.saveSmartRanking({ ...this.config.smart_ranking, enabled: val });
     });
+    this.hotfixRankToggle = makeToggle(body, "Auto Smart Rank in Hot-Fix (multi-word)", (val) => {
+      if (!this.config) {
+        return;
+      }
+      void this.saveSmartRanking({ ...this.config.smart_ranking, rank_hotfix: val });
+    });
 
     const modelRow = document.createElement("div");
     modelRow.className = "config-row";
@@ -253,6 +260,7 @@ export class ProofreadSection {
     this.autoPasteToggle.disabled = !on;
     this.pollWgbToggle.disabled = !on;
     this.smartEnabledToggle.disabled = !on;
+    this.hotfixRankToggle.disabled = !on || !this.config.smart_ranking.enabled;
     this.modelSelectEl.disabled = !on;
     this.escalateSlider.value = String(this.config.auto_escalate_words);
     this.escalateValEl.textContent = `${this.config.auto_escalate_words} w`;
@@ -261,6 +269,7 @@ export class ProofreadSection {
     this.autoPasteToggle.checked = this.config.auto_paste_on_apply;
     this.pollWgbToggle.checked = this.config.poll_wgb_on_startup;
     this.smartEnabledToggle.checked = this.config.smart_ranking.enabled;
+    this.hotfixRankToggle.checked = this.config.smart_ranking.rank_hotfix;
 
     this.modelSelectEl.innerHTML = "";
     for (const m of this.models) {
