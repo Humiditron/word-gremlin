@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       bayer_dither.py                   ||#
+#||  Abstract:   Ordered Bayer skin dithering.     ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Ordered Bayer dithering preprocessor for Word Gremlin skins.
 
 Supports two modes:
@@ -30,7 +39,6 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 from PIL import Image
@@ -367,7 +375,7 @@ def process_image(src_path: Path, dst_path: Path, *, cfg: BayerConfig) -> None:
         raise ValueError(f"Unsupported dithering mode: {cfg.mode}")
 
 
-def load_preset_defaults(preset_path: Path) -> dict[str, Any]:
+def load_preset_defaults(preset_path: Path) -> dict[str, object]:
     """Load JSON preset defaults for Bayer dithering.
 
     Args:
@@ -388,7 +396,7 @@ def load_preset_defaults(preset_path: Path) -> dict[str, Any]:
     return data
 
 
-def _build_parser(defaults: dict[str, Any]) -> argparse.ArgumentParser:
+def _build_parser(defaults: dict[str, object]) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Ordered Bayer dithering preprocessor (per-channel RGB levels or "

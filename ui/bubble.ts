@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       bubble.ts                           ||
+||  Abstract:   Floating speech bubble widget.      ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { Icons } from "./icons";
 import { fireAndLog, logFrontendError } from "./ipc_errors";
 import { DisposableBag, ScopedTimer } from "./lifecycle";

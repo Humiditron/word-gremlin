@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       pack_wgs.py                       ||#
+#||  Abstract:   Pack & verify .wgs skin files.    ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Pack and verify Word Gremlin Skin Archive (.wgs v1) binary files.
 
 Validates all 8 required states, enforces uniform PNG IHDR geometry
@@ -194,6 +203,7 @@ def compress_zstd(raw: bytes, *, threads: int = 0) -> bytes:
             [zstd_bin, "-19", t_flag, "-q", "-c", "-"],
             input=raw,
             capture_output=True,
+            timeout=300,
             check=False,
         )
         if proc.returncode != 0:
@@ -236,6 +246,7 @@ def decompress_zstd(compressed: bytes) -> bytes:
             proc = subprocess.run(
                 [zstd_bin, "-d", "-q", "-c", str(tmp_in)],
                 capture_output=True,
+                timeout=120,
                 check=False,
             )
         if proc.returncode != 0:
@@ -1097,8 +1108,10 @@ def verify_wgs(wgs_path: Path) -> dict[str, Any]:
     }
 
 
-def _run_preprocess_step(cmd: list[str], label: str) -> None:
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+def _run_preprocess_step(cmd: list[str], label: str, *, timeout: float = 300.0) -> None:
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=timeout, check=False
+    )
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
         raise RuntimeError(f"{label} failed (exit {proc.returncode}): {detail}")

@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       types.ts                            ||
+||  Abstract:   Proofread types & UTF-8 helpers.    ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 /** @fileoverview Shared TypeScript contracts and UTF-8 byte-offset helpers for Proofread Review. */
 
 export type ParagraphKind = "prose" | "mixed" | "code";

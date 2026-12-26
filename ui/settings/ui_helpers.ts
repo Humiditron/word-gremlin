@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       ui_helpers.ts                       ||
+||  Abstract:   Shared settings DOM builders.       ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { Icons } from "../icons";
 import type {
   GeocodeCandidate,
@@ -228,16 +239,31 @@ export function hideProgressBar(
   fillEl.style.width = "0%";
 }
 
-export function makeTuningSliderRow(
-  parent: HTMLElement,
-  labelText: string,
-  min: number,
-  max: number,
-  step: number,
-  initial: number,
-  formatVal: (v: number) => string,
-  onCommit: (v: number) => void,
-): { row: HTMLDivElement; slider: HTMLInputElement; valEl: HTMLSpanElement } {
+export interface TuningSliderOptions {
+  readonly parent: HTMLElement;
+  readonly labelText: string;
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly initial: number;
+  readonly formatVal: (v: number) => string;
+  readonly onCommit: (v: number) => void;
+}
+
+export function makeTuningSliderRow({
+  parent,
+  labelText,
+  min,
+  max,
+  step,
+  initial,
+  formatVal,
+  onCommit,
+}: TuningSliderOptions): {
+  row: HTMLDivElement;
+  slider: HTMLInputElement;
+  valEl: HTMLSpanElement;
+} {
   const row = document.createElement("div");
   row.className = "tuning-slider-row";
   const lbl = document.createElement("span");

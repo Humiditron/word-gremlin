@@ -1,3 +1,12 @@
+######################################################
+#||                                                ||#
+#||  File:       test_build_skins.py               ||#
+#||  Abstract:   Skin pipeline script unit tests.  ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Unit tests for the zero-arg master video-to-skin script (build_skins.py)."""
 
 __all__: list[str] = []

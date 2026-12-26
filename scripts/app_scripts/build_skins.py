@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       build_skins.py                    ||#
+#||  Abstract:   Zero-arg video-to-skin pipeline.  ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 r"""Master zero-arg video-to-skin pipeline for Word Gremlin.
 
 Discovers every skin under ``work/src_skin/<skin_id>/`` that contains
@@ -263,7 +272,7 @@ def resolve_state_frame_counts(
         Mapping of ``state -> target_frame_count``.
     """
     skin_json = work_root / "staged" / skin_id / "skin.json"
-    staged_states: dict[str, Any] = {}
+    staged_states: dict[str, object] = {}
     if skin_json.is_file():
         manifest = _StagedSkinManifest.model_validate_json(
             skin_json.read_text(encoding="utf-8-sig")
@@ -284,10 +293,10 @@ def resolve_state_frame_counts(
 
 class _StagedSkinManifest(BaseModel):
     model_config = ConfigDict(extra="allow")
-    states: dict[str, Any] = Field(default_factory=dict)
+    states: dict[str, object] = Field(default_factory=dict)
 
 
-class _FramePicksRoot(RootModel[dict[str, Any]]):
+class _FramePicksRoot(RootModel[dict[str, object]]):
     pass
 
 

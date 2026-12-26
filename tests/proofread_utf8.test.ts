@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       proofread_utf8.test.ts              ||
+||  Abstract:   Proofread UTF-8 offset tests.       ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { applyUtf8BytePatches, encodeUtf8, sliceUtf8Bytes } from "../ui/proofread/types.ts";

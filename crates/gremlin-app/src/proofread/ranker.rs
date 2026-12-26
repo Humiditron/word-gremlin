@@ -1,8 +1,8 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:       ranker.rs                         ||
-||  Abstract:   Tier 1.5 ONNX decision backends.    ||
+||  File:       ranker.rs                           ||
+||  Abstract:   Tier 1.5 ONNX ranker backends.      ||
 ||  Date:       12/24/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokenizers::Tokenizer;
 
-use crate::config::resolve_onnx_runtime_dll_path;
+use crate::config::{default_smart_ranking_config, resolve_onnx_runtime_dll_path};
 use crate::proofread::pass2::CancelToken;
 use crate::proofread::segmenter::{ParagraphBlock, ParagraphKind};
 use crate::proofread::{AuthorizationTier, IssueOrigin, ProofreadIssue, ProofreadReport};
@@ -160,7 +160,7 @@ pub struct SmartRankingConfig {
 
 impl Default for SmartRankingConfig {
     fn default() -> Self {
-        crate::config::default_smart_ranking_config()
+        default_smart_ranking_config()
     }
 }
 

@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       agnes_bw_matte.py                 ||#
+#||  Abstract:   Agnes B&W matting & previews.     ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Run Agnes 2.5 Flash B&W matting, extract alpha, and build GIF/strip previews."""
 
 __all__ = [

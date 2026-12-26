@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       icons.ts                            ||
+||  Abstract:   Inline SVG icon library.            ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 function svgIcon(viewBox: string, pathD: string, size = 13): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");

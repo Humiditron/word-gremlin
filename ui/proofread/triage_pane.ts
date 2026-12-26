@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       triage_pane.ts                      ||
+||  Abstract:   Proofread issue triage deck.        ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 /** @fileoverview Right-pane Triage Deck for reviewing, ranking, and accepting proofreading issues. */
 
 import { Icons } from "../icons";

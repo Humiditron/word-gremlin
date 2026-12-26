@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       doc_pane.ts                         ||
+||  Abstract:   Proofread document editor pane.     ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 /** @fileoverview Left-pane document view (Edit / Diff / Preview), clickable line-number gutter, and Read Aloud control. */
 
 import { Icons } from "../icons";

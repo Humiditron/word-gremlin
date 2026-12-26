@@ -1,3 +1,12 @@
+######################################################
+#||                                                ||#
+#||  File:       test_scripts.py                   ||#
+#||  Abstract:   Release & CI script unit tests.   ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Unit tests for Word Gremlin Python release, CI asset, and skin-packing scripts."""
 
 __all__: list[str] = []

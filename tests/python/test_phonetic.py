@@ -1,3 +1,12 @@
+######################################################
+#||                                                ||#
+#||  File:       test_phonetic.py                  ||#
+#||  Abstract:   Double-Metaphone key unit tests.  ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Unit tests for Double-Metaphone phonetic key generation in build_dict_db."""
 
 __all__: list[str] = []

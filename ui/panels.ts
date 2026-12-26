@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       panels.ts                           ||
+||  Abstract:   Multi-panel window entry point.     ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";

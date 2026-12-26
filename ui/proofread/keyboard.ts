@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       keyboard.ts                         ||
+||  Abstract:   Proofread keyboard shortcuts.       ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 /** @fileoverview Keyboard-first shortcut controller for the Proofread Review dialog. */
 
 import type { DocPaneMode } from "./types";

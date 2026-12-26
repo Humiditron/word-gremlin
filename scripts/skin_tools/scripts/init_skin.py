@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       init_skin.py                      ||#
+#||  Abstract:   Scaffold new skin workspace.      ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Scaffold a new Word Gremlin skin workspace under work/src_skin/<skin_id>/."""
 
 __all__ = ["SKIN_ID_RE", "SUBDIRS", "init_skin", "main", "parse_args"]

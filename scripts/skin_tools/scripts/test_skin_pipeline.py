@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       test_skin_pipeline.py             ||#
+#||  Abstract:   Skin preprocessing test harness.  ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """End-to-end A/B/C/D test harness for Word Gremlin skin preprocessing.
 
 Runs:

@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       main.ts                             ||
+||  Abstract:   Mascot window & TTS entry point.    ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import "./workbench/workbench.css";
@@ -223,11 +234,18 @@ class TtsStreamPlayer {
     const onEvent = new Channel<TtsStreamEvent>();
     let decodeChain = Promise.resolve();
     let streamFinished = false;
-    let doneEvent: Extract<TtsStreamEvent, { event: "done" }> | null = null;
-    const streamState = {
+    const deferredBuffers: AudioBuffer[] = [];
+    const streamState: {
+      streamStartMs: number;
+      bufferingUntilDone: boolean;
+      deferredBuffers: AudioBuffer[];
+      doneEvent: Extract<TtsStreamEvent, { event: "done" }> | null;
+      isFinished: () => boolean;
+    } = {
       streamStartMs: performance.now(),
       bufferingUntilDone: this.slowRenderMode,
-      deferredBuffers: [] as AudioBuffer[],
+      deferredBuffers,
+      doneEvent: null,
       isFinished: () => streamFinished,
     };
 
@@ -247,7 +265,7 @@ class TtsStreamPlayer {
         return;
       }
       if (msg.event === "done") {
-        doneEvent = msg;
+        streamState.doneEvent = msg;
         finishWait();
         return;
       }
@@ -263,7 +281,7 @@ class TtsStreamPlayer {
     }
     await decodeChain;
 
-    const finalDone = doneEvent as Extract<TtsStreamEvent, { event: "done" }> | null;
+    const finalDone = streamState.doneEvent;
     if (finalDone && !finalDone.cancelled && finalDone.total_audio_secs > 0.1) {
       this.slowRenderMode = finalDone.elapsed_ms / 1000 / finalDone.total_audio_secs >= 0.95;
     }

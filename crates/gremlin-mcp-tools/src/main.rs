@@ -12,6 +12,7 @@
 //! Built-in Word Gremlin stdio MCP server for web, shell, and file tools.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::indexing_slicing)]
 
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -646,8 +647,8 @@ fn format_senses_markdown(senses_val: &Value) -> (String, usize) {
         })
         .collect();
     let total_senses = non_empty.len();
-    if total_senses == 1 {
-        return (non_empty[0].1.to_string(), 1);
+    if let [(_, gloss)] = non_empty.as_slice() {
+        return ((*gloss).to_string(), 1);
     }
     let mut def_lines: Vec<String> = non_empty
         .iter()
@@ -745,8 +746,10 @@ fn parse_wiki_query_json(val: &Value) -> Result<Option<(String, String)>, ToolEr
         let info = err["info"].as_str().unwrap_or("MediaWiki API error");
         return Err(ToolError::Parse(info.to_string()));
     }
-    let pages = val["query"]["pages"]
-        .as_array()
+    let pages = val
+        .get("query")
+        .and_then(|q| q.get("pages"))
+        .and_then(Value::as_array)
         .ok_or_else(|| ToolError::Parse("Invalid MediaWiki query response".to_string()))?;
     let Some(page) = pages.first() else {
         return Ok(None);
@@ -859,8 +862,12 @@ async fn tool_wiki_lookup(ctx: &ToolContext, args: &Value) -> Result<String, Too
         let info = err["info"].as_str().unwrap_or("MediaWiki API error");
         return Err(ToolError::Parse(info.to_string()));
     }
-    let canonical_title = search_val["query"]["search"][0]["title"]
-        .as_str()
+    let canonical_title = search_val
+        .get("query")
+        .and_then(|q| q.get("search"))
+        .and_then(|s| s.get(0))
+        .and_then(|item| item.get("title"))
+        .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
     if canonical_title.is_empty() {

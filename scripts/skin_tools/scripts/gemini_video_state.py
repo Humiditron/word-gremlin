@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       gemini_video_state.py             ||#
+#||  Abstract:   Per-state video clip generator.   ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Generate green-screen per-state clips via Gemini Omni 1.2 Flash and extract frames."""
 
 __all__ = [

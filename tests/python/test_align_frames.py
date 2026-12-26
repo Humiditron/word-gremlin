@@ -1,3 +1,12 @@
+######################################################
+#||                                                ||#
+#||  File:       test_align_frames.py              ||#
+#||  Abstract:   Frame auto-alignment unit tests.  ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Unit tests for mathematical frame auto-alignment and onion-skin QA."""
 
 __all__: list[str] = []

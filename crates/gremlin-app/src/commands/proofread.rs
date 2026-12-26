@@ -14,7 +14,7 @@
 //! atomic `.wgb` file patching, and startup crash-recovery resolution.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -718,7 +718,7 @@ pub async fn proofread_apply_file(
             {
                 apply_patches_to_file(wgb, &patches, force).map_err(|err| err.to_string())?
             } else if let Some(full) = edited_text {
-                std::fs::write(&target, full.as_bytes()).map_err(|err| err.to_string())?;
+                atomic_write_utf8(&target, &full)?;
                 full
             } else {
                 return Err("No patches or edited_text provided for file apply".to_string());
@@ -926,17 +926,22 @@ pub async fn proofread_pick_save_file(
         let Some(path) = selected else {
             return Ok(None);
         };
-        let tmp = path.with_extension("wg.tmp");
-        std::fs::write(&tmp, text.as_bytes())
-            .map_err(|err| format!("Failed to write '{}': {err}", tmp.display()))?;
-        if let Err(err) = std::fs::rename(&tmp, &path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("Failed to replace '{}': {err}", path.display()));
-        }
+        atomic_write_utf8(&path, &text)?;
         Ok(Some(path.to_string_lossy().to_string()))
     })
     .await
     .map_err(|err| format!("Save file dialog join error: {err}"))?
+}
+
+fn atomic_write_utf8(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension("wg.tmp");
+    std::fs::write(&tmp, text.as_bytes())
+        .map_err(|err| format!("Failed to write '{}': {err}", tmp.display()))?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Failed to replace '{}': {err}", path.display()));
+    }
+    Ok(())
 }
 
 fn char_idx_to_byte(text: &str, char_idx: usize) -> usize {

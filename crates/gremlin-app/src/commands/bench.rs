@@ -12,14 +12,12 @@
 //! Tauri IPC commands for in-app runtime TTS, local LLM (`llama.cpp`), and E2E benchmarks
 //! with hardware identification and verifiable structured metric tables.
 
-use std::sync::{Arc, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use serde::Serialize;
 use tauri::State;
-
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use crate::AppState;
 use crate::commands::tts::active_skin_voice_info;
@@ -28,7 +26,9 @@ use crate::config::{
 };
 use crate::expressive_tts::manifest::VoiceManifest;
 use crate::expressive_tts::tags::parse_tagged_stream;
-use crate::proofread::ranker::{RankerKind, RankerModelKind, RankerOption, RankerRequest};
+use crate::proofread::ranker::{
+    RankerBackend, RankerKind, RankerModelKind, RankerOption, RankerRequest,
+};
 use crate::proofread::{
     CancelToken, ProofreadSessionState, ensure_onnx_runtime_installed, model_dir_for,
     normalize_ranker_model_id, ranker_models_root, resolve_model_kind,
@@ -1180,7 +1180,7 @@ struct RankerStepSpec<'a> {
 }
 
 fn run_ranker_step(
-    backend: &dyn crate::proofread::ranker::RankerBackend,
+    backend: &dyn RankerBackend,
     on_event: &tauri::ipc::Channel<BenchEvent>,
     model_id: &str,
     spec: &RankerStepSpec<'_>,
@@ -1203,7 +1203,7 @@ fn run_ranker_step(
 }
 
 fn run_ranker_throughput_step(
-    backend: &dyn crate::proofread::ranker::RankerBackend,
+    backend: &dyn RankerBackend,
     on_event: &tauri::ipc::Channel<BenchEvent>,
     target: &RankerBenchTarget<'_>,
     pill_req: &RankerRequest,

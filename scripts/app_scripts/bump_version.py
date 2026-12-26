@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       bump_version.py                   ||#
+#||  Abstract:   Cross-manifest version bumper.    ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Bump Word Gremlin semantic version across JS, Tauri, and Rust manifests."""
 
 __all__ = [

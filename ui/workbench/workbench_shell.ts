@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       workbench_shell.ts                  ||
+||  Abstract:   Floating workbench dock shell.      ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { Icons } from "../icons";
 import { DisposableBag, ScopedTimer } from "../lifecycle";
 

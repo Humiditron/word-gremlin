@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       speeds_section.ts                   ||
+||  Abstract:   Animation speed settings UI.        ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { ACTION_STATES, type ConfigHandlers, makeCollapsibleSection } from "./ui_helpers";
 
 export class SpeedsSection {

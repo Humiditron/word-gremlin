@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       widget.ts                           ||
+||  Abstract:   Panel widget lifecycle contract.    ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 export type HostMode = "window" | "modal" | "docked";
 
 export interface WidgetAction {

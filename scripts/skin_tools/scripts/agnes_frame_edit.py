@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       agnes_frame_edit.py               ||#
+#||  Abstract:   Frame edit & alpha clamp CLI.     ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Edit and clean exported skin frames via Banana/Agnes B&W matting and alpha clamping.
 
 Supports three backends (``--backend``):

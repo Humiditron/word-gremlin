@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       make_contact_sheet.py             ||#
+#||  Abstract:   Numbered video contact sheets.    ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 r"""Generate numbered video contact sheets and seed ``frame_picks.json`` configs.
 
 Reads ``work/src_skin/<skin>/videos/<state>_green.mp4`` clips, seeds any missing
@@ -85,7 +94,7 @@ def _resolve_frame_counts(
     skin_id: str, work_root: Path, states: tuple[str, ...]
 ) -> dict[str, int]:
     skin_json = work_root / "staged" / skin_id / "skin.json"
-    staged_states: dict[str, Any] = {}
+    staged_states: dict[str, object] = {}
     if skin_json.is_file():
         manifest = json.loads(skin_json.read_text(encoding="utf-8-sig"))
         raw = manifest.get("states")

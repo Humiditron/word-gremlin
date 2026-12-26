@@ -2,8 +2,7 @@
 ######################################################
 ||                                                  ||
 ||  File:       weather.rs                          ||
-||  Abstract:   Weather settings, geocode &         ||
-||              refresh.                            ||
+||  Abstract:   Weather settings & geocode IPC.     ||
 ||  Date:       12/20/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||                                                  ||

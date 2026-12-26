@@ -96,18 +96,15 @@ fn machine_secret() -> Vec<u8> {
 fn keystream_xor(secret: &[u8], salt: &[u8], input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len());
     let mut counter: u32 = 0;
-    let mut offset = 0usize;
-    while offset < input.len() {
+    for chunk in input.chunks(32) {
         let mut h = Sha256::new();
         h.update(secret);
         h.update(salt);
         h.update(counter.to_le_bytes());
         let block = h.finalize();
-        let take = (input.len() - offset).min(block.len());
-        for i in 0..take {
-            out.push(input[offset + i] ^ block[i]);
+        for (&byte, &mask) in chunk.iter().zip(block.iter()) {
+            out.push(byte ^ mask);
         }
-        offset += take;
         counter = counter.wrapping_add(1);
     }
     out
@@ -142,11 +139,14 @@ fn save_encrypted_json<T: Serialize>(
     salt_h.update(std::process::id().to_le_bytes());
     salt_h.update(filename.as_bytes());
     let salt_full = salt_h.finalize();
-    let salt = &salt_full[..16];
+    let mut salt = [0u8; 16];
+    for (dst, &src) in salt.iter_mut().zip(salt_full.iter()) {
+        *dst = src;
+    }
 
     let secret = machine_secret();
-    let cipher = keystream_xor(&secret, salt, &json);
-    let mac = compute_mac(&secret, salt, &cipher);
+    let cipher = keystream_xor(&secret, &salt, &json);
+    let mac = compute_mac(&secret, &salt, &cipher);
 
     let line = format!(
         "{HASH_PREFIX}:{}:{}:{}",
@@ -169,17 +169,20 @@ where
         return T::default();
     };
     let parts: Vec<&str> = raw.trim().split(':').collect();
-    if parts.len() != 4 || parts[0] != HASH_PREFIX {
-        return T::default();
-    }
-    let Ok(salt) = hex::decode(parts[1]) else {
+    let [prefix, salt_hex, cipher_hex, mac_hex] = parts.as_slice() else {
         return T::default();
     };
-    let Ok(cipher) = hex::decode(parts[2]) else {
+    if *prefix != HASH_PREFIX {
+        return T::default();
+    }
+    let Ok(salt) = hex::decode(salt_hex) else {
+        return T::default();
+    };
+    let Ok(cipher) = hex::decode(cipher_hex) else {
         return T::default();
     };
     let secret = machine_secret();
-    if compute_mac(&secret, &salt, &cipher) != parts[3] {
+    if compute_mac(&secret, &salt, &cipher) != *mac_hex {
         return T::default();
     }
     let plain = keystream_xor(&secret, &salt, &cipher);

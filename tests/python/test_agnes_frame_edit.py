@@ -1,3 +1,12 @@
+######################################################
+#||                                                ||#
+#||  File:       test_agnes_frame_edit.py          ||#
+#||  Abstract:   Agnes frame-edit CLI unit tests.  ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Unit tests for the Banana/Agnes frame-editing, B&W matting, and alpha-clamp CLI."""
 
 __all__: list[str] = []

@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       mcp_section.ts                      ||
+||  Abstract:   MCP server settings section.        ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { Icons } from "../icons";
 import { LatestRequestGate } from "../lifecycle";
 import type { McpOverview, McpServerInfo } from "../types";

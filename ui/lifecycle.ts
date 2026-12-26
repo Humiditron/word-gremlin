@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       lifecycle.ts                        ||
+||  Abstract:   AbortSignal lifecycle utilities.    ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { logIpcError } from "./ipc_errors.ts";
 
 /**

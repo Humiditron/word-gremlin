@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       ipc_errors.ts                       ||
+||  Abstract:   Centralized IPC error logging.      ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { invoke } from "@tauri-apps/api/core";
 
 /**

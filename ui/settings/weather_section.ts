@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       weather_section.ts                  ||
+||  Abstract:   Weather MCP settings section.       ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { Icons } from "../icons";
 import { LatestRequestGate } from "../lifecycle";
 import type { GeocodeCandidate, WeatherSettings } from "../types";

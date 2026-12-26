@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       pack_ci_assets.py                 ||#
+#||  Abstract:   Stage CI release asset bundles.   ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Stage static binary asset chunks (lexical.zip, pocket_tts_bundle.zip, skins.zip, ranker_models.zip, assets.sha256) for GitHub Release hosting."""
 
 __all__ = [
@@ -68,6 +77,7 @@ def _resolve_ptts_manifest(repo_root: Path) -> Path:
         cwd=repo_root,
         capture_output=True,
         text=True,
+        timeout=60,
         check=False,
     )
     if proc.returncode != 0:
@@ -102,8 +112,10 @@ def _save_gguf_hash_cache(
     atomic_write_text(cache_path, json.dumps(cache, indent=2, sort_keys=True) + "\n")
 
 
-def _invoke_quantize(cmd: list[str], *, repo_root: Path, label: str) -> None:
-    proc = subprocess.run(cmd, cwd=repo_root, check=False)
+def _invoke_quantize(
+    cmd: list[str], *, repo_root: Path, label: str, timeout: float = 600.0
+) -> None:
+    proc = subprocess.run(cmd, cwd=repo_root, timeout=timeout, check=False)
     if proc.returncode != 0:
         raise RuntimeError(
             f"xn-ptts quantize failed for {label} (exit {proc.returncode})"

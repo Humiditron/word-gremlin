@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       normalize_sprites.py              ||#
+#||  Abstract:   Turnkey sprite frame normalizer.  ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Turnkey sprite normalizer for per-action frame directories and sprite sheets.
 
 Uses grid-cell delta-E filtering (to ignore action flashes), Gaussian smoothing

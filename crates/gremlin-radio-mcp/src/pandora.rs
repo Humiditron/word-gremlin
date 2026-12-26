@@ -240,10 +240,10 @@ impl PandoraClient {
             .and_then(Value::as_str)
             .ok_or("Missing syncTime")?;
         let dec = self.bf_in.decrypt_ecb_hex(sync_enc)?;
-        if dec.len() <= 4 {
+        let Some(ts_slice) = dec.get(4..) else {
             return Err(PandoraError::Other("Invalid syncTime payload".to_string()));
-        }
-        let ts_digits: String = dec[4..]
+        };
+        let ts_digits: String = ts_slice
             .iter()
             .map(|&b| b as char)
             .take_while(char::is_ascii_digit)

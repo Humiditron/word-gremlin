@@ -2,8 +2,7 @@
 ######################################################
 ||                                                  ||
 ||  File:       weather.rs                          ||
-||  Abstract:   MET Norway weather MCP tool         ||
-||              module.                             ||
+||  Abstract:   MET Norway weather MCP tool.        ||
 ||  Date:       12/20/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
@@ -852,12 +851,17 @@ fn format_stale_error_payload(
         "error": err.to_string(),
         "attribution": ATTRIBUTION_TEXT,
     });
-    if let Some(rec) = stale_record {
-        obj["last_known_stale"] = json!({
-            "stale": true,
-            "fetched_at_unix_s": rec.fetched_at_unix_s,
-            "payload": rec.payload,
-        });
+    if let Some(rec) = stale_record
+        && let Some(map) = obj.as_object_mut()
+    {
+        map.insert(
+            "last_known_stale".to_string(),
+            json!({
+                "stale": true,
+                "fetched_at_unix_s": rec.fetched_at_unix_s,
+                "payload": rec.payload,
+            }),
+        );
     }
     serde_json::to_string_pretty(&obj).unwrap_or_else(|_| err.to_string())
 }
@@ -954,8 +958,13 @@ pub async fn tool_geocode_place(
         && check_freshness(rec, now_s, CACHE_TTL_GEOCODE_S) == CacheFreshness::Fresh
     {
         let mut out = rec.payload.clone();
-        out["stale"] = Value::Bool(false);
-        out["fetched_at_unix_s"] = json!(rec.fetched_at_unix_s);
+        if let Some(map) = out.as_object_mut() {
+            map.insert("stale".to_string(), Value::Bool(false));
+            map.insert(
+                "fetched_at_unix_s".to_string(),
+                json!(rec.fetched_at_unix_s),
+            );
+        }
         return serde_json::to_string_pretty(&out)
             .map_err(|e| WeatherError::ApiDecode(e.to_string()));
     }
@@ -1122,8 +1131,13 @@ pub async fn tool_get_current_weather(
     {
         write_cached_badge(data_dir, &place, unit, rec, false);
         let mut out = rec.payload.clone();
-        out["stale"] = Value::Bool(false);
-        out["fetched_at_unix_s"] = json!(rec.fetched_at_unix_s);
+        if let Some(map) = out.as_object_mut() {
+            map.insert("stale".to_string(), Value::Bool(false));
+            map.insert(
+                "fetched_at_unix_s".to_string(),
+                json!(rec.fetched_at_unix_s),
+            );
+        }
         return serde_json::to_string_pretty(&out)
             .map_err(|e| WeatherError::ApiDecode(e.to_string()));
     }
@@ -1225,8 +1239,13 @@ pub async fn tool_get_forecast(
         && check_freshness(rec, now_s, CACHE_TTL_FORECAST_S) == CacheFreshness::Fresh
     {
         let mut out = rec.payload.clone();
-        out["stale"] = Value::Bool(false);
-        out["fetched_at_unix_s"] = json!(rec.fetched_at_unix_s);
+        if let Some(map) = out.as_object_mut() {
+            map.insert("stale".to_string(), Value::Bool(false));
+            map.insert(
+                "fetched_at_unix_s".to_string(),
+                json!(rec.fetched_at_unix_s),
+            );
+        }
         return serde_json::to_string_pretty(&out)
             .map_err(|e| WeatherError::ApiDecode(e.to_string()));
     }

@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       animator.ts                         ||
+||  Abstract:   Mascot sprite animation driver.     ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { DisposableBag } from "./lifecycle";
 import type { GremlinState, LoadedSkin } from "./types";
 

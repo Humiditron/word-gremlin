@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       general_section.ts                  ||
+||  Abstract:   General & hotkey settings UI.       ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { logIpcError } from "../ipc_errors";
 import { DisposableBag, LatestRequestGate } from "../lifecycle";
 import type { SkinPreview } from "../types";

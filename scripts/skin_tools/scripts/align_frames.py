@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       align_frames.py                   ||#
+#||  Abstract:   Math frame alignment & QA tool.   ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Auto-align edited or matted skin frames to hand-tuned export references.
 
 Uses a two-stage mathematical registration pipeline per frame:

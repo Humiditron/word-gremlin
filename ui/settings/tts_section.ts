@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       tts_section.ts                      ||
+||  Abstract:   TTS voice & FX settings section.    ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { LatestRequestGate } from "../lifecycle";
 import type { TtsDownloadProgress, TtsParamOverrides, TtsStatus, TtsVoiceOption } from "../types";
 import {
@@ -203,85 +214,85 @@ export class TtsSection {
     runtimeTitle.textContent = "Runtime Voice Controls";
     ttsSec.appendChild(runtimeTitle);
 
-    const speedRow = makeTuningSliderRow(
-      ttsSec,
-      "Speed",
-      0.5,
-      2.0,
-      0.05,
-      1.0,
-      (v) => `${v.toFixed(2)}×`,
-      () => {
+    const speedRow = makeTuningSliderRow({
+      parent: ttsSec,
+      labelText: "Speed",
+      min: 0.5,
+      max: 2.0,
+      step: 0.05,
+      initial: 1.0,
+      formatVal: (v) => `${v.toFixed(2)}×`,
+      onCommit: () => {
         this.overrides.speed = true;
         void this.persistTtsSettings();
       },
-    );
+    });
     this.speedSlider = speedRow.slider;
     this.speedValEl = speedRow.valEl;
 
-    const tempRow = makeTuningSliderRow(
-      ttsSec,
-      "Temp",
-      0.0,
-      1.5,
-      0.05,
-      0.3,
-      (v) => v.toFixed(2),
-      () => {
+    const tempRow = makeTuningSliderRow({
+      parent: ttsSec,
+      labelText: "Temp",
+      min: 0.0,
+      max: 1.5,
+      step: 0.05,
+      initial: 0.3,
+      formatVal: (v) => v.toFixed(2),
+      onCommit: () => {
         this.overrides.temperature = true;
         void this.persistTtsSettings();
       },
-    );
+    });
     this.tempSlider = tempRow.slider;
     this.tempValEl = tempRow.valEl;
 
-    const stepsRow = makeTuningSliderRow(
-      ttsSec,
-      "Steps",
-      1,
-      20,
-      1,
-      1,
-      (v) => String(Math.round(v)),
-      () => {
+    const stepsRow = makeTuningSliderRow({
+      parent: ttsSec,
+      labelText: "Steps",
+      min: 1,
+      max: 20,
+      step: 1,
+      initial: 1,
+      formatVal: (v) => String(Math.round(v)),
+      onCommit: () => {
         this.overrides.sampler_decode_steps = true;
         void this.persistTtsSettings();
       },
-    );
+    });
     this.stepsRow = stepsRow.row;
     this.stepsSlider = stepsRow.slider;
     this.stepsValEl = stepsRow.valEl;
 
-    const noiseRow = makeTuningSliderRow(
-      ttsSec,
-      "Noise",
-      0.0,
-      5.0,
-      0.1,
-      0.0,
-      (v) => (v <= 0 ? "Off" : v.toFixed(1)),
-      (v) => {
+    const noiseRow = makeTuningSliderRow({
+      parent: ttsSec,
+      labelText: "Noise",
+      min: 0.0,
+      max: 5.0,
+      step: 0.1,
+      initial: 0.0,
+      formatVal: (v) => (v <= 0 ? "Off" : v.toFixed(1)),
+      onCommit: (v) => {
         this.overrides.noise_clamp = v > 0;
         void this.persistTtsSettings();
       },
-    );
+    });
     this.noiseRow = noiseRow.row;
     this.noiseSlider = noiseRow.slider;
     this.noiseValEl = noiseRow.valEl;
 
-    const eosRow = makeTuningSliderRow(
-      ttsSec,
-      "EOS",
-      -10.0,
-      0.0,
-      0.25,
-      -1.0,
-      (v) => v.toFixed(2),
-      () => {
+    const eosRow = makeTuningSliderRow({
+      parent: ttsSec,
+      labelText: "EOS",
+      min: -10.0,
+      max: 0.0,
+      step: 0.25,
+      initial: -1.0,
+      formatVal: (v) => v.toFixed(2),
+      onCommit: () => {
         this.overrides.eos_threshold = true;
         void this.persistTtsSettings();
       },
-    );
+    });
     this.eosRow = eosRow.row;
     this.eosSlider = eosRow.slider;
     this.eosValEl = eosRow.valEl;

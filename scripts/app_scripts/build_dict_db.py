@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       build_dict_db.py                  ||#
+#||  Abstract:   Kaikki dict.db & FST builder.     ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Build single-source Kaikki SQLite dictionary (dict.db) and compile lexicon.fst."""
 
 __all__ = [
@@ -1245,7 +1254,7 @@ def compile_fst(
         str(phon_out),
     ]
     print(f"Compiling FST: {' '.join(cmd)}")
-    return subprocess.run(cmd, cwd=repo_root, check=False).returncode
+    return subprocess.run(cmd, cwd=repo_root, timeout=600, check=False).returncode
 
 
 def _build_parser(repo_root: Path) -> argparse.ArgumentParser:

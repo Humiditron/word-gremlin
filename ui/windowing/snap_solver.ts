@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       snap_solver.ts                      ||
+||  Abstract:   Magnetic edge & bond DAG solver.    ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 export type SnapEdge = "top" | "bottom" | "left" | "right";
 export type SnapCrossAlign = "none" | "start" | "end" | "center";
 

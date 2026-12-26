@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       chat.ts                             ||
+||  Abstract:   Chat panel & message controller.    ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import type MarkdownIt from "markdown-it-ts";
 import { RadioDeck } from "./chat/radio_deck";
 import { formatStaleAge, parseWeatherBadgeDetails, WeatherHood } from "./chat/weather_hood";

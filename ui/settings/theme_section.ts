@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       theme_section.ts                    ||
+||  Abstract:   Skin & theme color settings UI.     ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { createDefaultThemeColorSettings } from "../default_config";
 import type { ThemeColorSettings } from "../types";
 import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";

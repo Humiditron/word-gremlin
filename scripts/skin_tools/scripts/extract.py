@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       extract.py                        ||#
+#||  Abstract:   Two-pass matte alpha extractor.   ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Two-pass alpha and straight-color extraction from renders over white and black."""
 
 __all__ = ["extract_alpha_two_pass", "main", "parse_args"]

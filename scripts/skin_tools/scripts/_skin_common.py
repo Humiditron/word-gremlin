@@ -1,3 +1,12 @@
+######################################################
+#||                                                ||#
+#||  File:       _skin_common.py                   ||#
+#||  Abstract:   Shared skin pipeline utilities.   ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Shared utilities for Word Gremlin skin pipeline scripts."""
 
 __all__ = [

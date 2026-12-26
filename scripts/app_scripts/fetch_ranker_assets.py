@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       fetch_ranker_assets.py            ||#
+#||  Abstract:   Sync ONNX ranker model assets.    ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Sync local Tier 1.5 ONNX ranker model repos into assets/ranker_models/ for assets-v1 packaging."""
 
 __all__ = [

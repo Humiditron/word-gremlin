@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       package_release.py                ||#
+#||  Abstract:   Portable release zip packager.    ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Build and assemble a self-contained portable Word Gremlin release package."""
 
 __all__ = [

@@ -498,8 +498,14 @@ impl SidecarSupervisor {
 
         let Some(profile) = profile_opt else {
             let disk_path = models_dir.join(clean_key);
-            if validate_gguf_file(&disk_path).is_ok() {
-                let bytes = fs::metadata(&disk_path).map_or(0, |m| m.len());
+            let check_path = disk_path.clone();
+            let valid = tokio::task::spawn_blocking(move || validate_gguf_file(&check_path))
+                .await
+                .map_err(|err| {
+                    SidecarError::Process(format!("GGUF validation task failed: {err}"))
+                })?;
+            if valid.is_ok() {
+                let bytes = tokio::fs::metadata(&disk_path).await.map_or(0, |m| m.len());
                 emit_model_download_done(app, clean_key, clean_key, bytes, None);
                 return Ok(clean_key.to_string());
             }

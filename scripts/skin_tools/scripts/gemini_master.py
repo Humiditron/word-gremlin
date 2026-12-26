@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       gemini_master.py                  ||#
+#||  Abstract:   Cel-shaded master generator.      ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Generate a cel-shaded master (white + #00FF00 green) via Gemini Nano Banana 2.1."""
 
 __all__ = [

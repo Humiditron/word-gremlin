@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       radio_deck.ts                       ||
+||  Abstract:   Pandora radio deck chat widget.     ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { Icons } from "../icons";
 import { logIpcError } from "../ipc_errors";
 import type { RadioPlayerState } from "../types";

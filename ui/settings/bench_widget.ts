@@ -1,4 +1,16 @@
+/*
+######################################################
+||                                                  ||
+||  File:       bench_widget.ts                     ||
+||  Abstract:   LLM & ranker benchmark widget.      ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { DisposableBag, ScopedTimer } from "../lifecycle";
 import type { PanelWidget, WindowHostContext } from "../windowing/widget";
 import { setStatusWithSpinner } from "./ui_helpers";
 
@@ -108,9 +120,13 @@ export class BenchWidget implements PanelWidget {
   private nextStartTime = 0;
   private activeSources: AudioBufferSourceNode[] = [];
   private audioChain: Promise<void> = Promise.resolve();
+  private lifecycle = new DisposableBag();
+  private copyResetTimer = new ScopedTimer(this.lifecycle);
 
   public mount(container: HTMLElement, ctx: WindowHostContext): void {
     this.ctx = ctx;
+    this.lifecycle = new DisposableBag();
+    this.copyResetTimer = new ScopedTimer(this.lifecycle);
     this.runButtons = [];
     const el = this.build();
     this.rootEl = el;
@@ -118,6 +134,7 @@ export class BenchWidget implements PanelWidget {
   }
 
   public async dispose(): Promise<void> {
+    this.lifecycle.dispose();
     if (this.running) {
       await this.stop();
     } else {
@@ -450,11 +467,11 @@ export class BenchWidget implements PanelWidget {
       if (prev) {
         prev.textContent = "Copied";
       }
-      window.setTimeout(() => {
+      this.copyResetTimer.schedule(1200, () => {
         if (prev) {
           prev.textContent = "Copy Markdown";
         }
-      }, 1200);
+      });
     } catch {
       this.statusEl.textContent = "Clipboard copy failed.";
     }

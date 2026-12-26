@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       lifecycle.test.ts                   ||
+||  Abstract:   Lifecycle scope unit tests.         ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DisposableBag, LatestRequestGate, ScopedTimer } from "../ui/lifecycle.ts";

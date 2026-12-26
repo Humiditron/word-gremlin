@@ -29,6 +29,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokenizers::Tokenizer;
 
+use crate::gate::evaluate_early_exit;
+use crate::lexical::{CandidateFeatures, LexicalEngine};
+
 #[cfg_attr(
     not(test),
     expect(
@@ -46,9 +49,6 @@ mod gate;
 mod lexical;
 #[path = "../phonetic.rs"]
 mod phonetic;
-
-use crate::gate::evaluate_early_exit;
-use crate::lexical::{CandidateFeatures, LexicalEngine};
 
 const SCHEMA_VERSION: u8 = 1;
 const MAX_RANKED_ALTS: usize = 5;

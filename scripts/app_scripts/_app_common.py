@@ -1,3 +1,12 @@
+######################################################
+#||                                                ||#
+#||  File:       _app_common.py                    ||#
+#||  Abstract:   Shared build & release helpers.   ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Shared utilities for Word Gremlin build, versioning, and release scripts."""
 
 __all__ = [
@@ -96,6 +105,7 @@ def run_step(
     cwd: Path,
     *,
     env: dict[str, str] | None = None,
+    timeout: float | None = 1800.0,
 ) -> None:
     """Execute a build step streaming output live and fail fast on non-zero exit.
 
@@ -103,14 +113,19 @@ def run_step(
         cmd: Command tokens to execute.
         cwd: Working directory for the subprocess.
         env: Optional environment override dictionary.
+        timeout: Optional timeout in seconds (defaults to 1800s).
 
     Raises:
-        RuntimeError: If the command exits with a non-zero return code.
+        RuntimeError: If the command exits non-zero or exceeds ``timeout``.
     """
     resolved = resolve_executable(cmd)
     print(f"==> Running: {' '.join(cmd)}")
     try:
-        subprocess.run(resolved, cwd=cwd, env=env, check=True)
+        subprocess.run(resolved, cwd=cwd, env=env, timeout=timeout, check=True)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Command timed out after {timeout}s: {' '.join(cmd)}"
+        ) from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Command failed with exit code {exc.returncode}: {' '.join(cmd)}"
@@ -122,6 +137,7 @@ def run_captured(
     cwd: Path,
     *,
     env: dict[str, str] | None = None,
+    timeout: float | None = 120.0,
 ) -> str:
     """Execute a subprocess capturing output and raise RuntimeError on non-zero exit.
 
@@ -129,17 +145,29 @@ def run_captured(
         cmd: Command tokens to execute.
         cwd: Working directory for the subprocess.
         env: Optional environment override dictionary.
+        timeout: Optional timeout in seconds (defaults to 120s).
 
     Returns:
         Captured standard output text.
 
     Raises:
-        RuntimeError: If the command returns a non-zero exit code.
+        RuntimeError: If the command exits non-zero or exceeds ``timeout``.
     """
     resolved = resolve_executable(cmd)
-    completed = subprocess.run(
-        resolved, cwd=cwd, env=env, capture_output=True, text=True, check=False
-    )
+    try:
+        completed = subprocess.run(
+            resolved,
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Command timed out after {timeout}s: {' '.join(cmd)}"
+        ) from exc
     if completed.returncode != 0:
         detail = (
             completed.stderr.strip()

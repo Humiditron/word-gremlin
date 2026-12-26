@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+######################################################
+#||                                                ||#
+#||  File:       alpha_clamp.py                    ||#
+#||  Abstract:   Vectorized sprite alpha clamper.  ||#
+#||  Date:       12/26/2026                        ||#
+#||  Author:     Humiditron and Gemini             ||#
+#||                                                ||#
+######################################################
+
 """Vectorized alpha level clamper for Word Gremlin sprite frames.
 
 Matches ``wg-alpha-level-clamp`` (``low=38``, ``high=204``, ``gamma=1.0``):

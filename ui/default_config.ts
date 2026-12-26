@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       default_config.ts                   ||
+||  Abstract:   Frontend config default values.     ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 /** @fileoverview Canonical frontend config defaults sourced directly from `config.default.json`. */
 
 import rawDefaultConfig from "../config.default.json" with { type: "json" };

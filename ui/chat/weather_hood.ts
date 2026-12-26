@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       weather_hood.ts                     ||
+||  Abstract:   Weather hood badge chat widget.     ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { Icons } from "../icons";
 import { ScopedTimer } from "../lifecycle";
 import type { ExternalBadge, WeatherBadgeDetails, WeatherForecastDay } from "../types";

@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       proofread_section.ts                ||
+||  Abstract:   Proofread & ranker settings UI.     ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 /** @fileoverview Settings accordion for Proofread Review & Tier 1.5 ONNX Smart Ranking. */
 
 import { invoke } from "@tauri-apps/api/core";
@@ -107,21 +118,21 @@ export class ProofreadSection {
   }
 
   private build(sec: HTMLDivElement): void {
-    const esc = makeTuningSliderRow(
-      sec,
-      "Escalate",
-      50,
-      2000,
-      50,
-      250,
-      (v) => `${v} ch`,
-      (v) => {
+    const esc = makeTuningSliderRow({
+      parent: sec,
+      labelText: "Escalate",
+      min: 50,
+      max: 2000,
+      step: 50,
+      initial: 250,
+      formatVal: (v) => `${v} ch`,
+      onCommit: (v) => {
         if (!this.config) {
           return;
         }
         void this.saveConfig({ ...this.config, auto_escalate_chars: v });
       },
-    );
+    });
     this.escalateSlider = esc.slider;
     this.escalateValEl = esc.valEl;
 

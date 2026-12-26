@@ -182,17 +182,20 @@ pub struct Blowfish {
 }
 
 impl Blowfish {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "fixed-size Blowfish P[18] and S[4][256] tables indexed by bounded round counters"
+    )]
     pub fn new(key: &[u8]) -> Self {
         let mut bf = Self {
             p: ORIG_P,
             s: ORIG_S,
         };
-        let mut key_idx = 0usize;
+        let mut key_iter = key.iter().copied().cycle();
         for p_word in &mut bf.p {
             let mut data = 0u32;
             for _ in 0..4 {
-                data = (data << 8) | u32::from(key[key_idx]);
-                key_idx = (key_idx + 1) % key.len();
+                data = (data << 8) | u32::from(key_iter.next().unwrap_or(0));
             }
             *p_word ^= data;
         }
@@ -214,6 +217,10 @@ impl Blowfish {
     }
 
     #[inline]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "fixed-size Blowfish S[4][256] lookup indexed by 8-bit masked bytes"
+    )]
     const fn f(&self, x: u32) -> u32 {
         let byte0 = ((x >> 24) & 0xff) as usize;
         let byte1 = ((x >> 16) & 0xff) as usize;
@@ -223,6 +230,10 @@ impl Blowfish {
         (sum ^ self.s[2][byte2]).wrapping_add(self.s[3][byte3])
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "fixed-size Blowfish P[18] table indexed by 0..16 round counter"
+    )]
     fn encrypt_block(&self, mut l: u32, mut r: u32) -> (u32, u32) {
         for i in 0..16 {
             l ^= self.p[i];
@@ -235,6 +246,10 @@ impl Blowfish {
         (l, r)
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "fixed-size Blowfish P[18] table indexed by (2..18).rev() round counter"
+    )]
     fn decrypt_block(&self, mut l: u32, mut r: u32) -> (u32, u32) {
         for i in (2..18).rev() {
             l ^= self.p[i];
@@ -257,7 +272,9 @@ impl Blowfish {
             bytes.len() + (8 - bytes.len() % 8)
         };
         let mut buf = vec![0u8; padded_len];
-        buf[..bytes.len()].copy_from_slice(bytes);
+        if let Some(dst) = buf.get_mut(..bytes.len()) {
+            dst.copy_from_slice(bytes);
+        }
         for chunk in buf.as_chunks_mut::<8>().0 {
             let l = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             let r = u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);

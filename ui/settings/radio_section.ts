@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       radio_section.ts                    ||
+||  Abstract:   Pandora radio settings section.     ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { Icons } from "../icons";
 import { LatestRequestGate } from "../lifecycle";
 import type { RadioSettings } from "../types";

@@ -1,8 +1,8 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:       ranker_installer.rs               ||
-||  Abstract:   Ranker model asset manager.       ||
+||  File:       ranker_installer.rs                 ||
+||  Abstract:   Ranker model asset manager.         ||
 ||  Date:       12/24/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||                                                  ||

@@ -11,6 +11,7 @@
 
 //! Clipboard polling watcher and OS paste automation.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 #[cfg(windows)]
@@ -20,8 +21,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arboard::Clipboard;
-use std::collections::HashMap;
-
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 

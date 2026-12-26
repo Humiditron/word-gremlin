@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       drawer.ts                           ||
+||  Abstract:   Settings drawer shell & tabs.       ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { getVersion } from "@tauri-apps/api/app";
 
 declare const __BUILD_DATE__: string;

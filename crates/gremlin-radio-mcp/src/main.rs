@@ -12,6 +12,7 @@
 //! Pandora radio MCP server and background audio daemon.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::indexing_slicing)]
 
 use std::collections::VecDeque;
 use std::env;
@@ -943,8 +944,8 @@ fn main() {
     let mut data_dir: Option<PathBuf> = None;
 
     let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
+    while let Some(arg) = args.get(i) {
+        match arg.as_str() {
             "--daemon" => is_daemon = true,
             "--autostart" => autostart = true,
             "--data-dir" => {

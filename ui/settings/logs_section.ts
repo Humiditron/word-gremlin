@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       logs_section.ts                     ||
+||  Abstract:   Runtime log viewer section.         ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { invoke } from "@tauri-apps/api/core";
 import { Icons } from "../icons";
 import { logIpcError } from "../ipc_errors";

@@ -2,8 +2,7 @@
 ######################################################
 ||                                                  ||
 ||  File:       lib.rs                              ||
-||  Abstract:   Shared radio protocol & creds       ||
-||              crate.                              ||
+||  Abstract:   Shared radio protocol & creds.      ||
 ||  Date:       12/11/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
@@ -14,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+#![deny(clippy::indexing_slicing)]
 
 pub mod creds;
 pub mod radio;

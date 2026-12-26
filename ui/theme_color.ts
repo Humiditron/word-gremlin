@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       theme_color.ts                      ||
+||  Abstract:   HSV theme palette & CSS vars.       ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { DEFAULT_THEME_COLOR_SETTINGS } from "./default_config.ts";
 import type { ThemeColorSettings } from "./types.ts";
 

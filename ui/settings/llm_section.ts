@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       llm_section.ts                      ||
+||  Abstract:   LLM & sidecar settings section.     ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import { LatestRequestGate } from "../lifecycle";
 import type {
   LlmSettings,
@@ -315,58 +326,58 @@ export class LlmSection {
     llmSec.appendChild(tuningTitle);
 
     const onSave = () => void this.saveLlmConfig();
-    const tempRow = makeTuningSliderRow(
-      llmSec,
-      "Temp",
-      0.0,
-      2.0,
-      0.05,
-      0.3,
-      (v) => v.toFixed(2),
-      onSave,
-    );
+    const tempRow = makeTuningSliderRow({
+      parent: llmSec,
+      labelText: "Temp",
+      min: 0.0,
+      max: 2.0,
+      step: 0.05,
+      initial: 0.3,
+      formatVal: (v) => v.toFixed(2),
+      onCommit: onSave,
+    });
     this.tempRowEl = tempRow.row;
     this.tempSlider = tempRow.slider;
     this.tempValEl = tempRow.valEl;
 
-    const topkRow = makeTuningSliderRow(
-      llmSec,
-      "Top-K",
-      1,
-      200,
-      1,
-      40,
-      (v) => String(Math.round(v)),
-      onSave,
-    );
+    const topkRow = makeTuningSliderRow({
+      parent: llmSec,
+      labelText: "Top-K",
+      min: 1,
+      max: 200,
+      step: 1,
+      initial: 40,
+      formatVal: (v) => String(Math.round(v)),
+      onCommit: onSave,
+    });
     this.topkRowEl = topkRow.row;
     this.topkSlider = topkRow.slider;
     this.topkValEl = topkRow.valEl;
 
-    const toppRow = makeTuningSliderRow(
-      llmSec,
-      "Top-P",
-      0.05,
-      1.0,
-      0.05,
-      0.9,
-      (v) => v.toFixed(2),
-      onSave,
-    );
+    const toppRow = makeTuningSliderRow({
+      parent: llmSec,
+      labelText: "Top-P",
+      min: 0.05,
+      max: 1.0,
+      step: 0.05,
+      initial: 0.9,
+      formatVal: (v) => v.toFixed(2),
+      onCommit: onSave,
+    });
     this.toppRowEl = toppRow.row;
     this.toppSlider = toppRow.slider;
     this.toppValEl = toppRow.valEl;
 
-    const maxTokRow = makeTuningSliderRow(
-      llmSec,
-      "Max Tok",
-      64,
-      8192,
-      64,
-      512,
-      (v) => String(Math.round(v)),
-      onSave,
-    );
+    const maxTokRow = makeTuningSliderRow({
+      parent: llmSec,
+      labelText: "Max Tok",
+      min: 64,
+      max: 8192,
+      step: 64,
+      initial: 512,
+      formatVal: (v) => String(Math.round(v)),
+      onCommit: onSave,
+    });
     this.maxTokSlider = maxTokRow.slider;
     this.maxTokValEl = maxTokRow.valEl;
 
@@ -384,16 +395,16 @@ export class LlmSection {
     this.thinkingRowEl.append(this.thinkingInput, thinkingSpan);
     llmSec.appendChild(this.thinkingRowEl);
 
-    const reasoningRow = makeTuningSliderRow(
-      llmSec,
-      "Budget",
-      0,
-      2048,
-      64,
-      384,
-      (v) => (Math.round(v) === 0 ? "Off" : String(Math.round(v))),
-      onSave,
-    );
+    const reasoningRow = makeTuningSliderRow({
+      parent: llmSec,
+      labelText: "Budget",
+      min: 0,
+      max: 2048,
+      step: 64,
+      initial: 384,
+      formatVal: (v) => (Math.round(v) === 0 ? "Off" : String(Math.round(v))),
+      onCommit: onSave,
+    });
     this.reasoningRowEl = reasoningRow.row;
     this.reasoningSlider = reasoningRow.slider;
     this.reasoningValEl = reasoningRow.valEl;

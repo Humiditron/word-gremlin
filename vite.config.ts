@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       vite.config.ts                      ||
+||  Abstract:   Vite 8 multi-entry build config.    ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 /** @fileoverview Vite 8 multi-entry frontend build configuration for Word Gremlin. */
 
 import { readFileSync } from "node:fs";

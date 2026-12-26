@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       proofread_widget.ts                 ||
+||  Abstract:   Proofread Review dialog widget.     ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 /** @fileoverview Standalone Proofread Review Dialog widget (`widget=proofread`). */
 
 import { invoke } from "@tauri-apps/api/core";

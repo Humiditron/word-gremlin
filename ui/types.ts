@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       types.ts                            ||
+||  Abstract:   Shared frontend & IPC contracts.    ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 export interface SkinStateConfig {
   frames: number;
   loop: boolean;

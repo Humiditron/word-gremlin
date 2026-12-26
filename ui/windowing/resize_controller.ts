@@ -1,3 +1,14 @@
+/*
+######################################################
+||                                                  ||
+||  File:       resize_controller.ts                ||
+||  Abstract:   Pointer-capture resize handles.     ||
+||  Date:       12/26/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
 import type { Rect } from "./snap_solver";
 
 export type ResizeHandle =
