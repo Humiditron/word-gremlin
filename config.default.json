@@ -46,6 +46,7 @@
     "provider": "openrouter",
     "host": "127.0.0.1",
     "port": 8088,
+    "extra_args": "",
     "ctx_size": 8192,
     "idle_unload_seconds": 300,
     "thinking_enabled": false,

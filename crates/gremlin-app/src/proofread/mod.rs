@@ -38,9 +38,9 @@ pub use self::pass2::{
 };
 pub use self::ranker::{RankerRuntime, SmartRankContext, SmartRankingConfig, apply_smart_ranking};
 pub use self::ranker_installer::{
-    RankerModelStatus, download_ranker_model, ensure_onnx_runtime_installed,
-    import_custom_ranker_model, list_ranker_models, model_dir_for, normalize_ranker_model_id,
-    ranker_models_root, resolve_model_kind, validate_onnx_bundle,
+    RankerModelStatus, download_ranker_model, ensure_onnx_runtime_installed, list_ranker_models,
+    model_dir_for, normalize_ranker_model_id, ranker_models_root, resolve_model_kind,
+    validate_onnx_bundle,
 };
 pub use self::segmenter::{
     BlockOverride, GraderConfig, ParagraphBlock, ParagraphKind, TextSpan, segment_document,

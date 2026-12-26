@@ -122,13 +122,6 @@ pub struct Port(u16);
 
 impl Port {
     /// Creates a [`Port`] if `port` is non-zero.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Validated Port constructor for config/test callers"
-        )
-    )]
     #[must_use]
     pub const fn new(port: u16) -> Option<Self> {
         if port == 0 { None } else { Some(Self(port)) }
@@ -560,6 +553,8 @@ pub struct LlmConfig {
     pub provider: String,
     pub host: String,
     pub port: Port,
+    #[serde(default)]
+    pub extra_args: String,
     pub ctx_size: u32,
     pub idle_unload_seconds: IdleSeconds,
     #[serde(default = "default_llm_temperature")]

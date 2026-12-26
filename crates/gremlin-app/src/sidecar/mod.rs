@@ -41,7 +41,7 @@ pub use self::mcp::{
     McpOverview, McpSessionPool, add_user_mcp_server, remove_user_mcp_server,
     resolve_radio_mcp_binary,
 };
-pub use self::process::validate_gguf_file;
+pub use self::process::{parse_extra_llama_args, validate_gguf_file};
 
 /// Errors returned by [`SidecarSupervisor`] configuration, process, MCP, and LLM operations.
 #[derive(Debug, Error)]
@@ -487,6 +487,7 @@ impl SidecarSupervisor {
                 || guard.llm.reasoning_budget != next.llm.reasoning_budget
                 || guard.llm.host != next.llm.host
                 || guard.llm.port != next.llm.port
+                || guard.llm.extra_args != next.llm.extra_args
                 || guard.llm.enabled != next.llm.enabled;
             *guard = next.clone();
             (changed, mcp_changed, next)

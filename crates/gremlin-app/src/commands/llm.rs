@@ -20,7 +20,7 @@ use tauri::State;
 
 use crate::AppState;
 use crate::commands::tts::is_active_voice_expressive;
-use crate::config::{self, AppConfig, LlmConfig, OpenAiConfig};
+use crate::config::{self, AppConfig, LlmConfig, OpenAiConfig, Port};
 use crate::sidecar::{self, ChatReply, ModelProfileStatus, RemoteModelInfo, SidecarStatus};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +52,8 @@ pub struct LlmSettingsDto {
     pub active_backend: String,
     pub backends: Vec<LocalBackendDto>,
     pub active_model_filename: String,
+    pub port: u16,
+    pub extra_args: String,
     pub temperature: f32,
     pub top_k: u32,
     pub top_p: f32,
@@ -131,6 +133,8 @@ pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
         active_backend: cfg.llm.active_backend.clone(),
         backends,
         active_model_filename: cfg.llm.model_filename.clone(),
+        port: cfg.llm.port.get(),
+        extra_args: cfg.llm.extra_args.clone(),
         temperature: cfg.llm.temperature,
         top_k: cfg.llm.top_k,
         top_p: cfg.llm.top_p,
@@ -218,6 +222,8 @@ pub struct SaveLlmSettingsRequest {
     pub model: String,
     pub api_key: String,
     pub active_backend: Option<String>,
+    pub port: Option<u16>,
+    pub extra_args: Option<String>,
     pub temperature: Option<f32>,
     pub top_k: Option<u32>,
     pub top_p: Option<f32>,
@@ -230,7 +236,7 @@ pub struct SaveLlmSettingsRequest {
 ///
 /// # Errors
 ///
-/// Returns an error if `provider` or `active_backend` is invalid, the config mutex is poisoned, saving config fails, or updating the sidecar fails.
+/// Returns an error if `provider`, `active_backend`, `port`, or `extra_args` is invalid, the config mutex is poisoned, saving config fails, or updating the sidecar fails.
 #[tauri::command]
 pub async fn save_llm_settings(
     state: State<'_, AppState>,
@@ -242,6 +248,8 @@ pub async fn save_llm_settings(
         model,
         api_key,
         active_backend,
+        port,
+        extra_args,
         temperature,
         top_k,
         top_p,
@@ -258,6 +266,21 @@ pub async fn save_llm_settings(
             "Invalid llm.provider '{provider}' (expected 'local', 'openrouter', 'agnes', or 'gemini')"
         ));
     }
+    let validated_port = match port {
+        Some(raw_port) => Some(
+            Port::new(raw_port)
+                .ok_or_else(|| "Invalid llama-server port (expected 1-65535)".to_string())?,
+        ),
+        None => None,
+    };
+    let validated_extra_args = match extra_args {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            sidecar::parse_extra_llama_args(trimmed).map_err(|e| e.to_string())?;
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
     let sampling = SamplingOverrides {
         temperature,
         top_k,
@@ -276,7 +299,7 @@ pub async fn save_llm_settings(
         if let Some(remote) = cfg.llm.remote_config_mut(&clean_provider) {
             apply_remote_llm_settings(remote, &base_url, &model, &api_key, sampling);
         } else {
-            apply_local_llm_settings(&mut cfg.llm, sampling);
+            apply_local_llm_settings(&mut cfg.llm, validated_port, validated_extra_args, sampling);
         }
         cfg.clone()
     };
@@ -345,7 +368,18 @@ fn apply_remote_llm_settings(
     }
 }
 
-fn apply_local_llm_settings(llm: &mut LlmConfig, sampling: SamplingOverrides) {
+fn apply_local_llm_settings(
+    llm: &mut LlmConfig,
+    port: Option<Port>,
+    extra_args: Option<String>,
+    sampling: SamplingOverrides,
+) {
+    if let Some(p) = port {
+        llm.port = p;
+    }
+    if let Some(args) = extra_args {
+        llm.extra_args = args;
+    }
     if let Some(temp) = sampling.temperature.filter(|v| v.is_finite()) {
         llm.temperature = temp.clamp(0.0, 2.0);
     }

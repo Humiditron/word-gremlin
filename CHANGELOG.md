@@ -4,6 +4,21 @@ All notable changes to **Word Gremlin** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Standardized 54-Character MIT Title Blocks (All First-Party Sources):** Added aligned 54-char ASCII title blocks (`File`, `Abstract`, `Date`, `Author`, `License: MIT`, LF endings) across all 130 first-party source files (`64` Rust files excluding vendored `pocket_tts`, `40` TypeScript files, and `26` Python files).
+- **Auxiliary Crate Indexing/Slicing Lint Gate (`clippy.toml`, `crates/{gremlin-protocol,gremlin-mcp-tools,gremlin-radio-mcp}`):** Enabled `#![deny(clippy::indexing_slicing)]` on `gremlin-protocol`, `gremlin-mcp-tools`, and `gremlin-radio-mcp` with `allow-indexing-slicing-in-tests = true` in `clippy.toml`.
+- **Atomic Proofread File Persistence (`crates/gremlin-app/src/commands/proofread.rs`):** Extracted `atomic_write_utf8` (`.wg.tmp` + `rename` + cleanup) and wired it into `proofread_apply_file` and `proofread_pick_save_file`.
+- **Bounded Python Subprocess Execution (`scripts/app_scripts/{_app_common.py,pack_ci_assets.py,build_dict_db.py}`, `scripts/skin_tools/scripts/pack_wgs.py`):** Added explicit `timeout=` bounds and `subprocess.TimeoutExpired` handling across all 8 `subprocess.run` sites.
+
+### Changed
+- **Stage 3 ONNX Ranker Naming Alignment (`crates/gremlin-app/src/proofread/{ranker.rs,ranker_installer.rs}`, `scripts/app_scripts/{fetch_ranker_assets.py,pack_ci_assets.py,upload_ci_assets.ps1}`):** Renamed Stage 3 smart-ranking modules, asset bundles (`ranker_models.zip`), and sync flags (`-SyncRankerModels` / `--sync-ranker-models`) from `decision` to `ranker`.
+- **Rust Async & Safe-Indexing Hardening (`crates/gremlin-app/src/sidecar/installer.rs`, `crates/gremlin-protocol/src/creds.rs`, `crates/gremlin-mcp-tools/src/{main,weather}.rs`, `crates/gremlin-radio-mcp/src/{main,pandora,blowfish}.rs`):** Offloaded `validate_gguf_file` to `tokio::task::spawn_blocking`, switched synchronous `fs::metadata` checks to `tokio::fs::metadata(...).await`, and replaced unchecked indexing/slicing with `.get(...)` / safe slice helpers.
+- **Vite `8.4.6` & TypeScript Strict-Plus Polish (`package.json`, `eslint.config.mjs`, `ui/main.ts`, `ui/settings/{ui_helpers.ts,bench_widget.ts,llm_section.ts,proofread_section.ts,tts_section.ts}`):** Upgraded Vite to `8.4.6`, ratcheted `@typescript-eslint/no-explicit-any` and `@typescript-eslint/no-unused-vars` from `"warn"` to `"error"`, removed the final two `as` casts in `ui/main.ts`, refactored `makeTuningSliderRow` to a destructured `TuningSliderOptions` object across all 11 call sites, and replaced raw `window.setTimeout` in `bench_widget.ts` with `ScopedTimer` bound to `DisposableBag`.
+- **Python Type-Narrowing Polish (`scripts/app_scripts/build_skins.py`, `scripts/skin_tools/scripts/{bayer_dither.py,make_contact_sheet.py}`):** Narrowed `dict[str, Any]` annotations to `dict[str, object]`.
+
+### Removed
+- **Legacy Windowing & GIMP Scripts:** Removed superseded `ui/windowing/{window_shell.ts,overlay_panel.ts}` modules and unused `scripts/skin_tools/gimp_plugins/` scripts.
+
 ## [1.0.0] - 2026-12-25
 
 ### Added

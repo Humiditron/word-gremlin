@@ -150,6 +150,8 @@ export interface LlmSettings {
   active_backend: string;
   backends: LocalBackendInfo[];
   active_model_filename: string;
+  port: number;
+  extra_args: string;
   temperature: number;
   top_k: number;
   top_p: number;
@@ -157,6 +159,22 @@ export interface LlmSettings {
   thinking_enabled: boolean;
   reasoning_budget: number;
   remotes: Record<string, RemoteProviderSettings>;
+}
+
+export interface SaveLlmSettingsParams {
+  provider: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  activeBackend?: string;
+  port?: number;
+  extraArgs?: string;
+  temperature?: number;
+  topK?: number;
+  topP?: number;
+  maxTokens?: number;
+  reasoningBudget?: number;
+  thinkingEnabled?: boolean;
 }
 
 export interface McpToolInfo {

@@ -28,6 +28,87 @@ use crate::sidecar::{
 
 const GGUF_MAGIC: &[u8; 4] = b"GGUF";
 
+/// Flags managed exclusively by Word Gremlin's sidecar supervisor.
+const MANAGED_LLAMA_FLAGS: &[&str] = &[
+    "--host",
+    "--port",
+    "-m",
+    "--model",
+    "--api-key",
+    "--api-key-file",
+    "--ssl-key-file",
+    "--ssl-cert-file",
+];
+
+/// Parses a user-supplied `llama-server` extra-arguments string into CLI tokens
+/// using quote-aware splitting (without invoking a shell) and rejects flags managed
+/// by Word Gremlin.
+///
+/// # Errors
+///
+/// Returns [`SidecarError::InvalidInput`] if quotes are unclosed or a managed flag is specified.
+pub fn parse_extra_llama_args(raw: &str) -> Result<Vec<String>, SidecarError> {
+    let tokens = tokenize_extra_args(raw)?;
+    for token in &tokens {
+        validate_extra_llama_flag(token)?;
+    }
+    Ok(tokens)
+}
+
+fn tokenize_extra_args(raw: &str) -> Result<Vec<String>, SidecarError> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some('"') if ch == '\\' && matches!(chars.peek(), Some('"' | '\\')) => {
+                if let Some(escaped) = chars.next() {
+                    current.push(escaped);
+                }
+            }
+            Some(_) => current.push(ch),
+            None if ch.is_whitespace() => {
+                if in_token {
+                    tokens.push(std::mem::take(&mut current));
+                    in_token = false;
+                }
+            }
+            None if ch == '\'' || ch == '"' => {
+                quote = Some(ch);
+                in_token = true;
+            }
+            None => {
+                current.push(ch);
+                in_token = true;
+            }
+        }
+    }
+
+    if quote.is_some() {
+        return Err(SidecarError::InvalidInput(
+            "Unclosed quote in extra llama-server args".to_string(),
+        ));
+    }
+    if in_token {
+        tokens.push(current);
+    }
+    Ok(tokens)
+}
+
+fn validate_extra_llama_flag(token: &str) -> Result<(), SidecarError> {
+    let flag = token.split('=').next().unwrap_or(token);
+    if MANAGED_LLAMA_FLAGS.contains(&flag) {
+        return Err(SidecarError::InvalidInput(format!(
+            "Flag '{flag}' is managed by Word Gremlin and cannot be set in Extra Args"
+        )));
+    }
+    Ok(())
+}
+
 /// Validate that a file exists, is at least 1 MB, and begins with GGUF magic bytes.
 ///
 /// # Errors
@@ -266,6 +347,7 @@ impl SidecarSupervisor {
     fn build_llama_server_command(
         preflight: &SidecarPreflight,
         cfg: &AppConfig,
+        extra_args: &[String],
         log_file: File,
         err_file: File,
     ) -> Command {
@@ -319,6 +401,9 @@ impl SidecarSupervisor {
         if let Some(ref mcp_cfg) = preflight.mcp_config_path {
             cmd.arg("--mcp-servers-config").arg(mcp_cfg);
         }
+        if !extra_args.is_empty() {
+            cmd.args(extra_args);
+        }
         cmd
     }
 
@@ -341,6 +426,7 @@ impl SidecarSupervisor {
         }
 
         let preflight = self.preflight_check()?;
+        let extra_args = parse_extra_llama_args(&cfg.llm.extra_args)?;
         let model_name = preflight
             .model_path
             .file_name()
@@ -358,7 +444,8 @@ impl SidecarSupervisor {
             source,
         })?;
 
-        let mut cmd = Self::build_llama_server_command(&preflight, &cfg, log_file, err_file);
+        let mut cmd =
+            Self::build_llama_server_command(&preflight, &cfg, &extra_args, log_file, err_file);
         let child = cmd.spawn().map_err(|source| SidecarError::Io {
             context: "Failed to spawn llama-server".to_string(),
             source,
@@ -528,5 +615,51 @@ mod tests {
             sup2.preflight_check(),
             Err(SidecarError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn parse_extra_llama_args_handles_quotes_windows_paths_and_blocks_managed_flags() {
+        assert_eq!(
+            parse_extra_llama_args("   ").expect("empty"),
+            Vec::<String>::new()
+        );
+
+        let sample = "-ctk q8_0 -ctv q8_0 --chat-template-kwargs '{\"enable_thinking\":false}' --lora \"C:\\My Models\\adapter.gguf\"";
+        let parsed = parse_extra_llama_args(sample).expect("valid extra args");
+        assert_eq!(
+            parsed,
+            vec![
+                "-ctk",
+                "q8_0",
+                "-ctv",
+                "q8_0",
+                "--chat-template-kwargs",
+                "{\"enable_thinking\":false}",
+                "--lora",
+                "C:\\My Models\\adapter.gguf",
+            ]
+        );
+
+        assert!(matches!(
+            parse_extra_llama_args("--lora \"unclosed"),
+            Err(SidecarError::InvalidInput(_))
+        ));
+        for blocked in [
+            "--port 9000",
+            "--port=9000",
+            "--host 0.0.0.0",
+            "-m other.gguf",
+            "--model=other.gguf",
+            "--api-key secret",
+            "--ssl-cert-file cert.pem",
+        ] {
+            assert!(
+                matches!(
+                    parse_extra_llama_args(blocked),
+                    Err(SidecarError::InvalidInput(_))
+                ),
+                "expected '{blocked}' to be rejected"
+            );
+        }
     }
 }

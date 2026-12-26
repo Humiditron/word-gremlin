@@ -56,10 +56,6 @@ export class ProofreadSection {
   private progressTrackEl!: HTMLDivElement;
   private progressFillEl!: HTMLDivElement;
 
-  private customOnnxInput!: HTMLInputElement;
-  private customTokInput!: HTMLInputElement;
-  private importBtnEl!: HTMLButtonElement;
-
   constructor(handlers: ConfigHandlers) {
     this.handlers = handlers;
     const { details, body } = makeCollapsibleSection(
@@ -217,40 +213,6 @@ export class ProofreadSection {
     this.progressFillEl = bar.fillEl;
     sec.appendChild(this.statusEl);
     sec.appendChild(this.progressTrackEl);
-
-    const importBox = document.createElement("details");
-    importBox.className = "mcp-add-box";
-    const importSummary = document.createElement("summary");
-    importSummary.className = "mcp-add-summary";
-    importSummary.textContent = "Upload Local .onnx Model";
-    importBox.appendChild(importSummary);
-
-    const onnxRow = document.createElement("div");
-    onnxRow.className = "config-row";
-    this.customOnnxInput = document.createElement("input");
-    this.customOnnxInput.type = "text";
-    this.customOnnxInput.className = "diff-custom-input";
-    this.customOnnxInput.placeholder = "Path to model.onnx";
-    onnxRow.appendChild(this.customOnnxInput);
-
-    const tokRow = document.createElement("div");
-    tokRow.className = "config-row";
-    this.customTokInput = document.createElement("input");
-    this.customTokInput.type = "text";
-    this.customTokInput.className = "diff-custom-input";
-    this.customTokInput.placeholder = "Path to tokenizer.json";
-    this.importBtnEl = document.createElement("button");
-    this.importBtnEl.type = "button";
-    this.importBtnEl.className = "wg-btn";
-    this.importBtnEl.appendChild(Icons.upload(11));
-    this.importBtnEl.appendChild(document.createTextNode("Import"));
-    this.importBtnEl.onclick = () => void this.importCustomModel();
-    tokRow.appendChild(this.customTokInput);
-    tokRow.appendChild(this.importBtnEl);
-
-    importBox.appendChild(onnxRow);
-    importBox.appendChild(tokRow);
-    sec.appendChild(importBox);
   }
 
   private syncUi(): void {
@@ -324,29 +286,6 @@ export class ProofreadSection {
     } finally {
       this.smartEnabledToggle.disabled = false;
       this.modelSelectEl.disabled = false;
-    }
-  }
-
-  private async importCustomModel(): Promise<void> {
-    const onnxPath = this.customOnnxInput.value.trim();
-    const tokenizerPath = this.customTokInput.value.trim();
-    if (onnxPath === "" || tokenizerPath === "") {
-      this.statusEl.textContent = "Provide both model.onnx and tokenizer.json paths.";
-      return;
-    }
-    this.importBtnEl.disabled = true;
-    setStatusWithSpinner(this.statusEl, "Validating and importing custom ONNX bundle...", true);
-    try {
-      const imported = await invoke<RankerModelStatus>("proofread_import_ranker_model", {
-        onnxPath,
-        tokenizerPath,
-      });
-      this.statusEl.textContent = `Imported custom model (${imported.size_hint}).`;
-      await this.refresh();
-    } catch (err) {
-      this.statusEl.textContent = `Import error: ${String(err)}`;
-    } finally {
-      this.importBtnEl.disabled = false;
     }
   }
 }

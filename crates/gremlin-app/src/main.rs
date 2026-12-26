@@ -1183,7 +1183,6 @@ fn main() {
             commands::proofread::proofread_list_ranker_models,
             commands::proofread::proofread_smart_rank,
             commands::proofread::proofread_set_smart_ranking,
-            commands::proofread::proofread_import_ranker_model,
             commands::proofread::proofread_pass2_start,
             commands::proofread::proofread_pass2_cancel,
             commands::proofread::proofread_apply_file,

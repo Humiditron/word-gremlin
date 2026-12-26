@@ -36,8 +36,6 @@ use crate::proofread::ranker::RankerModelKind;
 
 /// Default and sole built-in Tier 1.5 Smart Ranker model identifier.
 pub const DEFAULT_DECISION_MODEL_ID: &str = "distilbert-mlm-int8";
-/// Reserved model ID for user-imported local ONNX bundles.
-pub const CUSTOM_MODEL_ID: &str = "custom";
 /// Zero-compression chunk archive containing the `ranker-distilbert-mlm-int8.zip` bundle on `assets-v1`.
 pub const DECISION_MODELS_BUNDLE_ASSET: &str = "ranker_models.zip";
 const DEFAULT_DECISION_RELEASE_HOST: &str = "github.com";
@@ -147,22 +145,19 @@ pub fn find_catalog_model(model_id: &str) -> Option<&'static RankerModelSpec> {
         .find(|spec| spec.id == model_id)
 }
 
-/// Normalizes any retired or unknown non-custom model ID back to [`DEFAULT_DECISION_MODEL_ID`].
+/// Normalizes any retired or unknown model ID back to [`DEFAULT_DECISION_MODEL_ID`].
 #[must_use]
 pub fn normalize_ranker_model_id(model_id: &str) -> String {
-    if model_id == CUSTOM_MODEL_ID || find_catalog_model(model_id).is_some() {
+    if find_catalog_model(model_id).is_some() {
         model_id.to_string()
     } else {
         DEFAULT_DECISION_MODEL_ID.to_string()
     }
 }
 
-/// Resolves the [`RankerModelKind`] for a cataloged or custom `model_id`.
+/// Resolves the [`RankerModelKind`] for a cataloged `model_id`.
 #[must_use]
 pub fn resolve_model_kind(model_id: &str) -> Option<RankerModelKind> {
-    if model_id == CUSTOM_MODEL_ID {
-        return Some(RankerModelKind::CustomMaskedLm);
-    }
     find_catalog_model(model_id).map(|spec| spec.kind)
 }
 
@@ -218,10 +213,10 @@ pub fn validate_onnx_bundle(dir: &Path) -> Result<(), DecisionInstallError> {
     Ok(())
 }
 
-/// Lists all cataloged ranker models plus any imported `custom` model with local status.
+/// Lists all cataloged ranker models with local installation status.
 #[must_use]
 pub fn list_ranker_models(models_root: &Path, active_model_id: &str) -> Vec<RankerModelStatus> {
-    let mut rows: Vec<RankerModelStatus> = DECISION_MODEL_CATALOG
+    DECISION_MODEL_CATALOG
         .iter()
         .map(|spec| {
             let local_dir = models_root.join(spec.id);
@@ -237,24 +232,7 @@ pub fn list_ranker_models(models_root: &Path, active_model_id: &str) -> Vec<Rank
                 local_dir,
             }
         })
-        .collect();
-
-    let custom_dir = models_root.join(CUSTOM_MODEL_ID);
-    let custom_valid = validate_onnx_bundle(&custom_dir).is_ok();
-    if custom_valid || active_model_id == CUSTOM_MODEL_ID {
-        rows.push(RankerModelStatus {
-            id: CUSTOM_MODEL_ID.to_string(),
-            label: "Custom Local ONNX Model".to_string(),
-            kind: RankerModelKind::CustomMaskedLm,
-            size_hint: "Local".to_string(),
-            downloaded: custom_valid,
-            active: active_model_id == CUSTOM_MODEL_ID,
-            custom: true,
-            local_dir: custom_dir,
-        });
-    }
-
-    rows
+        .collect()
 }
 
 /// Resolves the base URL for `assets-v1` ranker-model downloads, honoring
@@ -727,42 +705,6 @@ fn extract_ort_dlls_from_zip(
     Ok(required)
 }
 
-/// Imports a user-supplied local `.onnx` model and `tokenizer.json` into
-/// `<models_root>/custom/` using atomic `.part -> rename` staging.
-///
-/// # Returns
-///
-/// The validated `custom` model directory [`PathBuf`].
-///
-/// # Errors
-///
-/// Returns [`DecisionInstallError::InvalidBundle`] if either source file fails validation,
-/// or [`DecisionInstallError::Io`] on filesystem failure.
-pub fn import_custom_ranker_model(
-    models_root: &Path,
-    onnx_src: &Path,
-    tokenizer_src: &Path,
-) -> Result<PathBuf, DecisionInstallError> {
-    validate_onnx_file(onnx_src)?;
-    if !tokenizer_src.is_file() {
-        return Err(DecisionInstallError::InvalidBundle(format!(
-            "tokenizer file does not exist: {}",
-            tokenizer_src.display()
-        )));
-    }
-    Tokenizer::from_file(tokenizer_src).map_err(|err| {
-        DecisionInstallError::InvalidBundle(format!("invalid tokenizer.json: {err}"))
-    })?;
-
-    let dest_dir = model_dir_for(models_root, CUSTOM_MODEL_ID)?;
-    fs::create_dir_all(&dest_dir)?;
-
-    copy_file_atomic(onnx_src, &dest_dir.join("model.onnx"))?;
-    copy_file_atomic(tokenizer_src, &dest_dir.join("tokenizer.json"))?;
-    validate_onnx_bundle(&dest_dir)?;
-    Ok(dest_dir)
-}
-
 fn validate_onnx_file(path: &Path) -> Result<(), DecisionInstallError> {
     if !path.is_file() {
         return Err(DecisionInstallError::InvalidBundle(format!(
@@ -796,15 +738,6 @@ fn read_header_prefix(path: &Path) -> Result<Vec<u8>, std::io::Error> {
     let n = file.read(&mut buf)?;
     buf.truncate(n);
     Ok(buf)
-}
-
-fn copy_file_atomic(src: &Path, dest: &Path) -> Result<(), DecisionInstallError> {
-    let part = dest.with_extension("part");
-    let mut guard = PartFileGuard::new(part.clone());
-    fs::copy(src, &part)?;
-    replace_file(&part, dest)?;
-    guard.defuse();
-    Ok(())
 }
 
 struct StreamMeta<'a> {
@@ -953,32 +886,6 @@ mod tests {
         )
         .expect("write html");
         assert!(validate_onnx_bundle(&dir).is_err());
-    }
-
-    #[test]
-    fn import_custom_model_round_trip_and_catalog_listing() {
-        let tmp = TempDir::new().expect("tempdir");
-        let models_root = ranker_models_root(tmp.path());
-
-        let src_onnx = tmp.path().join("my_ranker.onnx");
-        let src_tok = tmp.path().join("my_tok.json");
-        fs::write(&src_onnx, [0x08u8; 256]).expect("write fake onnx");
-        write_valid_tokenizer(&src_tok);
-
-        let dest =
-            import_custom_ranker_model(&models_root, &src_onnx, &src_tok).expect("import custom");
-        assert!(dest.join("model.onnx").is_file());
-        assert!(dest.join("tokenizer.json").is_file());
-
-        let listed = list_ranker_models(&models_root, CUSTOM_MODEL_ID);
-        assert_eq!(listed.len(), DECISION_MODEL_CATALOG.len() + 1);
-        let custom_row = listed
-            .iter()
-            .find(|r| r.id == CUSTOM_MODEL_ID)
-            .expect("custom row");
-        assert!(custom_row.downloaded);
-        assert!(custom_row.active);
-        assert!(custom_row.custom);
     }
 
     #[test]

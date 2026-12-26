@@ -41,7 +41,7 @@ Word Gremlin runs **local-first** with zero telemetry (see [docs/ARCHITECTURE.md
    - Includes **Auto-speak**, universal 10-slot studio mastering presets (`SPEC-DSP-ORCH-001`), skin-only character FX (`Proto-VOX #3` on `cybernetic.wgs`), and runtime voice controls (**Speed** `0.5×–2.0×`, **Temperature**, **Decode Steps**, **Noise Clamp**, **EOS Threshold**).
 6. **Theme-Synced Overlay, `.wgs` v1 Skins, Weather Pill & Live HSV Hue Cycling:**
    - Skins are distributed as single-file, memory-mapped `.wgs` v1 archives (`assets/skins/*.wgs`) served over the `wgs://` custom protocol with strict header, alignment, and CRC-32 validation.
-   - Optional **MET Norway** weather pill cycles inside the chat-header marquee with monochrome SVG icons, an attached top-expanding 3-day forecast hood, and automatic startup + 15-minute background refresh.
+   - Optional **MET Norway** weather pill displays monochrome SVG icons, an attached top-expanding 3-day forecast hood, and automatic startup + 15-minute background refresh.
    - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 20`) and customizable in **Settings → Theme & Colors**.
 
 ## Privacy & Data Handling

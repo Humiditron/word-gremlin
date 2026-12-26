@@ -20,6 +20,7 @@ import type {
   ModelProfileStatus,
   RadioSettings,
   RemoteModelInfo,
+  SaveLlmSettingsParams,
   SkinPreview,
   ThemeColorSettings,
   TtsDownloadProgress,
@@ -87,19 +88,7 @@ export interface ConfigHandlers {
   onSetStateFps: (stateName: string, fps: number) => Promise<void>;
   onDemoState?: (stateName: GremlinState, loops?: number) => void;
   onSaveThemeColor: (settings: ThemeColorSettings, persist: boolean) => Promise<void>;
-  onSaveLlmSettings: (
-    provider: string,
-    baseUrl: string,
-    model: string,
-    apiKey: string,
-    activeBackend?: string,
-    temperature?: number,
-    topK?: number,
-    topP?: number,
-    maxTokens?: number,
-    reasoningBudget?: number,
-    thinkingEnabled?: boolean,
-  ) => Promise<LlmSettings>;
+  onSaveLlmSettings: (params: SaveLlmSettingsParams) => Promise<LlmSettings>;
   onListRemoteModels: (
     provider: string,
     baseUrl: string,

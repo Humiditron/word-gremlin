@@ -39,9 +39,10 @@ pytest tests/python
 
 ### Lint & Contract Baselines
 
-- **Rust (`Cargo.toml`, `clippy.toml`):** All four workspace crates enforce the complexity/size thresholds recorded in [`clippy.toml`](clippy.toml) and [ADR 0001](docs/decisions/0001-strict-workspace-clippy-baseline.md), workspace lint ratchets (`multiple_unsafe_ops_per_block`, `clone_on_ref_ptr`, `wildcard_enum_match_arm`), and `// SAFETY:` justifications on every `unsafe` block.
-- **TypeScript (`tsconfig.json`, `biome.json`, `eslint.config.mjs`):** Strict-Plus compiler flags paired with Biome, Oxlint, and type-aware ESLint (including `@typescript-eslint/strict-boolean-expressions`). Run `npm run check:ipc` whenever adding, renaming, or removing Tauri IPC commands so `ui/` `invoke()` targets stay in lockstep with `generate_handler![]`.
-- **Python (`pyproject.toml`):** Ruff (`target-version = "py314"`, Google docstrings), `ty`, and `pyright` across `scripts/` and `tests/python/`.
+- **Rust (`Cargo.toml`, `clippy.toml`):** All four workspace crates enforce the complexity/size thresholds recorded in [`clippy.toml`](clippy.toml) and [ADR 0001](docs/decisions/0001-strict-workspace-clippy-baseline.md), workspace lint ratchets (`multiple_unsafe_ops_per_block`, `clone_on_ref_ptr`, `wildcard_enum_match_arm`), `#![deny(clippy::indexing_slicing)]` on `gremlin-protocol`, `gremlin-mcp-tools`, and `gremlin-radio-mcp` (`allow-indexing-slicing-in-tests = true`), and `// SAFETY:` justifications on every `unsafe` block.
+- **TypeScript (`tsconfig.json`, `biome.json`, `eslint.config.mjs`):** Strict-Plus compiler flags paired with Vite `8.4.6`, Biome, Oxlint, and type-aware ESLint (`@typescript-eslint/strict-boolean-expressions`, `@typescript-eslint/no-explicit-any`, and `@typescript-eslint/no-unused-vars` enforced as `"error"`). Run `npm run check:ipc` whenever adding, renaming, or removing Tauri IPC commands so `ui/` `invoke()` targets stay in lockstep with `generate_handler![]`.
+- **Python (`pyproject.toml`):** Ruff (`target-version = "py314"`, Google docstrings, LF endings), `ty`, and `pyright` across `scripts/` and `tests/python/`.
+- **File Headers:** All first-party Rust (excluding vendored `pocket_tts`), TypeScript, and Python source files carry a standard 54-character ASCII title block (`File`, `Abstract`, `Date`, `Author`, `License: MIT`, LF endings).
 - **Architectural decisions:** Record significant, lasting architectural trade-offs as numbered MADR records in [`docs/decisions/`](docs/decisions/). Never rewrite accepted ADRs—supersede them with a new numbered record.
 
 ## From-Scratch Asset Build & Release Workflow

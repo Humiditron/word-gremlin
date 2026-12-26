@@ -142,8 +142,8 @@ Persistent register of recurring defect patterns discovered during codebase audi
 
 ### `WG-PAT-018`: Uncleaned Tauri Event & Global `window` DOM Listeners
 - **Root Cause**: Discarding `UnlistenFn` from `listen(...)` and registering `window.addEventListener(...)` without matching `removeEventListener(...)` leaks closures whenever panels or widgets re-mount.
-- **Open Sites**: 14 `listen()` calls in `src/main.ts:543–591` and `src/panels.ts:1000–1065`; global `window.addEventListener` in `src/windowing/overlay_panel.ts:256, 284`, `src/bubble.ts:46`, `src/animator.ts:328, 343`, `src/settings/general_section.ts:101`, `src/main.ts:437`, `src/panels.ts:853` (36 `addEventListener` vs. 0 `removeEventListener` in `src/`); 2 `setInterval` (`src/main.ts:324`, `src/panels.ts:163`).
-- **Detection Heuristic**: Check every `await listen(` for a captured `UnlistenFn` and every `window.addEventListener(` for a paired `removeEventListener(` in `dispose()`.
+- **Mitigated (2026-12-26)**: Consolidated into `ui/lifecycle.ts` (`DisposableBag`, `ScopedTimer`) and `AbortSignal`-backed listeners across `ui/main.ts`, `ui/panels.ts`, `ui/workbench/workbench_shell.ts`, and `ui/settings/bench_widget.ts`; legacy `overlay_panel.ts` was removed.
+- **Detection Heuristic**: Check every `await listen(` for a captured `UnlistenFn` and every `window.addEventListener(` for a paired `removeEventListener(` or `AbortSignal` in `dispose()`.
 
 ### `WG-PAT-019`: Residual Blocking Synchronous Tauri Commands
 - **Root Cause**: Three remaining non-`async` `#[tauri::command] fn` handlers still perform file reads, blocking `child.wait()`, or Win32 clipboard/mutex calls on the UI thread (`WG-PAT-001` gap).

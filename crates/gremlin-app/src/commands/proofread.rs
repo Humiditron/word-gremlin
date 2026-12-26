@@ -34,10 +34,10 @@ use crate::proofread::{
     SmartRankingConfig, WgbOrphan, apply_patches_to_file, apply_smart_ranking,
     build_pass2_user_prompt, cleanup_wgb_session, download_ranker_model,
     ensure_onnx_runtime_installed, evaluate_early_exit, filter_pass2_against_locked_pass1,
-    import_custom_ranker_model, list_ranker_models, model_dir_for, normalize_ranker_model_id,
-    pack_chunks, parse_and_anchor_issues, parse_wgb_file, poll_orphans_on_startup,
-    ranker_models_root, resolve_model_kind, resolve_orphan, run_pass1, sha256_hex,
-    stage_wgb_backup, validate_onnx_bundle,
+    list_ranker_models, model_dir_for, normalize_ranker_model_id, pack_chunks,
+    parse_and_anchor_issues, parse_wgb_file, poll_orphans_on_startup, ranker_models_root,
+    resolve_model_kind, resolve_orphan, run_pass1, sha256_hex, stage_wgb_backup,
+    validate_onnx_bundle,
 };
 
 const PASS2_SYSTEM_PROMPT: &str = "You are a strict copy-editor. Inspect ONLY the provided text \
@@ -498,44 +498,6 @@ pub async fn proofread_set_smart_ranking(
     .map_err(|err| format!("Smart Ranking reload worker join error: {err}"))??;
 
     Ok(saved)
-}
-
-/// Validates and imports a local `.onnx` + `tokenizer.json` bundle into `models/ranker/custom/`.
-///
-/// # Errors
-///
-/// Returns an error if either file is missing, invalid, or cannot be copied.
-#[tauri::command]
-pub async fn proofread_import_ranker_model(
-    state: State<'_, AppState>,
-    onnx_path: String,
-    tokenizer_path: String,
-) -> Result<RankerModelStatus, String> {
-    let models_root = ranker_models_root(&resolve_data_dir());
-    let models_root_worker = models_root.clone();
-
-    tokio::task::spawn_blocking(move || {
-        import_custom_ranker_model(
-            &models_root_worker,
-            &PathBuf::from(onnx_path),
-            &PathBuf::from(tokenizer_path),
-        )
-        .map_err(|err| err.to_string())
-    })
-    .await
-    .map_err(|err| format!("Custom model import join error: {err}"))??;
-
-    let active_id = {
-        let cfg = state
-            .config
-            .lock()
-            .map_err(|_| "Config lock poisoned".to_string())?;
-        cfg.proofread.smart_ranking.model_id.clone()
-    };
-    list_ranker_models(&models_root, &active_id)
-        .into_iter()
-        .find(|row| row.custom)
-        .ok_or_else(|| "Custom model status unavailable after import".to_string())
 }
 
 /// Runs sequential paragraph-gated Pass 2 LLM proofreading, emitting `proofread:pass2-chunk`

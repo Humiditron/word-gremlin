@@ -390,32 +390,22 @@ function createConfigDrawerHandlers(ctx: {
     onAddMcpServer: async (name, command, args) =>
       invoke<McpOverview>("add_mcp_server", { name, command, args }),
     onRemoveMcpServer: async (name) => invoke<McpOverview>("remove_mcp_server", { name }),
-    onSaveLlmSettings: async (
-      provider,
-      baseUrl,
-      model,
-      apiKey,
-      activeBackend,
-      temperature,
-      topK,
-      topP,
-      maxTokens,
-      reasoningBudget,
-      thinkingEnabled,
-    ) => {
+    onSaveLlmSettings: async (params) => {
       const updated = await invoke<LlmSettings>("save_llm_settings", {
         request: {
-          provider,
-          baseUrl,
-          model,
-          apiKey,
-          activeBackend: activeBackend ?? null,
-          temperature: temperature ?? null,
-          topK: topK ?? null,
-          topP: topP ?? null,
-          maxTokens: maxTokens ?? null,
-          thinkingEnabled: thinkingEnabled ?? null,
-          reasoningBudget: reasoningBudget ?? null,
+          provider: params.provider,
+          baseUrl: params.baseUrl,
+          model: params.model,
+          apiKey: params.apiKey,
+          activeBackend: params.activeBackend ?? null,
+          port: params.port ?? null,
+          extraArgs: params.extraArgs ?? null,
+          temperature: params.temperature ?? null,
+          topK: params.topK ?? null,
+          topP: params.topP ?? null,
+          maxTokens: params.maxTokens ?? null,
+          thinkingEnabled: params.thinkingEnabled ?? null,
+          reasoningBudget: params.reasoningBudget ?? null,
         },
       });
       await chat.refreshStatus();

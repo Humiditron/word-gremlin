@@ -16,6 +16,7 @@ import type {
   ModelDownloadProgress,
   ModelProfileStatus,
   RemoteModelInfo,
+  SaveLlmSettingsParams,
 } from "../types";
 import {
   type ConfigHandlers,
@@ -36,6 +37,8 @@ export class LlmSection {
   private backendInstallBtnEl!: HTMLButtonElement;
   private modelSelectEl!: HTMLSelectElement;
   private modelBtnEl!: HTMLButtonElement;
+  private portInput!: HTMLInputElement;
+  private extraArgsInput!: HTMLInputElement;
   private modelStatusEl!: HTMLDivElement;
   private modelProgressTrackEl!: HTMLDivElement;
   private modelProgressFillEl!: HTMLDivElement;
@@ -183,6 +186,9 @@ export class LlmSection {
     this.modelBtnEl.onclick = () => void this.activateSelectedModel();
     modelRow.append(modelLbl, this.modelSelectEl, this.modelBtnEl);
 
+    const portRow = this.buildLocalPortRow();
+    const extraArgsRow = this.buildLocalExtraArgsRow();
+
     this.modelStatusEl = document.createElement("div");
     this.modelStatusEl.className = "config-status-text";
     this.modelStatusEl.textContent = "Edit config.default.json for custom GGUFs.";
@@ -190,8 +196,54 @@ export class LlmSection {
     this.modelProgressTrackEl = modelBar.trackEl;
     this.modelProgressFillEl = modelBar.fillEl;
 
-    this.localPanelEl.append(backendRow, modelRow, this.modelStatusEl, this.modelProgressTrackEl);
+    this.localPanelEl.append(
+      backendRow,
+      modelRow,
+      portRow,
+      extraArgsRow,
+      this.modelStatusEl,
+      this.modelProgressTrackEl,
+    );
     return this.localPanelEl;
+  }
+
+  private buildLocalPortRow(): HTMLDivElement {
+    const portRow = document.createElement("div");
+    portRow.className = "config-row";
+    const portLbl = document.createElement("span");
+    portLbl.textContent = "Port";
+    this.portInput = document.createElement("input");
+    this.portInput.type = "number";
+    this.portInput.min = "1";
+    this.portInput.max = "65535";
+    this.portInput.step = "1";
+    this.portInput.className = "config-input";
+    this.portInput.placeholder = "8088";
+    this.portInput.style.width = "96px";
+    this.portInput.title = "Local llama-server TCP port (1-65535)";
+    this.portInput.onchange = () => void this.saveLlmConfig();
+    portRow.append(portLbl, this.portInput);
+    return portRow;
+  }
+
+  private buildLocalExtraArgsRow(): HTMLDivElement {
+    const argsRow = document.createElement("div");
+    argsRow.className = "config-row";
+    const argsLbl = document.createElement("span");
+    argsLbl.textContent = "Extra Args";
+    this.extraArgsInput = document.createElement("input");
+    this.extraArgsInput.type = "text";
+    this.extraArgsInput.className = "config-input";
+    this.extraArgsInput.placeholder = "-ctk q8_0 -ctv q8_0 --prio -1";
+    this.extraArgsInput.spellcheck = false;
+    this.extraArgsInput.style.flex = "1";
+    this.extraArgsInput.style.minWidth = "0";
+    this.extraArgsInput.style.fontFamily = "monospace";
+    this.extraArgsInput.title =
+      "Extra CLI flags appended to llama-server (restarts sidecar on change)";
+    this.extraArgsInput.onchange = () => void this.saveLlmConfig();
+    argsRow.append(argsLbl, this.extraArgsInput);
+    return argsRow;
   }
 
   private async installSelectedBackend(): Promise<void> {
@@ -444,6 +496,8 @@ export class LlmSection {
     const validProviders = new Set(["local", "openrouter", "agnes", "gemini"]);
     const activeProvider = validProviders.has(settings.provider) ? settings.provider : "local";
     this.providerSelectEl.value = activeProvider;
+    this.portInput.value = String(settings.port ?? 8088);
+    this.extraArgsInput.value = settings.extra_args ?? "";
     this.populateBackendSelect(settings);
     this.populateRemoteInputs(activeProvider);
     this.populateSamplingInputs(activeProvider);
@@ -766,38 +820,64 @@ export class LlmSection {
     }
   }
 
+  private parseLocalPortInput(): number | null {
+    const raw = this.portInput.value.trim();
+    if (raw === "") {
+      return this.llmSettings?.port ?? 8088;
+    }
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+      this.modelStatusEl.textContent = "Error: Port must be an integer between 1 and 65535.";
+      return null;
+    }
+    return parsed;
+  }
+
+  private buildSaveLlmParams(
+    provider: string,
+    localPort: number | undefined,
+  ): SaveLlmSettingsParams {
+    const remote = this.llmSettings?.remotes?.[provider];
+    return {
+      provider,
+      baseUrl:
+        this.openaiUrlInput.value !== "" ? this.openaiUrlInput.value : (remote?.base_url ?? ""),
+      model:
+        this.openaiModelInput.value !== "" ? this.openaiModelInput.value : (remote?.model ?? ""),
+      apiKey: this.openaiKeyInput.value,
+      activeBackend:
+        this.backendSelectEl.value !== ""
+          ? this.backendSelectEl.value
+          : (this.llmSettings?.active_backend ?? ""),
+      ...(localPort !== undefined ? { port: localPort } : {}),
+      ...(provider === "local" ? { extraArgs: this.extraArgsInput.value.trim() } : {}),
+      temperature: Number(this.tempSlider.value),
+      topK: Math.round(Number(this.topkSlider.value)),
+      topP: Number(this.toppSlider.value),
+      maxTokens: Math.round(Number(this.maxTokSlider.value)),
+      reasoningBudget: Math.round(Number(this.reasoningSlider.value)),
+      thinkingEnabled: this.thinkingInput.checked,
+    };
+  }
+
   private async saveLlmConfig(): Promise<void> {
     const seq = this.saveGate.next();
     const provider = this.providerSelectEl.value !== "" ? this.providerSelectEl.value : "local";
-    const remote = this.llmSettings?.remotes?.[provider];
-    const baseUrl =
-      this.openaiUrlInput.value !== "" ? this.openaiUrlInput.value : (remote?.base_url ?? "");
-    const model =
-      this.openaiModelInput.value !== "" ? this.openaiModelInput.value : (remote?.model ?? "");
-    const apiKey = this.openaiKeyInput.value;
-    const activeBackend =
-      this.backendSelectEl.value !== ""
-        ? this.backendSelectEl.value
-        : (this.llmSettings?.active_backend ?? "");
+    const localPort = provider === "local" ? this.parseLocalPortInput() : undefined;
+    if (localPort === null) {
+      return;
+    }
+    const params = this.buildSaveLlmParams(provider, localPort);
     this.pushBusy();
     try {
-      const updated = await this.handlers.onSaveLlmSettings(
-        provider,
-        baseUrl,
-        model,
-        apiKey,
-        activeBackend,
-        Number(this.tempSlider.value),
-        Math.round(Number(this.topkSlider.value)),
-        Number(this.toppSlider.value),
-        Math.round(Number(this.maxTokSlider.value)),
-        Math.round(Number(this.reasoningSlider.value)),
-        this.thinkingInput.checked,
-      );
+      const updated = await this.handlers.onSaveLlmSettings(params);
       if (!this.saveGate.isCurrent(seq)) {
         return;
       }
       this.setLlmSettings(updated);
+      if (provider === "local") {
+        this.modelStatusEl.textContent = `Local llama-server configured on port ${updated.port}.`;
+      }
     } catch (err) {
       if (!this.saveGate.isCurrent(seq)) {
         return;
