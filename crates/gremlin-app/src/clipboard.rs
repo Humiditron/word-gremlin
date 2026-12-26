@@ -285,8 +285,7 @@ impl ClipboardSentinel {
     pub fn poll_once_with_escalation(
         &self,
         engine: &LexicalEngine,
-        auto_escalate_words: usize,
-        grader_cfg: GraderConfig,
+        policy: ClipboardEscalationPolicy,
     ) -> Result<Option<ClipboardPollOutcome>, ClipboardError> {
         let enabled = self.enabled.lock().is_ok_and(|g| *g);
         if !enabled {
@@ -328,12 +327,14 @@ impl ClipboardSentinel {
             action
         };
 
-        if auto_escalate_words > 0 && text.split_whitespace().count() > auto_escalate_words {
+        let over_word_limit =
+            policy.word_limit > 0 && text.split_whitespace().count() > policy.word_limit;
+        if over_word_limit && policy.auto_promote {
             let empty_overrides = HashMap::new();
             let blocks = segment_document(
                 &text,
                 &|w| engine.contains_known_word(w),
-                grader_cfg,
+                policy.grader_cfg,
                 &empty_overrides,
             );
             let has_prose = blocks.iter().any(|b| b.kind != ParagraphKind::Code);
@@ -343,7 +344,12 @@ impl ClipboardSentinel {
             return Ok(None);
         }
 
-        let report = engine.inspect(&text)?;
+        let inspect_text = if over_word_limit {
+            truncate_to_word_limit(&text, policy.word_limit)
+        } else {
+            text.as_str()
+        };
+        let report = engine.inspect(inspect_text)?;
         if report.skipped_as_noise {
             return Ok(None);
         }
@@ -356,24 +362,59 @@ impl ClipboardSentinel {
     }
 }
 
-fn read_proofread_escalation_settings(app: &AppHandle) -> (usize, GraderConfig) {
+/// Policy governing clipboard word-limit handling (Proofread auto-promotion vs. hot-fix truncation).
+#[derive(Debug, Clone, Copy)]
+pub struct ClipboardEscalationPolicy {
+    /// Promote long prose to Proofread Studio when `true`; truncate hot-fix inspection when `false`.
+    pub auto_promote: bool,
+    /// Word-count threshold applied to both auto-promotion and hot-fix truncation (`0` = unlimited).
+    pub word_limit: usize,
+    /// Prose-vs-code grader thresholds used before auto-promoting.
+    pub grader_cfg: GraderConfig,
+}
+
+/// Returns the prefix of `text` containing at most `max_words` whitespace-delimited words.
+fn truncate_to_word_limit(text: &str, max_words: usize) -> &str {
+    if max_words == 0 {
+        return text;
+    }
+    let mut words = 0usize;
+    let mut in_word = false;
+    for (idx, ch) in text.char_indices() {
+        if !ch.is_whitespace() {
+            in_word = true;
+            continue;
+        }
+        if !in_word {
+            continue;
+        }
+        words += 1;
+        in_word = false;
+        if words == max_words {
+            return &text[..idx];
+        }
+    }
+    text
+}
+
+fn read_proofread_escalation_settings(app: &AppHandle) -> ClipboardEscalationPolicy {
     if let Some(state) = app.try_state::<AppState>()
         && let Ok(cfg) = state.config.lock()
     {
-        let escalate_words = if cfg.proofread.enabled {
-            cfg.proofread.auto_escalate_words
-        } else {
-            0
-        };
-        return (
-            escalate_words,
-            GraderConfig {
+        return ClipboardEscalationPolicy {
+            auto_promote: cfg.proofread.enabled && cfg.proofread.auto_escalate_enabled,
+            word_limit: cfg.proofread.auto_escalate_words,
+            grader_cfg: GraderConfig {
                 code_threshold: cfg.proofread.code_threshold,
                 prose_threshold: cfg.proofread.prose_threshold,
             },
-        );
+        };
     }
-    (100, GraderConfig::default())
+    ClipboardEscalationPolicy {
+        auto_promote: true,
+        word_limit: 100,
+        grader_cfg: GraderConfig::default(),
+    }
 }
 
 fn dispatch_clipboard_outcome(app: &AppHandle, outcome: ClipboardPollOutcome) {
@@ -632,14 +673,11 @@ mod win_listener {
         if ctx.shutdown.load(Ordering::Relaxed) {
             return;
         }
-        let (escalate_words, grader_cfg) = read_proofread_escalation_settings(&ctx.app);
+        let policy = read_proofread_escalation_settings(&ctx.app);
         let Ok(eng) = ctx.engine.lock() else {
             return;
         };
-        let outcome = match ctx
-            .sentinel
-            .poll_once_with_escalation(&eng, escalate_words, grader_cfg)
-        {
+        let outcome = match ctx.sentinel.poll_once_with_escalation(&eng, policy) {
             Ok(Some(outcome)) => outcome,
             Ok(None) => return,
             Err(err) => {
@@ -795,12 +833,11 @@ fn run_polling_clipboard_loop(
         if shutdown.load(Ordering::Relaxed) {
             break;
         }
-        let (escalate_words, grader_cfg) = read_proofread_escalation_settings(app);
+        let policy = read_proofread_escalation_settings(app);
         let Ok(eng) = engine.lock() else {
             continue;
         };
-        let outcome_opt = match sentinel.poll_once_with_escalation(&eng, escalate_words, grader_cfg)
-        {
+        let outcome_opt = match sentinel.poll_once_with_escalation(&eng, policy) {
             Ok(opt) => opt,
             Err(err) => {
                 tracing::debug!(error = %err, "Clipboard poll skipped");
@@ -836,8 +873,24 @@ pub fn spawn_clipboard_watcher(
 
 #[cfg(test)]
 mod tests {
-    use super::{ClipboardState, CopyAction, WindowHandle, classify_clipboard_update};
+    use super::{
+        ClipboardState, CopyAction, WindowHandle, classify_clipboard_update, truncate_to_word_limit,
+    };
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn truncate_to_word_limit_caps_at_exact_word_boundary() {
+        assert_eq!(truncate_to_word_limit("one two three four", 2), "one two");
+        assert_eq!(
+            truncate_to_word_limit("  lead café   naïve extra", 3),
+            "  lead café   naïve"
+        );
+        assert_eq!(truncate_to_word_limit("short text", 5), "short text");
+        assert_eq!(
+            truncate_to_word_limit("unlimited text", 0),
+            "unlimited text"
+        );
+    }
 
     #[cfg(all(windows, target_pointer_width = "64"))]
     #[test]

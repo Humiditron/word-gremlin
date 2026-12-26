@@ -90,6 +90,7 @@ export interface SmartRankingConfig {
 
 export interface ProofreadConfig {
   enabled: boolean;
+  auto_escalate_enabled: boolean;
   auto_escalate_words: number;
   hotkey: string;
   prose_threshold: number;

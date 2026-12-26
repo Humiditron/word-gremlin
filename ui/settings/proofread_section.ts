@@ -44,6 +44,7 @@ export class ProofreadSection {
   private models: RankerModelStatus[] = [];
 
   private enabledToggle!: HTMLInputElement;
+  private autoPromoteToggle!: HTMLInputElement;
   private controlsWrapEl!: HTMLDivElement;
   private escalateSlider!: HTMLInputElement;
   private escalateValEl!: HTMLSpanElement;
@@ -123,13 +124,9 @@ export class ProofreadSection {
       }
     });
 
-    this.controlsWrapEl = document.createElement("div");
-    sec.appendChild(this.controlsWrapEl);
-    const body = this.controlsWrapEl;
-
     const esc = makeTuningSliderRow({
-      parent: body,
-      labelText: "Escalate",
+      parent: sec,
+      labelText: "Word limit",
       min: 20,
       max: 500,
       step: 10,
@@ -144,6 +141,20 @@ export class ProofreadSection {
     });
     this.escalateSlider = esc.slider;
     this.escalateValEl = esc.valEl;
+
+    this.controlsWrapEl = document.createElement("div");
+    sec.appendChild(this.controlsWrapEl);
+    const body = this.controlsWrapEl;
+
+    this.autoPromoteToggle = makeToggle(
+      body,
+      "Auto-promote long clipboard text to Proofread",
+      (val) => {
+        if (this.config) {
+          void this.saveConfig({ ...this.config, auto_escalate_enabled: val });
+        }
+      },
+    );
 
     const hkRow = document.createElement("div");
     hkRow.className = "config-row";
@@ -233,9 +244,10 @@ export class ProofreadSection {
     }
     const on = this.config.enabled;
     this.enabledToggle.checked = on;
+    this.autoPromoteToggle.checked = this.config.auto_escalate_enabled;
     this.controlsWrapEl.style.opacity = on ? "" : "0.48";
     this.controlsWrapEl.style.pointerEvents = on ? "" : "none";
-    this.escalateSlider.disabled = !on;
+    this.autoPromoteToggle.disabled = !on;
     this.hotkeyInput.disabled = !on;
     this.phoneticToggle.disabled = !on;
     this.autoPasteToggle.disabled = !on;

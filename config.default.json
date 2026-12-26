@@ -31,7 +31,7 @@
   },
   "skin_scales": {
     "gremlin": 0.18,
-    "sourCherry": 0.27,
+    "sourCherry": 0.26,
     "kitty": 0.33,
     "cybernetic": 0.28
   },
@@ -143,6 +143,7 @@
   },
   "proofread": {
     "enabled": true,
+    "auto_escalate_enabled": true,
     "auto_escalate_words": 100,
     "hotkey": "CommandOrControl+Shift+P",
     "prose_threshold": 0.60,

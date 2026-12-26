@@ -855,7 +855,11 @@ pub struct ProofreadConfig {
     /// Master feature toggle for Proofread Studio (tab, global hotkey, and clipboard auto-escalation).
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Word-count threshold above which clipboard prose auto-escalates to the Proofread dialog.
+    /// Automatically promote clipboard prose exceeding `auto_escalate_words` to Proofread Studio.
+    /// When false, clipboard hot-fix inspection truncates at `auto_escalate_words` instead.
+    #[serde(default = "default_true")]
+    pub auto_escalate_enabled: bool,
+    /// Word-count threshold for Proofread auto-promotion (and hot-fix truncation when off).
     #[serde(default = "default_auto_escalate_words")]
     pub auto_escalate_words: usize,
     /// Global shortcut that opens the Proofread Review dialog.
