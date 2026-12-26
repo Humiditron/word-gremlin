@@ -193,12 +193,12 @@ def test_stage_ci_assets_includes_decision_models_and_onnx_dll(tmp_path: Path) -
         for _quant_arg, filename in pack_ci_assets.GGUF_QUANT_TARGETS:
             (ckpt_dir / filename).write_bytes(b"GGUF\x03\x00\x00\x00")
 
-    sd_dir = decision_dir / "safedecide-140m"
-    sd_dir.mkdir(parents=True)
+    mlm_dir = decision_dir / "distilbert-mlm-int8"
+    mlm_dir.mkdir(parents=True)
     (decision_dir / "onnxruntime.dll").write_bytes(b"MZ" + b"\x00" * 128)
-    (sd_dir / "model.onnx").write_bytes(b"\x08\x03" * 64)
-    (sd_dir / "tokenizer.json").write_text('{"version":"1.0"}', encoding="utf-8")
-    (sd_dir / "ignored.tmp").write_bytes(b"skip-me")
+    (mlm_dir / "model.onnx").write_bytes(b"\x08\x03" * 64)
+    (mlm_dir / "tokenizer.json").write_text('{"version":"1.0"}', encoding="utf-8")
+    (mlm_dir / "ignored.tmp").write_bytes(b"skip-me")
 
     rows = pack_ci_assets.stage_ci_assets(assets_dir, out_dir, quantize=False)
     names = [name for name, _digest, _size in rows]
@@ -207,14 +207,14 @@ def test_stage_ci_assets_includes_decision_models_and_onnx_dll(tmp_path: Path) -
     assert pack_ci_assets.DECISION_MODELS_CHUNK_ZIP in names
 
     with zipfile.ZipFile(out_dir / pack_ci_assets.DECISION_MODELS_CHUNK_ZIP) as outer:
-        assert outer.namelist() == ["decision-safedecide-140m.zip"]
+        assert outer.namelist() == ["decision-distilbert-mlm-int8.zip"]
         assert all(
             info.compress_type == zipfile.ZIP_STORED for info in outer.infolist()
         )
         import io
 
         with zipfile.ZipFile(
-            io.BytesIO(outer.read("decision-safedecide-140m.zip"))
+            io.BytesIO(outer.read("decision-distilbert-mlm-int8.zip"))
         ) as inner:
             assert sorted(inner.namelist()) == ["model.onnx", "tokenizer.json"]
 
@@ -227,6 +227,13 @@ def test_fetch_decision_assets_syncs_models(tmp_path: Path) -> None:
     decision_dir = tmp_path / "assets" / "decision_models"
 
     repos_root = tmp_path / "github_clones"
+    mlm_onnx = repos_root / "distilbert-base-uncased" / "onnx"
+    mlm_onnx.mkdir(parents=True)
+    (mlm_onnx / "model_quantized.onnx").write_bytes(b"\x08" * 128)
+    (repos_root / "distilbert-base-uncased" / "tokenizer.json").write_text(
+        "{}", encoding="utf-8"
+    )
+
     sd_onnx = repos_root / "safedecide-140m" / "onnx"
     sd_onnx.mkdir(parents=True)
     (sd_onnx / "model_quantized.onnx").write_bytes(b"\x08" * 128)
@@ -234,27 +241,13 @@ def test_fetch_decision_assets_syncs_models(tmp_path: Path) -> None:
         "{}", encoding="utf-8"
     )
 
-    dec_int8 = repos_root / "decima-small" / "onnx" / "int8"
-    (dec_int8 / "tokenizer").mkdir(parents=True)
-    (dec_int8 / "encoder.onnx").write_bytes(b"\x08" * 128)
-    (dec_int8 / "scorer.onnx").write_bytes(b"\x08" * 128)
-    (dec_int8 / "tokenizer" / "tokenizer.json").write_text("{}", encoding="utf-8")
-
-    bekko_17 = repos_root / "bekko-system-one-v0-17m" / "onnx_browser"
-    bekko_17.mkdir(parents=True)
-    (bekko_17 / "model.onnx").write_bytes(b"\x08" * 128)
-    (repos_root / "bekko-system-one-v0-17m" / "tokenizer.json").write_text(
-        "{}", encoding="utf-8"
-    )
-
     synced = fetch_mod.sync_decision_models(repos_root, decision_dir)
-    assert synced == ["safedecide-140m"]
-    assert sorted(p.name for p in (decision_dir / "safedecide-140m").iterdir()) == [
+    assert synced == ["distilbert-mlm-int8"]
+    assert sorted(p.name for p in (decision_dir / "distilbert-mlm-int8").iterdir()) == [
         "model.onnx",
         "tokenizer.json",
     ]
-    assert not (decision_dir / "decima-small").exists()
-    assert not (decision_dir / "bekko-17m").exists()
+    assert not (decision_dir / "safedecide-140m").exists()
 
 
 def test_normalize_sprites_paired_affine_bimodal_invariance() -> None:

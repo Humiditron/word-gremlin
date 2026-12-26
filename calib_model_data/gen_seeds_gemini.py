@@ -16,6 +16,8 @@ __all__ = [
 
 import argparse
 import json
+import math
+import re
 import sys
 import time
 from collections import Counter
@@ -47,22 +49,40 @@ TERMINAL_STATES = frozenset(
 )
 
 # Strict JSON array schema enforced at decode time (SPEC-WG-EVAL-001).
+# Generate original/gold_word/expected_auth_tier BEFORE sentence so the model
+# commits to the exact target token before writing the sentence containing it.
 RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "ARRAY",
     "items": {
         "type": "OBJECT",
         "properties": {
-            "sentence": {"type": "STRING"},
             "original": {"type": "STRING"},
             "gold_word": {"type": "STRING"},
             "expected_auth_tier": {
                 "type": "STRING",
                 "enum": ["auto_correct", "suggest", "retain"],
             },
+            "sentence": {"type": "STRING"},
         },
-        "required": ["sentence", "original", "gold_word", "expected_auth_tier"],
+        "propertyOrdering": ["original", "gold_word", "expected_auth_tier", "sentence"],
+        "required": ["original", "gold_word", "expected_auth_tier", "sentence"],
     },
 }
+
+SHARD_DOMAINS: tuple[str, ...] = (
+    "software engineering and DevOps",
+    "hardware design and electronics",
+    "workplace email and project management",
+    "finance, invoices, and budgeting",
+    "cooking, recipes, and dining",
+    "travel, logistics, and transit",
+    "science, research, and lab notes",
+    "education, essays, and tutoring",
+    "health, fitness, and daily routines",
+    "customer support and product reviews",
+    "music, film, and creative writing",
+    "home improvement, gardening, and hobbies",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +102,7 @@ class SeedConfig:
 
     model: str
     max_items_per_request: int
+    oversample_factor: float
     thinking_level: str
     poll_interval_s: int
     system_instruction: str
@@ -169,6 +190,7 @@ def load_seed_config(path: Path) -> SeedConfig:
     return SeedConfig(
         model=str(raw.get("model", "gemini-3.5-flash-lite")),
         max_items_per_request=max(1, int(raw.get("max_items_per_request", 50))),
+        oversample_factor=max(1.0, float(raw.get("oversample_factor", 1.12))),
         thinking_level=thinking_level,
         poll_interval_s=max(10, int(raw.get("poll_interval_s", 60))),
         system_instruction=str(raw["system_instruction"]),
@@ -177,7 +199,7 @@ def load_seed_config(path: Path) -> SeedConfig:
 
 
 def build_chunk_plans(cfg: SeedConfig, scale: float) -> list[ChunkPlan]:
-    """Expand stratum batch specs into deterministic 50-row Batch API chunk plans.
+    """Expand stratum batch specs into oversampled 50-row Batch API chunk plans.
 
     Args:
         cfg: Loaded ``SeedConfig`` manifest.
@@ -189,7 +211,7 @@ def build_chunk_plans(cfg: SeedConfig, scale: float) -> list[ChunkPlan]:
     plans: list[ChunkPlan] = []
     global_idx = 0
     for batch in cfg.batches:
-        remaining = max(1, round(batch.target_count * scale))
+        remaining = max(1, math.ceil(batch.target_count * scale * cfg.oversample_factor))
         chunk_idx = 0
         while remaining > 0:
             chunk_n = min(remaining, cfg.max_items_per_request)
@@ -229,14 +251,17 @@ def write_batch_input_jsonl(
     """
     input_path.parent.mkdir(parents=True, exist_ok=True)
     with input_path.open("w", encoding="utf-8", newline="\n") as fh:
-        for plan in plans:
+        for shard_idx, plan in enumerate(plans):
+            retain_n = round(plan.row_count * plan.keep_original_ratio)
+            error_n = max(0, plan.row_count - retain_n)
+            domain = SHARD_DOMAINS[shard_idx % len(SHARD_DOMAINS)]
             user_text = (
                 f"{plan.prompt}\n\n"
-                f"Batch shard key: {plan.key}. "
-                f"Produce exactly {plan.row_count} distinct JSON objects in a single JSON array. "
-                f"Target retain (`expected_auth_tier: retain`, `gold_word == original`) "
-                f"share: {round(plan.keep_original_ratio * 100)}%. "
-                "Ensure every sentence is distinct from other shards. "
+                f"Batch shard key: {plan.key}. Domain focus: {domain}. "
+                f"Produce exactly {plan.row_count} distinct JSON objects in a single JSON array: "
+                f"exactly {error_n} error rows (`auto_correct` or `suggest` where `original != gold_word`) "
+                f"and exactly {retain_n} clean `retain` rows (`gold_word == original`). "
+                "In EVERY object, `original` MUST appear verbatim inside `sentence`. "
                 "Return ONLY the JSON array matching the schema."
             )
             # gemini-3.5-flash-lite rules:
@@ -288,6 +313,43 @@ def _rejection_reason(
     return None
 
 
+def _match_case(template: str, replacement: str) -> str:
+    if template.isupper():
+        return replacement.upper()
+    if template[:1].isupper():
+        return replacement[:1].upper() + replacement[1:]
+    return replacement
+
+
+def _repair_original_in_sentence(
+    *,
+    sentence: str,
+    original: str,
+    gold_word: str,
+    tier: str,
+) -> tuple[str, str]:
+    if not (sentence and original) or original in sentence:
+        return sentence, original
+    # Case-insensitive exact match -> adopt exact casing from sentence
+    ci_match = re.search(rf"\b{re.escape(original)}\b", sentence, flags=re.IGNORECASE)
+    if ci_match is not None:
+        return sentence, ci_match.group(0)
+    # Error row where model accidentally typed gold_word into sentence -> splice original in
+    if tier != "retain" and gold_word and gold_word.casefold() != original.casefold():
+        gold_match = re.search(
+            rf"\b{re.escape(gold_word)}\b", sentence, flags=re.IGNORECASE
+        )
+        if gold_match is not None:
+            repaired_orig = _match_case(gold_match.group(0), original)
+            repaired_sent = (
+                sentence[: gold_match.start()]
+                + repaired_orig
+                + sentence[gold_match.end() :]
+            )
+            return repaired_sent, repaired_orig
+    return sentence, original
+
+
 def _validate_single_row(
     raw: object,
     key: str,
@@ -302,6 +364,10 @@ def _validate_single_row(
     tier = str(raw.get("expected_auth_tier", "")).strip().lower()
     if tier == "ignore":
         tier = "retain"
+
+    sentence, original = _repair_original_in_sentence(
+        sentence=sentence, original=original, gold_word=gold_word, tier=tier
+    )
 
     reason = _rejection_reason(
         sentence=sentence,

@@ -490,7 +490,7 @@ cargo build --workspace</code></pre>
           <rect x="266" y="166" width="232" height="82" rx="8" fill="#1c252e" stroke="#38bdf8" stroke-width="1.5" />
           <text x="382" y="193" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Tier 3: LLM + Opt-In ONNX</text>
           <text x="382" y="213" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">llama-server (:8088, 300s TTL)</text>
-          <text x="382" y="232" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">API Providers · safedecide-140m</text>
+          <text x="382" y="232" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">API Providers · distilbert-mlm-int8</text>
 
           <line x1="498" y1="207" x2="534" y2="207" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)" />
 
@@ -726,7 +726,7 @@ cargo build --workspace</code></pre>
           <tr>
             <td><code>proofread.smart_ranking.enabled</code></td>
             <td><code>false</code></td>
-            <td><code>true</code> / <code>false</code> (<code>model_id: "safedecide-140m"</code>)</td>
+            <td><code>true</code> / <code>false</code> (<code>model_id: "distilbert-mlm-int8"</code>)</td>
             <td>Opt-in Stage 3 glossed ONNX context ranking (<code>automate_threshold: 0.70</code>; retains <code>0 B</code> RAM when <code>false</code>).</td>
           </tr>
           <tr>
@@ -863,7 +863,7 @@ Get-Content .word-gremlin/logs/word-gremlin.log -Tail 40</code></pre>
           <tr>
             <td>Stage 3 Smart Ranking is inactive</td>
             <td><code>proofread.smart_ranking.enabled</code> defaults to <code>false</code> (<code>0 B</code> retained)</td>
-            <td>Open <strong>Settings → Proofread</strong>, enable Smart Ranking, and download <code>safedecide-140m</code> on demand.</td>
+            <td>Open <strong>Settings → Proofread</strong>, enable Smart Ranking, and download <code>distilbert-mlm-int8</code> on demand.</td>
           </tr>
           <tr>
             <td>Unsaved Proofread Studio edits after an unexpected close</td>

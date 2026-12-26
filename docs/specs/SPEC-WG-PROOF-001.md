@@ -197,8 +197,8 @@ The dialog supports three session source types (`FileSession`, `ClipboardSession
 
 | Config Key | Upstream Model (License) | ONNX Size | CPU Latency (1-core) | Adapter Shape & Flip Rate |
 | :--- | :--- | :--- | :--- | :--- |
-| `safedecide-140m` *(built-in)* | `yotambr/safedecide-140m` (Apache-2.0) | `141.6 MB` (`int8`) | `62.7 ms` p50 | `CrossEncoderAdapter` — scores each `(state, q, opt)` triple; exact `0%` option-order flip; native `automate`/`escalate` gate |
-| `custom` *(optional local)* | User-imported `.onnx` + `tokenizer.json` | User-provided | Model-dependent | `CrossEncoderAdapter` — single-file sequence cross-encoder bundle |
+| `distilbert-mlm-int8` *(built-in)* | `Xenova/distilbert-base-uncased` (Apache-2.0) | `67.7 MB` (`int8`) | `~18 ms` p50 | `MaskedLmAdapter` — single-pass `[MASK]` Fill-Mask log-softmax over `30,522` vocab (`O(1)` lookup); exact `0%` option-order flip |
+| `custom` *(optional local)* | User-imported `.onnx` + `tokenizer.json` | User-provided | Model-dependent | `MaskedLmAdapter` — single-file Fill-Mask MLM bundle |
 
 - **Two Smart-Ranking Tasks (Async Post-Pass-1 Cascade):**
   1. **Ambiguous Code-vs-Prose Tie-Breaking:** Runs **only** on `MIXED` paragraphs (`T_code < P_prose < T_prose`, typically `0–5` blocks per document) with `options = ["natural-language prose", "source code or technical markup"]`. If `action == Automate`, promotes the block to `PROSE` or `CODE`; if `action == Escalate`, leaves it `MIXED` with token-level masking.
@@ -680,7 +680,7 @@ class WgbSessionManager:
   "poll_wgb_on_startup": true,
   "smart_ranking": {
     "enabled": true,
-    "model": "safedecide-140m",
+    "model": "distilbert-mlm-int8",
     "automate_threshold": 0.70,
     "rank_code_vs_prose": true,
     "rank_selection_pills": true
@@ -695,7 +695,7 @@ class WgbSessionManager:
 | Invoke | `open_proofread_window` | `{ source: "clipboard" \| "file" \| "paste", text?: string, path?: string } -> Result<(), String>` |
 | Invoke | `proofread_pass1` | `{ text: string, block_overrides?: Record<number, "prose" \| "code"> } -> Result<ProofreadReport, String>` |
 | Invoke | `proofread_smart_rank` | `{ session_id: string, blocks: ParagraphBlock[], issues: ProofreadIssue[] } -> Result<(), String>` |
-| Invoke | `proofread_set_smart_ranking` | `{ enabled: boolean, model_id?: "safedecide-140m" \| "custom" } -> Result<SmartRankingConfig, String>` |
+| Invoke | `proofread_set_smart_ranking` | `{ enabled: boolean, model_id?: "distilbert-mlm-int8" \| "custom" } -> Result<SmartRankingConfig, String>` |
 | Invoke | `proofread_pass2_start` | `{ session_id: string, text: string, block_overrides?: Record<number, "prose" \| "code"> } -> Result<u32, String>` |
 | Invoke | `proofread_pass2_cancel` | `{ session_id: string } -> Result<(), String>` |
 | Invoke | `proofread_apply_file` | `{ session_id: string, path: string, content: string } -> Result<ApplySummary, String>` |

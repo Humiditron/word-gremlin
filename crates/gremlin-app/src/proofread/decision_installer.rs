@@ -34,10 +34,10 @@ use crate::proofread::decision::DecisionModelKind;
 use crate::proofread::pass2::CancelToken;
 
 /// Default and sole built-in Tier 1.5 Smart Ranker model identifier.
-pub const DEFAULT_DECISION_MODEL_ID: &str = "safedecide-140m";
+pub const DEFAULT_DECISION_MODEL_ID: &str = "distilbert-mlm-int8";
 /// Reserved model ID for user-imported local ONNX bundles.
 pub const CUSTOM_MODEL_ID: &str = "custom";
-/// Zero-compression chunk archive containing the `decision-safedecide-140m.zip` bundle on `assets-v1`.
+/// Zero-compression chunk archive containing the `decision-distilbert-mlm-int8.zip` bundle on `assets-v1`.
 pub const DECISION_MODELS_BUNDLE_ASSET: &str = "decision_models.zip";
 const DEFAULT_DECISION_RELEASE_HOST: &str = "github.com";
 const DEFAULT_DECISION_RELEASE_REPO: &str = "Humiditron/word-gremlin";
@@ -95,7 +95,7 @@ pub struct DecisionModelSpec {
 /// Status row returned to Settings / Proofread UI for each cataloged or custom model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionModelStatus {
-    /// Model identifier (`"safedecide-140m"`, `"custom"`, etc.).
+    /// Model identifier (`"distilbert-mlm-int8"`, `"custom"`, etc.).
     pub id: String,
     /// Display label.
     pub label: String,
@@ -133,10 +133,10 @@ pub struct DecisionDownloadProgress {
 /// Built-in catalog of downloadable Tier 1.5 ONNX decision models.
 pub const DECISION_MODEL_CATALOG: &[DecisionModelSpec] = &[DecisionModelSpec {
     id: DEFAULT_DECISION_MODEL_ID,
-    label: "SafeDecide 140M (INT8)",
-    kind: DecisionModelKind::CrossEncoder,
-    size_hint: "142 MB",
-    default_automate_threshold: 0.70,
+    label: "DistilBERT MLM (INT8)",
+    kind: DecisionModelKind::MaskedLm,
+    size_hint: "68 MB",
+    default_automate_threshold: 0.85,
 }];
 
 /// Returns the root directory for decision-model assets (`<data_dir>/models/decision`).
@@ -167,7 +167,7 @@ pub fn normalize_decision_model_id(model_id: &str) -> String {
 #[must_use]
 pub fn resolve_model_kind(model_id: &str) -> Option<DecisionModelKind> {
     if model_id == CUSTOM_MODEL_ID {
-        return Some(DecisionModelKind::CustomCrossEncoder);
+        return Some(DecisionModelKind::CustomMaskedLm);
     }
     find_catalog_model(model_id).map(|spec| spec.kind)
 }
@@ -251,7 +251,7 @@ pub fn list_decision_models(models_root: &Path, active_model_id: &str) -> Vec<De
         rows.push(DecisionModelStatus {
             id: CUSTOM_MODEL_ID.to_string(),
             label: "Custom Local ONNX Model".to_string(),
-            kind: DecisionModelKind::CustomCrossEncoder,
+            kind: DecisionModelKind::CustomMaskedLm,
             size_hint: "Local".to_string(),
             downloaded: custom_valid,
             active: active_model_id == CUSTOM_MODEL_ID,
@@ -988,7 +988,11 @@ mod tests {
         assert!(model_dir_for(tmp.path(), "../escape").is_err());
         assert!(model_dir_for(tmp.path(), "a/b").is_err());
         assert!(model_dir_for(tmp.path(), "").is_err());
-        assert!(model_dir_for(tmp.path(), "safedecide-140m").is_ok());
+        assert!(model_dir_for(tmp.path(), "distilbert-mlm-int8").is_ok());
+        assert_eq!(
+            normalize_decision_model_id("safedecide-140m"),
+            DEFAULT_DECISION_MODEL_ID
+        );
     }
 
     #[test]
@@ -1035,7 +1039,7 @@ mod tests {
             let mut writer = zip::ZipWriter::new(file);
             let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
             writer
-                .start_file("decision-safedecide-140m.zip", opts)
+                .start_file("decision-distilbert-mlm-int8.zip", opts)
                 .expect("start inner");
             writer
                 .write_all(&fs::read(&valid_zip).expect("read valid zip"))
@@ -1045,8 +1049,8 @@ mod tests {
         let models_root = tmp.path().join("models_root");
         let ids =
             extract_decision_models_chunk_zip(&chunk_zip, &models_root).expect("extract chunk");
-        assert_eq!(ids, vec!["safedecide-140m".to_string()]);
-        assert!(validate_onnx_bundle(&models_root.join("safedecide-140m")).is_ok());
+        assert_eq!(ids, vec!["distilbert-mlm-int8".to_string()]);
+        assert!(validate_onnx_bundle(&models_root.join("distilbert-mlm-int8")).is_ok());
 
         let bad_zip = tmp.path().join("bad.zip");
         {

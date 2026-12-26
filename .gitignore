@@ -20,7 +20,8 @@
 # Local API Keys (per-working-dir .env isolation)
 .env
 
-# Calibration Generated Data
-/calib_model_data/shards/
-/calib_model_data/*.jsonl
+# Calibration Runtime Binaries & Scratch Envelopes (keep seeds & BERT shards tracked)
 /calib_model_data/*.dll
+/calib_model_data/batch_input.jsonl
+/calib_model_data/*.rejects.jsonl
+/calib_model_data/*.tmp.*

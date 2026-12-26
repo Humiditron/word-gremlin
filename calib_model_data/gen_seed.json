@@ -1,31 +1,32 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "model": "gemini-3.5-flash-lite",
   "max_items_per_request": 50,
+  "oversample_factor": 1.12,
   "thinking_level": "MINIMAL",
   "poll_interval_s": 60,
-  "system_instruction": "You are a synthetic linguistics data generator for Word Gremlin (SPEC-WG-CALIB-001 / SPEC-WG-EVAL-001). Generate realistic, diverse English sentences (12 to 42 words each) containing ONE targeted token (`original`) that would survive a Stage 2 quick-break spellcheck filter and reach Stage 1.5 contextual disambiguation. Never generate trivial single-letter typos with obvious unique fixes like 'teh' or 'recieve'. Vary registers: technical docs, emails, Slack/chat notes, essays, and casual prose. Return ONLY a valid JSON array of objects with exact keys: `sentence`, `original`, `gold_word`, `expected_auth_tier` (`auto_correct`, `suggest`, or `retain`). `original` MUST appear verbatim as an exact substring of `sentence`. When `expected_auth_tier` is `retain`, `gold_word` MUST equal `original` verbatim; when `expected_auth_tier` is `auto_correct` or `suggest`, `gold_word` MUST differ from `original`.",
+  "system_instruction": "You are a synthetic linguistics data generator for Word Gremlin (SPEC-WG-CALIB-001 / SPEC-WG-EVAL-001). For each item, choose `original`, `gold_word`, and `expected_auth_tier` FIRST, then write a realistic, natural English `sentence` (12 to 42 words) that contains `original` verbatim as a standalone word. Target tokens that survive a Stage 2 quick-break filter and require Stage 1.5 contextual disambiguation (never trivial 1-letter typos with obvious unique fixes like 'teh' or 'recieve'). Return ONLY a valid JSON array of objects with exact keys in order: `original`, `gold_word`, `expected_auth_tier` (`auto_correct`, `suggest`, or `retain`), `sentence`. When `expected_auth_tier` is `retain`, `gold_word` MUST equal `original` verbatim; when `expected_auth_tier` is `auto_correct` or `suggest`, `gold_word` MUST differ from `original`.",
   "batches": [
     {
       "name": "high_confusion_homophones_oov_and_in_vocab",
       "target_gate_reason": "high_confusion_word",
       "target_count": 250,
-      "keep_original_ratio": 0.15,
-      "prompt": "Generate English sentences targeting high-confusion homophones and near-homophones (e.g., colleague/collage/college, piece/peace, their/there/they're, affect/effect, complement/compliment, principal/principle, discreet/discrete, stationary/stationery, council/counsel, desert/dessert, loose/lose, passed/past, plain/plane, role/roll, sight/site/cite, weather/whether, elicit/illicit, altar/alter, brake/break, bare/bear). Mix near-miss typos like 'colleage', 'piese', 'complemnt', 'discret' with real-word homophone swaps. Include ~15% clean sentences where the homophone is already correct (`gold_word == original`, `expected_auth_tier: retain`)."
+      "keep_original_ratio": 0.16,
+      "prompt": "Generate English sentences targeting high-confusion homophones and near-homophones (e.g., colleague/collage/college, piece/peace, their/there/they're, affect/effect, complement/compliment, principal/principle, discreet/discrete, stationary/stationery, council/counsel, desert/dessert, loose/lose, passed/past, plain/plane, role/roll, sight/site/cite, weather/whether, elicit/illicit, altar/alter, brake/break, bare/bear). Mix near-miss typos like 'colleage', 'piese', 'complemnt', 'discret' with real-word homophone swaps."
     },
     {
       "name": "tight_margin_oov_typos",
       "target_gate_reason": "margin_below_threshold",
       "target_count": 200,
       "keep_original_ratio": 0.10,
-      "prompt": "Generate English sentences with out-of-vocabulary 1-edit typos that have two or more equally plausible English neighbors (tight statistical margin), such as 'fron' (from vs front), 'desgin' (design vs resign), 'form' (from vs form), 'manger' (manager vs manger), 'statue' (status vs statue), 'trail' (trial vs trail), 'singed' (signed vs singed), 'pubic' (public vs pubic), 'causal' (casual vs causal), 'untied' (united vs untied), 'dairy' (diary vs dairy), 'angel' (angle vs angel). Context must make the intended `gold_word` unambiguous."
+      "prompt": "Generate English sentences with out-of-vocabulary 1-edit typos or confusable swaps that have two or more equally plausible English neighbors (tight statistical margin), such as 'fron' (from vs front), 'desgin' (design vs resign), 'form' (from vs form), 'manger' (manager vs manger), 'statue' (status vs statue), 'trail' (trial vs trail), 'singed' (signed vs singed), 'pubic' (public vs pubic), 'causal' (casual vs causal), 'untied' (united vs untied), 'dairy' (diary vs dairy), 'angel' (angle vs angel). Context must make the intended `gold_word` unambiguous."
     },
     {
       "name": "in_vocab_real_word_confusions_and_clean_negatives",
       "target_gate_reason": "in_vocabulary_token",
       "target_count": 200,
-      "keep_original_ratio": 0.40,
-      "prompt": "Generate English sentences with in-vocabulary real-word errors (60%, e.g., 'there' for 'their', 'its' for 'it's', 'then' for 'than', 'to' for 'too', 'your' for 'you're', 'defiantly' for 'definitely', 'loose' for 'lose', 'breath' for 'breathe') AND clean sentences using those exact same tricky words correctly (40%, where `gold_word == original` and `expected_auth_tier: retain`)."
+      "keep_original_ratio": 0.36,
+      "prompt": "Generate English sentences with in-vocabulary real-word errors (e.g., 'there' for 'their', 'its' for 'it's', 'then' for 'than', 'to' for 'too', 'your' for 'you're', 'defiantly' for 'definitely', 'loose' for 'lose', 'breath' for 'breathe') AND clean sentences using those exact same tricky words correctly (`gold_word == original`, `expected_auth_tier: retain`)."
     },
     {
       "name": "wide_edit_and_phonetic_typos",
@@ -38,22 +39,22 @@
       "name": "identifiers_acronyms_and_camelcase",
       "target_gate_reason": "identifier_or_acronym",
       "target_count": 100,
-      "keep_original_ratio": 0.85,
-      "prompt": "Generate technical prose, release notes, and bug reports containing inline identifiers, acronyms, or camelCase/PascalCase/snake_case tokens (e.g., 'panelId', 'WordGremlin', 'ONNX', 'CUDA', 'JSONL', 'max_tokens', 'v2_beta', 'esp32s3', 'LVGL', 'WebView2', 'iPhone', 'gRPC', 'async_fn'). 85% MUST be valid tokens that should NOT be changed (`gold_word == original`, `expected_auth_tier: retain`); 15% may be genuine typos inside uppercase prose."
+      "keep_original_ratio": 0.84,
+      "prompt": "Generate technical prose, release notes, and bug reports containing inline identifiers, acronyms, or camelCase/PascalCase/snake_case tokens (e.g., 'panelId', 'WordGremlin', 'ONNX', 'CUDA', 'JSONL', 'max_tokens', 'v2_beta', 'esp32s3', 'LVGL', 'WebView2', 'iPhone', 'gRPC', 'async_fn'). Retain rows MUST be valid tokens that should NOT be changed (`gold_word == original`, `expected_auth_tier: retain`); error rows may be genuine typos inside uppercase prose."
     },
     {
       "name": "neologisms_jargon_and_non_core_terms",
       "target_gate_reason": "top_not_in_core_dict",
       "target_count": 50,
       "keep_original_ratio": 0.50,
-      "prompt": "Generate modern technical, hobbyist, and everyday sentences containing valid neologisms, slang, or domain jargon (50% `retain`, e.g., 'grokking', 'quantized', 'debounce', 'desync', 'overclocked', 'hotfix', 'repro', 'linter', 'sidecar', 'worktree') and 50% genuine typos of uncommon domain words (e.g., 'hysterisis' -> 'hysteresis', 'thermocople' -> 'thermocouple', 'asynchronus' -> 'asynchronous')."
+      "prompt": "Generate modern technical, hobbyist, and everyday sentences containing valid neologisms, slang, or domain jargon (`retain`, e.g., 'grokking', 'quantized', 'debounce', 'desync', 'overclocked', 'hotfix', 'repro', 'linter', 'sidecar', 'worktree') and genuine typos of uncommon domain words (e.g., 'hysterisis' -> 'hysteresis', 'thermocople' -> 'thermocouple', 'asynchronus' -> 'asynchronous')."
     },
     {
       "name": "grammar_and_article_multi_option",
       "target_gate_reason": "non_spelling_category",
       "target_count": 50,
       "keep_original_ratio": 0.20,
-      "prompt": "Generate English sentences with short grammar or article errors that have multiple candidate fixes (e.g., 'a umbrella' -> 'an umbrella', 'an user' -> 'a user', 'could of' -> 'could have', 'should of' -> 'should have', 'alot' -> 'a lot', 'everyday' vs 'every day', 'into' vs 'in to'). Include 20% clean sentences (`retain`) using valid phrases like 'an hour', 'a university', or 'everyday tasks'."
+      "prompt": "Generate English sentences with short grammar or article errors that have multiple candidate fixes (e.g., 'a umbrella' -> 'an umbrella', 'an user' -> 'a user', 'could of' -> 'could have', 'should of' -> 'should have', 'alot' -> 'a lot', 'everyday' vs 'every day', 'into' vs 'in to') plus clean sentences (`retain`) using valid phrases like 'an hour', 'a university', or 'everyday tasks'."
     }
   ]
 }

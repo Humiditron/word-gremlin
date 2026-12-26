@@ -29,14 +29,15 @@ class RepoModelSpec:
 
 REPO_MODEL_SPECS: tuple[RepoModelSpec, ...] = (
     RepoModelSpec(
-        model_id="safedecide-140m",
-        folder_names=("safedecide-140m",),
+        model_id="distilbert-mlm-int8",
+        folder_names=("distilbert-mlm-int8", "distilbert-base-uncased"),
         onnx_mappings=(
             (
                 "model.onnx",
                 (
                     "model.onnx",
                     "onnx/model_quantized.onnx",
+                    "onnx/model_int8.onnx",
                     "onnx/model.onnx",
                     "model_quantized.onnx",
                 ),
@@ -87,8 +88,8 @@ def _sync_single_model(src_root: Path, dst_root: Path, spec: RepoModelSpec) -> b
 def sync_decision_models(src_root: Path, dst_root: Path) -> list[str]:
     """Copy and normalize local decision model repos from ``src_root`` into ``dst_root``.
 
-    Supports both normalized ``safedecide-140m/`` folders and raw Hugging Face clone layouts
-    (e.g. ``safedecide-140m/onnx/``).
+    Supports both normalized ``distilbert-mlm-int8/`` folders and raw Hugging Face clone layouts
+    (e.g. ``distilbert-base-uncased/onnx/``).
 
     Args:
         src_root: Parent directory containing model repo subdirectories.

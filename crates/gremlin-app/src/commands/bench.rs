@@ -18,7 +18,7 @@ use std::time::Instant;
 use serde::Serialize;
 use tauri::State;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::AppState;
@@ -1088,7 +1088,7 @@ type BenchRow = (String, Vec<String>, Option<String>);
 
 fn build_pill_bench_request(labels: &[&str], threshold: f32) -> DecisionRequest {
     DecisionRequest {
-        state: "Please recieve the updated schematic before Friday morning.".to_string(),
+        state: "Please [MASK] the updated schematic before Friday morning.".to_string(),
         question: "Which replacement best fits 'recieve' in this sentence?".to_string(),
         options: labels
             .iter()
@@ -1105,23 +1105,65 @@ fn build_pill_bench_request(labels: &[&str], threshold: f32) -> DecisionRequest 
 
 fn build_mixed_block_bench_request(threshold: f32) -> DecisionRequest {
     DecisionRequest {
-        state: "Call `proofread_pass1` in crates/gremlin-app/src/main.rs, then review the spelling suggestions carefully.".to_string(),
+        state: "This snippet is [MASK]: Call `proofread_pass1` in crates/gremlin-app/src/main.rs, then review the spelling suggestions carefully.".to_string(),
         question: "Should this paragraph be proofread as natural-language prose or skipped as source code?".to_string(),
         options: vec![
             DecisionOption {
                 id: "prose".to_string(),
-                label: "Prose".to_string(),
+                label: "prose".to_string(),
                 description: Some("Natural-language prose that should be proofread".to_string()),
             },
             DecisionOption {
                 id: "code".to_string(),
-                label: "Code".to_string(),
+                label: "code".to_string(),
                 description: Some("Source code, CLI commands, or structured config to skip".to_string()),
             },
         ],
         kind: DecisionKind::Choice,
         automate_threshold: threshold,
     }
+}
+
+fn build_subword_bench_request(threshold: f32) -> DecisionRequest {
+    DecisionRequest {
+        state: "Yesterday, my [MASK] and I reviewed the updated schematic.".to_string(),
+        question: "Which replacement best fits 'colleage' in this sentence?".to_string(),
+        options: ["collage", "colleague", "college", "colleage"]
+            .iter()
+            .map(|w| DecisionOption {
+                id: (*w).to_string(),
+                label: (*w).to_string(),
+                description: None,
+            })
+            .collect(),
+        kind: DecisionKind::Choice,
+        automate_threshold: threshold,
+    }
+}
+
+fn build_homophone_bench_request(threshold: f32) -> DecisionRequest {
+    DecisionRequest {
+        state: "The firmware update will [MASK] battery life on older boards.".to_string(),
+        question: "Which homophone fits this sentence?".to_string(),
+        options: ["effect", "affect"]
+            .iter()
+            .map(|w| DecisionOption {
+                id: (*w).to_string(),
+                label: (*w).to_string(),
+                description: None,
+            })
+            .collect(),
+        kind: DecisionKind::Choice,
+        automate_threshold: threshold,
+    }
+}
+
+fn percentile_ms(sorted_us: &[u128], pct: usize) -> f64 {
+    if sorted_us.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted_us.len().saturating_sub(1)) * pct) / 100;
+    (sorted_us[idx] as f64) / 1000.0
 }
 
 struct RankerBenchTarget<'a> {
@@ -1163,7 +1205,7 @@ fn run_ranker_passes(
         return Err("Decision runtime failed to initialize".to_string());
     };
 
-    send_progress(on_event, "Step 2/4", "Scoring MIXED block prose vs code...");
+    send_progress(on_event, "Step 2/6", "Scoring MIXED block prose vs code...");
     let mix_req = build_mixed_block_bench_request(target.threshold);
     let mix_res = backend.decide(&mix_req).map_err(|err| err.to_string())?;
     let mix_pick = mix_req.options[mix_res.best_index].label.clone();
@@ -1181,17 +1223,17 @@ fn run_ranker_passes(
 
     send_progress(
         on_event,
-        "Step 3/4",
-        "Reranking 4 candidate replacement pills...",
+        "Step 3/6",
+        "Scoring 1-pass single-token pills (4 candidates)...",
     );
     let pill_labels = ["receive", "relieve", "deceive", "achieve"];
     let pill_req = build_pill_bench_request(&pill_labels, target.threshold);
     let pill_res = backend.decide(&pill_req).map_err(|err| err.to_string())?;
     let pill_pick = pill_req.options[pill_res.best_index].label.clone();
     out_rows.push((
-        "3. Pill Rerank (4)".to_string(),
+        "3. Single-Token Pill (4)".to_string(),
         vec![
-            "3. Pill Rerank (4)".to_string(),
+            "3. Single-Token Pill (4)".to_string(),
             target.model_id.to_string(),
             pill_res.elapsed_ms.to_string(),
             format!("{pill_pick} ({:.0}%)", pill_res.best_confidence * 100.0),
@@ -1202,34 +1244,105 @@ fn run_ranker_passes(
 
     send_progress(
         on_event,
-        "Step 4/4",
-        "Checking reversed-order invariance...",
+        "Step 4/6",
+        "Scoring multi-subword k-[MASK] pill slate...",
+    );
+    let sub_req = build_subword_bench_request(target.threshold);
+    let sub_res = backend.decide(&sub_req).map_err(|err| err.to_string())?;
+    let sub_pick = sub_req.options[sub_res.best_index].label.clone();
+    out_rows.push((
+        "4. Multi-Subword Pill".to_string(),
+        vec![
+            "4. Multi-Subword Pill".to_string(),
+            target.model_id.to_string(),
+            sub_res.elapsed_ms.to_string(),
+            format!("{sub_pick} ({:.0}%)", sub_res.best_confidence * 100.0),
+            format!("{:?}", sub_res.action),
+        ],
+        Some("Candidates: collage, colleague, college, colleage".to_string()),
+    ));
+
+    send_progress(
+        on_event,
+        "Step 5/6",
+        "Scoring in-vocab homophone disambiguation...",
+    );
+    let homo_req = build_homophone_bench_request(target.threshold);
+    let homo_res = backend.decide(&homo_req).map_err(|err| err.to_string())?;
+    let homo_pick = homo_req.options[homo_res.best_index].label.clone();
+    out_rows.push((
+        "5. Homophone Context".to_string(),
+        vec![
+            "5. Homophone Context".to_string(),
+            target.model_id.to_string(),
+            homo_res.elapsed_ms.to_string(),
+            format!("{homo_pick} ({:.0}%)", homo_res.best_confidence * 100.0),
+            format!("{:?}", homo_res.action),
+        ],
+        Some("affect vs effect".to_string()),
+    ));
+
+    send_progress(
+        on_event,
+        "Step 6/6",
+        "Running 20x warm throughput + order-invariance check...",
     );
     let rev_labels = ["achieve", "deceive", "relieve", "receive"];
     let rev_req = build_pill_bench_request(&rev_labels, target.threshold);
-    let rev_res = backend.decide(&rev_req).map_err(|err| err.to_string())?;
-    let rev_pick = rev_req.options[rev_res.best_index].label.clone();
-    let invariant = if rev_pick == pill_pick {
-        "0% flip (consistent)"
+    let mut samples_us = Vec::with_capacity(20);
+    let mut flip_count = 0usize;
+    let loop_t0 = Instant::now();
+    for idx in 0..20 {
+        let req = if idx % 2 == 0 { &pill_req } else { &rev_req };
+        let t0 = Instant::now();
+        let res = backend.decide(req).map_err(|err| err.to_string())?;
+        samples_us.push(t0.elapsed().as_micros());
+        if req.options[res.best_index].label != pill_pick {
+            flip_count += 1;
+        }
+    }
+    let loop_secs = loop_t0.elapsed().as_secs_f64().max(1e-6);
+    samples_us.sort_unstable();
+    let p50 = percentile_ms(&samples_us, 50);
+    let p95 = percentile_ms(&samples_us, 95);
+    let slates_per_sec = 20.0 / loop_secs;
+    let invariant = if flip_count == 0 {
+        "0% flip"
     } else {
         "ORDER FLIP"
     };
     out_rows.push((
-        "4. Order Invariance".to_string(),
+        "6. Throughput (20x)".to_string(),
         vec![
-            "4. Order Invariance".to_string(),
+            "6. Throughput (20x)".to_string(),
             target.model_id.to_string(),
-            rev_res.elapsed_ms.to_string(),
-            format!("{rev_pick} ({:.0}%)", rev_res.best_confidence * 100.0),
-            invariant.to_string(),
+            format!("{p50:.1} / {p95:.1}"),
+            format!("{slates_per_sec:.1} slates/s"),
+            format!("p50/p95 ms · {invariant}"),
         ],
         None,
     ));
     Ok(out_rows)
 }
 
+fn resolve_bench_model_dir(model_id: &str) -> Result<PathBuf, String> {
+    let models_root = decision_models_root(&resolve_data_dir());
+    let primary = model_dir_for(&models_root, model_id).map_err(|err| err.to_string())?;
+    if primary.join("model.onnx").is_file() {
+        return Ok(primary);
+    }
+    let dev_fallback = PathBuf::from("assets")
+        .join("decision_models")
+        .join(model_id);
+    if dev_fallback.join("model.onnx").is_file() {
+        return Ok(dev_fallback);
+    }
+    Ok(primary)
+}
+
 /// Benchmarks the active Tier 1.5 ONNX decision ranker (cold load, mixed prose-vs-code
-/// tie-breaking, 4-pill reranking, and option-order invariance).
+/// tie-breaking, single-token & multi-subword pill reranking, homophone disambiguation,
+/// and 20x warm throughput / order-invariance).
 ///
 /// # Errors
 ///
@@ -1272,8 +1385,7 @@ pub async fn bench_run_ranker(
     let model_id = normalize_decision_model_id(&sr_cfg.model_id);
     let kind = resolve_model_kind(&model_id)
         .ok_or_else(|| format!("Unknown decision model id: {model_id}"))?;
-    let models_root = decision_models_root(&resolve_data_dir());
-    let model_dir = model_dir_for(&models_root, &model_id).map_err(|err| err.to_string())?;
+    let model_dir = resolve_bench_model_dir(&model_id)?;
 
     if resolve_onnx_runtime_dll_path().is_none() {
         send_progress(
@@ -1290,7 +1402,7 @@ pub async fn bench_run_ranker(
 
     send_progress(
         &on_event,
-        "Step 1/4",
+        "Step 1/6",
         &format!("Loading ONNX decision model '{model_id}'..."),
     );
 

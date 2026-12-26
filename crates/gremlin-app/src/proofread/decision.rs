@@ -9,8 +9,8 @@
 ######################################################
 */
 
-//! Tier 1.5 ONNX decision-model backend (`safedecide-140m` and user-uploaded custom
-//! ONNX cross-encoders) with lazy loading, deterministic drop/unload (`0 B` retained
+//! Tier 1.5 ONNX decision-model backend (`distilbert-mlm-int8` and user-uploaded custom
+//! ONNX masked language models) with lazy loading, deterministic drop/unload (`0 B` retained
 //! when closed or disabled), and async post-Pass-1 `MIXED`-block tie-breaking and
 //! selection-pill reranking.
 
@@ -31,9 +31,14 @@ use crate::proofread::pass2::CancelToken;
 use crate::proofread::segmenter::{ParagraphBlock, ParagraphKind};
 use crate::proofread::{AuthorizationTier, IssueOrigin, ProofreadIssue, ProofreadReport};
 
-const SAFEDECIDE_TEMP_CHOICE: f32 = 1.113_461_2;
-const SAFEDECIDE_TEMP_NOUL: f32 = 1.100_643_2;
-const CROSS_ENCODER_MAX_TOKENS: usize = 512;
+const MLM_TEMP_CHOICE: f32 = 1.544_927_6;
+const MLM_TEMP_NOUL: f32 = 1.544_927_6;
+const MLM_MAX_TOKENS: usize = 512;
+const MASK_TOKEN: &str = "[MASK]";
+const DEFAULT_MASK_TOKEN_ID: u32 = 103;
+const DEFAULT_UNK_TOKEN_ID: u32 = 100;
+const MAX_CANDIDATE_SUBWORDS: usize = 6;
+const OOV_FALLBACK_LOG_PROB: f32 = -18.0;
 const MAX_SENTENCE_SIDE_BYTES: usize = 480;
 const MAX_RANKED_ALTERNATIVES: usize = 5;
 
@@ -71,10 +76,10 @@ pub enum DecisionError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionModelKind {
-    /// Pairwise cross-encoder (`safedecide-140m`, exact 0% option-order flip).
-    CrossEncoder,
-    /// User-imported custom ONNX cross-encoder bundle.
-    CustomCrossEncoder,
+    /// Single-pass Fill-Mask MLM (`distilbert-mlm-int8`, exact 0% option-order flip).
+    MaskedLm,
+    /// User-imported custom ONNX Fill-Mask MLM bundle.
+    CustomMaskedLm,
 }
 
 /// Task mode controlling temperature calibration on supported backends.
@@ -143,7 +148,7 @@ pub struct DecisionResult {
 pub struct SmartRankingConfig {
     /// Master switch; when `false`, zero ONNX memory is allocated.
     pub enabled: bool,
-    /// Active model identifier (`"safedecide-140m"` or `"custom"`).
+    /// Active model identifier (`"distilbert-mlm-int8"` or `"custom"`).
     pub model_id: String,
     /// Calibrated confidence threshold for automatic re-classification/reranking.
     pub automate_threshold: f32,
@@ -157,8 +162,8 @@ impl Default for SmartRankingConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            model_id: "safedecide-140m".to_string(),
-            automate_threshold: 0.70,
+            model_id: "distilbert-mlm-int8".to_string(),
+            automate_threshold: 0.85,
             rank_code_vs_prose: true,
             rank_selection_pills: true,
         }
@@ -203,23 +208,26 @@ pub trait DecisionBackend: Send + Sync {
     fn decide(&self, req: &DecisionRequest) -> Result<DecisionResult, DecisionError>;
 }
 
-/// Cross-encoder adapter (`safedecide-140m` and custom single-file ONNX cross-encoders).
+/// Single-pass Fill-Mask MLM adapter (`distilbert-mlm-int8` and custom ONNX MLMs).
 ///
-/// Scores every `(state, question, option)` triple independently so option ordering has
-/// exact `0%` flip rate.
-pub struct CrossEncoderAdapter {
+/// Evaluates `req.state` containing `[MASK]` in a single forward pass for all
+/// single-subword candidates (`O(1)` vocabulary lookup), and caches one pass per
+/// distinct subword length `k` for multi-subword candidates (mean log-probability).
+pub struct MaskedLmAdapter {
     model_id: String,
     session: Mutex<Session>,
     tokenizer: Tokenizer,
     max_tokens: usize,
+    mask_token_id: u32,
+    unk_token_id: u32,
 }
 
-impl CrossEncoderAdapter {
-    /// Loads a cross-encoder ONNX model and `tokenizer.json` from `model_dir`.
+impl MaskedLmAdapter {
+    /// Loads a Fill-Mask MLM ONNX model and `tokenizer.json` from `model_dir`.
     ///
     /// # Returns
     ///
-    /// An initialized [`CrossEncoderAdapter`] configured for single-thread CPU inference.
+    /// An initialized [`MaskedLmAdapter`] configured for single-thread CPU inference.
     ///
     /// # Errors
     ///
@@ -229,16 +237,24 @@ impl CrossEncoderAdapter {
         let tok_path = model_dir.join("tokenizer.json");
         let session = build_onnx_session(&onnx_path)?;
         let tokenizer = load_tokenizer(&tok_path)?;
+        let mask_token_id = tokenizer
+            .token_to_id(MASK_TOKEN)
+            .unwrap_or(DEFAULT_MASK_TOKEN_ID);
+        let unk_token_id = tokenizer
+            .token_to_id("[UNK]")
+            .unwrap_or(DEFAULT_UNK_TOKEN_ID);
         Ok(Self {
             model_id: model_id.to_string(),
             session: Mutex::new(session),
             tokenizer,
-            max_tokens: CROSS_ENCODER_MAX_TOKENS,
+            max_tokens: MLM_MAX_TOKENS,
+            mask_token_id,
+            unk_token_id,
         })
     }
 }
 
-impl DecisionBackend for CrossEncoderAdapter {
+impl DecisionBackend for MaskedLmAdapter {
     fn model_id(&self) -> &str {
         &self.model_id
     }
@@ -246,24 +262,37 @@ impl DecisionBackend for CrossEncoderAdapter {
     fn decide(&self, req: &DecisionRequest) -> Result<DecisionResult, DecisionError> {
         validate_request(req)?;
         let t0 = Instant::now();
-        let mut logits = Vec::with_capacity(req.options.len());
-
         let mut session = self
             .session
             .lock()
             .map_err(|err| DecisionError::OnnxRuntime(format!("session lock poisoned: {err}")))?;
 
+        let mut log_probs_by_k: HashMap<usize, Vec<Vec<f32>>> = HashMap::new();
+        let mut logits = Vec::with_capacity(req.options.len());
+
         for option in &req.options {
-            let (text_a, text_b) = format_cross_encoder_pair(req, option);
-            let encoded = encode_pair_truncated(&self.tokenizer, &text_a, &text_b, self.max_tokens)?;
-            let out = run_sequence_session(&mut session, encoded)?;
-            let logit = extract_scalar_logit(&out)?;
-            logits.push(logit);
+            let subwords = tokenize_candidate(&self.tokenizer, &option.label)?;
+            let k = subwords.len();
+            if k == 0 || k > MAX_CANDIDATE_SUBWORDS || subwords.contains(&self.unk_token_id) {
+                logits.push(OOV_FALLBACK_LOG_PROB);
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) = log_probs_by_k.entry(k) {
+                let masked_text = expand_mask_slots(&req.state, k);
+                let dist = self.score_masked_positions(&mut session, &masked_text, k)?;
+                entry.insert(dist);
+            }
+            let score = log_probs_by_k
+                .get(&k)
+                .map_or(OOV_FALLBACK_LOG_PROB, |pos_dists| {
+                    mean_subword_log_prob(pos_dists, &subwords)
+                });
+            logits.push(score);
         }
 
         let temp = match req.kind {
-            DecisionKind::Choice => SAFEDECIDE_TEMP_CHOICE,
-            DecisionKind::Noul => SAFEDECIDE_TEMP_NOUL,
+            DecisionKind::Choice => MLM_TEMP_CHOICE,
+            DecisionKind::Noul => MLM_TEMP_NOUL,
         };
         finalize_decision(&logits, temp, req.automate_threshold, elapsed_ms(t0))
     }
@@ -325,8 +354,8 @@ impl DecisionRuntime {
         }
         self.unload();
         let loaded: Box<dyn DecisionBackend> = match kind {
-            DecisionModelKind::CrossEncoder | DecisionModelKind::CustomCrossEncoder => {
-                Box::new(CrossEncoderAdapter::load(model_id, model_dir)?)
+            DecisionModelKind::MaskedLm | DecisionModelKind::CustomMaskedLm => {
+                Box::new(MaskedLmAdapter::load(model_id, model_dir)?)
             }
         };
         self.backend = Some(loaded);
@@ -619,10 +648,10 @@ fn apply_fused_tier_to_issue(
     }
 }
 
-struct EncodedSequence {
+struct EncodedMlmSequence {
     input_ids: Vec<i64>,
     attention_mask: Vec<i64>,
-    token_type_ids: Vec<i64>,
+    mask_positions: Vec<usize>,
     seq_len: usize,
 }
 
@@ -673,6 +702,10 @@ fn init_ort_env() -> Result<ort::environment::Environment, DecisionError> {
     Ok(env)
 }
 
+fn default_intra_threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 4))
+}
+
 fn build_onnx_session(model_path: &Path) -> Result<Session, DecisionError> {
     if !model_path.is_file() {
         return Err(DecisionError::ModelMissing(
@@ -684,7 +717,7 @@ fn build_onnx_session(model_path: &Path) -> Result<Session, DecisionError> {
         .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?
-        .with_intra_threads(1)
+        .with_intra_threads(default_intra_threads())
         .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?
         .commit_from_file(model_path)
         .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))
@@ -697,18 +730,40 @@ fn load_tokenizer(path: &Path) -> Result<Tokenizer, DecisionError> {
     Tokenizer::from_file(path).map_err(|err| DecisionError::TokenizerLoad(err.to_string()))
 }
 
-fn encode_pair_truncated(
-    tokenizer: &Tokenizer,
-    text_a: &str,
-    text_b: &str,
-    max_tokens: usize,
-) -> Result<EncodedSequence, DecisionError> {
+fn tokenize_candidate(tokenizer: &Tokenizer, label: &str) -> Result<Vec<u32>, DecisionError> {
+    let cleaned = label.trim().to_ascii_lowercase();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
     let encoding = tokenizer
-        .encode((text_a, text_b), true)
+        .encode(cleaned.as_str(), false)
+        .map_err(|err| DecisionError::TokenizerEncode(err.to_string()))?;
+    Ok(encoding.get_ids().to_vec())
+}
+
+fn expand_mask_slots(state: &str, k: usize) -> String {
+    if k <= 1 {
+        return state.to_string();
+    }
+    let repeated = vec![MASK_TOKEN; k].join(" ");
+    if state.contains(MASK_TOKEN) {
+        state.replacen(MASK_TOKEN, &repeated, 1)
+    } else {
+        format!("{state} {repeated}")
+    }
+}
+
+fn encode_mlm_truncated(
+    tokenizer: &Tokenizer,
+    text: &str,
+    mask_token_id: u32,
+    max_tokens: usize,
+) -> Result<EncodedMlmSequence, DecisionError> {
+    let encoding = tokenizer
+        .encode(text, true)
         .map_err(|err| DecisionError::TokenizerEncode(err.to_string()))?;
     let ids = encoding.get_ids();
     let mask = encoding.get_attention_mask();
-    let types = encoding.get_type_ids();
     let seq_len = ids.len().min(max_tokens).max(1);
 
     let input_ids: Vec<i64> = if ids.is_empty() {
@@ -721,58 +776,100 @@ fn encode_pair_truncated(
     } else {
         mask.iter().take(seq_len).map(|&m| i64::from(m)).collect()
     };
-    let token_type_ids: Vec<i64> = if types.is_empty() {
-        vec![0; seq_len]
-    } else {
-        types.iter().take(seq_len).map(|&t| i64::from(t)).collect()
-    };
+    let mask_positions: Vec<usize> = ids
+        .iter()
+        .take(seq_len)
+        .enumerate()
+        .filter_map(|(idx, &id)| (id == mask_token_id).then_some(idx))
+        .collect();
 
-    Ok(EncodedSequence {
+    Ok(EncodedMlmSequence {
         input_ids,
         attention_mask,
-        token_type_ids,
+        mask_positions,
         seq_len,
     })
 }
 
-fn run_sequence_session(
-    session: &mut Session,
-    encoded: EncodedSequence,
-) -> Result<Vec<f32>, DecisionError> {
-    let expects_token_types = session
-        .inputs()
-        .iter()
-        .any(|input| input.name() == "token_type_ids");
+impl MaskedLmAdapter {
+    fn score_masked_positions(
+        &self,
+        session: &mut Session,
+        masked_text: &str,
+        expected_masks: usize,
+    ) -> Result<Vec<Vec<f32>>, DecisionError> {
+        let encoded = encode_mlm_truncated(
+            &self.tokenizer,
+            masked_text,
+            self.mask_token_id,
+            self.max_tokens,
+        )?;
+        if encoded.mask_positions.len() < expected_masks {
+            return Ok(Vec::new());
+        }
 
-    let shape = [1usize, encoded.seq_len];
-    let ids_tensor = Tensor::from_array((shape, encoded.input_ids))
-        .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?;
-    let mask_tensor = Tensor::from_array((shape, encoded.attention_mask))
-        .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?;
-
-    let outputs = if expects_token_types {
-        let type_tensor = Tensor::from_array((shape, encoded.token_type_ids))
+        let shape = [1usize, encoded.seq_len];
+        let ids_tensor = Tensor::from_array((shape, encoded.input_ids))
             .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?;
-        session
-            .run(ort::inputs![
-                "input_ids" => ids_tensor,
-                "attention_mask" => mask_tensor,
-                "token_type_ids" => type_tensor,
-            ])
-            .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?
-    } else {
-        session
-            .run(ort::inputs![
-                "input_ids" => ids_tensor,
-                "attention_mask" => mask_tensor,
-            ])
-            .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?
-    };
+        let mask_tensor = Tensor::from_array((shape, encoded.attention_mask))
+            .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?;
 
-    let (_, raw) = outputs[0]
-        .try_extract_tensor::<f32>()
-        .map_err(|err| DecisionError::InvalidOutput(err.to_string()))?;
-    Ok(raw.to_vec())
+        let outputs = session
+            .run(ort::inputs![
+                "input_ids" => ids_tensor,
+                "attention_mask" => mask_tensor,
+            ])
+            .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?;
+
+        let (out_shape, raw) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|err| DecisionError::InvalidOutput(err.to_string()))?;
+        let dims: &[i64] = out_shape;
+        if dims.len() != 3 || dims[1] <= 0 || dims[2] <= 0 {
+            return Err(DecisionError::InvalidOutput(format!(
+                "expected [1, seq_len, vocab_size] MLM logits, got shape {dims:?}"
+            )));
+        }
+        let vocab_size = usize::try_from(dims[2]).map_err(|_| {
+            DecisionError::InvalidOutput(format!("invalid vocab_size dimension: {}", dims[2]))
+        })?;
+
+        let mut dists = Vec::with_capacity(expected_masks);
+        for &pos in encoded.mask_positions.iter().take(expected_masks) {
+            let start = pos.saturating_mul(vocab_size);
+            let end = start.saturating_add(vocab_size);
+            let slice = raw.get(start..end).ok_or_else(|| {
+                DecisionError::InvalidOutput(format!(
+                    "mask position {pos} out of bounds for MLM output len {}",
+                    raw.len()
+                ))
+            })?;
+            dists.push(log_softmax_slice(slice));
+        }
+        Ok(dists)
+    }
+}
+
+fn log_softmax_slice(logits: &[f32]) -> Vec<f32> {
+    let max_val = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let sum_exp: f64 = logits.iter().map(|&x| f64::from(x - max_val).exp()).sum();
+    let log_z = max_val + (sum_exp.max(1e-30).ln() as f32);
+    logits.iter().map(|&x| x - log_z).collect()
+}
+
+fn mean_subword_log_prob(pos_dists: &[Vec<f32>], subwords: &[u32]) -> f32 {
+    if pos_dists.len() < subwords.len() || subwords.is_empty() {
+        return OOV_FALLBACK_LOG_PROB;
+    }
+    let mut total = 0.0f32;
+    for (dist, &tok_id) in pos_dists.iter().zip(subwords.iter()) {
+        let lp = dist
+            .get(tok_id as usize)
+            .copied()
+            .unwrap_or(OOV_FALLBACK_LOG_PROB);
+        total += lp;
+    }
+    total / (subwords.len() as f32)
 }
 
 fn validate_request(req: &DecisionRequest) -> Result<(), DecisionError> {
@@ -788,38 +885,6 @@ fn validate_request(req: &DecisionRequest) -> Result<(), DecisionError> {
         )));
     }
     Ok(())
-}
-
-fn format_cross_encoder_pair(req: &DecisionRequest, option: &DecisionOption) -> (String, String) {
-    let kind = match req.kind {
-        DecisionKind::Choice => "choice",
-        DecisionKind::Noul => "noul",
-    };
-    let opt = format_option_text(option);
-    (
-        format!("[{kind}] option: {opt} || question: {}", req.question),
-        req.state.clone(),
-    )
-}
-
-fn format_option_text(option: &DecisionOption) -> String {
-    match &option.description {
-        Some(desc) if !desc.trim().is_empty() => format!("{} — {}", option.label, desc.trim()),
-        _ => option.label.clone(),
-    }
-}
-
-fn extract_scalar_logit(raw: &[f32]) -> Result<f32, DecisionError> {
-    if raw.is_empty() {
-        return Err(DecisionError::InvalidOutput(
-            "model returned empty output tensor".to_string(),
-        ));
-    }
-    if raw.len() == 2 {
-        // Binary classification heads emit [neg_logit, pos_logit].
-        return Ok(raw[1] - raw[0]);
-    }
-    Ok(raw[0])
 }
 
 fn softmax_with_temperature(logits: &[f32], temperature: f32) -> Vec<f32> {
@@ -877,19 +942,20 @@ fn finalize_decision(
 }
 
 fn build_code_vs_prose_request(block_text: &str, threshold: f32) -> DecisionRequest {
+    let excerpt: String = block_text.trim().chars().take(320).collect();
     DecisionRequest {
-        state: block_text.to_string(),
+        state: format!("This snippet is {MASK_TOKEN}: {excerpt}"),
         question: "Should this paragraph be proofread as natural prose or skipped as source code?"
             .to_string(),
         options: vec![
             DecisionOption {
                 id: "prose".to_string(),
-                label: "Natural prose".to_string(),
+                label: "prose".to_string(),
                 description: Some("Human-written sentences, notes, or documentation.".to_string()),
             },
             DecisionOption {
                 id: "code".to_string(),
-                label: "Source code".to_string(),
+                label: "code".to_string(),
                 description: Some(
                     "Programming syntax, shell commands, logs, JSON, or config.".to_string(),
                 ),
@@ -922,11 +988,11 @@ pub struct FusionParams {
 impl Default for FusionParams {
     fn default() -> Self {
         Self {
-            alpha: 0.35,
+            alpha: 0.40,
             beta: 1.0,
-            gamma_oov: 0.15,
-            gamma_in_vocab: 0.45,
-            tau_auto: 0.70,
+            gamma_oov: 2.25,
+            gamma_in_vocab: 0.85,
+            tau_auto: 0.85,
             tau_suggest: 0.35,
         }
     }
@@ -1048,36 +1114,34 @@ fn build_pill_rerank_request(
     let rel_start = issue.start_byte.saturating_sub(sent_start);
     let rel_end = issue.end_byte.saturating_sub(sent_start);
     let raw_slice = text.get(sent_start..sent_end).unwrap_or("");
+    let masked_sentence = if rel_start <= rel_end
+        && rel_end <= raw_slice.len()
+        && raw_slice.is_char_boundary(rel_start)
+        && raw_slice.is_char_boundary(rel_end)
+    {
+        let mut s = String::with_capacity(raw_slice.len() + MASK_TOKEN.len());
+        s.push_str(&raw_slice[..rel_start]);
+        s.push_str(MASK_TOKEN);
+        s.push_str(&raw_slice[rel_end..]);
+        s.trim().to_string()
+    } else {
+        format!("{sentence} {MASK_TOKEN}")
+    };
+
     let mut options: Vec<DecisionOption> = issue
         .alternatives
         .iter()
         .take(MAX_RANKED_ALTERNATIVES)
         .enumerate()
         .map(|(idx, alt)| {
-            let candidate_sentence = if rel_start <= rel_end
-                && rel_end <= raw_slice.len()
-                && raw_slice.is_char_boundary(rel_start)
-                && raw_slice.is_char_boundary(rel_end)
-            {
-                let mut s = String::with_capacity(raw_slice.len() + alt.len());
-                s.push_str(&raw_slice[..rel_start]);
-                s.push_str(alt);
-                s.push_str(&raw_slice[rel_end..]);
-                s.trim().to_string()
-            } else {
-                format!("Replace '{}' with '{}'", issue.original, alt)
-            };
             let description = glosses
                 .and_then(|map| map.get(&alt.to_ascii_lowercase()))
                 .filter(|g| !g.is_empty())
-                .map_or_else(
-                    || candidate_sentence.clone(),
-                    |gloss| format!("{candidate_sentence} | {alt} {gloss}"),
-                );
+                .cloned();
             DecisionOption {
                 id: format!("alt_{idx}"),
                 label: alt.clone(),
-                description: Some(description),
+                description,
             }
         })
         .collect();
@@ -1089,24 +1153,16 @@ fn build_pill_rerank_request(
         let orig_desc = glosses
             .and_then(|map| map.get(&issue.original.to_ascii_lowercase()))
             .filter(|g| !g.is_empty())
-            .map_or_else(
-                || format!("Keep '{}' unchanged: {sentence}", issue.original),
-                |gloss| {
-                    format!(
-                        "Keep '{}' unchanged: {sentence} | {} {gloss}",
-                        issue.original, issue.original
-                    )
-                },
-            );
+            .cloned();
         options.push(DecisionOption {
             id: KEEP_ORIGINAL_OPTION_ID.to_string(),
             label: issue.original.clone(),
-            description: Some(orig_desc),
+            description: orig_desc,
         });
     }
 
     DecisionRequest {
-        state: sentence.to_string(),
+        state: masked_sentence,
         question: format!(
             "Select the best replacement for '{}' in this sentence, or keep the original word.",
             issue.original
@@ -1330,8 +1386,8 @@ mod tests {
         };
 
         let backend = MockDecisionBackend::new(&[
-            ("Natural prose", -1.5),
-            ("Source code", 2.5),
+            ("prose", -1.5),
+            ("code", 2.5),
             ("snuff", -1.0),
             ("enough", 3.5),
             ("enuff", -3.0),
@@ -1509,7 +1565,7 @@ mod tests {
         let req = build_pill_rerank_request(text, &issue, 0.70, Some(&glosses));
         assert_eq!(
             req.state,
-            "Yesterday, my colleage and I tried to accommodate an unexpected client who arrived at our separate downtown office without an appointment."
+            "Yesterday, my [MASK] and I tried to accommodate an unexpected client who arrived at our separate downtown office without an appointment."
         );
         assert_eq!(req.options.len(), 3);
         assert_eq!(req.options[2].id, KEEP_ORIGINAL_OPTION_ID);

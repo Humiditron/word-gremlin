@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    End-to-end Stage 1.5 SafeDecide-140M calibration pipeline runner (SPEC-WG-CALIB-001 / SPEC-WG-EVAL-001).
+    End-to-end Stage 1.5 DistilBERT MLM (INT8) calibration pipeline runner (SPEC-WG-CALIB-001 / SPEC-WG-EVAL-001).
 
 .DESCRIPTION
     Isolated inside calib_model_data/:
@@ -8,11 +8,11 @@
        (thinkingLevel = MINIMAL, 50% off batch rates, 50 rows/call) using calib_model_data/gen_seed.json
        and the key stored strictly in calib_model_data/.env (never reads shell environment variables),
        polling live until completion and atomically committing validated seeds + .rejects.jsonl.
-    2. Runs the live Rust export_calib_dataset binary (LexicalEngine + gate.rs + dict.db + INT8 SafeDecide-140M)
-       to drop Stage 2 quick-break items, populate exact features/glosses, and cache raw ONNX logits.
+    2. Runs the live Rust export_calib_dataset binary (LexicalEngine + gate.rs + dict.db + INT8 DistilBERT MLM)
+       to drop Stage 2 quick-break items, populate exact features/glosses, and cache raw ONNX log-probs.
        Auto-discovers onnxruntime.dll (>= 1.22.x) from calib_model_data\, .word-gremlin\backends\onnxruntime\,
        or $env:USERPROFILE\.word-gremlin\backends\onnxruntime\ so Windows System32 (1.17.1) is never loaded.
-    3. Fits SAFEDECIDE_TEMP_CHOICE and Stage 4 FusionParams via calib_model_data/calibrate_safedecide.py.
+    3. Fits MLM_TEMP_CHOICE and Stage 4 FusionParams via calib_model_data/calibrate_mlm.py.
 
 .EXAMPLE
     .\calib_model_data\run_calib.ps1 -SeedPath .\calib_model_data\seeds_raw.jsonl
@@ -49,7 +49,7 @@ if ([string]::IsNullOrWhiteSpace($AssetsDir)) {
     $AssetsDir = Join-Path $RepoRoot "assets"
 }
 if ([string]::IsNullOrWhiteSpace($ModelDir)) {
-    $ModelDir = Join-Path $RepoRoot "assets\decision_models\safedecide-140m"
+    $ModelDir = Join-Path $RepoRoot "assets\decision_models\distilbert-mlm-int8"
 }
 
 Push-Location $RepoRoot
@@ -123,15 +123,15 @@ try {
     if (-not $SkipOnnxScore -and (Test-Path (Join-Path $ModelDir "model.onnx"))) {
         $ExportArgs += @("--score-onnx", $ModelDir, "--ort-dll", $ResolvedOrtDll)
     } elseif (-not $SkipOnnxScore) {
-        Write-Warning "SafeDecide-140M model.onnx not found at $ModelDir; exporting shards without logits."
+        Write-Warning "DistilBERT MLM model.onnx not found at $ModelDir; exporting shards without logits."
     }
 
     & cargo @ExportArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     if (-not $SkipOnnxScore -and (Test-Path (Join-Path $ModelDir "model.onnx"))) {
-        Write-Host "==> Step 3: Fitting SAFEDECIDE_TEMP_CHOICE and FusionParams..." -ForegroundColor Cyan
-        & $Python (Join-Path $CalibDir "calibrate_safedecide.py") --calib-dir $OutDir
+        Write-Host "==> Step 3: Fitting MLM_TEMP_CHOICE and FusionParams..." -ForegroundColor Cyan
+        & $Python (Join-Path $CalibDir "calibrate_mlm.py") --calib-dir $OutDir
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     } else {
         Write-Host "==> Done! Exported Stage 1.5 shards to $OutDir (skipped ONNX scoring)." -ForegroundColor Green

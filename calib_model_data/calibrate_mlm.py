@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fit SafeDecide-140M temperature (T_choice) and Stage 4 FusionParams from scored calibration JSONL."""
+"""Fit DistilBERT MLM temperature (MLM_TEMP_CHOICE) and Stage 4 FusionParams from scored calibration JSONL."""
 
 __all__ = [
     "FusionConfig",
@@ -27,7 +27,7 @@ KEEP_ORIG_OOV_STAT = -1.25
 
 @dataclass(frozen=True, slots=True)
 class ScoredRecord:
-    """Single Stage 1.5 calibration item with cached SafeDecide-140M raw logits."""
+    """Single Stage 1.5 calibration item with cached DistilBERT MLM raw log-probs."""
 
     record_id: str
     split: str
@@ -57,6 +57,7 @@ class EvalMetrics:
     """Summary accuracy, calibration, and safety metrics on a scored split."""
 
     count: int
+    raw_mlm_top1: float
     top1_acc: float
     auto_precision: float
     auto_coverage: float
@@ -161,17 +162,17 @@ def _compute_nll_and_ece(
 
 
 def calibrate_temperature(train_records: list[ScoredRecord]) -> float:
-    """Fit scalar softmax temperature ``T_choice`` minimizing NLL on ``train_records``.
+    """Fit scalar softmax temperature ``MLM_TEMP_CHOICE`` minimizing NLL on ``train_records``.
 
     Args:
         train_records: Scored training split records.
 
     Returns:
-        Optimal scalar temperature in ``[0.25, 4.0]``.
+        Optimal scalar temperature in ``[0.25, 8.0]``.
     """
     result = minimize_scalar(
         lambda t: _compute_nll_and_ece(train_records, float(t))[0],
-        bounds=(0.25, 4.0),
+        bounds=(0.25, 8.0),
         method="bounded",
     )
     return float(result.x)
@@ -193,9 +194,10 @@ def evaluate_fusion(
         Aggregated ``EvalMetrics``.
     """
     if not records:
-        return EvalMetrics(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        return EvalMetrics(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
     nll, ece = _compute_nll_and_ece(records, temperature)
+    raw_mlm_hits = 0
     top1_hits = 0
     auto_total = 0
     auto_hits = 0
@@ -203,6 +205,8 @@ def evaluate_fusion(
     keep_false_auto = 0
 
     for rec in records:
+        if int(np.argmax(rec.raw_logits)) == rec.gold_index:
+            raw_mlm_hits += 1
         p_ai = np.clip(_softmax(rec.raw_logits, temperature), 1e-6, 1.0)
         gamma = cfg.gamma_oov if rec.is_oov_spelling else cfg.gamma_in_vocab
         penalties = np.asarray(
@@ -231,6 +235,7 @@ def evaluate_fusion(
 
     return EvalMetrics(
         count=len(records),
+        raw_mlm_top1=raw_mlm_hits / len(records),
         top1_acc=top1_hits / len(records),
         auto_precision=(auto_hits / auto_total) if auto_total else 1.0,
         auto_coverage=auto_total / len(records),
@@ -259,31 +264,43 @@ def sweep_fusion_params(
     best_cfg = FusionConfig(0.35, 1.0, 0.15, 0.45, 0.70, 0.35)
     best_metrics = evaluate_fusion(records, temperature, best_cfg)
     best_score = -1.0
+    fallback_cfg = best_cfg
+    fallback_metrics = best_metrics
+    found_feasible = False
 
-    for alpha in (0.15, 0.25, 0.35, 0.50, 0.65):
-        for gamma_oov in (0.05, 0.15, 0.25, 0.35):
-            for gamma_in in (0.30, 0.45, 0.65, 0.85):
-                for tau_auto in (0.65, 0.70, 0.75, 0.80, 0.85):
+    for alpha in (0.10, 0.25, 0.40, 0.60):
+        for gamma_oov in (0.15, 0.35, 0.60, 1.00, 1.50, 2.25, 3.00):
+            for gamma_in in (0.45, 0.85, 1.25, 1.75, 2.50, 3.50):
+                for tau_auto in (0.70, 0.75, 0.80, 0.85, 0.90, 0.95):
                     cfg = FusionConfig(alpha, 1.0, gamma_oov, gamma_in, tau_auto, 0.35)
                     m = evaluate_fusion(records, temperature, cfg)
+                    if m.keep_fpr < fallback_metrics.keep_fpr or (
+                        m.keep_fpr == fallback_metrics.keep_fpr
+                        and m.top1_acc > fallback_metrics.top1_acc
+                    ):
+                        fallback_cfg = cfg
+                        fallback_metrics = m
                     if m.keep_fpr > max_keep_fpr:
                         continue
+                    found_feasible = True
                     score = (
-                        0.60 * m.top1_acc
+                        0.55 * m.top1_acc
                         + 0.25 * m.auto_precision
-                        + 0.15 * m.auto_coverage
+                        + 0.20 * m.auto_coverage
                     )
                     if score > best_score:
                         best_score = score
                         best_cfg = cfg
                         best_metrics = m
 
+    if not found_feasible:
+        return fallback_cfg, fallback_metrics
     return best_cfg, best_metrics
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Fit SafeDecide-140M temperature and Stage 4 FusionParams."
+        description="Fit DistilBERT MLM temperature and Stage 4 FusionParams."
     )
     parser.add_argument(
         "--calib-dir",
@@ -301,7 +318,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point for fitting SafeDecide-140M calibration parameters.
+    """CLI entry point for fitting DistilBERT MLM calibration parameters.
 
     Args:
         argv: Optional CLI argument list.
@@ -320,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     eval_split = val if val else train
-    before_nll, before_ece = _compute_nll_and_ece(eval_split, 1.1134612)
+    before_nll, before_ece = _compute_nll_and_ece(eval_split, 1.0)
     t_opt = calibrate_temperature(train)
     after_nll, after_ece = _compute_nll_and_ece(eval_split, t_opt)
 
@@ -333,19 +350,21 @@ def main(argv: list[str] | None = None) -> int:
         f"Loaded scored records: train={len(train)}, val={len(val)}, test={len(test)}"
     )
     print(
-        f"Temperature: old=1.1134612 (NLL={before_nll:.4f}, ECE={before_ece:.4f}) "
+        f"Temperature: old=1.000000 (NLL={before_nll:.4f}, ECE={before_ece:.4f}) "
         f"-> fitted={t_opt:.6f} (NLL={after_nll:.4f}, ECE={after_ece:.4f})"
     )
     print(
-        f"Val  metrics: Top1={val_m.top1_acc:.3f}, AutoPrec={val_m.auto_precision:.3f}, "
-        f"AutoCov={val_m.auto_coverage:.3f}, KeepFPR={val_m.keep_fpr:.4f}"
+        f"Val  metrics: RawMLM={val_m.raw_mlm_top1:.3f}, FusedTop1={val_m.top1_acc:.3f}, "
+        f"AutoPrec={val_m.auto_precision:.3f}, AutoCov={val_m.auto_coverage:.3f}, "
+        f"KeepFPR={val_m.keep_fpr:.4f}"
     )
     print(
-        f"Test metrics: Top1={test_m.top1_acc:.3f}, AutoPrec={test_m.auto_precision:.3f}, "
-        f"AutoCov={test_m.auto_coverage:.3f}, KeepFPR={test_m.keep_fpr:.4f}"
+        f"Test metrics: RawMLM={test_m.raw_mlm_top1:.3f}, FusedTop1={test_m.top1_acc:.3f}, "
+        f"AutoPrec={test_m.auto_precision:.3f}, AutoCov={test_m.auto_coverage:.3f}, "
+        f"KeepFPR={test_m.keep_fpr:.4f}"
     )
     print("\n--- Paste into crates/gremlin-app/src/proofread/decision.rs ---")
-    print(f"const SAFEDECIDE_TEMP_CHOICE: f32 = {t_opt:.7f};")
+    print(f"const MLM_TEMP_CHOICE: f32 = {t_opt:.7f};")
     print("FusionParams {")
     print(f"    alpha: {best_cfg.alpha:.2f},")
     print(f"    beta: {best_cfg.beta:.2f},")

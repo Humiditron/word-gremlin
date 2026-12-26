@@ -130,7 +130,7 @@ All runtime defaults live in [`config.default.json`](../config.default.json) and
 | `hotkey` / `accept_hotkey` | `CommandOrControl+Shift+Space` / `...+A` | Tauri accelerator string | Global hotkeys to toggle Chat and accept a Diff Bubble fix. |
 | `proofread.hotkey` / `auto_escalate_chars` | `CommandOrControl+Shift+P` / `250` | Accelerator / Char count | Opens Proofread Studio and sets the clipboard length threshold for automatic escalation. |
 | `proofread.phonetic_enabled` | `true` | `true` / `false` | Enables Double-Metaphone (`phonetic.fst`) candidate generation alongside `lexicon.fst`. |
-| `proofread.smart_ranking.enabled` | `false` | `true` / `false` (`model_id: "safedecide-140m"`) | Opt-in Stage 3 glossed ONNX context ranking (`automate_threshold: 0.70`; retains `0 B` RAM when `false`). |
+| `proofread.smart_ranking.enabled` | `false` | `true` / `false` (`model_id: "distilbert-mlm-int8"`) | Opt-in Stage 3 glossed ONNX context ranking (`automate_threshold: 0.70`; retains `0 B` RAM when `false`). |
 | `clipboard_watch` | `true` | `true` / `false` | Enables or pauses passive `Ctrl+C` Tier 1/2 spell and grammar inspection. |
 | `auto_paste_on_accept` | `false` | `true` / `false` | Automatically sends `Ctrl+V` after restoring focus when accepting a fix. |
 | `llm.provider` | `"openrouter"` | `"local"`, `"openrouter"`, `"agnes"`, `"gemini"` | Routes Chat & Proofread Deep Pass requests to local `llama-server` or an OpenAI-compatible remote API. |
@@ -186,7 +186,7 @@ All runtime defaults live in [`config.default.json`](../config.default.json) and
 | `error: linker 'link.exe' not found` | Missing Windows C++ linker | Open Visual Studio Installer and install **Desktop development with C++**. |
 | `'cargo' is not recognized` | `PATH` not refreshed after `rustup` install | Close and reopen PowerShell after running `rustup-init.exe`. |
 | Diff Bubble never triggers / `dict.db` or `phonetic.fst` missing | Dictionary/FST indexes not built yet (or copied text is code/URL) | Run `python scripts/app_scripts/build_dict_db.py --out-dir assets`. Remember URLs, file paths, JSON, and code snippets are intentionally ignored. |
-| Stage 3 Smart Ranking is inactive | `proofread.smart_ranking.enabled` defaults to `false` (`0 B` retained) | Open **Settings → Proofread**, enable Smart Ranking, and download `safedecide-140m` on demand. |
+| Stage 3 Smart Ranking is inactive | `proofread.smart_ranking.enabled` defaults to `false` (`0 B` retained) | Open **Settings → Proofread**, enable Smart Ranking, and download `distilbert-mlm-int8` on demand. |
 | Unsaved Proofread Studio edits after an unexpected close | Session `.wgb` atomic backup remains on disk | Relaunch Word Gremlin (`poll_wgb_on_startup: true`) to recover the staged `.wgb` draft automatically. |
 | First `cargo` build takes 5–10 minutes | Compiling `harper-core` and `ptts` with optimizations | Normal on the first run; Cargo caches compiled artifacts in `target/` for future builds. |
 | `npm run build` fails with `Cannot find module` | `node_modules/` missing or out of date | Run `npm install` again in the repository root. |

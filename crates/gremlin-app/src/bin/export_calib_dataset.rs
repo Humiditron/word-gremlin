@@ -13,7 +13,7 @@
 //! `gold_word`, `expected_auth_tier`) through Word Gremlin's live Stage 1
 //! [`lexical::LexicalEngine`] and Stage 2 [`gate::evaluate_early_exit`] to emit
 //! `SPEC-WG-CALIB-001` `train_calib.jsonl`, `val_calib.jsonl`, and `test_calib.jsonl`
-//! shards, optionally caching raw INT8 `safedecide-140m` logits via ONNX Runtime.
+//! shards, optionally caching raw INT8 `distilbert-mlm-int8` log-probs via ONNX Runtime.
 
 use std::collections::HashMap;
 use std::env;
@@ -52,7 +52,12 @@ use crate::lexical::{CandidateFeatures, LexicalEngine};
 
 const SCHEMA_VERSION: u8 = 1;
 const MAX_RANKED_ALTS: usize = 5;
-const CROSS_ENCODER_MAX_TOKENS: usize = 512;
+const MLM_MAX_TOKENS: usize = 512;
+const MASK_TOKEN: &str = "[MASK]";
+const DEFAULT_MASK_TOKEN_ID: u32 = 103;
+const DEFAULT_UNK_TOKEN_ID: u32 = 100;
+const MAX_CANDIDATE_SUBWORDS: usize = 6;
+const OOV_FALLBACK_LOG_PROB: f32 = -18.0;
 const KEEP_ORIGINAL_OPTION_ID: &str = "keep_original";
 
 struct CliArgs {
@@ -115,6 +120,8 @@ struct CalibRecord {
 struct OnnxScorer {
     session: Session,
     tokenizer: Tokenizer,
+    mask_token_id: u32,
+    unk_token_id: u32,
 }
 
 #[derive(Default)]
@@ -171,7 +178,7 @@ fn next_arg(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<Strin
 fn print_usage() {
     eprintln!(
         "Usage: export_calib_dataset --seeds <seeds.json|jsonl> [--assets-dir assets] \
-         [--out-dir work/calib/shards] [--score-onnx assets/decision_models/safedecide-140m] \
+         [--out-dir calib_model_data/shards] [--score-onnx assets/decision_models/distilbert-mlm-int8] \
          [--ort-dll <path/to/onnxruntime.dll>]"
     );
 }
@@ -216,48 +223,46 @@ fn char_to_byte(text: &str, char_idx: usize) -> usize {
         .map_or(text.len(), |(b, _)| b)
 }
 
-fn build_prompts(rec: &CalibRecord) -> Vec<(String, String, String)> {
-    let raw = rec.sentence.as_bytes();
-    let trimmed = rec.sentence.trim();
-    let question = format!(
-        "Select the best replacement for '{}' in this sentence, or keep the original word.",
-        rec.original
-    );
-    let mut prompts = Vec::with_capacity(rec.candidates.len() + 1);
+fn build_masked_slate(rec: &CalibRecord) -> (String, Vec<(String, String)>) {
+    let mut masked = String::with_capacity(rec.sentence.len() + MASK_TOKEN.len());
+    masked.push_str(&rec.sentence[..rec.start_byte]);
+    masked.push_str(MASK_TOKEN);
+    masked.push_str(&rec.sentence[rec.end_byte..]);
+    let masked_sentence = masked.trim().to_string();
 
+    let mut options = Vec::with_capacity(rec.candidates.len() + 1);
     for (idx, cand) in rec.candidates.iter().take(MAX_RANKED_ALTS).enumerate() {
-        let mut cand_sent = String::with_capacity(rec.sentence.len() + cand.word.len());
-        cand_sent.push_str(&rec.sentence[..rec.start_byte]);
-        cand_sent.push_str(&cand.word);
-        cand_sent.push_str(&rec.sentence[rec.end_byte..]);
-        let cs = cand_sent.trim();
-        let desc = match cand.gloss.as_deref().map(str::trim) {
-            Some(g) if !g.is_empty() => format!("{cs} | {} {g}", cand.word),
-            _ => cs.to_string(),
-        };
-        let text_a = format!("[choice] option: {} — {desc} || question: {question}", cand.word);
-        prompts.push((format!("alt_{idx}"), text_a, trimmed.to_string()));
+        options.push((format!("alt_{idx}"), cand.word.clone()));
     }
 
     let has_orig = rec
         .candidates
         .iter()
         .any(|c| c.word.eq_ignore_ascii_case(&rec.original));
-    if !has_orig && !raw.is_empty() {
-        let desc = match rec.original_gloss.as_deref().map(str::trim) {
-            Some(g) if !g.is_empty() => {
-                format!(
-                    "Keep '{}' unchanged: {trimmed} | {} {g}",
-                    rec.original, rec.original
-                )
-            }
-            _ => format!("Keep '{}' unchanged: {trimmed}", rec.original),
-        };
-        let text_a = format!("[choice] option: {} — {desc} || question: {question}", rec.original);
-        prompts.push((KEEP_ORIGINAL_OPTION_ID.to_string(), text_a, trimmed.to_string()));
+    if !has_orig && !rec.original.trim().is_empty() {
+        options.push((KEEP_ORIGINAL_OPTION_ID.to_string(), rec.original.clone()));
     }
 
-    prompts
+    (masked_sentence, options)
+}
+
+fn expand_mask_slots(masked_sentence: &str, k: usize) -> String {
+    if k <= 1 {
+        return masked_sentence.to_string();
+    }
+    let repeated = vec![MASK_TOKEN; k].join(" ");
+    if masked_sentence.contains(MASK_TOKEN) {
+        masked_sentence.replacen(MASK_TOKEN, &repeated, 1)
+    } else {
+        format!("{masked_sentence} {repeated}")
+    }
+}
+
+fn log_softmax_slice(logits: &[f32]) -> Vec<f32> {
+    let max_val = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let sum_exp: f64 = logits.iter().map(|&x| f64::from(x - max_val).exp()).sum();
+    let log_z = max_val + (sum_exp.max(1e-30).ln() as f32);
+    logits.iter().map(|&x| x - log_z).collect()
 }
 
 impl OnnxScorer {
@@ -273,82 +278,143 @@ impl OnnxScorer {
                 .build()
                 .map_err(|e| format!("ort env build failed: {e}"))?,
         };
+        let intra_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 4));
         let session = Session::builder(&env)
             .map_err(|e| e.to_string())?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| e.to_string())?
-            .with_intra_threads(1)
+            .with_intra_threads(intra_threads)
             .map_err(|e| e.to_string())?
             .commit_from_file(model_dir.join("model.onnx"))
             .map_err(|e| format!("Failed loading model.onnx: {e}"))?;
         let tokenizer = Tokenizer::from_file(model_dir.join("tokenizer.json"))
             .map_err(|e| format!("Failed loading tokenizer.json: {e}"))?;
-        Ok(Self { session, tokenizer })
+        let mask_token_id = tokenizer
+            .token_to_id(MASK_TOKEN)
+            .unwrap_or(DEFAULT_MASK_TOKEN_ID);
+        let unk_token_id = tokenizer
+            .token_to_id("[UNK]")
+            .unwrap_or(DEFAULT_UNK_TOKEN_ID);
+        Ok(Self {
+            session,
+            tokenizer,
+            mask_token_id,
+            unk_token_id,
+        })
     }
 
-    fn score_prompts(&mut self, prompts: &[(String, String, String)]) -> Result<Vec<f32>, String> {
-        let expects_types = self
-            .session
-            .inputs()
+    fn score_masked_positions(&mut self, text: &str, k: usize) -> Result<Vec<Vec<f32>>, String> {
+        let enc = self
+            .tokenizer
+            .encode(text, true)
+            .map_err(|e| e.to_string())?;
+        let len = enc.get_ids().len().clamp(1, MLM_MAX_TOKENS);
+        let mask_positions: Vec<usize> = enc
+            .get_ids()
             .iter()
-            .any(|i| i.name() == "token_type_ids");
-        let mut logits = Vec::with_capacity(prompts.len());
+            .take(len)
+            .enumerate()
+            .filter_map(|(idx, &id)| (id == self.mask_token_id).then_some(idx))
+            .collect();
+        if mask_positions.len() < k {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<i64> = enc
+            .get_ids()
+            .iter()
+            .take(len)
+            .map(|&x| i64::from(x))
+            .collect();
+        let mask: Vec<i64> = enc
+            .get_attention_mask()
+            .iter()
+            .take(len)
+            .map(|&x| i64::from(x))
+            .collect();
+        let shape = [1usize, len];
+        let ids_t = Tensor::from_array((shape, ids)).map_err(|e| e.to_string())?;
+        let mask_t = Tensor::from_array((shape, mask)).map_err(|e| e.to_string())?;
 
-        for (_id, text_a, text_b) in prompts {
-            let enc = self
-                .tokenizer
-                .encode((text_a.as_str(), text_b.as_str()), true)
-                .map_err(|e| e.to_string())?;
-            let len = enc.get_ids().len().clamp(1, CROSS_ENCODER_MAX_TOKENS);
-            let ids: Vec<i64> = enc
-                .get_ids()
-                .iter()
-                .take(len)
-                .map(|&x| i64::from(x))
-                .collect();
-            let mask: Vec<i64> = enc
-                .get_attention_mask()
-                .iter()
-                .take(len)
-                .map(|&x| i64::from(x))
-                .collect();
-            let shape = [1usize, len];
-            let ids_t = Tensor::from_array((shape, ids)).map_err(|e| e.to_string())?;
-            let mask_t = Tensor::from_array((shape, mask)).map_err(|e| e.to_string())?;
+        let outputs = self
+            .session
+            .run(ort::inputs!["input_ids" => ids_t, "attention_mask" => mask_t])
+            .map_err(|e| e.to_string())?;
+        let (out_shape, raw) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| e.to_string())?;
+        let dims: &[i64] = out_shape;
+        if dims.len() != 3 || dims[1] <= 0 || dims[2] <= 0 {
+            return Err(format!(
+                "Expected [1, seq_len, vocab] MLM output, got {dims:?}"
+            ));
+        }
+        let vocab_size = usize::try_from(dims[2]).map_err(|_| "invalid vocab_size".to_string())?;
+        let mut dists = Vec::with_capacity(k);
+        for &pos in mask_positions.iter().take(k) {
+            let start = pos.saturating_mul(vocab_size);
+            let end = start.saturating_add(vocab_size);
+            let slice = raw
+                .get(start..end)
+                .ok_or_else(|| format!("mask pos {pos} out of bounds"))?;
+            dists.push(log_softmax_slice(slice));
+        }
+        Ok(dists)
+    }
 
-            let outputs = if expects_types {
-                let types: Vec<i64> = enc
-                    .get_type_ids()
-                    .iter()
-                    .take(len)
-                    .map(|&x| i64::from(x))
-                    .collect();
-                let types_t = Tensor::from_array((shape, types)).map_err(|e| e.to_string())?;
-                self.session
-                    .run(ort::inputs![
-                        "input_ids" => ids_t,
-                        "attention_mask" => mask_t,
-                        "token_type_ids" => types_t,
-                    ])
-                    .map_err(|e| e.to_string())?
+    fn score_slate(
+        &mut self,
+        masked_sentence: &str,
+        options: &[(String, String)],
+    ) -> Result<Vec<f32>, String> {
+        let mut log_probs_by_k: HashMap<usize, Vec<Vec<f32>>> = HashMap::new();
+        let mut logits = Vec::with_capacity(options.len());
+
+        for (_id, word) in options {
+            let cleaned = word.trim().to_ascii_lowercase();
+            let subwords = if cleaned.is_empty() {
+                Vec::new()
             } else {
-                self.session
-                    .run(ort::inputs!["input_ids" => ids_t, "attention_mask" => mask_t])
+                self.tokenizer
+                    .encode(cleaned.as_str(), false)
                     .map_err(|e| e.to_string())?
+                    .get_ids()
+                    .to_vec()
             };
-
-            let (_, raw) = outputs[0]
-                .try_extract_tensor::<f32>()
-                .map_err(|e| e.to_string())?;
-            let logit = if raw.len() == 2 {
-                raw[1] - raw[0]
-            } else {
-                raw.first().copied().unwrap_or(0.0)
-            };
-            logits.push(logit);
+            let k = subwords.len();
+            if k == 0 || k > MAX_CANDIDATE_SUBWORDS || subwords.contains(&self.unk_token_id) {
+                logits.push(OOV_FALLBACK_LOG_PROB);
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) = log_probs_by_k.entry(k) {
+                let expanded = expand_mask_slots(masked_sentence, k);
+                let dist = self.score_masked_positions(&expanded, k)?;
+                entry.insert(dist);
+            }
+            let score = log_probs_by_k
+                .get(&k)
+                .map_or(OOV_FALLBACK_LOG_PROB, |pos_dists| {
+                    mean_subword_log_prob(pos_dists, &subwords)
+                });
+            logits.push(score);
         }
         Ok(logits)
     }
+}
+
+fn mean_subword_log_prob(pos_dists: &[Vec<f32>], subwords: &[u32]) -> f32 {
+    if pos_dists.len() < subwords.len() || subwords.is_empty() {
+        return OOV_FALLBACK_LOG_PROB;
+    }
+    let sum: f32 = pos_dists
+        .iter()
+        .zip(subwords.iter())
+        .map(|(d, &tid)| {
+            d.get(tid as usize)
+                .copied()
+                .unwrap_or(OOV_FALLBACK_LOG_PROB)
+        })
+        .sum();
+    sum / (subwords.len() as f32)
 }
 
 fn process_seed(
@@ -494,9 +560,9 @@ fn run() -> Result<(), String> {
     if let Some(model_dir) = &args.score_onnx_dir {
         let mut scorer = OnnxScorer::load(model_dir, args.ort_dll_path.as_deref())?;
         for rec in &mut admitted {
-            let prompts = build_prompts(rec);
-            let logits = scorer.score_prompts(&prompts)?;
-            rec.option_ids = Some(prompts.into_iter().map(|(id, _, _)| id).collect());
+            let (masked_sentence, options) = build_masked_slate(rec);
+            let logits = scorer.score_slate(&masked_sentence, &options)?;
+            rec.option_ids = Some(options.into_iter().map(|(id, _)| id).collect());
             rec.raw_logits = Some(logits);
         }
     }

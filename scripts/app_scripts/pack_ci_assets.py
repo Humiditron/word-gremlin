@@ -53,7 +53,7 @@ REQUIRED_TTS_FILES = (
 )
 EXCLUDED_TTS_NAMES = frozenset({"model.safetensors", GGUF_HASH_MANIFEST})
 DECISION_MODELS_DIR_NAME = "decision_models"
-DECISION_MODEL_IDS = ("safedecide-140m",)
+DECISION_MODEL_IDS = ("distilbert-mlm-int8",)
 DECISION_BUNDLE_ALLOWED_NAMES = frozenset(
     {"model.onnx", "tokenizer.json", "config.json"}
 )

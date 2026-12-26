@@ -269,8 +269,7 @@ export class ConfigDrawer {
       {
         id: "proofread",
         label: "Proofread & Ranker",
-        subtitle:
-          "Deterministic spellcheck, Smart Ranker (SafeDecide-140M), and Deep Pass options.",
+        subtitle: "Deterministic spellcheck, Smart Ranker (DistilBERT MLM), and Deep Pass options.",
         sections: () => [this.proofreadSection.details],
       },
       {
