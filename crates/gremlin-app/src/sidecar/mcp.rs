@@ -5,6 +5,7 @@
 ||  Abstract:   Persistent stdio MCP client & pool. ||
 ||  Date:       12/11/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

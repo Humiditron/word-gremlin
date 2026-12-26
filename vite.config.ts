@@ -5,6 +5,7 @@
 ||  Abstract:   Vite 8 multi-entry build config.    ||
 ||  Date:       12/26/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

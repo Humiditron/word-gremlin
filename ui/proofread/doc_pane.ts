@@ -5,6 +5,7 @@
 ||  Abstract:   Proofread document editor pane.     ||
 ||  Date:       12/26/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

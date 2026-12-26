@@ -5,6 +5,7 @@
 #||  Abstract:   Pack & verify .wgs skin files.    ||#
 #||  Date:       12/26/2026                        ||#
 #||  Author:     Humiditron and Gemini             ||#
+#||  License:    MIT                               ||#
 #||                                                ||#
 ######################################################
 

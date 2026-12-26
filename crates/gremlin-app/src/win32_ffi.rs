@@ -5,6 +5,7 @@
 ||  Abstract:   Centralized Win32 FFI bindings.     ||
 ||  Date:       12/21/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

@@ -5,6 +5,7 @@
 ||  Abstract:   32-slot skin-only built-in FX table.||
 ||  Date:       12/23/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

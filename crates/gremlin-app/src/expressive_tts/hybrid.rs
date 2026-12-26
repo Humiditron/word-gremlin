@@ -5,6 +5,7 @@
 ||  Abstract:   SPEC-TTS-HYBRID-001 dual-mode core. ||
 ||  Date:       12/19/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

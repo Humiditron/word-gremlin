@@ -5,6 +5,7 @@
 ||  Abstract:   Tauri Windows resource build hook.  ||
 ||  Date:       12/11/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

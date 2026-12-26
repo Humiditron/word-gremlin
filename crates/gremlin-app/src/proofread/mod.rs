@@ -5,6 +5,7 @@
 ||  Abstract:   Proofread Review subsystem facade.  ||
 ||  Date:       12/24/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

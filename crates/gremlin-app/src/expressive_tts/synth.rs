@@ -5,6 +5,7 @@
 ||  Abstract:   Flow LM synthesis & tagged streams. ||
 ||  Date:       12/19/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

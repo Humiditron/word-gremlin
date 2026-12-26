@@ -5,6 +5,7 @@
 ||  Abstract:   Stage 1.5 calibration shard builder.||
 ||  Date:       12/25/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

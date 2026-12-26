@@ -5,6 +5,7 @@
 ||  Abstract:   SPEC-DSP-ORCH-001 10-slot DSP.      ||
 ||  Date:       12/19/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

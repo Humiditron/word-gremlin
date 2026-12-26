@@ -5,6 +5,7 @@
 ||  Abstract:   Riemannian, CORAL, and Bures math.  ||
 ||  Date:       12/19/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

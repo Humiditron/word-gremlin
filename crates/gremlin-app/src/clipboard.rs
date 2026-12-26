@@ -5,6 +5,7 @@
 ||  Abstract:   Clipboard monitor & paste.          ||
 ||  Date:       12/11/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

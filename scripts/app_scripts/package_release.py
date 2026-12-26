@@ -5,6 +5,7 @@
 #||  Abstract:   Portable release zip packager.    ||#
 #||  Date:       12/26/2026                        ||#
 #||  Author:     Humiditron and Gemini             ||#
+#||  License:    MIT                               ||#
 #||                                                ||#
 ######################################################
 

@@ -5,6 +5,7 @@
 ||  Abstract:   Weather MCP settings section.       ||
 ||  Date:       12/26/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

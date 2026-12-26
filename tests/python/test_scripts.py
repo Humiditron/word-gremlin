@@ -4,6 +4,7 @@
 #||  Abstract:   Release & CI script unit tests.   ||#
 #||  Date:       12/26/2026                        ||#
 #||  Author:     Humiditron and Gemini             ||#
+#||  License:    MIT                               ||#
 #||                                                ||#
 ######################################################
 

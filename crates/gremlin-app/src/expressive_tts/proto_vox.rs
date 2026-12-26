@@ -5,6 +5,7 @@
 ||  Abstract:   SPEC-DSP-PROTO-VOX-001 voice-box.   ||
 ||  Date:       12/19/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

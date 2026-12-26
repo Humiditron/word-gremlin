@@ -5,6 +5,7 @@
 #||  Abstract:   Math frame alignment & QA tool.   ||#
 #||  Date:       12/26/2026                        ||#
 #||  Author:     Humiditron and Gemini             ||#
+#||  License:    MIT                               ||#
 #||                                                ||#
 ######################################################
 

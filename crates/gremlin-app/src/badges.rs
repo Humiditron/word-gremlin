@@ -5,6 +5,7 @@
 ||  Abstract:   Event-driven badge & radio watcher. ||
 ||  Date:       12/11/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

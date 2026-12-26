@@ -5,6 +5,7 @@
 ||  Abstract:   Hot-reloadable .wgs skin manager.   ||
 ||  Date:       12/12/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

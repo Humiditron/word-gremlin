@@ -5,6 +5,7 @@
 ||  Abstract:   Zero-copy .wgs v1 archive reader.   ||
 ||  Date:       12/12/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

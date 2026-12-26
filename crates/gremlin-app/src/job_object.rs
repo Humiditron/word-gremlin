@@ -5,6 +5,7 @@
 ||  Abstract:   Windows Job Object for daemons.     ||
 ||  Date:       12/21/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

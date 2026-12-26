@@ -5,6 +5,7 @@
 ||  Abstract:   Lexical & dictionary IPC.           ||
 ||  Date:       12/11/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

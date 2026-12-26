@@ -5,6 +5,7 @@
 ||  Abstract:   In-app TTS & LLM benchmark IPC.     ||
 ||  Date:       12/20/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

@@ -5,6 +5,7 @@
 ||  Abstract:   MET Norway weather MCP tool.        ||
 ||  Date:       12/20/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

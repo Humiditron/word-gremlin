@@ -5,6 +5,7 @@
 ||  Abstract:   FST, SQLite & Harper engine.        ||
 ||  Date:       12/12/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

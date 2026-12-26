@@ -5,6 +5,7 @@
 ||  Abstract:   Radio state and daemon IPC types.   ||
 ||  Date:       12/11/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

@@ -5,6 +5,7 @@
 ||  Abstract:   DistilBERT MLM INT8 CLI benchmark.  ||
 ||  Date:       12/26/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

@@ -5,6 +5,7 @@
 ||  Abstract:   Early-exit spelling margin gate.    ||
 ||  Date:       12/25/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

@@ -5,6 +5,7 @@
 ||  Abstract:   Tier 1.5 ONNX ranker backends.      ||
 ||  Date:       12/24/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

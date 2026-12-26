@@ -5,6 +5,7 @@
 ||  Abstract:   MCP server & tool config IPC.       ||
 ||  Date:       12/11/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

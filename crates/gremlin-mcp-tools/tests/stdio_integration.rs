@@ -5,6 +5,7 @@
 ||  Abstract:   MCP stdio integration tests.        ||
 ||  Date:       12/11/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

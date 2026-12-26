@@ -5,6 +5,7 @@
 ||  Abstract:   llama-server process runner.        ||
 ||  Date:       12/11/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

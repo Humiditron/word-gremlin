@@ -5,6 +5,7 @@
 ||  Abstract:   Full-covariance CORAL alignment.    ||
 ||  Date:       12/19/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
+||  License:    MIT                                 ||
 ||                                                  ||
 ######################################################
 */

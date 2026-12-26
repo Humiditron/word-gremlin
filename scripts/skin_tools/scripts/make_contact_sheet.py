@@ -5,6 +5,7 @@
 #||  Abstract:   Numbered video contact sheets.    ||#
 #||  Date:       12/26/2026                        ||#
 #||  Author:     Humiditron and Gemini             ||#
+#||  License:    MIT                               ||#
 #||                                                ||#
 ######################################################
 
