@@ -8,16 +8,16 @@
     "hue": 199,
     "saturation": 78,
     "value": 90,
-    "cycle_seconds": 20,
+    "cycle_seconds": 60,
     "border_glow_enabled": false,
     "border_glow_custom": false,
     "sync_theme_glow": true,
     "border_glow_hue": 199,
-    "border_glow_intensity": 100,
+    "border_glow_intensity": 45,
     "border_glow_cycle": false,
-    "border_glow_cycle_seconds": 20,
+    "border_glow_cycle_seconds": 60,
     "transparency_enabled": false,
-    "window_opacity": 85
+    "window_opacity": 95
   },
   "state_fps": {
     "fixed": 4,
@@ -142,7 +142,7 @@
     "unit": "fahrenheit"
   },
   "proofread": {
-    "auto_escalate_chars": 250,
+    "auto_escalate_words": 100,
     "hotkey": "CommandOrControl+Shift+P",
     "prose_threshold": 0.60,
     "code_threshold": 0.35,

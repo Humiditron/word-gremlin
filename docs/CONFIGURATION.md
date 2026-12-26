@@ -109,7 +109,7 @@ Default settings live in the immutable [`config.default.json`](../config.default
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `proofread.auto_escalate_chars` | `int` | `250` | Clipboard length threshold (chars) that opens the Proofread Review Dialog instead of the quick-fix bubble. |
+| `proofread.auto_escalate_words` | `int` | `100` | Clipboard word-count threshold (`> 100 words`) that opens the Proofread Review Dialog instead of the quick-fix bubble (`0` disables auto-escalation). |
 | `proofread.hotkey` | `string` | `"CommandOrControl+Shift+P"` | Global shortcut to open the Proofread Review Dialog. |
 | `proofread.prose_threshold` | `number` | `0.60` | Upper hysteresis threshold (`P_prose >= 0.60`) classifying a paragraph as prose. |
 | `proofread.code_threshold` | `number` | `0.35` | Lower hysteresis threshold (`P_prose <= 0.35`) classifying a paragraph as code/markup. |

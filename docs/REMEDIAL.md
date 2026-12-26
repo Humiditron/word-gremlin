@@ -20,7 +20,7 @@ Never touched Rust, Tauri, or a multi-language desktop build before? This workbo
 
 Think of Word Gremlin as a **three-stage editorial assistant glued together by Tauri v2**:
 
-1. **The Fast-Path Inspector (Rust — `< 15 ms`, Zero AI by Default):** Whenever you copy text (`Ctrl+C`), the Rust backend skips code/URLs and runs a four-stage spellcheck and grammar pipeline locally using memory-mapped FST indexes (`lexicon.fst` + Double-Metaphone `phonetic.fst`), QWERTY-weighted OSA edit distance, a local SQLite Wiktionary database (`dict.db` with `entries.short_gloss`), `harper-core` offline grammar (`< 10 ms`), and a Stage 2 Early-Exit Margin Gate. Short clips pop up in the **Diff Bubble** next to your mascot; long copies (`> 250 chars`) can auto-escalate into **Proofread Studio**.
+1. **The Fast-Path Inspector (Rust — `< 15 ms`, Zero AI by Default):** Whenever you copy text (`Ctrl+C`), the Rust backend skips code/URLs and runs a four-stage spellcheck and grammar pipeline locally using memory-mapped FST indexes (`lexicon.fst` + Double-Metaphone `phonetic.fst`), QWERTY-weighted OSA edit distance, a local SQLite Wiktionary database (`dict.db` with `entries.short_gloss`), `harper-core` offline grammar (`< 10 ms`), and a Stage 2 Early-Exit Margin Gate. Short clips pop up in the **Diff Bubble** next to your mascot; long copies (`> 100 words`) can auto-escalate into **Proofread Studio**.
 2. **The On-Demand Workbench, AI & MCP Bench (`Ctrl+Shift+Space` / `Ctrl+Shift+P`):** Opening **Chat** (`Ctrl+Shift+Space`) or **Proofread Studio** (`Ctrl+Shift+P`) inside the unified floating Workbench wakes up a local `llama.cpp` sidecar (`127.0.0.1:8088`, auto-unloaded after `300s` idle) or calls your chosen remote API (`openrouter`, `agnes`, or `gemini`), optionally invoking stdio **MCP** (Model Context Protocol) tools for dictionary lookups, local notes, weather, or Pandora radio, plus optional Stage 3 glossed ONNX context ranking (`0 B` retained when disabled).
 3. **The Two-Window Floating Pixel-Art Shell (`ui/` — Vanilla TypeScript + HTML5 Canvas + Vite 8):** Renders the transparent mascot overlay (`index.html`) and the unified floating Workbench (`panels.html` hosting Diff Bubble, Chat, Proofread Studio, Bench, and Settings), while Python 3.14 and PowerShell scripts (`scripts/`) build dictionaries, compile `.wgs` skin packs, sync chunked `assets-v1` bundles, and package portable releases.
 
@@ -64,7 +64,7 @@ cargo build --workspace
 Ctrl+C Copy ──► Prose/Noise Filter ──► Tier 1 (lexicon.fst + phonetic.fst + dict.db, <2ms)
                                              │
                                              ▼
-                                       Tier 2 (harper-core + Margin Gate, <10ms) ──► Diff Bubble (or Proofread >250ch)
+                                       Tier 2 (harper-core + Margin Gate, <10ms) ──► Diff Bubble (or Proofread >100w)
                                                                                            │
 Ctrl+Shift+Space / P ──► Unified Workbench (Chat · Proofread · Bench · Settings) ◄─────────┘
                               │                          │
@@ -90,7 +90,7 @@ Ctrl+Shift+Space / P ──► Unified Workbench (Chat · Proofread · Bench · 
 ### 4.1 Everyday App Controls & System Tray
 Once launched, the pixel-art mascot floats on your desktop and a **Word Gremlin** icon sits in the Windows system tray (bottom-right taskbar):
 
-- **Copy Text (`Ctrl+C`):** Inspects copied text locally in `< 15 ms` and opens the **Diff Bubble** (with inline Custom Write-In) if a typo or grammar issue is detected. URLs, file paths, JSON, and code snippets are intentionally skipped. Long copies (`> 250 chars`) can auto-escalate directly into **Proofread Studio**.
+- **Copy Text (`Ctrl+C`):** Inspects copied text locally in `< 15 ms` and opens the **Diff Bubble** (with inline Custom Write-In) if a typo or grammar issue is detected. URLs, file paths, JSON, and code snippets are intentionally skipped. Long copies (`> 100 words`) can auto-escalate directly into **Proofread Studio**.
 - **Accept Fix (`Ctrl+Shift+A` or click Accept):** Writes the corrected text to your clipboard, restores focus to your previous foreground window, and optionally pastes it (`auto_paste_on_accept`).
 - **Open / Hide Chat (`Ctrl+Shift+Space`, double-click mascot, or left-click tray icon):** Toggles the **Chat** tab in the unified Workbench for local or remote LLM chat with MCP tool traces, an optional MET Norway weather pill + 3-day hover forecast hood, and a car-stereo rotating bottom-bar Now Playing ticker when Pandora radio is active.
 - **Open Proofread Studio (`Ctrl+Shift+P`):** Opens the full document proofer (`Edit` / `Diff` / `Preview`, Triage Deck with inline Custom Write-In, Pocket TTS Read Aloud, drag-and-drop files, Save As, Apply & Save / Apply & Copy, cancellable paragraph-gated LLM Deep Pass, and `.wgb` atomic crash recovery).
@@ -128,7 +128,7 @@ All runtime defaults live in [`config.default.json`](../config.default.json) and
 | :--- | :--- | :--- | :--- |
 | `active_skin` | `"gremlin"` | `"gremlin"`, `"sourCherry"`, `"kitty"`, `"cybernetic"` | Selects the active `.wgs` mascot skin (default scales: `0.18`, `0.30`, `0.33`, `0.32`). |
 | `hotkey` / `accept_hotkey` | `CommandOrControl+Shift+Space` / `...+A` | Tauri accelerator string | Global hotkeys to toggle Chat and accept a Diff Bubble fix. |
-| `proofread.hotkey` / `auto_escalate_chars` | `CommandOrControl+Shift+P` / `250` | Accelerator / Char count | Opens Proofread Studio and sets the clipboard length threshold for automatic escalation. |
+| `proofread.hotkey` / `auto_escalate_words` | `CommandOrControl+Shift+P` / `100` | Accelerator / Word count | Opens Proofread Studio and sets the clipboard word-count threshold for automatic escalation. |
 | `proofread.phonetic_enabled` | `true` | `true` / `false` | Enables Double-Metaphone (`phonetic.fst`) candidate generation alongside `lexicon.fst`. |
 | `proofread.smart_ranking.enabled` | `false` | `true` / `false` (`model_id: "distilbert-mlm-int8"`) | Opt-in Stage 3 glossed ONNX context ranking (`automate_threshold: 0.70`; retains `0 B` RAM when `false`). |
 | `clipboard_watch` | `true` | `true` / `false` | Enables or pauses passive `Ctrl+C` Tier 1/2 spell and grammar inspection. |

@@ -89,7 +89,7 @@ export interface SmartRankingConfig {
 }
 
 export interface ProofreadConfig {
-  auto_escalate_chars: number;
+  auto_escalate_words: number;
   hotkey: string;
   prose_threshold: number;
   code_threshold: number;

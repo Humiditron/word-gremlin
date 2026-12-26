@@ -60,9 +60,9 @@ pub struct ClipboardFindingEvent {
 /// Result of inspecting a newly copied clipboard text payload.
 #[derive(Debug, Clone)]
 pub enum ClipboardPollOutcome {
-    /// Short text (`<= auto_escalate_chars`) handled by the Quick-Fix bubble.
+    /// Short text (`<= auto_escalate_words`) handled by the Quick-Fix bubble.
     Bubble(Box<LexicalReport>),
-    /// Long prose/mixed text (`> auto_escalate_chars`) escalated to the Proofread Review dialog.
+    /// Long prose/mixed text (`> auto_escalate_words`) escalated to the Proofread Review dialog.
     EscalateProofread(String),
 }
 
@@ -285,7 +285,7 @@ impl ClipboardSentinel {
     pub fn poll_once_with_escalation(
         &self,
         engine: &LexicalEngine,
-        auto_escalate_chars: usize,
+        auto_escalate_words: usize,
         grader_cfg: GraderConfig,
     ) -> Result<Option<ClipboardPollOutcome>, ClipboardError> {
         let enabled = self.enabled.lock().is_ok_and(|g| *g);
@@ -328,7 +328,7 @@ impl ClipboardSentinel {
             action
         };
 
-        if auto_escalate_chars > 0 && text.chars().count() > auto_escalate_chars {
+        if auto_escalate_words > 0 && text.split_whitespace().count() > auto_escalate_words {
             let empty_overrides = HashMap::new();
             let blocks = segment_document(
                 &text,
@@ -361,14 +361,14 @@ fn read_proofread_escalation_settings(app: &AppHandle) -> (usize, GraderConfig) 
         && let Ok(cfg) = state.config.lock()
     {
         return (
-            cfg.proofread.auto_escalate_chars,
+            cfg.proofread.auto_escalate_words,
             GraderConfig {
                 code_threshold: cfg.proofread.code_threshold,
                 prose_threshold: cfg.proofread.prose_threshold,
             },
         );
     }
-    (250, GraderConfig::default())
+    (100, GraderConfig::default())
 }
 
 fn dispatch_clipboard_outcome(app: &AppHandle, outcome: ClipboardPollOutcome) {
@@ -627,13 +627,13 @@ mod win_listener {
         if ctx.shutdown.load(Ordering::Relaxed) {
             return;
         }
-        let (escalate_chars, grader_cfg) = read_proofread_escalation_settings(&ctx.app);
+        let (escalate_words, grader_cfg) = read_proofread_escalation_settings(&ctx.app);
         let Ok(eng) = ctx.engine.lock() else {
             return;
         };
         let outcome = match ctx
             .sentinel
-            .poll_once_with_escalation(&eng, escalate_chars, grader_cfg)
+            .poll_once_with_escalation(&eng, escalate_words, grader_cfg)
         {
             Ok(Some(outcome)) => outcome,
             Ok(None) => return,
@@ -790,11 +790,11 @@ fn run_polling_clipboard_loop(
         if shutdown.load(Ordering::Relaxed) {
             break;
         }
-        let (escalate_chars, grader_cfg) = read_proofread_escalation_settings(app);
+        let (escalate_words, grader_cfg) = read_proofread_escalation_settings(app);
         let Ok(eng) = engine.lock() else {
             continue;
         };
-        let outcome_opt = match sentinel.poll_once_with_escalation(&eng, escalate_chars, grader_cfg)
+        let outcome_opt = match sentinel.poll_once_with_escalation(&eng, escalate_words, grader_cfg)
         {
             Ok(opt) => opt,
             Err(err) => {

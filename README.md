@@ -27,7 +27,7 @@ Word Gremlin runs **local-first** with zero telemetry (see [docs/ARCHITECTURE.md
    - Stage 2 Early-Exit Margin Gate bypasses neural inference on clear single-edit typos; optional Stage 3 glossed ONNX context ranking (`proofread.smart_ranking.enabled`, `0 B` retained when disabled) fuses log-space scores into 3-tier `AutoCorrect` / `Suggest` / `Retain` decisions.
 2. **Tier 2 — Offline Grammar & Proofread Studio (`Ctrl+Shift+P`):**
    - `harper-core` offline English grammar and spelling engine with a format-agnostic prose-vs-code confidence grader that skips URLs, file paths, JSON, and source code.
-   - Unified floating Workbench (`Edit` / `Diff` / `Preview`, Triage Deck with inline Custom Write-In, Pocket TTS Read Aloud, `.wgb` atomic crash recovery, clipboard auto-escalation `> 250 chars`, and cancellable paragraph-gated LLM Deep Pass).
+   - Unified floating Workbench (`Edit` / `Diff` / `Preview`, Triage Deck with inline Custom Write-In, Pocket TTS Read Aloud, `.wgb` atomic crash recovery, clipboard auto-escalation `> 100 words`, and cancellable paragraph-gated LLM Deep Pass).
 3. **Tier 3 — Lazy Local LLM or Remote Provider + Dynamic MCP Tool Calling:**
    - **Local Sidecar (`llama-server`):** Starts on demand (`127.0.0.1:8088`) and automatically unloads after `idle_unload_seconds` (default `300s`). Supports in-app installation of `vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, and `openvino` backends from `ggml-org/llama.cpp` releases (Windows primary, with Linux/macOS asset matching).
    - **Remote Providers:** OpenAI-compatible routing for `openrouter`, `agnes`, and `gemini` (Google AI Studio) with live `/v1/models` browsing and per-model parameter intelligence.

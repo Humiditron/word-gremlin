@@ -829,8 +829,8 @@ impl Default for WeatherConfig {
     }
 }
 
-fn default_auto_escalate_chars() -> usize {
-    default_section("/proofread/auto_escalate_chars")
+fn default_auto_escalate_words() -> usize {
+    default_section("/proofread/auto_escalate_words")
 }
 
 fn default_proofread_hotkey() -> String {
@@ -852,9 +852,9 @@ fn default_chunk_max_chars() -> usize {
 /// Persistent configuration for the Proofread Review dialog and Tier 1.5 Smart Ranking.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProofreadConfig {
-    /// Character threshold above which clipboard prose auto-escalates to the Proofread dialog.
-    #[serde(default = "default_auto_escalate_chars")]
-    pub auto_escalate_chars: usize,
+    /// Word-count threshold above which clipboard prose auto-escalates to the Proofread dialog.
+    #[serde(default = "default_auto_escalate_words")]
+    pub auto_escalate_words: usize,
     /// Global shortcut that opens the Proofread Review dialog.
     #[serde(default = "default_proofread_hotkey")]
     pub hotkey: String,

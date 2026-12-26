@@ -118,16 +118,16 @@ export class ProofreadSection {
     const esc = makeTuningSliderRow({
       parent: sec,
       labelText: "Escalate",
-      min: 50,
-      max: 2000,
-      step: 50,
-      initial: 250,
-      formatVal: (v) => `${v} ch`,
+      min: 20,
+      max: 500,
+      step: 10,
+      initial: 100,
+      formatVal: (v) => `${v} w`,
       onCommit: (v) => {
         if (!this.config) {
           return;
         }
-        void this.saveConfig({ ...this.config, auto_escalate_chars: v });
+        void this.saveConfig({ ...this.config, auto_escalate_words: v });
       },
     });
     this.escalateSlider = esc.slider;
@@ -219,8 +219,8 @@ export class ProofreadSection {
     if (!this.config) {
       return;
     }
-    this.escalateSlider.value = String(this.config.auto_escalate_chars);
-    this.escalateValEl.textContent = `${this.config.auto_escalate_chars} ch`;
+    this.escalateSlider.value = String(this.config.auto_escalate_words);
+    this.escalateValEl.textContent = `${this.config.auto_escalate_words} w`;
     this.hotkeyInput.value = this.config.hotkey;
     this.phoneticToggle.checked = this.config.phonetic_enabled;
     this.autoPasteToggle.checked = this.config.auto_paste_on_apply;
