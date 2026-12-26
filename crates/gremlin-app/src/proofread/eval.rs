@@ -368,6 +368,7 @@ fn moon_unit_test_passage_passes_end_to_end_cascade() {
         config: &sr_cfg,
         cancel: &cancel,
         glosses: Some(&glosses),
+        confusables: None,
     };
     let _applied =
         apply_smart_ranking(passage, &mut report, &backend, &ctx, |_| {}).expect("smart rank");

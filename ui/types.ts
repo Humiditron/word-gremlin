@@ -48,6 +48,7 @@ export interface SkinManifest {
     voice?: string | null;
     voice_params?: SkinVoiceParams | null;
   };
+  hitbox_rects?: [number, number, number, number][];
 }
 
 export interface LoadedSkin {

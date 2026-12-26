@@ -337,7 +337,7 @@ function createMainHitSync(options: {
     }
     wasDragging = anyDragging;
 
-    const rects: HitRect[] = [options.animator.getBounds()];
+    const rects: HitRect[] = [...options.animator.getHitRects()];
     if (!options.bubbleEl.classList.contains("hidden")) {
       const r = options.bubbleEl.getBoundingClientRect();
       rects.push({ x: r.left - 6, y: r.top - 6, width: r.width + 12, height: r.height + 12 });

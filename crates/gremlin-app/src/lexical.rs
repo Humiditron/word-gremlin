@@ -216,6 +216,7 @@ pub struct LexicalEngine {
     db_conn: Mutex<Option<Connection>>,
     lexicon_fst: Map<Mmap>,
     phonetic_fst: Option<Map<Mmap>>,
+    confusables_fst: Option<Arc<Map<Mmap>>>,
     harper_dict: Arc<MergedDictionary>,
     harper_linter: Mutex<LintGroup>,
     user_words: HashSet<String>,
@@ -309,7 +310,10 @@ impl LexicalEngine {
         })?;
 
         let phonetic_fst_path = fst_path.with_file_name("phonetic.fst");
-        let phonetic_fst = load_optional_phonetic_fst(&phonetic_fst_path)?;
+        let phonetic_fst = load_optional_fst(&phonetic_fst_path, "phonetic")?;
+        let confusables_fst_path = fst_path.with_file_name("confusables.fst");
+        let confusables_fst =
+            load_optional_fst(&confusables_fst_path, "confusables")?.map(Arc::new);
 
         let zst_path = db_path
             .parent()
@@ -371,6 +375,7 @@ impl LexicalEngine {
             db_conn: Mutex::new(db_conn),
             lexicon_fst,
             phonetic_fst,
+            confusables_fst,
             harper_dict,
             harper_linter: Mutex::new(harper_linter),
             user_words,
@@ -402,6 +407,12 @@ impl LexicalEngine {
             Some(conn) => f(conn).map(Some),
             None => Ok(None),
         }
+    }
+
+    /// Returns a lock-free handle to the optional memory-mapped `confusables.fst` dictionary.
+    #[must_use]
+    pub fn confusables_fst(&self) -> Option<Arc<Map<Mmap>>> {
+        self.confusables_fst.as_ref().map(Arc::clone)
     }
 
     /// Filter out URLs, file paths, JSON, and source code snippets so clipboard noise is ignored.
@@ -1674,7 +1685,7 @@ fn phonetic_rewrite_variants(word: &str) -> Vec<String> {
     out
 }
 
-fn load_optional_phonetic_fst(path: &Path) -> Result<Option<Map<Mmap>>, LexicalError> {
+fn load_optional_fst(path: &Path, label: &str) -> Result<Option<Map<Mmap>>, LexicalError> {
     if !path.is_file() {
         return Ok(None);
     }
@@ -1682,16 +1693,45 @@ fn load_optional_phonetic_fst(path: &Path) -> Result<Option<Map<Mmap>>, LexicalE
         context: format!("Failed to open {}", path.display()),
         source,
     })?;
-    // SAFETY: `phonetic.fst` is a read-only offline build artifact that is never truncated or modified in place while mapped.
+    // SAFETY: Offline FST build artifacts are read-only and never truncated or modified in place while mapped.
     let mmap = unsafe { Mmap::map(&file) }.map_err(|source| LexicalError::Io {
         context: format!("Failed to memory-map {}", path.display()),
         source,
     })?;
     let map = Map::new(mmap).map_err(|source| LexicalError::Fst {
-        context: format!("Invalid phonetic FST header in {}", path.display()),
+        context: format!("Invalid {label} FST header in {}", path.display()),
         source,
     })?;
     Ok(Some(map))
+}
+
+const MAX_CONFUSABLE_PARTNERS: usize = 6;
+
+/// Looks up confusable partner words for `lower_word` in a compiled `confusables.fst`
+/// (`"{word}\0{partner}" -> weight`), returning partners ordered by descending weight.
+#[must_use]
+pub fn lookup_confusable_partners(fst: &Map<Mmap>, lower_word: &str) -> Vec<String> {
+    if lower_word.is_empty() {
+        return Vec::new();
+    }
+    let start_key = format!("{lower_word}\0");
+    let end_key = format!("{lower_word}\x01");
+    let mut stream = fst.range().ge(&start_key).lt(&end_key).into_stream();
+    let mut scored: Vec<(String, u64)> = Vec::new();
+    while let Some((key_bytes, weight)) = stream.next() {
+        let Ok(key_str) = std::str::from_utf8(key_bytes) else {
+            continue;
+        };
+        let Some((_, partner)) = key_str.split_once('\0') else {
+            continue;
+        };
+        if !partner.is_empty() && partner != lower_word {
+            scored.push((partner.to_string(), weight));
+        }
+    }
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    scored.truncate(MAX_CONFUSABLE_PARTNERS);
+    scored.into_iter().map(|(word, _)| word).collect()
 }
 
 fn index_user_phonetic_word(index: &mut HashMap<String, Vec<String>>, word: &str) {

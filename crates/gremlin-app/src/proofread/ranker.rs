@@ -395,6 +395,9 @@ impl RankerRuntime {
     }
 }
 
+/// Callback type that returns confusable partner words for a lowercase token (backed by `confusables.fst`).
+pub type ConfusableLookup<'a> = &'a dyn Fn(&str) -> Vec<String>;
+
 /// Execution context for the post-Pass-1 Smart Ranking cascade.
 pub struct SmartRankContext<'a> {
     /// Active Smart Ranking configuration.
@@ -403,6 +406,8 @@ pub struct SmartRankContext<'a> {
     pub cancel: &'a CancelToken,
     /// Optional compact dictionary glosses keyed by lowercase word (`dict.db` `short_gloss`).
     pub glosses: Option<&'a HashMap<String, String>>,
+    /// Optional data-driven confusable-word lookup backed by `confusables.fst`.
+    pub confusables: Option<ConfusableLookup<'a>>,
 }
 
 /// Runs the post-Pass-1 Tier 1.5 cascade over `report`:
@@ -456,8 +461,10 @@ where
         Vec::new()
     };
 
-    let confusable_probes = if ctx.config.rank_selection_pills {
-        collect_confusable_probes(text, &report.blocks, &report.issues)
+    let confusable_probes = if ctx.config.rank_selection_pills
+        && let Some(lookup) = ctx.confusables
+    {
+        collect_confusable_probes(text, &report.blocks, &report.issues, lookup)
     } else {
         Vec::new()
     };
@@ -1287,35 +1294,6 @@ const INFLECTION_MISMATCH_PENALTY: f64 = 2.4;
 const GAMMA_CONFUSABLE: f64 = 1.65;
 const MAX_CONFUSABLE_PROBES: usize = 32;
 
-const CONFUSABLE_GROUPS: &[&[&str]] = &[
-    &["affect", "effect"],
-    &["complement", "compliment"],
-    &["principal", "principle"],
-    &["stationary", "stationery"],
-    &["weather", "whether"],
-    &["elicit", "illicit"],
-    &["they're", "their", "there"],
-    &["it's", "its"],
-    &["you're", "your"],
-    &["who's", "whose"],
-    &["ensure", "insure"],
-    &["accept", "except"],
-    &["allowed", "aloud"],
-    &["altar", "alter"],
-    &["brake", "break"],
-    &["council", "counsel"],
-    &["desert", "dessert"],
-    &["discreet", "discrete"],
-    &["loose", "lose"],
-    &["passed", "past"],
-    &["peace", "piece"],
-    &["plain", "plane"],
-    &["sight", "site", "cite"],
-    &["thorough", "through", "threw"],
-    &["waist", "waste"],
-    &["weak", "week"],
-];
-
 fn inflection_suffix(word: &str) -> Option<&'static str> {
     let lower = word.trim().to_ascii_lowercase();
     let len = lower.len();
@@ -1350,18 +1328,6 @@ struct ConfusableProbe {
     alternatives: Vec<String>,
 }
 
-fn confusable_alternatives_for(lower_word: &str) -> Option<Vec<String>> {
-    let group = CONFUSABLE_GROUPS
-        .iter()
-        .find(|grp| grp.contains(&lower_word))?;
-    let alts: Vec<String> = group
-        .iter()
-        .filter(|&&w| w != lower_word)
-        .map(|&w| w.to_string())
-        .collect();
-    (!alts.is_empty()).then_some(alts)
-}
-
 fn scan_word_end(slice: &str, start: usize) -> usize {
     let mut end = start;
     for ch in slice[start..].chars() {
@@ -1378,6 +1344,7 @@ fn collect_confusable_probes(
     text: &str,
     blocks: &[ParagraphBlock],
     existing_issues: &[ProofreadIssue],
+    lookup: &dyn Fn(&str) -> Vec<String>,
 ) -> Vec<ConfusableProbe> {
     let mut probes = Vec::new();
     for block in blocks {
@@ -1424,9 +1391,10 @@ fn collect_confusable_probes(
             }
 
             let normalized = trimmed_tok.replace('\u{2019}', "'").to_ascii_lowercase();
-            let Some(raw_alts) = confusable_alternatives_for(&normalized) else {
+            let raw_alts = lookup(&normalized);
+            if raw_alts.is_empty() {
                 continue;
-            };
+            }
             let alternatives: Vec<String> = raw_alts
                 .into_iter()
                 .map(|alt| preserve_query_casing(trimmed_tok, &alt))
@@ -1746,6 +1714,7 @@ mod tests {
             config: &cfg,
             cancel: &cancel,
             glosses: None,
+            confusables: None,
         };
 
         let mut updates = Vec::new();
@@ -1823,6 +1792,7 @@ mod tests {
             config: &cfg,
             cancel: &cancel,
             glosses: None,
+            confusables: None,
         };
 
         let mut updates = Vec::new();
@@ -1871,6 +1841,7 @@ mod tests {
             config: &cfg,
             cancel: &cancel,
             glosses: None,
+            confusables: None,
         };
 
         let applied =
@@ -1958,6 +1929,7 @@ mod tests {
             config: &cfg,
             cancel: &cancel,
             glosses: None,
+            confusables: None,
         };
 
         let applied =
@@ -2091,10 +2063,18 @@ mod tests {
             ..SmartRankingConfig::default()
         };
         let cancel = CancelToken::new();
+        let mock_confusables = |word: &str| -> Vec<String> {
+            match word {
+                "compliment" => vec!["complement".to_string()],
+                "they're" => vec!["their".to_string(), "there".to_string()],
+                _ => Vec::new(),
+            }
+        };
         let ctx = SmartRankContext {
             config: &cfg,
             cancel: &cancel,
             glosses: None,
+            confusables: Some(&mock_confusables),
         };
 
         let applied =

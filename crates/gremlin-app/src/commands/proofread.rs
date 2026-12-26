@@ -364,10 +364,15 @@ pub async fn proofread_smart_rank(
                     .chain(std::iter::once(issue.original.clone()))
             })
             .collect();
-        let glosses = lexical
+        let (glosses, confusables_fst) = lexical
             .lock()
             .ok()
-            .map(|eng| eng.lookup_short_gloss_batch(&gloss_words))
+            .map(|eng| {
+                (
+                    eng.lookup_short_gloss_batch(&gloss_words),
+                    eng.confusables_fst(),
+                )
+            })
             .unwrap_or_default();
 
         let mut session = proofread
@@ -381,10 +386,19 @@ pub async fn proofread_smart_rank(
         let Some(backend) = session.ranker_runtime.backend() else {
             return Err("Ranker runtime failed to initialize".to_string());
         };
+        let confusable_lookup = |word: &str| -> Vec<String> {
+            confusables_fst
+                .as_deref()
+                .map(|fst| crate::lexical::lookup_confusable_partners(fst, word))
+                .unwrap_or_default()
+        };
         let ctx = SmartRankContext {
             config: &sr_cfg,
             cancel: &cancel,
             glosses: Some(&glosses),
+            confusables: confusables_fst
+                .as_ref()
+                .map(|_| &confusable_lookup as &dyn Fn(&str) -> Vec<String>),
         };
         let applied = apply_smart_ranking(&text, &mut report, backend, &ctx, |update| {
             let _ = app.emit("proofread:smart-rank-update", update);
@@ -1045,11 +1059,16 @@ pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) 
                 .chain(std::iter::once(i.original.clone()))
         })
         .collect();
-    let glosses = state
+    let (glosses, confusables_fst) = state
         .lexical
         .lock()
         .ok()
-        .map(|eng| eng.lookup_short_gloss_batch(&gloss_words))
+        .map(|eng| {
+            (
+                eng.lookup_short_gloss_batch(&gloss_words),
+                eng.confusables_fst(),
+            )
+        })
         .unwrap_or_default();
 
     let Ok(mut session) = state.proofread.lock() else {
@@ -1066,10 +1085,19 @@ pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) 
         return;
     };
     let cancel = CancelToken::new();
+    let confusable_lookup = |word: &str| -> Vec<String> {
+        confusables_fst
+            .as_deref()
+            .map(|fst| crate::lexical::lookup_confusable_partners(fst, word))
+            .unwrap_or_default()
+    };
     let ctx = SmartRankContext {
         config: &sr_cfg,
         cancel: &cancel,
         glosses: Some(&glosses),
+        confusables: confusables_fst
+            .as_ref()
+            .map(|_| &confusable_lookup as &dyn Fn(&str) -> Vec<String>),
     };
     let Ok(applied) = apply_smart_ranking(&report.original, &mut pr_report, backend, &ctx, |_| {})
     else {
@@ -1135,10 +1163,15 @@ pub async fn hotfix_smart_rank(
                     .chain(std::iter::once(i.original.clone()))
             })
             .collect();
-        let glosses = lexical
+        let (glosses, confusables_fst) = lexical
             .lock()
             .ok()
-            .map(|eng| eng.lookup_short_gloss_batch(&gloss_words))
+            .map(|eng| {
+                (
+                    eng.lookup_short_gloss_batch(&gloss_words),
+                    eng.confusables_fst(),
+                )
+            })
             .unwrap_or_default();
 
         let mut session = proofread
@@ -1152,10 +1185,19 @@ pub async fn hotfix_smart_rank(
             return Err("Ranker runtime failed to initialize".to_string());
         };
         let cancel = CancelToken::new();
+        let confusable_lookup = |word: &str| -> Vec<String> {
+            confusables_fst
+                .as_deref()
+                .map(|fst| crate::lexical::lookup_confusable_partners(fst, word))
+                .unwrap_or_default()
+        };
         let ctx = SmartRankContext {
             config: &sr_cfg,
             cancel: &cancel,
             glosses: Some(&glosses),
+            confusables: confusables_fst
+                .as_ref()
+                .map(|_| &confusable_lookup as &dyn Fn(&str) -> Vec<String>),
         };
         apply_smart_ranking(&report.original, &mut pr_report, backend, &ctx, |_| {})
             .map_err(|err| err.to_string())?;

@@ -171,6 +171,9 @@ pub struct SkinManifest {
     pub states: HashMap<String, SkinStateConfig>,
     pub anchors: SkinAnchors,
     pub persona: SkinPersona,
+    /// Optional Frame-1 alpha-silhouette hitbox strips normalized to `[0.0, 1.0]` as `[x, y, w, h]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hitbox_rects: Vec<[f32; 4]>,
 }
 
 /// Zero-copy-verified bytes for an optional expressive voice pack bundled inside a `.wgs` archive.
@@ -834,6 +837,7 @@ mod tests {
                 voice: include_voice.then(|| skin_id.to_string()),
                 voice_params: None,
             },
+            hitbox_rects: Vec::new(),
         };
         let manifest_bytes = serde_json::to_vec_pretty(&manifest).expect("manifest json");
         entries.insert(
@@ -1155,6 +1159,7 @@ mod tests {
                     ..SkinVoiceParams::default()
                 }),
             },
+            hitbox_rects: Vec::new(),
         };
 
         assert!(validate_manifest_basics(&make_manifest(Some(1), Some(0.14))).is_ok());

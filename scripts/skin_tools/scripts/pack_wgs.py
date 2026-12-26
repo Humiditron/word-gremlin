@@ -36,6 +36,7 @@ __all__ = [
 import argparse
 import hashlib
 import importlib
+import io
 import json
 import os
 import shutil
@@ -848,6 +849,95 @@ def _load_optional_bundles(
     return flags, theme_bytes, voice_bytes, expressive_assets
 
 
+def _merge_opaque_runs(
+    xs: list[int],
+    *,
+    max_gap: int,
+    min_run: int,
+) -> list[tuple[int, int]]:
+    """Collapse sorted opaque column indices into contiguous runs, bridging tiny gaps."""
+    runs: list[tuple[int, int]] = []
+    run_start = xs[0]
+    run_end = xs[0]
+    for xi in xs[1:]:
+        if xi - run_end <= max_gap:
+            run_end = xi
+        else:
+            if run_end - run_start + 1 >= min_run:
+                runs.append((run_start, run_end))
+            run_start = xi
+            run_end = xi
+    if run_end - run_start + 1 >= min_run:
+        runs.append((run_start, run_end))
+    return runs
+
+
+def _compute_frame1_hitbox_rects(
+    frame_blobs: list[tuple[str, bytes]],
+    frame_w: int,
+    frame_h: int,
+    *,
+    bands: int = 16,
+    alpha_threshold: int = 32,
+) -> list[list[float]]:
+    """Slice Frame 1 of the ``idle`` state into horizontal alpha-silhouette bands.
+
+    Each returned ``[x, y, w, h]`` rectangle is normalized to ``[0.0, 1.0]``
+    relative to ``(frame_w, frame_h)`` so the frontend can feed exact
+    silhouette hitboxes (preserving ear tips while keeping empty space
+    between ears click-through) to Win32 ``update_hit_region``.
+    """
+    if frame_w <= 0 or frame_h <= 0 or not frame_blobs:
+        return []
+
+    idle_blobs = [pair for pair in frame_blobs if pair[0].startswith("frames/idle/")]
+    chosen_blob = (
+        min(idle_blobs, key=lambda pair: pair[0])[1]
+        if idle_blobs
+        else frame_blobs[0][1]
+    )
+
+    import numpy as np
+    from PIL import Image
+
+    with Image.open(io.BytesIO(chosen_blob)) as img:
+        rgba = img.convert("RGBA")
+        if rgba.size != (frame_w, frame_h):
+            rgba = rgba.resize((frame_w, frame_h), Image.Resampling.NEAREST)
+        alpha = np.asarray(rgba, dtype=np.uint8)[:, :, 3]
+
+    opaque_mask = alpha >= alpha_threshold
+    if not bool(opaque_mask.any()):
+        return []
+
+    max_gap = max(2, round(frame_w * 0.04))
+    min_run = max(2, round(frame_w * 0.01))
+    rects: list[list[float]] = []
+
+    for band_idx in range(bands):
+        y0 = (band_idx * frame_h) // bands
+        y1 = ((band_idx + 1) * frame_h) // bands
+        if y1 <= y0:
+            continue
+        xs = [int(x) for x in np.flatnonzero(opaque_mask[y0:y1, :].any(axis=0))]
+        if not xs:
+            continue
+
+        y_norm = round(y0 / frame_h, 4)
+        h_norm = round((y1 - y0) / frame_h, 4)
+        for rx0, rx1 in _merge_opaque_runs(xs, max_gap=max_gap, min_run=min_run):
+            rects.append(
+                [
+                    round(rx0 / frame_w, 4),
+                    y_norm,
+                    round((rx1 - rx0 + 1) / frame_w, 4),
+                    h_norm,
+                ]
+            )
+
+    return rects
+
+
 def pack_wgs(
     skin_dir: Path,
     output_wgs: Path,
@@ -895,6 +985,7 @@ def pack_wgs(
     frame_blobs, normalized_states, (frame_w, frame_h) = _collect_state_frames(
         frames_root, states_in
     )
+    hitbox_rects = _compute_frame1_hitbox_rects(frame_blobs, frame_w, frame_h)
 
     flags, theme_bytes, voice_bytes, expressive_assets = _load_optional_bundles(
         skin_dir, skin_id, voice_pack=voice_pack
@@ -914,6 +1005,7 @@ def pack_wgs(
         "states": normalized_states,
         "anchors": parsed_manifest.anchors,
         "persona": parsed_manifest.persona,
+        "hitbox_rects": hitbox_rects,
     }
     manifest_bytes = (json.dumps(manifest_v2, indent=2) + "\n").encode("utf-8")
 

@@ -39,10 +39,106 @@ async function decodeSkinFrame(
   }
 }
 
+const HITBOX_BANDS = 16;
+const HITBOX_ALPHA_THRESHOLD = 32;
+const HITBOX_GAP_MERGE_RATIO = 0.04;
+const HITBOX_MIN_RUN_RATIO = 0.01;
+
+function scanOpaqueBandColumns(
+  data: Uint8ClampedArray,
+  sw: number,
+  y0: number,
+  y1: number,
+): Uint8Array {
+  const colOpaque = new Uint8Array(sw);
+  for (let y = y0; y < y1; y++) {
+    const rowOff = y * sw * 4;
+    for (let x = 0; x < sw; x++) {
+      if ((data[rowOff + x * 4 + 3] ?? 0) >= HITBOX_ALPHA_THRESHOLD) {
+        colOpaque[x] = 1;
+      }
+    }
+  }
+  return colOpaque;
+}
+
+function mergeOpaqueRuns(
+  colOpaque: Uint8Array,
+  gapPx: number,
+  minRunPx: number,
+): [number, number][] {
+  const merged: [number, number][] = [];
+  let x = 0;
+  while (x < colOpaque.length) {
+    while (x < colOpaque.length && colOpaque[x] === 0) {
+      x += 1;
+    }
+    if (x >= colOpaque.length) {
+      break;
+    }
+    const start = x;
+    while (x < colOpaque.length && colOpaque[x] === 1) {
+      x += 1;
+    }
+    const prev = merged[merged.length - 1];
+    if (prev && start - prev[1] <= gapPx) {
+      prev[1] = x;
+    } else {
+      merged.push([start, x]);
+    }
+  }
+  return merged.filter(([rx0, rx1]) => rx1 - rx0 >= minRunPx);
+}
+
+function computeFrame1HitboxNormRects(
+  frame: ImageBitmap | HTMLImageElement,
+  frameW: number,
+  frameH: number,
+): [number, number, number, number][] {
+  if (frameW <= 0 || frameH <= 0) {
+    return [];
+  }
+  const maxDim = 128;
+  const scale = Math.min(1, maxDim / Math.max(frameW, frameH));
+  const sw = Math.max(1, Math.round(frameW * scale));
+  const sh = Math.max(1, Math.round(frameH * scale));
+  const probe = document.createElement("canvas");
+  probe.width = sw;
+  probe.height = sh;
+  const pctx = probe.getContext("2d", { willReadFrequently: true });
+  if (!pctx) {
+    return [];
+  }
+  pctx.clearRect(0, 0, sw, sh);
+  pctx.drawImage(frame, 0, 0, sw, sh);
+  const data = pctx.getImageData(0, 0, sw, sh).data;
+
+  const gapPx = Math.max(1, Math.round(sw * HITBOX_GAP_MERGE_RATIO));
+  const minRunPx = Math.max(1, Math.round(sw * HITBOX_MIN_RUN_RATIO));
+  const rects: [number, number, number, number][] = [];
+
+  for (let b = 0; b < HITBOX_BANDS; b++) {
+    const y0 = Math.floor((b * sh) / HITBOX_BANDS);
+    const y1 = Math.max(y0 + 1, Math.floor(((b + 1) * sh) / HITBOX_BANDS));
+    const colOpaque = scanOpaqueBandColumns(data, sw, y0, y1);
+    const runs = mergeOpaqueRuns(colOpaque, gapPx, minRunPx);
+    for (const [rx0, rx1] of runs) {
+      rects.push([
+        Math.round((rx0 / sw) * 10000) / 10000,
+        Math.round((y0 / sh) * 10000) / 10000,
+        Math.round(((rx1 - rx0) / sw) * 10000) / 10000,
+        Math.round(((y1 - y0) / sh) * 10000) / 10000,
+      ]);
+    }
+  }
+  return rects;
+}
+
 export class SpriteAnimator {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private skin: LoadedSkin | null = null;
+  private hitboxNormRects: [number, number, number, number][] = [];
   private frames: Map<string, (ImageBitmap | HTMLImageElement)[]> = new Map();
   private state: GremlinState = "idle";
   private oneShotNext: GremlinState | null = null;
@@ -123,16 +219,43 @@ export class SpriteAnimator {
     this.setBottomCenter(ax, ay);
   }
 
-  public getBounds(): { x: number; y: number; width: number; height: number } {
-    // Tightly bind hit/outline box to the visible gremlin silhouette at current display size
+  public getHitRects(): { x: number; y: number; width: number; height: number }[] {
     const [dw, dh] = this.getDisplaySize();
-    const padX = Math.round(dw * 0.18);
-    const padY = Math.round(dh * 0.2);
+    if (this.hitboxNormRects.length === 0) {
+      return [
+        {
+          x: this.originX,
+          y: this.originY,
+          width: Math.max(24, dw),
+          height: Math.max(24, dh),
+        },
+      ];
+    }
+    return this.hitboxNormRects.map(([nx, ny, nw, nh]) => ({
+      x: Math.floor(this.originX + nx * dw),
+      y: Math.floor(this.originY + ny * dh),
+      width: Math.max(4, Math.ceil(nw * dw)),
+      height: Math.max(4, Math.ceil(nh * dh)),
+    }));
+  }
+
+  public getBounds(): { x: number; y: number; width: number; height: number } {
+    const rects = this.getHitRects();
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const r of rects) {
+      minX = Math.min(minX, r.x);
+      minY = Math.min(minY, r.y);
+      maxX = Math.max(maxX, r.x + r.width);
+      maxY = Math.max(maxY, r.y + r.height);
+    }
     return {
-      x: this.originX + padX,
-      y: this.originY + padY,
-      width: Math.max(24, dw - padX * 2),
-      height: Math.max(24, dh - padY * 2),
+      x: minX,
+      y: minY,
+      width: Math.max(24, maxX - minX),
+      height: Math.max(24, maxY - minY),
     };
   }
 
@@ -169,6 +292,19 @@ export class SpriteAnimator {
     this.canvas.width = skin.manifest.frame_width;
     this.canvas.height = skin.manifest.frame_height;
     this.ctx.imageSmoothingEnabled = false;
+    const bakedHitbox = skin.manifest.hitbox_rects;
+    if (bakedHitbox && bakedHitbox.length > 0) {
+      this.hitboxNormRects = bakedHitbox;
+    } else {
+      const idleFrame1 = nextFrames.get("idle")?.[0];
+      this.hitboxNormRects = idleFrame1
+        ? computeFrame1HitboxNormRects(
+            idleFrame1,
+            skin.manifest.frame_width,
+            skin.manifest.frame_height,
+          )
+        : [];
+    }
     this.applyCanvasScale();
 
     const [ox, oy] = skin.manifest.anchors.mascot_origin;
@@ -180,12 +316,10 @@ export class SpriteAnimator {
 
   public setOrigin(x: number, y: number): void {
     const [dw, dh] = this.getDisplaySize();
-    const padX = Math.round(dw * 0.18);
-    const padY = Math.round(dh * 0.2);
-    const minX = -padX;
-    const minY = -padY;
-    const maxX = Math.max(minX, window.innerWidth - dw + padX);
-    const maxY = Math.max(minY, window.innerHeight - dh + padY);
+    const minX = 0;
+    const minY = 0;
+    const maxX = Math.max(minX, window.innerWidth - dw);
+    const maxY = Math.max(minY, window.innerHeight - dh);
     this.originX = Math.max(minX, Math.min(x, maxX));
     this.originY = Math.max(minY, Math.min(y, maxY));
     this.canvas.style.transform = `translate3d(${this.originX}px, ${this.originY}px, 0)`;
