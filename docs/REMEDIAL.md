@@ -4,7 +4,7 @@
 | :--- | :--- |
 | Document Format | `REM-SPEC-001` |
 | Project & Version | `word-gremlin` v`1.0.0` |
-| Effective Date | `2026-12-25` |
+| Effective Date | `2026-12-26` |
 | Visual Companion | [REMEDIAL.html](REMEDIAL.html) |
 
 Never touched Rust, Tauri, or a multi-language desktop build before? This workbook explains how Word Gremlin works in plain English, walks through one-time Windows setup, documents everyday hotkeys and tray controls, lists verified operator defaults, and gives copy-paste fixes for common snags.
@@ -92,7 +92,7 @@ Once launched, the pixel-art mascot floats on your desktop and a **Word Gremlin*
 
 - **Copy Text (`Ctrl+C`):** Inspects copied text locally in `< 15 ms` and opens the **Diff Bubble** (with inline Custom Write-In) if a typo or grammar issue is detected. URLs, file paths, JSON, and code snippets are intentionally skipped. Long copies (`> 250 chars`) can auto-escalate directly into **Proofread Studio**.
 - **Accept Fix (`Ctrl+Shift+A` or click Accept):** Writes the corrected text to your clipboard, restores focus to your previous foreground window, and optionally pastes it (`auto_paste_on_accept`).
-- **Open / Hide Chat (`Ctrl+Shift+Space`, double-click mascot, or left-click tray icon):** Toggles the **Chat** tab in the unified Workbench for local or remote LLM chat with MCP tool traces and optional weather marquee.
+- **Open / Hide Chat (`Ctrl+Shift+Space`, double-click mascot, or left-click tray icon):** Toggles the **Chat** tab in the unified Workbench for local or remote LLM chat with MCP tool traces, an optional MET Norway weather pill + 3-day hover forecast hood, and a car-stereo rotating bottom-bar Now Playing ticker when Pandora radio is active.
 - **Open Proofread Studio (`Ctrl+Shift+P`):** Opens the full document proofer (`Edit` / `Diff` / `Preview`, Triage Deck with inline Custom Write-In, Pocket TTS Read Aloud, drag-and-drop files, Save As, Apply & Save / Apply & Copy, cancellable paragraph-gated LLM Deep Pass, and `.wgb` atomic crash recovery).
 - **Right-Click System Tray Menu:**
   - **Show / Hide Chat** — Opens or closes the Workbench Chat view (restoring the overlay if hidden).
@@ -112,7 +112,7 @@ Word Gremlin uses two focused Tauri webviews coordinated by `ui/workbench/workbe
 - **`index.html` (`main.ts`):** Always-on-top mascot canvas using an OS-level mouse hook (`gremlin-mouse-hook`) for crisp pixel hit-testing, plus the lightweight Diff Bubble popover.
 - **`panels.html` (`panels.ts`):** Single unified floating **Workbench** hosting Chat, Proofread Studio, Bench, and Settings with magnetic edge snapping (`snap_solver.ts`), directional resizing, and persistent `SnapBond` clusters.
 
-Every frontend `invoke()` call is checked against Rust's `generate_handler![]` list by `npm run check:ipc` (`86` frontend targets verified against `91` Rust registered commands), and `tauri.conf.json` enforces `withGlobalTauri: false` with an explicit Content Security Policy.
+Every frontend `invoke()` call is checked against Rust's `generate_handler![]` list by `npm run check:ipc` (`84` frontend targets verified against `90` Rust registered commands), all UI icons render as inline **Font Awesome Free 7.x** SVGs (`ui/icons.ts`, CC BY 4.0) alongside the custom shuffling-boxes loading spinner, and `tauri.conf.json` enforces `withGlobalTauri: false` with an explicit Content Security Policy.
 
 ### 4.3 `.wgs` v1 Skins, On-Demand Pocket TTS & Chunked `assets-v1`
 - **`.wgs` Skin Archives:** Each mascot skin (`gremlin`, `sourCherry`, `kitty`, `cybernetic`) is packed into a single memory-mapped `.wgs` binary served over the custom `wgs://` protocol with header, alignment, CRC-32, and `64 MiB` Zstd decompression caps. For skin authoring, see [docs/HOW_TO_FILET_MIGNON.md](HOW_TO_FILET_MIGNON.md) and [scripts/skin_tools/README.md](../scripts/skin_tools/README.md).
@@ -134,14 +134,15 @@ All runtime defaults live in [`config.default.json`](../config.default.json) and
 | `clipboard_watch` | `true` | `true` / `false` | Enables or pauses passive `Ctrl+C` Tier 1/2 spell and grammar inspection. |
 | `auto_paste_on_accept` | `false` | `true` / `false` | Automatically sends `Ctrl+V` after restoring focus when accepting a fix. |
 | `llm.provider` | `"openrouter"` | `"local"`, `"openrouter"`, `"agnes"`, `"gemini"` | Routes Chat & Proofread Deep Pass requests to local `llama-server` or an OpenAI-compatible remote API. |
-| `llm.active_backend` | `"vulkan"` | `"vulkan"`, `"cpu"`, `"cuda-12.4"`, `"cuda-13.5"`, `"rocm"`, `"sycl"`, `"openvino"` | Selects which `llama.cpp` backend binary runs on `127.0.0.1:8088`. |
+| `llm.active_backend` | `"vulkan"` | `"vulkan"`, `"cpu"`, `"cuda-12.4"`, `"cuda-13.5"`, `"rocm"`, `"sycl"`, `"openvino"` | Selects which `llama.cpp` backend binary runs on `127.0.0.1:<llm.port>`. |
+| `llm.port` / `llm.extra_args` | `8088` / `""` | `1–65535` / CLI flag string | Configures the loopback port and optional extra `llama-server` CLI flags (blocks managed flags like `--host`, `--port`, `-m`/`--model`, `--api-key`, `--ssl-*`). |
 | `llm.model_filename` | `"Qwen3.5-2B-Q4_K_M.gguf"` | `.gguf` file in `.word-gremlin/models` | Local GGUF model loaded by `llama-server` (`ctx_size: 8192`, `max_tokens: 2048`). |
 | `llm.idle_unload_seconds` | `300` | Seconds (`>= 0`) | Auto-unloads `llama-server` after inactivity to return RSS below `65 MB`. |
 | `llm.temperature` / `top_k` / `top_p` | `0.3` / `40` / `0.9` | Float / Int / Float | Controls local LLM sampling creativity (`thinking_enabled: false`, `reasoning_budget: 384`). |
 | `mcp.enabled` / `mcp.allow_web` | `true` / `false` | `true` / `false` | Enables stdio MCP tools; `allow_web` gates web dictionary, Wikipedia, and weather tools. |
 | `tts.enabled` / `tts.auto_speak` | `false` / `false` | `true` / `false` | Enables offline Pocket TTS (`english_18m_refl_2026-10`, `quant: "q8_0"` or `"q4_0"`, `dsp_profile: "post-gen-tts"`). |
-| `radio.enabled` / `squelch_on_speak` | `false` / `true` | `true` / `false` | Enables optional Pandora radio MCP (`provider: "pandora"`) and ducks volume while TTS speaks. |
-| `theme_color.hue_cycle` | `false` | `true` / `false` (`cycle_seconds: 60`) | Cycles `--gremlin-*` UI accent colors smoothly around the HSV wheel (default `hue: 199`). |
+| `radio.enabled` / `squelch_on_speak` | `false` / `true` | `true` / `false` | Enables optional Pandora radio MCP (`provider: "pandora"`), drives the bottom-bar rotating track ticker, and ducks volume while TTS speaks. |
+| `theme_color.hue_cycle` | `false` | `true` / `false` (`cycle_seconds: 20`) | Cycles `--gremlin-*` UI accent colors smoothly around the HSV wheel (default `hue: 199`). |
 
 ---
 
@@ -192,6 +193,7 @@ All runtime defaults live in [`config.default.json`](../config.default.json) and
 | `npm run build` fails with `Cannot find module` | `node_modules/` missing or out of date | Run `npm install` again in the repository root. |
 | Hid the minion and cannot find Settings | Minion overlay is hidden | Right-click the **Word Gremlin** system tray icon and choose **Open Settings** (or **Hide / Show Minion**)—it restores the overlay automatically. |
 | Chat says no model or `llama-server` is missing | No local backend or GGUF model installed yet | Open **Settings → LLM & Models** to install `vulkan` or `cpu` and download a model, or switch to a remote provider (`openrouter`, `agnes`, `gemini`). |
+| Local `llama-server` fails to bind port `8088` | Another service is already listening on `127.0.0.1:8088` | Open **Settings → LLM & Models**, set **Port** to an open port (`1–65535`), and save—the sidecar restarts automatically on the new port. |
 | Need to inspect runtime or MCP tool errors | Diagnostics required | Check `.word-gremlin/logs/word-gremlin.log` (`5 MiB` rotating log) and `.word-gremlin/mcp_tool_calls.log`. |
 
 ---

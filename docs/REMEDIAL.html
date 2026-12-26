@@ -335,7 +335,7 @@
         </tr>
         <tr>
           <td>Effective Date</td>
-          <td><code>2026-12-25</code></td>
+          <td><code>2026-12-26</code></td>
         </tr>
         <tr>
           <td>Text Companion</td>
@@ -561,7 +561,7 @@ cargo build --workspace</code></pre>
       <ul>
         <li><strong>Copy Text (<code>Ctrl+C</code>):</strong> Inspects copied text locally in <code>&lt; 15 ms</code> and opens the <strong>Diff Bubble</strong> (with inline Custom Write-In) if a typo or grammar issue is detected. URLs, file paths, JSON, and code snippets are intentionally skipped. Long copies (<code>&gt; 250 chars</code>) can auto-escalate directly into <strong>Proofread Studio</strong>.</li>
         <li><strong>Accept Fix (<code>Ctrl+Shift+A</code> or click Accept):</strong> Writes the corrected text to your clipboard, restores focus to your previous foreground window, and optionally pastes it (<code>auto_paste_on_accept</code>).</li>
-        <li><strong>Open / Hide Chat (<code>Ctrl+Shift+Space</code>, double-click mascot, or left-click tray icon):</strong> Toggles the <strong>Chat</strong> tab in the unified Workbench for local or remote LLM chat with MCP tool traces and optional weather marquee.</li>
+        <li><strong>Open / Hide Chat (<code>Ctrl+Shift+Space</code>, double-click mascot, or left-click tray icon):</strong> Toggles the <strong>Chat</strong> tab in the unified Workbench for local or remote LLM chat with MCP tool traces, an optional MET Norway weather pill + 3-day hover forecast hood, and a car-stereo rotating bottom-bar Now Playing ticker when Pandora radio is active.</li>
         <li><strong>Open Proofread Studio (<code>Ctrl+Shift+P</code>):</strong> Opens the full document proofer (<code>Edit</code> / <code>Diff</code> / <code>Preview</code>, Triage Deck with inline Custom Write-In, Pocket TTS Read Aloud, drag-and-drop files, Save As, Apply &amp; Save / Apply &amp; Copy, cancellable paragraph-gated LLM Deep Pass, and <code>.wgb</code> atomic crash recovery).</li>
         <li><strong>Right-Click System Tray Menu:</strong>
           <ul>
@@ -581,7 +581,7 @@ cargo build --workspace</code></pre>
       </ul>
 
       <h3>4.2 Two-Window Tauri v2 Shell &amp; IPC Hardening</h3>
-      <p>Word Gremlin uses two focused Tauri webviews coordinated by <code>ui/workbench/workbench_shell.ts</code> and <code>ui/windowing/</code>. Every frontend <code>invoke()</code> call is validated against Rust's <code>generate_handler![]</code> list by <code>npm run check:ipc</code> (<code>86</code> frontend targets verified against <code>91</code> Rust registered commands), and <code>tauri.conf.json</code> enforces <code>withGlobalTauri: false</code> with an explicit Content Security Policy.</p>
+      <p>Word Gremlin uses two focused Tauri webviews coordinated by <code>ui/workbench/workbench_shell.ts</code> and <code>ui/windowing/</code>. Every frontend <code>invoke()</code> call is validated against Rust's <code>generate_handler![]</code> list by <code>npm run check:ipc</code> (<code>84</code> frontend targets verified against <code>90</code> Rust registered commands), all UI icons render as inline <strong>Font Awesome Free 7.x</strong> SVGs (<code>ui/icons.ts</code>, CC BY 4.0) alongside the custom shuffling-boxes loading spinner, and <code>tauri.conf.json</code> enforces <code>withGlobalTauri: false</code> with an explicit Content Security Policy.</p>
 
       <div class="figure">
         <svg class="diagram" viewBox="0 0 940 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two-Window Tauri v2 Shell and IPC Topology">
@@ -606,12 +606,12 @@ cargo build --workspace</code></pre>
           <!-- IPC Connectors -->
           <line x1="283" y1="83" x2="368" y2="118" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-ipc)" />
           <line x1="283" y1="179" x2="368" y2="148" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-ipc)" />
-          <text x="326" y="106" text-anchor="middle" fill="#fbbf24" font-family="Consolas, monospace" font-size="12">86 IPC</text>
+          <text x="326" y="106" text-anchor="middle" fill="#fbbf24" font-family="Consolas, monospace" font-size="12">84 IPC</text>
 
           <!-- Center: Rust Daemon -->
           <rect x="372" y="38" width="248" height="192" rx="10" fill="#1c252e" stroke="#34d399" stroke-width="2" />
           <text x="496" y="65" text-anchor="middle" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">gremlin-app (Rust)</text>
-          <text x="496" y="88" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">commands/* (91 Handlers)</text>
+          <text x="496" y="88" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">commands/* (90 Handlers)</text>
           <text x="496" y="109" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">lexical + phonetic + proofread/*</text>
           <text x="496" y="130" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">skins (wgs://) + tts + part_file</text>
           <text x="496" y="151" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">sidecar/* + clipboard + badges</text>
@@ -635,7 +635,7 @@ cargo build --workspace</code></pre>
           <text x="801" y="202" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">.word-gremlin/ State</text>
           <text x="801" y="221" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">config, logs, models, .wgb</text>
         </svg>
-        <div class="figure-caption">Figure 2 — Two isolated Tauri v2 webviews communicate over 86 verified IPC calls with the Rust daemon (91 handlers) and its managed child processes.</div>
+        <div class="figure-caption">Figure 2 — Two isolated Tauri v2 webviews communicate over 84 verified IPC calls with the Rust daemon (90 handlers) and its managed child processes.</div>
       </div>
 
       <h3>4.3 <code>.wgs</code> v1 Skins, On-Demand Pocket TTS &amp; Chunked <code>assets-v1</code></h3>
@@ -751,7 +751,13 @@ cargo build --workspace</code></pre>
             <td><code>llm.active_backend</code></td>
             <td><code>"vulkan"</code></td>
             <td><code>"vulkan"</code>, <code>"cpu"</code>, <code>"cuda-12.4"</code>, <code>"cuda-13.5"</code>, <code>"rocm"</code>, <code>"sycl"</code>, <code>"openvino"</code></td>
-            <td>Selects which <code>llama.cpp</code> backend binary runs on <code>127.0.0.1:8088</code>.</td>
+            <td>Selects which <code>llama.cpp</code> backend binary runs on <code>127.0.0.1:&lt;llm.port&gt;</code>.</td>
+          </tr>
+          <tr>
+            <td><code>llm.port</code> / <code>llm.extra_args</code></td>
+            <td><code>8088</code> / <code>""</code></td>
+            <td><code>1–65535</code> / CLI flag string</td>
+            <td>Configures the loopback port and optional extra <code>llama-server</code> CLI flags (blocks managed flags like <code>--host</code>, <code>--port</code>, <code>-m</code>/<code>--model</code>, <code>--api-key</code>, <code>--ssl-*</code>).</td>
           </tr>
           <tr>
             <td><code>llm.model_filename</code></td>
@@ -787,12 +793,12 @@ cargo build --workspace</code></pre>
             <td><code>radio.enabled</code> / <code>squelch_on_speak</code></td>
             <td><code>false</code> / <code>true</code></td>
             <td><code>true</code> / <code>false</code></td>
-            <td>Enables optional Pandora radio MCP (<code>provider: "pandora"</code>) and ducks volume while TTS speaks.</td>
+            <td>Enables optional Pandora radio MCP (<code>provider: "pandora"</code>), drives the bottom-bar rotating track ticker, and ducks volume while TTS speaks.</td>
           </tr>
           <tr>
             <td><code>theme_color.hue_cycle</code></td>
             <td><code>false</code></td>
-            <td><code>true</code> / <code>false</code> (<code>cycle_seconds: 60</code>)</td>
+            <td><code>true</code> / <code>false</code> (<code>cycle_seconds: 20</code>)</td>
             <td>Cycles <code>--gremlin-*</code> UI accent colors smoothly around the HSV wheel (default <code>hue: 199</code>).</td>
           </tr>
         </tbody>
@@ -889,6 +895,11 @@ Get-Content .word-gremlin/logs/word-gremlin.log -Tail 40</code></pre>
             <td>Chat says no model or <code>llama-server</code> is missing</td>
             <td>No local backend or GGUF model installed yet</td>
             <td>Open <strong>Settings → LLM &amp; Models</strong> to install <code>vulkan</code> or <code>cpu</code> and download a model, or switch to a remote provider (<code>openrouter</code>, <code>agnes</code>, <code>gemini</code>).</td>
+          </tr>
+          <tr>
+            <td>Local <code>llama-server</code> fails to bind port <code>8088</code></td>
+            <td>Another service is already listening on <code>127.0.0.1:8088</code></td>
+            <td>Open <strong>Settings → LLM &amp; Models</strong>, set <strong>Port</strong> to an open port (<code>1–65535</code>), and save—the sidecar restarts automatically on the new port.</td>
           </tr>
           <tr>
             <td>Need to inspect runtime or MCP tool errors</td>
