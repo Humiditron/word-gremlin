@@ -510,18 +510,25 @@ def pack_stored_chunk_zip(
 
 def _cleanup_legacy_loose_assets(out_dir: Path) -> None:
     """Remove superseded loose asset files left over from older release layouts."""
-    for name in ("dict.db.zst", "lexicon.fst", "phonetic.fst", "pocket_tts.zip"):
+    for name in (
+        "dict.db.zst",
+        "lexicon.fst",
+        "phonetic.fst",
+        "confusables.fst",
+        "pocket_tts.zip",
+    ):
         (out_dir / name).unlink(missing_ok=True)
     for pattern in ("pocket_tts-*.gguf", "ranker-*.zip"):
         for stale in out_dir.glob(pattern):
             stale.unlink(missing_ok=True)
 
 
-def _validate_lexical_sources(assets_dir: Path) -> tuple[Path, Path, Path]:
-    """Verify ``dict.db.zst``, ``lexicon.fst``, and ``phonetic.fst`` exist and are valid."""
+def _validate_lexical_sources(assets_dir: Path) -> tuple[Path, Path, Path, Path]:
+    """Verify ``dict.db.zst``, ``lexicon.fst``, ``phonetic.fst``, and ``confusables.fst`` exist."""
     src_zst = assets_dir / "dict.db.zst"
     src_fst = assets_dir / "lexicon.fst"
     src_phon = assets_dir / "phonetic.fst"
+    src_conf = assets_dir / "confusables.fst"
     if not src_zst.is_file():
         raise FileNotFoundError(
             f"Missing {src_zst}. Run package_release.py once or compress assets/dict.db with zstd -19."
@@ -533,7 +540,9 @@ def _validate_lexical_sources(assets_dir: Path) -> tuple[Path, Path, Path]:
         raise FileNotFoundError(f"Missing {src_fst}.")
     if not src_phon.is_file():
         raise FileNotFoundError(f"Missing {src_phon}.")
-    return src_zst, src_fst, src_phon
+    if not src_conf.is_file():
+        raise FileNotFoundError(f"Missing {src_conf}.")
+    return src_zst, src_fst, src_phon, src_conf
 
 
 def _write_sha256_manifest(
@@ -569,7 +578,7 @@ def stage_ci_assets(
     Returns:
         List of ``(filename, sha256_hex, size_bytes)`` rows written to ``assets.sha256``.
     """
-    src_zst, src_fst, src_phon = _validate_lexical_sources(assets_dir)
+    src_zst, src_fst, src_phon, src_conf = _validate_lexical_sources(assets_dir)
     src_tts = assets_dir / "pocket_tts"
     src_skins = assets_dir / "skins"
 
@@ -584,6 +593,7 @@ def stage_ci_assets(
             (src_zst, "dict.db.zst"),
             (src_fst, "lexicon.fst"),
             (src_phon, "phonetic.fst"),
+            (src_conf, "confusables.fst"),
         ],
         dst_lexical,
     )

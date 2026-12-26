@@ -130,6 +130,7 @@ def test_stage_ci_assets_creates_archives_and_checksums(tmp_path: Path) -> None:
     (assets_dir / "dict.db.zst").write_bytes(pack_wgs.compress_zstd(b"sqlite-data"))
     (assets_dir / "lexicon.fst").write_bytes(b"fst-bytes")
     (assets_dir / "phonetic.fst").write_bytes(b"phon-fst-bytes")
+    (assets_dir / "confusables.fst").write_bytes(b"conf-fst-bytes")
     (skins_dir / "gremlin.wgs").write_bytes(b"WGSKIN\x00\x01payload")
 
     for rel in pack_ci_assets.REQUIRED_TTS_FILES:
@@ -159,7 +160,12 @@ def test_stage_ci_assets_creates_archives_and_checksums(tmp_path: Path) -> None:
     assert len(sums_lines) == 3
 
     with zipfile.ZipFile(out_dir / pack_ci_assets.LEXICAL_CHUNK_ZIP) as zf:
-        assert zf.namelist() == ["dict.db.zst", "lexicon.fst", "phonetic.fst"]
+        assert zf.namelist() == [
+            "dict.db.zst",
+            "lexicon.fst",
+            "phonetic.fst",
+            "confusables.fst",
+        ]
         assert all(info.compress_type == zipfile.ZIP_STORED for info in zf.infolist())
 
     with zipfile.ZipFile(out_dir / pack_ci_assets.POCKET_TTS_BUNDLE_ZIP) as zf:
@@ -190,6 +196,7 @@ def test_stage_ci_assets_includes_ranker_models_and_onnx_dll(tmp_path: Path) -> 
     (assets_dir / "dict.db.zst").write_bytes(pack_wgs.compress_zstd(b"sqlite-data"))
     (assets_dir / "lexicon.fst").write_bytes(b"fst-bytes")
     (assets_dir / "phonetic.fst").write_bytes(b"phon-fst-bytes")
+    (assets_dir / "confusables.fst").write_bytes(b"conf-fst-bytes")
     (skins_dir / "gremlin.wgs").write_bytes(b"WGSKIN\x00\x01payload")
 
     for rel in pack_ci_assets.REQUIRED_TTS_FILES:
