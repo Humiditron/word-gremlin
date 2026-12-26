@@ -26,7 +26,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::AppState;
-use crate::commands::proofread::{ProofreadLaunchPayload, open_proofread_window_internal};
+use crate::commands::proofread::{
+    ProofreadLaunchPayload, open_proofread_window_internal, rerank_hotfix_report,
+};
 use crate::lexical::{LexicalEngine, LexicalError, LexicalReport};
 use crate::proofread::{GraderConfig, ParagraphKind, segment_document};
 #[cfg(windows)]
@@ -371,7 +373,8 @@ fn read_proofread_escalation_settings(app: &AppHandle) -> (usize, GraderConfig) 
 
 fn dispatch_clipboard_outcome(app: &AppHandle, outcome: ClipboardPollOutcome) {
     match outcome {
-        ClipboardPollOutcome::Bubble(report) => {
+        ClipboardPollOutcome::Bubble(mut report) => {
+            rerank_hotfix_report(app, &mut report);
             if let Err(err) = app.emit(
                 "gremlin://lexical-finding",
                 ClipboardFindingEvent { report: *report },

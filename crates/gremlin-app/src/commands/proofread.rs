@@ -25,12 +25,14 @@ use crate::clipboard::synthesize_ctrl_v;
 use crate::config::{
     ProofreadConfig, resolve_data_dir, resolve_onnx_runtime_dir, resolve_onnx_runtime_dll_path,
 };
+use crate::lexical::LexicalReport;
 use crate::proofread::{
-    BlockOverride, BytePatch, CancelToken, DecisionModelStatus, GraderConfig, MAX_RECENT_DOC_DIRS,
-    OrphanResolution, ParagraphBlock, Pass2AnchoredIssue, ProofreadIssue, ProofreadReport,
-    ProofreadSessionState, SmartRankContext, SmartRankingConfig, WgbOrphan, apply_patches_to_file,
-    apply_smart_ranking, cleanup_wgb_session, decision_models_root,
-    deduplicate_pass2_against_pass1, download_decision_model, ensure_onnx_runtime_installed,
+    AuthorizationTier, BlockOverride, BytePatch, CancelToken, DecisionModelStatus, GraderConfig,
+    IssueOrigin, MAX_RECENT_DOC_DIRS, OrphanResolution, ParagraphBlock, ParagraphKind,
+    Pass2AnchoredIssue, ProofreadIssue, ProofreadReport, ProofreadSessionState, SmartRankContext,
+    SmartRankingConfig, WgbOrphan, apply_patches_to_file, apply_smart_ranking,
+    build_pass2_user_prompt, cleanup_wgb_session, decision_models_root, download_decision_model,
+    ensure_onnx_runtime_installed, evaluate_early_exit, filter_pass2_against_locked_pass1,
     import_custom_decision_model, list_decision_models, model_dir_for, pack_chunks,
     parse_and_anchor_issues, parse_wgb_file, poll_orphans_on_startup, resolve_model_kind,
     resolve_orphan, run_pass1, sha256_hex, stage_wgb_backup, validate_onnx_bundle,
@@ -565,8 +567,11 @@ pub async fn proofread_pass2_start(
 
     let chunks = pack_chunks(&text, &blocks, chunk_max_chars);
     let total_chunks = chunks.len();
-    let pass1_spans: Vec<(usize, usize)> = pass1_issues
+    // Only lock high-confidence AutoCorrect Pass 1 spans; ambiguous Suggest slates remain open
+    // so Pass 2 LLM can override or refine them.
+    let locked_pass1_spans: Vec<(usize, usize)> = pass1_issues
         .iter()
+        .filter(|i| i.auth_tier == AuthorizationTier::AutoCorrect)
         .map(|i| (i.start_byte, i.end_byte))
         .collect();
     let mut all_issues: Vec<Pass2AnchoredIssue> = Vec::new();
@@ -586,19 +591,41 @@ pub async fn proofread_pass2_start(
             return Ok(all_issues);
         }
 
-        let prompt = format!(
-            "Proofread the following excerpt and return JSON issues only:\n\n{}",
-            chunk.body
-        );
+        let prompt = build_pass2_user_prompt(chunk);
         let reply = state
             .sidecar
-            .chat_completion(&prompt, PASS2_SYSTEM_PROMPT, false)
+            .stateless_completion(&prompt, PASS2_SYSTEM_PROMPT)
             .await
             .map_err(|err| err.to_string())?;
 
-        let anchored = parse_and_anchor_issues(&reply.content, chunk).unwrap_or_default();
-        let deduped = deduplicate_pass2_against_pass1(&pass1_spans, anchored);
-        all_issues.extend(deduped.clone());
+        let anchored = match parse_and_anchor_issues(&reply.content, chunk) {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!(
+                    chunk_index = idx,
+                    total_chunks,
+                    error = %err,
+                    raw_reply = %reply.content,
+                    "Pass 2 LLM returned malformed JSON"
+                );
+                let _ = app.emit(
+                    "proofread:pass2-chunk",
+                    Pass2ChunkEvent {
+                        chunk_index: idx + 1,
+                        total_chunks,
+                        issues: Vec::new(),
+                        done: true,
+                        cancelled: false,
+                    },
+                );
+                return Err(format!(
+                    "Deep Pass chunk {}/{total_chunks} returned invalid JSON: {err}",
+                    idx + 1
+                ));
+            }
+        };
+        let merged = filter_pass2_against_locked_pass1(&locked_pass1_spans, anchored);
+        all_issues.extend(merged.clone());
 
         let is_last = idx + 1 == total_chunks;
         let _ = app.emit(
@@ -606,7 +633,7 @@ pub async fn proofread_pass2_start(
             Pass2ChunkEvent {
                 chunk_index: idx + 1,
                 total_chunks,
-                issues: deduped,
+                issues: merged,
                 done: is_last,
                 cancelled: false,
             },
@@ -903,6 +930,166 @@ pub async fn proofread_pick_save_file(
     })
     .await
     .map_err(|err| format!("Save file dialog join error: {err}"))?
+}
+
+fn char_idx_to_byte(text: &str, char_idx: usize) -> usize {
+    text.char_indices()
+        .nth(char_idx)
+        .map_or(text.len(), |(byte_idx, _)| byte_idx)
+}
+
+fn build_hotfix_proofread_report(report: &LexicalReport) -> ProofreadReport {
+    let issues: Vec<ProofreadIssue> = report
+        .issues
+        .iter()
+        .enumerate()
+        .map(|(id, issue)| {
+            let gate = evaluate_early_exit(
+                &issue.original,
+                &issue.kind,
+                issue.is_oov,
+                &issue.candidate_features,
+            );
+            ProofreadIssue {
+                id,
+                block_id: 0,
+                start_byte: char_idx_to_byte(&report.original, issue.start),
+                end_byte: char_idx_to_byte(&report.original, issue.end),
+                original: issue.original.clone(),
+                suggestion: issue.suggestion.clone(),
+                alternatives: issue.alternatives.clone(),
+                category: issue.kind.clone(),
+                message: issue.message.clone(),
+                origin: IssueOrigin::Tier1,
+                rank_note: None,
+                fast_resolved: gate.fast_exit,
+                auth_tier: if gate.fast_exit {
+                    AuthorizationTier::AutoCorrect
+                } else {
+                    AuthorizationTier::Suggest
+                },
+                candidate_features: issue.candidate_features.clone(),
+            }
+        })
+        .collect();
+    ProofreadReport {
+        blocks: vec![ParagraphBlock {
+            id: 0,
+            start_byte: 0,
+            end_byte: report.original.len(),
+            prose_score: 1.0,
+            kind: ParagraphKind::Prose,
+            manual_override: None,
+            masked_spans: Vec::new(),
+        }],
+        issues,
+        elapsed_ms: 0,
+        prose_word_count: report.original.split_whitespace().count(),
+    }
+}
+
+fn apply_hotfix_ranked_issues(report: &mut LexicalReport, ranked: &ProofreadReport) {
+    let by_id: HashMap<usize, &ProofreadIssue> = ranked.issues.iter().map(|i| (i.id, i)).collect();
+    let mut kept = Vec::with_capacity(ranked.issues.len());
+    for (idx, mut orig_issue) in std::mem::take(&mut report.issues).into_iter().enumerate() {
+        let Some(updated) = by_id.get(&idx) else {
+            continue;
+        };
+        orig_issue.suggestion.clone_from(&updated.suggestion);
+        orig_issue.alternatives.clone_from(&updated.alternatives);
+        kept.push(orig_issue);
+    }
+    let mut corrected_chars: Vec<char> = report.original.chars().collect();
+    for issue in kept.iter().rev() {
+        if issue.end <= corrected_chars.len() && issue.start <= issue.end {
+            let repl: Vec<char> = issue.suggestion.chars().collect();
+            corrected_chars.splice(issue.start..issue.end, repl);
+        }
+    }
+    report.corrected = corrected_chars.into_iter().collect();
+    report.issues = kept;
+}
+
+/// Routes multi-word Hot-Fix clipboard reports through Stage 2 (`gate.rs`) and Stage 3–4
+/// Tier 1.5 ONNX + `short_gloss` fusion when any issue is ambiguous and a decision model
+/// is installed locally. Routine single-edit typos fast-exit without invoking ONNX.
+pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) {
+    if report.tier_used != 2 || report.issues.is_empty() {
+        return;
+    }
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let mut pr_report = build_hotfix_proofread_report(report);
+    let has_ambiguous = pr_report
+        .issues
+        .iter()
+        .any(|i| !i.fast_resolved && i.alternatives.len() > 1);
+    if !has_ambiguous {
+        return;
+    }
+
+    let sr_cfg = match state.config.lock() {
+        Ok(cfg) => cfg.proofread.smart_ranking.clone(),
+        Err(_) => return,
+    };
+    if !sr_cfg.enabled || !sr_cfg.rank_selection_pills {
+        return;
+    }
+    let Some(kind) = resolve_model_kind(&sr_cfg.model_id) else {
+        return;
+    };
+    let models_root = decision_models_root(&resolve_data_dir());
+    let Ok(model_dir) = model_dir_for(&models_root, &sr_cfg.model_id) else {
+        return;
+    };
+    if resolve_onnx_runtime_dll_path().is_none() || validate_onnx_bundle(&model_dir).is_err() {
+        return;
+    }
+
+    let gloss_words: Vec<String> = pr_report
+        .issues
+        .iter()
+        .filter(|i| !i.fast_resolved && i.alternatives.len() > 1)
+        .flat_map(|i| {
+            i.alternatives
+                .iter()
+                .take(5)
+                .cloned()
+                .chain(std::iter::once(i.original.clone()))
+        })
+        .collect();
+    let glosses = state
+        .lexical
+        .lock()
+        .ok()
+        .map(|eng| eng.lookup_short_gloss_batch(&gloss_words))
+        .unwrap_or_default();
+
+    let Ok(mut session) = state.proofread.lock() else {
+        return;
+    };
+    if let Err(err) = session
+        .decision_runtime
+        .load_from_dir(&sr_cfg.model_id, kind, &model_dir)
+    {
+        tracing::debug!(error = %err, "Hot-fix Tier 1.5 skipped (model load failed)");
+        return;
+    }
+    let Some(backend) = session.decision_runtime.backend() else {
+        return;
+    };
+    let cancel = CancelToken::new();
+    let ctx = SmartRankContext {
+        config: &sr_cfg,
+        cancel: &cancel,
+        glosses: Some(&glosses),
+    };
+    if let Err(err) = apply_smart_ranking(&report.original, &mut pr_report, backend, &ctx, |_| {}) {
+        tracing::debug!(error = %err, "Hot-fix Tier 1.5 reranking skipped");
+        return;
+    }
+    apply_hotfix_ranked_issues(report, &pr_report);
 }
 
 fn stage_file_backup_if_needed(

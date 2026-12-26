@@ -159,7 +159,6 @@ export class DocPane {
     this.editorEl.addEventListener("input", () => {
       this.editDirty = true;
       this.renderEditGutter(this.editorEl.value, this.currentReadStartLine);
-      this.scheduleDebouncedCommit();
     });
     this.editorEl.addEventListener("scroll", () => {
       this.editGutterEl.scrollTop = this.editorEl.scrollTop;
@@ -211,22 +210,25 @@ export class DocPane {
     this.editDebounceTimer.clear();
   }
 
-  private scheduleDebouncedCommit(): void {
-    this.editDebounceTimer.schedule(500, () => {
-      if (this.currentMode === "edit" && this.editDirty) {
-        this.editDirty = false;
-        this.handlers.onEditCommit(this.editorEl.value);
-      }
-    });
+  public clearPendingEdit(): void {
+    this.clearEditDebounce();
+    this.editDirty = false;
+    this.editorEl.value = "";
   }
 
   public switchMode(nextMode: DocPaneMode): void {
-    if (this.currentMode === "edit" && nextMode !== "edit" && this.editDirty) {
-      this.clearEditDebounce();
-      this.editDirty = false;
-      this.handlers.onEditCommit(this.editorEl.value);
-    }
+    const leavingEditWithChanges =
+      this.currentMode === "edit" && nextMode !== "edit" && this.editDirty;
     this.handlers.onModeChange(nextMode);
+    if (leavingEditWithChanges) {
+      this.editDirty = false;
+      const nextText = this.editorEl.value;
+      this.editDebounceTimer.schedule(500, () => {
+        if (this.currentMode !== "edit") {
+          this.handlers.onEditCommit(nextText);
+        }
+      });
+    }
   }
 
   public flushPendingEdit(): string | null {

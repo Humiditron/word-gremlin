@@ -218,8 +218,8 @@ export class ProofreadWidget implements PanelWidget {
     clearBtn.className = "wg-btn wg-btn-ghost";
     clearBtn.appendChild(Icons.trash(12));
     clearBtn.appendChild(document.createTextNode("Clear"));
-    clearBtn.title = "Clear both the Proofread editor and system clipboard";
-    clearBtn.onclick = () => void this.clearEditorAndClipboard();
+    clearBtn.title = "Clear the Proofread editor and reset metrics";
+    clearBtn.onclick = () => this.clearEditor();
 
     this.telemetryEl = document.createElement("span");
     this.telemetryEl.className = "wg-pr-telemetry";
@@ -294,7 +294,9 @@ export class ProofreadWidget implements PanelWidget {
       onEditCommit: (nextText) => {
         this.text = nextText;
         this.overrides.clear();
-        void this.runPass1();
+        if (this.mode !== "edit") {
+          void this.runPass1();
+        }
       },
       onSelectIssue: (issueId) => {
         this.activeIssueId = issueId;
@@ -306,7 +308,9 @@ export class ProofreadWidget implements PanelWidget {
         } else {
           this.overrides.set(blockId, override);
         }
-        void this.runPass1();
+        if (this.mode !== "edit") {
+          void this.runPass1();
+        }
       },
       onToggleReadAloud: () => this.toggleReadAloud(),
       onSelectReadStartLine: (line) => {
@@ -528,42 +532,83 @@ export class ProofreadWidget implements PanelWidget {
 
     this.bag.add(
       await listen<Pass2ChunkEvent>("proofread:pass2-chunk", (ev) => {
-        const chunk = ev.payload;
-        if (chunk.issues.length > 0 && this.report) {
-          const baseId = this.report.issues.reduce((max, i) => Math.max(max, i.id), -1) + 1;
-          for (const [idx, p2] of chunk.issues.entries()) {
-            const blockId =
-              this.report.blocks.find(
-                (b) => p2.start_byte >= b.start_byte && p2.end_byte <= b.end_byte,
-              )?.id ?? 0;
-            this.report.issues.push({
-              id: baseId + idx,
-              block_id: blockId,
-              start_byte: p2.start_byte,
-              end_byte: p2.end_byte,
-              original: p2.original,
-              suggestion: p2.suggestion,
-              alternatives: [p2.suggestion],
-              category: p2.category,
-              message: p2.message,
-              origin: "pass2_llm",
-            });
-          }
-          this.report.issues.sort((a, b) => a.start_byte - b.start_byte);
-        }
-        if (chunk.done) {
-          this.pass2Running = false;
-          this.hideProgress();
-        } else if (chunk.total_chunks > 0) {
-          const pct = Math.round((chunk.chunk_index / chunk.total_chunks) * 100);
-          this.showProgress(
-            pct,
-            `Deep Pass (LLM): chunk ${chunk.chunk_index}/${chunk.total_chunks}`,
-          );
-        }
-        this.render();
+        this.handlePass2Chunk(ev.payload);
       }),
     );
+  }
+
+  private handlePass2Chunk(chunk: Pass2ChunkEvent): void {
+    if (chunk.issues.length > 0 && this.report) {
+      this.mergePass2Issues(chunk.issues);
+    }
+    if (chunk.done) {
+      this.pass2Running = false;
+      this.hideProgress();
+    } else if (chunk.total_chunks > 0) {
+      const pct = Math.round((chunk.chunk_index / chunk.total_chunks) * 100);
+      this.showProgress(pct, `Deep Pass (LLM): chunk ${chunk.chunk_index}/${chunk.total_chunks}`);
+    }
+    this.render();
+  }
+
+  private mergePass2Issues(incoming: Pass2ChunkEvent["issues"]): void {
+    if (!this.report) {
+      return;
+    }
+    let nextId = this.report.issues.reduce((max, i) => Math.max(max, i.id), -1) + 1;
+    for (const p2 of incoming) {
+      const blockId =
+        this.report.blocks.find((b) => p2.start_byte >= b.start_byte && p2.end_byte <= b.end_byte)
+          ?.id ?? 0;
+      const preservedAlts = this.replaceOverlappingPass1Issues(
+        p2.start_byte,
+        p2.end_byte,
+        p2.suggestion,
+      );
+      this.report.issues.push({
+        id: nextId,
+        block_id: blockId,
+        start_byte: p2.start_byte,
+        end_byte: p2.end_byte,
+        original: p2.original,
+        suggestion: p2.suggestion,
+        alternatives: preservedAlts,
+        category: p2.category,
+        message: p2.message,
+        origin: "pass2_llm",
+        auth_tier: "suggest",
+      });
+      nextId += 1;
+    }
+    this.report.issues.sort((a, b) => a.start_byte - b.start_byte);
+  }
+
+  private replaceOverlappingPass1Issues(
+    startByte: number,
+    endByte: number,
+    topSuggestion: string,
+  ): string[] {
+    if (!this.report) {
+      return [topSuggestion];
+    }
+    const preservedAlts: string[] = [topSuggestion];
+    const overlapIds = new Set<number>();
+    for (const existing of this.report.issues) {
+      if (existing.start_byte >= endByte || existing.end_byte <= startByte) {
+        continue;
+      }
+      overlapIds.add(existing.id);
+      this.decisions.delete(existing.id);
+      for (const alt of existing.alternatives) {
+        if (!preservedAlts.includes(alt)) {
+          preservedAlts.push(alt);
+        }
+      }
+    }
+    if (overlapIds.size > 0) {
+      this.report.issues = this.report.issues.filter((i) => !overlapIds.has(i.id));
+    }
+    return preservedAlts;
   }
 
   private async loadInitialState(): Promise<void> {
@@ -697,24 +742,18 @@ export class ProofreadWidget implements PanelWidget {
     }
   }
 
-  private async clearEditorAndClipboard(): Promise<void> {
+  private clearEditor(): void {
     this.clearError();
+    this.pass1Gate.invalidate();
+    this.pass1Running = false;
+    this.smartRankingRunning = false;
     if (this.pass2Running) {
       this.pass2Running = false;
       void invoke("proofread_pass2_cancel").catch((err) =>
         logIpcError("proofread_pass2_cancel", err),
       );
     }
-    try {
-      await invoke("proofread_clear_clipboard");
-    } catch (err) {
-      logIpcError("proofread_clear_clipboard", err);
-      try {
-        await navigator.clipboard.writeText("");
-      } catch {
-        this.showError(`Failed to clear clipboard: ${String(err)}`);
-      }
-    }
+    this.docPane.clearPendingEdit();
     this.source = "empty";
     this.filePath = null;
     this.text = "";
@@ -840,7 +879,12 @@ export class ProofreadWidget implements PanelWidget {
       }
       const msg = String(err);
       const elapsedMs = Math.round(performance.now() - started);
-      this.smartRankSummary = { evaluated: 0, reranked: 0, elapsedMs, error: msg };
+      this.smartRankSummary = {
+        evaluated: 0,
+        reranked: 0,
+        elapsedMs,
+        error: msg,
+      };
       this.showError(`Smart Rank failed: ${msg}`);
       logIpcError("proofread_smart_rank", err);
     } finally {
@@ -896,7 +940,10 @@ export class ProofreadWidget implements PanelWidget {
     for (const [k, v] of this.decisions.entries()) {
       cloned.set(k, { ...v });
     }
-    this.undoStack.push({ decisions: cloned, activeIssueId: this.activeIssueId });
+    this.undoStack.push({
+      decisions: cloned,
+      activeIssueId: this.activeIssueId,
+    });
     if (this.undoStack.length > MAX_UNDO_STATES) {
       this.undoStack.shift();
     }
@@ -1042,7 +1089,9 @@ export class ProofreadWidget implements PanelWidget {
     this.smartFixingIssueId = issue.id;
     this.render();
     try {
-      const fixed = await invoke<string>("smart_fix_text", { text: issue.original });
+      const fixed = await invoke<string>("smart_fix_text", {
+        text: issue.original,
+      });
       if (fixed.trim() !== "") {
         if (!issue.alternatives.includes(fixed)) {
           issue.alternatives = [fixed, ...issue.alternatives.slice(0, 3)];
@@ -1161,7 +1210,11 @@ export class ProofreadWidget implements PanelWidget {
       return;
     }
     this.readingAloud = true;
-    const action: PanelsAction = { type: "speak-text", text: proseText, sourceId: "proofread" };
+    const action: PanelsAction = {
+      type: "speak-text",
+      text: proseText,
+      sourceId: "proofread",
+    };
     void emit("gremlin://panels-action", action).catch((err) => logIpcError("speak-text", err));
     this.render();
   }

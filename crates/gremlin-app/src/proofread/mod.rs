@@ -41,8 +41,8 @@ pub use self::decision_installer::{
 };
 pub use self::gate::evaluate_early_exit;
 pub use self::pass2::{
-    CancelToken, Pass2AnchoredIssue, deduplicate_pass2_against_pass1, pack_chunks,
-    parse_and_anchor_issues,
+    CancelToken, Pass2AnchoredIssue, build_pass2_user_prompt, filter_pass2_against_locked_pass1,
+    pack_chunks, parse_and_anchor_issues,
 };
 pub use self::segmenter::{
     BlockOverride, GraderConfig, ParagraphBlock, ParagraphKind, TextSpan, segment_document,

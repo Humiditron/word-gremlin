@@ -246,6 +246,30 @@ pub fn pack_chunks(text: &str, blocks: &[ParagraphBlock], max_chars: usize) -> V
     chunks
 }
 
+/// Build the Pass 2 user prompt for a single chunk, interpolating read-only preceding context
+/// when [`Pass2Chunk::context_prefix`] is non-empty.
+#[must_use]
+pub fn build_pass2_user_prompt(chunk: &Pass2Chunk) -> String {
+    let prefix = chunk.context_prefix.trim();
+    if prefix.is_empty() {
+        format!(
+            "Proofread the following excerpt and return JSON issues only:\n\n{}",
+            chunk.body
+        )
+    } else {
+        format!(
+            "Read-only preceding context (do NOT edit or report issues from this section):\n{prefix}\n\n\
+             Proofread ONLY the following excerpt and return JSON issues only:\n\n{}",
+            chunk.body
+        )
+    }
+}
+
+#[derive(Deserialize)]
+struct Pass2IssuesWrapper {
+    issues: Vec<Pass2RawIssue>,
+}
+
 fn strip_json_fence(raw: &str) -> &str {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("```") {
@@ -261,10 +285,39 @@ fn strip_json_fence(raw: &str) -> &str {
     trimmed
 }
 
+fn extract_outer_json_array(raw: &str) -> Option<&str> {
+    let start = raw.find('[')?;
+    let end = raw.rfind(']')?;
+    (start < end).then_some(&raw[start..=end])
+}
+
+fn parse_raw_issue_list(raw_json: &str) -> Result<Vec<Pass2RawIssue>, Pass2Error> {
+    let clean = strip_json_fence(raw_json);
+    if let Ok(items) = serde_json::from_str::<Vec<Pass2RawIssue>>(clean) {
+        return Ok(items);
+    }
+    if let Ok(wrapped) = serde_json::from_str::<Pass2IssuesWrapper>(clean) {
+        return Ok(wrapped.issues);
+    }
+    if let Some(array_slice) = extract_outer_json_array(clean)
+        && let Ok(items) = serde_json::from_str::<Vec<Pass2RawIssue>>(array_slice)
+    {
+        return Ok(items);
+    }
+    let err = serde_json::from_str::<Vec<Pass2RawIssue>>(clean)
+        .err()
+        .map_or_else(
+            || "expected JSON array of issues".to_string(),
+            |e| e.to_string(),
+        );
+    Err(Pass2Error::MalformedJson(err))
+}
+
 /// Parse LLM JSON output and verify every issue against an exact substring inside `chunk.body`.
 ///
-/// Issues whose `original` does not appear verbatim in `chunk.body`, or whose `suggestion`
-/// equals `original`, are discarded rather than guessed.
+/// Accepts a raw JSON array, a fenced JSON block, a `{"issues": [...]}` wrapper, or an array
+/// surrounded by brief prose. Issues whose `original` does not appear verbatim in `chunk.body`,
+/// or whose `suggestion` equals `original`, are discarded rather than guessed.
 ///
 /// # Returns
 ///
@@ -272,14 +325,12 @@ fn strip_json_fence(raw: &str) -> &str {
 ///
 /// # Errors
 ///
-/// Returns [`Pass2Error::MalformedJson`] if `raw_json` is not a valid JSON array of issues.
+/// Returns [`Pass2Error::MalformedJson`] if `raw_json` does not contain a valid JSON issue array.
 pub fn parse_and_anchor_issues(
     raw_json: &str,
     chunk: &Pass2Chunk,
 ) -> Result<Vec<Pass2AnchoredIssue>, Pass2Error> {
-    let clean = strip_json_fence(raw_json);
-    let parsed: Vec<Pass2RawIssue> =
-        serde_json::from_str(clean).map_err(|e| Pass2Error::MalformedJson(e.to_string()))?;
+    let parsed = parse_raw_issue_list(raw_json)?;
 
     let mut anchored = Vec::new();
     let mut search_from = 0usize;
@@ -309,23 +360,43 @@ pub fn parse_and_anchor_issues(
     Ok(anchored)
 }
 
-/// Remove any Pass 2 issue whose UTF-8 byte span overlaps an existing Pass 1 issue span.
+/// Remove any Pass 2 issue whose UTF-8 byte span overlaps a locked high-confidence Pass 1 span.
+///
+/// Pass 1 spans that did **not** exit with `AuthorizationTier::AutoCorrect` (e.g., ambiguous
+/// `Suggest` slates like `colleage` -> `college` vs `colleague`) are excluded from
+/// `locked_pass1_spans` so Pass 2 can override or refine them.
 ///
 /// # Returns
 ///
-/// Non-overlapping Pass 2 issues sorted ascending by `start_byte`.
+/// Filtered Pass 2 issues sorted ascending by `start_byte`.
 #[must_use]
-pub fn deduplicate_pass2_against_pass1(
-    pass1_spans: &[(usize, usize)],
+pub fn filter_pass2_against_locked_pass1(
+    locked_pass1_spans: &[(usize, usize)],
     mut pass2_issues: Vec<Pass2AnchoredIssue>,
 ) -> Vec<Pass2AnchoredIssue> {
     pass2_issues.retain(|issue| {
-        !pass1_spans
+        !locked_pass1_spans
             .iter()
             .any(|&(p_start, p_end)| issue.start_byte < p_end && issue.end_byte > p_start)
     });
     pass2_issues.sort_by_key(|i| (i.start_byte, i.end_byte));
     pass2_issues
+}
+
+/// Alias for [`filter_pass2_against_locked_pass1`] retained for direct span-exclusion callers.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Public span-exclusion alias covered by unit tests"
+    )
+)]
+#[must_use]
+pub fn deduplicate_pass2_against_pass1(
+    pass1_spans: &[(usize, usize)],
+    pass2_issues: Vec<Pass2AnchoredIssue>,
+) -> Vec<Pass2AnchoredIssue> {
+    filter_pass2_against_locked_pass1(pass1_spans, pass2_issues)
 }
 
 #[cfg(test)]
@@ -400,6 +471,55 @@ mod tests {
         let deduped = deduplicate_pass2_against_pass1(&[(105, 110)], anchored);
         assert_eq!(deduped.len(), 1);
         assert_eq!(deduped[0].original, "very quickly");
+    }
+
+    #[test]
+    fn prompt_interpolates_context_prefix_only_when_present() {
+        let no_ctx = Pass2Chunk {
+            index: 0,
+            start_byte: 0,
+            end_byte: 11,
+            context_prefix: String::new(),
+            body: "Hello world".to_string(),
+        };
+        assert!(!build_pass2_user_prompt(&no_ctx).contains("Read-only preceding context"));
+
+        let with_ctx = Pass2Chunk {
+            index: 1,
+            start_byte: 12,
+            end_byte: 25,
+            context_prefix: "Prior sentence.".to_string(),
+            body: "Their schedule.".to_string(),
+        };
+        let prompt = build_pass2_user_prompt(&with_ctx);
+        assert!(prompt.contains("Read-only preceding context"));
+        assert!(prompt.contains("Prior sentence."));
+        assert!(prompt.contains("Their schedule."));
+    }
+
+    #[test]
+    fn parses_wrapper_and_prose_json_and_errors_on_malformed() {
+        let chunk = Pass2Chunk {
+            index: 0,
+            start_byte: 0,
+            end_byte: 20,
+            context_prefix: String::new(),
+            body: "My colleage arrived.".to_string(),
+        };
+        let wrapped = r#"{"issues": [{"original": "colleage", "suggestion": "colleague", "category": "spelling", "message": "Fix typo"}]}"#;
+        let issues = parse_and_anchor_issues(wrapped, &chunk).expect("parse wrapper");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].suggestion, "colleague");
+
+        let prose = "Here are the edits:\n[{\"original\": \"colleage\", \"suggestion\": \"colleague\"}]\nDone.";
+        let issues2 = parse_and_anchor_issues(prose, &chunk).expect("parse prose-wrapped array");
+        assert_eq!(issues2.len(), 1);
+
+        let broken = "Sorry, I cannot comply with that request.";
+        assert!(matches!(
+            parse_and_anchor_issues(broken, &chunk),
+            Err(Pass2Error::MalformedJson(_))
+        ));
     }
 
     #[test]

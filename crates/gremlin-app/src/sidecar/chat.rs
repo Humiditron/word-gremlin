@@ -84,6 +84,20 @@ impl SidecarSupervisor {
             .await
     }
 
+    /// Runs a strictly stateless single-turn LLM completion with MCP tools and chat history disabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if reading config fails or the sidecar/remote HTTP request fails.
+    pub async fn stateless_completion(
+        &self,
+        prompt: &str,
+        system_prompt: &str,
+    ) -> Result<ChatReply, SidecarError> {
+        self.complete_messages(prompt, system_prompt, false, false)
+            .await
+    }
+
     /// Runs a single-turn LLM completion with MCP tools disabled for runtime benchmarking.
     ///
     /// # Errors
