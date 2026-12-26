@@ -1007,9 +1007,7 @@ def align_self_per_state(
     cropped: dict[str, list[np.ndarray]] = {}
     for st in states:
         if st == anchor_state:
-            cropped[st] = [
-                _blit_shifted_rgba(rgba, crop_box) for rgba in loaded[st]
-            ]
+            cropped[st] = [_blit_shifted_rgba(rgba, crop_box) for rgba in loaded[st]]
         else:
             shifted_warp = _shift_inverse_warp(warps[st], x0, y0)
             cropped[st] = [

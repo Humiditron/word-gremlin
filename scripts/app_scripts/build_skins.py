@@ -677,7 +677,7 @@ def _load_existing_skin_scales(config_path: Path) -> dict[str, float]:
         return {}
     try:
         raw = json.loads(config_path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
+    except OSError, json.JSONDecodeError:
         return {}
     scales = raw.get("skin_scales") if isinstance(raw, dict) else None
     if not isinstance(scales, dict):
