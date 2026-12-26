@@ -113,7 +113,14 @@ pub fn prepare_text_prompt(text: &str, options: &TextOptions) -> Result<(String,
     if text.is_empty() {
         bail!("Text prompt cannot be empty")
     }
-    text = text.replace(['\n', '\r'], " ").replace("  ", " ");
+    text = text
+        .replace(
+            [
+                '\n', '\r', '\u{000B}', '\u{000C}', '\u{0085}', '\u{2028}', '\u{2029}',
+            ],
+            " ",
+        )
+        .replace("  ", " ");
     if options.remove_semicolons {
         text = text.replace(';', ",");
     }

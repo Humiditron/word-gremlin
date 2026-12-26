@@ -126,7 +126,7 @@ All runtime defaults live in [`config.default.json`](../config.default.json) and
 
 | Setting (`config.default.json`) | Default | Valid Values / Units | Effect |
 | :--- | :--- | :--- | :--- |
-| `active_skin` | `"gremlin"` | `"gremlin"`, `"sourCherry"`, `"kitty"`, `"cybernetic"` | Selects the active `.wgs` mascot skin (default scales: `0.18`, `0.30`, `0.33`, `0.32`). |
+| `active_skin` | `"gremlin"` | `"gremlin"`, `"sourCherry"`, `"kitty"`, `"cybernetic"` | Selects the active `.wgs` mascot skin (default scales: `0.18`, `0.27`, `0.33`, `0.28`). |
 | `hotkey` / `accept_hotkey` | `CommandOrControl+Shift+Space` / `...+A` | Tauri accelerator string | Global hotkeys to toggle Chat and accept a Diff Bubble fix. |
 | `proofread.hotkey` / `auto_escalate_words` | `CommandOrControl+Shift+P` / `100` | Accelerator / Word count | Opens Proofread Studio and sets the clipboard word-count threshold for automatic escalation. |
 | `proofread.phonetic_enabled` | `true` | `true` / `false` | Enables Double-Metaphone (`phonetic.fst`) candidate generation alongside `lexicon.fst`. |

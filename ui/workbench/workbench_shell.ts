@@ -346,6 +346,16 @@ export class WorkbenchShell {
     }
   }
 
+  public setTabVisible(tab: WorkbenchTab, visible: boolean): void {
+    const btn = this.navButtons.get(tab);
+    if (btn) {
+      btn.classList.toggle("hidden", !visible);
+    }
+    if (!visible && this.activeTab === tab) {
+      this.setActiveTab("chat");
+    }
+  }
+
   public setActiveTab(tab: WorkbenchTab): void {
     if (this.activeTab === tab) {
       return;

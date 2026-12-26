@@ -328,25 +328,32 @@ def test_discover_and_dry_run_includes_staged_only_skins(
 
 
 def test_compute_skin_scale_summary_normalizes_by_frame_height(tmp_path: Path) -> None:
-    """Verify height-based skin_scales summary preserves compact/tall buckets and override."""
+    """Verify height-based skin_scales summary targets 200px (gremlin/kitty) and 350px (tall)."""
     work_root = tmp_path / "work"
     cfg_path = tmp_path / "config.default.json"
-    cfg_path.write_text(
-        '{"skin_scales": {"gremlin": 0.18, "cybernetic": 0.32}}\n', encoding="utf-8"
-    )
-    for skin_id, h in (("gremlin", 1100), ("cybernetic", 1236)):
+    cfg_path.write_text('{"skin_scales": {}}\n', encoding="utf-8")
+    for skin_id, h in (
+        ("gremlin", 1098),
+        ("kitty", 600),
+        ("sourCherry", 1312),
+        ("cybernetic", 1236),
+    ):
         p = work_root / "staged" / skin_id / "sprites" / "idle" / "1.png"
         p.parent.mkdir(parents=True, exist_ok=True)
         Image.new("RGBA", (736, h), (0, 0, 0, 0)).save(p)
 
     rows, merged = bs.compute_skin_scale_summary(
-        work_root, ["gremlin", "cybernetic"], config_path=cfg_path
+        work_root,
+        ["gremlin", "kitty", "sourCherry", "cybernetic"],
+        config_path=cfg_path,
     )
-    assert len(rows) == 2
+    assert len(rows) == 4
     assert merged["gremlin"] == 0.18
-    assert merged["cybernetic"] == 0.32
+    assert merged["kitty"] == 0.33
+    assert merged["sourCherry"] == 0.27
+    assert merged["cybernetic"] == 0.28
 
     _, forced = bs.compute_skin_scale_summary(
-        work_root, ["gremlin"], target_height=395, config_path=cfg_path
+        work_root, ["gremlin"], target_height=350, config_path=cfg_path
     )
-    assert forced["gremlin"] == 0.36
+    assert forced["gremlin"] == 0.32

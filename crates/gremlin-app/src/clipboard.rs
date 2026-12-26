@@ -360,8 +360,13 @@ fn read_proofread_escalation_settings(app: &AppHandle) -> (usize, GraderConfig) 
     if let Some(state) = app.try_state::<AppState>()
         && let Ok(cfg) = state.config.lock()
     {
+        let escalate_words = if cfg.proofread.enabled {
+            cfg.proofread.auto_escalate_words
+        } else {
+            0
+        };
         return (
-            cfg.proofread.auto_escalate_words,
+            escalate_words,
             GraderConfig {
                 code_threshold: cfg.proofread.code_threshold,
                 prose_threshold: cfg.proofread.prose_threshold,

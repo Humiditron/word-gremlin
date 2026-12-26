@@ -103,7 +103,21 @@ fn is_table_separator_row(line: &str) -> bool {
             .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
 }
 
-fn strip_line_prefix(mut line: &str) -> &str {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineKind {
+    Prose,
+    Heading,
+    ListItem,
+    TableRow,
+}
+
+fn ends_with_spoken_break(text: &str) -> bool {
+    let core = text.trim_end_matches(['"', '\'', '”', '’', ')', ']', '»', ' ']);
+    core.ends_with(['.', '!', '?', ':', ';', '…'])
+}
+
+fn classify_and_strip_line_prefix(mut line: &str) -> (LineKind, &str) {
+    let mut kind = LineKind::Prose;
     loop {
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix('>') {
@@ -112,6 +126,7 @@ fn strip_line_prefix(mut line: &str) -> &str {
         }
         let hash_count = trimmed.bytes().take_while(|&b| b == b'#').count();
         if (1..=6).contains(&hash_count) && trimmed[hash_count..].starts_with([' ', '\t']) {
+            kind = LineKind::Heading;
             line = &trimmed[hash_count..];
             continue;
         }
@@ -120,25 +135,54 @@ fn strip_line_prefix(mut line: &str) -> &str {
             .or_else(|| trimmed.strip_prefix("* "))
             .or_else(|| trimmed.strip_prefix("+ "))
         {
+            kind = LineKind::ListItem;
             line = rest;
             continue;
         }
-        return trimmed;
+        return (kind, trimmed);
     }
 }
 
-/// Strips Markdown syntax line-by-line while inserting spoken sentence/comma pauses
-/// across headers, table rows/cells, list items, and blockquotes.
+/// Normalizes all 8 Unicode line-break sequences (`LF`, `VT`, `FF`, `CR`, `CR+LF`, `NEL`, `LS`,
+/// `PS`) into `\n` (single line break) or `\n\n` (explicit form-feed / paragraph separator).
+fn normalize_unicode_line_breaks(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push('\n');
+            }
+            '\n' | '\u{000B}' | '\u{0085}' | '\u{2028}' => out.push('\n'),
+            '\u{000C}' | '\u{2029}' => out.push_str("\n\n"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Strips Markdown syntax while preserving natural sentence flow across soft-wrapped
+/// newlines (including `CR`, `CR+LF`, `LF`, `VT`, `FF`, `NEL`, `LS`, `PS`) and inserting
+/// spoken pauses only at structural boundaries (headings, table rows, list items,
+/// horizontal rules, and paragraph breaks).
 #[must_use]
 pub fn strip_spoken_markdown(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for raw_line in raw.lines() {
+    let normalized_lines = normalize_unicode_line_breaks(raw);
+    let mut out = String::with_capacity(normalized_lines.len());
+    let mut saw_blank_or_rule = false;
+    let mut prev_ended_block = false;
+
+    for raw_line in normalized_lines.lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() || is_horizontal_rule(trimmed) || is_table_separator_row(trimmed) {
+            saw_blank_or_rule = true;
             continue;
         }
-        let formatted = if trimmed.starts_with('|') || trimmed.contains(" | ") {
-            trimmed
+        let (kind, formatted) = if trimmed.starts_with('|') || trimmed.contains(" | ") {
+            let row = trimmed
                 .split('|')
                 .map(|cell| {
                     strip_inline_markdown(cell)
@@ -148,24 +192,36 @@ pub fn strip_spoken_markdown(raw: &str) -> String {
                 })
                 .filter(|c| !c.is_empty())
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", ");
+            (LineKind::TableRow, row)
         } else {
-            let body = strip_line_prefix(trimmed);
-            strip_inline_markdown(body)
+            let (line_kind, body) = classify_and_strip_line_prefix(trimmed);
+            let clean = strip_inline_markdown(body)
                 .split_whitespace()
                 .collect::<Vec<_>>()
-                .join(" ")
+                .join(" ");
+            (line_kind, clean)
         };
         if formatted.is_empty() {
+            saw_blank_or_rule = true;
             continue;
         }
         if !out.is_empty() {
-            if !out.ends_with(['.', '!', '?', ':', ';']) {
+            let starts_lowercase = formatted.chars().next().is_some_and(char::is_lowercase);
+            let is_structural_boundary = prev_ended_block
+                || matches!(
+                    kind,
+                    LineKind::Heading | LineKind::TableRow | LineKind::ListItem
+                )
+                || (saw_blank_or_rule && !starts_lowercase);
+            if is_structural_boundary && !ends_with_spoken_break(&out) {
                 out.push('.');
             }
             out.push(' ');
         }
         out.push_str(&formatted);
+        saw_blank_or_rule = false;
+        prev_ended_block = matches!(kind, LineKind::Heading | LineKind::TableRow);
     }
     out
 }
@@ -498,6 +554,77 @@ mod tests {
         assert_eq!(
             strip_spoken_markdown(list_doc),
             "Quote line. First bullet. Second bullet"
+        );
+    }
+
+    #[test]
+    fn unwraps_mid_sentence_newlines_into_full_sentences() {
+        let wrapped = "The quick brown fox jumped over\nthe lazy dog and ran away. Then\nit hid behind the old barn.";
+        assert_eq!(
+            strip_spoken_markdown(wrapped),
+            "The quick brown fox jumped over the lazy dog and ran away. Then it hid behind the old barn."
+        );
+
+        let clauses = split_inner_clauses(wrapped);
+        assert_eq!(clauses.len(), 2);
+        assert_eq!(
+            clauses[0].text,
+            "The quick brown fox jumped over the lazy dog and ran away."
+        );
+        assert_eq!(clauses[0].after_break, ClauseBreak::Sentence);
+        assert_eq!(clauses[1].text, "Then it hid behind the old barn.");
+        assert_eq!(clauses[1].after_break, ClauseBreak::End);
+
+        // Proper noun at start of a wrapped line still stays in the same sentence.
+        let proper_noun_wrap = "Yesterday I talked to\nAlice about the layout.";
+        assert_eq!(
+            strip_spoken_markdown(proper_noun_wrap),
+            "Yesterday I talked to Alice about the layout."
+        );
+
+        // Wrapped list item stays one sentence until the next bullet starts.
+        let wrapped_list = "- First bullet that wraps\n  onto the next line\n- Second bullet";
+        assert_eq!(
+            strip_spoken_markdown(wrapped_list),
+            "First bullet that wraps onto the next line. Second bullet"
+        );
+
+        // Blank line before a new capitalized paragraph inserts a spoken pause,
+        // while a blank line before a lowercase continuation keeps the sentence flowing.
+        assert_eq!(
+            strip_spoken_markdown("Chapter One\n\nThe gremlin lived in the attic."),
+            "Chapter One. The gremlin lived in the attic."
+        );
+        assert_eq!(
+            strip_spoken_markdown("The quick brown fox jumped over\n\nthe lazy dog."),
+            "The quick brown fox jumped over the lazy dog."
+        );
+
+        // Closing quote after terminal punctuation does not get a duplicate period.
+        assert_eq!(
+            strip_spoken_markdown("She said \"Wait here.\"\n\nThen she left."),
+            "She said \"Wait here.\" Then she left."
+        );
+    }
+
+    #[test]
+    fn normalizes_all_unicode_line_break_sequences() {
+        // LF, CR+LF, CR, VT, NEL, LS all unwrap cleanly mid-sentence.
+        let mid_sentence = "One\ntwo\r\nthree\rfour\u{000B}five\u{0085}six\u{2028}seven.";
+        assert_eq!(
+            strip_spoken_markdown(mid_sentence),
+            "One two three four five six seven."
+        );
+
+        // FF and PS act as paragraph breaks before capitalized sentences,
+        // and unwrap cleanly before lowercase continuations.
+        assert_eq!(
+            strip_spoken_markdown("Page One\u{000C}Second section\u{2029}Third paragraph."),
+            "Page One. Second section. Third paragraph."
+        );
+        assert_eq!(
+            strip_spoken_markdown("Split across\u{000C}page break\u{2029}mid sentence."),
+            "Split across page break mid sentence."
         );
     }
 }

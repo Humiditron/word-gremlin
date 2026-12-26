@@ -852,6 +852,9 @@ fn default_chunk_max_chars() -> usize {
 /// Persistent configuration for the Proofread Review dialog and Tier 1.5 Smart Ranking.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProofreadConfig {
+    /// Master feature toggle for Proofread Studio (tab, global hotkey, and clipboard auto-escalation).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Word-count threshold above which clipboard prose auto-escalates to the Proofread dialog.
     #[serde(default = "default_auto_escalate_words")]
     pub auto_escalate_words: usize,

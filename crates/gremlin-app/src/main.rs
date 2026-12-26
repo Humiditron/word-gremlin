@@ -367,11 +367,16 @@ fn toggle_global_hotkeys(app_handle: &tauri::AppHandle) {
         if let Err(err) = cfg.save() {
             tracing::warn!(error = %err, "Failed to save config after toggling global hotkeys");
         }
+        let proofread_hk = if cfg.proofread.enabled {
+            cfg.proofread.hotkey.clone()
+        } else {
+            String::new()
+        };
         (
             cfg.hotkeys_enabled,
             cfg.hotkey.clone(),
             cfg.accept_hotkey.clone(),
-            cfg.proofread.hotkey.clone(),
+            proofread_hk,
         )
     };
     if enabled {
@@ -864,6 +869,57 @@ fn unregister_app_shortcuts(handle: &tauri::AppHandle) {
     }
 }
 
+pub(crate) fn sync_app_shortcuts(handle: &tauri::AppHandle) {
+    let Some(st) = handle.try_state::<AppState>() else {
+        return;
+    };
+    let (enabled, hotkey, accept_hotkey, proofread_hotkey) = {
+        let Ok(cfg) = st.config.lock() else {
+            return;
+        };
+        let proofread_hk = if cfg.proofread.enabled {
+            cfg.proofread.hotkey.clone()
+        } else {
+            String::new()
+        };
+        (
+            cfg.hotkeys_enabled,
+            cfg.hotkey.clone(),
+            cfg.accept_hotkey.clone(),
+            proofread_hk,
+        )
+    };
+    unregister_app_shortcuts(handle);
+    if enabled {
+        register_app_shortcuts(handle, &hotkey, &accept_hotkey, &proofread_hotkey);
+    }
+}
+
+fn handle_global_shortcut_pressed(
+    app: &tauri::AppHandle,
+    shortcut: &tauri_plugin_global_shortcut::Shortcut,
+    accept_shortcut: Option<&tauri_plugin_global_shortcut::Shortcut>,
+) {
+    if accept_shortcut == Some(shortcut) {
+        let _ = app.emit("gremlin://quick-accept", ());
+        return;
+    }
+    if let Some(st) = app.try_state::<AppState>()
+        && let Ok(cfg) = st.config.lock()
+        && let Ok(pr_sc) = cfg
+            .proofread
+            .hotkey
+            .parse::<tauri_plugin_global_shortcut::Shortcut>()
+        && pr_sc == *shortcut
+    {
+        if cfg.proofread.enabled {
+            let _ = app.emit("gremlin://toggle-proofread", ());
+        }
+        return;
+    }
+    let _ = app.emit("gremlin://toggle-chat", ());
+}
+
 fn tray_initial_flags(app: &tauri::App) -> (bool, bool, bool, u32) {
     app.try_state::<AppState>()
         .and_then(|st| {
@@ -1034,11 +1090,12 @@ fn main() {
     let accept_shortcut = accept_hotkey
         .parse::<tauri_plugin_global_shortcut::Shortcut>()
         .ok();
-    let proofread_hotkey = cfg.proofread.hotkey.clone();
-    let proofread_shortcut = proofread_hotkey
-        .parse::<tauri_plugin_global_shortcut::Shortcut>()
-        .ok();
-    let poll_wgb_on_startup = cfg.proofread.poll_wgb_on_startup;
+    let proofread_hotkey = if cfg.proofread.enabled {
+        cfg.proofread.hotkey.clone()
+    } else {
+        String::new()
+    };
+    let poll_wgb_on_startup = cfg.proofread.enabled && cfg.proofread.poll_wgb_on_startup;
     let idle_ttl = cfg.llm.idle_unload_seconds;
     let radio_autostart_cfg = (cfg.radio.enabled && cfg.radio.autostart).then(|| cfg.clone());
 
@@ -1084,13 +1141,7 @@ fn main() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        if accept_shortcut.as_ref() == Some(shortcut) {
-                            let _ = app.emit("gremlin://quick-accept", ());
-                        } else if proofread_shortcut.as_ref() == Some(shortcut) {
-                            commands::proofread::spawn_proofread_window(app.clone(), None);
-                        } else {
-                            let _ = app.emit("gremlin://toggle-chat", ());
-                        }
+                        handle_global_shortcut_pressed(app, shortcut, accept_shortcut.as_ref());
                     }
                 })
                 .build(),

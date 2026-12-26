@@ -43,6 +43,8 @@ export class ProofreadSection {
   private config: ProofreadConfig | null = null;
   private models: RankerModelStatus[] = [];
 
+  private enabledToggle!: HTMLInputElement;
+  private controlsWrapEl!: HTMLDivElement;
   private escalateSlider!: HTMLInputElement;
   private escalateValEl!: HTMLSpanElement;
   private hotkeyInput!: HTMLInputElement;
@@ -115,8 +117,18 @@ export class ProofreadSection {
   }
 
   private build(sec: HTMLDivElement): void {
+    this.enabledToggle = makeToggle(sec, "Enable Proofread Studio", (val) => {
+      if (this.config) {
+        void this.saveConfig({ ...this.config, enabled: val });
+      }
+    });
+
+    this.controlsWrapEl = document.createElement("div");
+    sec.appendChild(this.controlsWrapEl);
+    const body = this.controlsWrapEl;
+
     const esc = makeTuningSliderRow({
-      parent: sec,
+      parent: body,
       labelText: "Escalate",
       min: 20,
       max: 500,
@@ -152,19 +164,19 @@ export class ProofreadSection {
     };
     hkRow.appendChild(hkLbl);
     hkRow.appendChild(this.hotkeyInput);
-    sec.appendChild(hkRow);
+    body.appendChild(hkRow);
 
-    this.phoneticToggle = makeToggle(sec, "Phonetic Pass 1 (Double Metaphone)", (val) => {
+    this.phoneticToggle = makeToggle(body, "Phonetic Pass 1 (Double Metaphone)", (val) => {
       if (this.config) {
         void this.saveConfig({ ...this.config, phonetic_enabled: val });
       }
     });
-    this.autoPasteToggle = makeToggle(sec, "Auto-paste on Apply & Copy", (val) => {
+    this.autoPasteToggle = makeToggle(body, "Auto-paste on Apply & Copy", (val) => {
       if (this.config) {
         void this.saveConfig({ ...this.config, auto_paste_on_apply: val });
       }
     });
-    this.pollWgbToggle = makeToggle(sec, "Recover orphaned .wgb backups on startup", (val) => {
+    this.pollWgbToggle = makeToggle(body, "Recover orphaned .wgb backups on startup", (val) => {
       if (this.config) {
         void this.saveConfig({ ...this.config, poll_wgb_on_startup: val });
       }
@@ -173,9 +185,9 @@ export class ProofreadSection {
     const srTitle = document.createElement("div");
     srTitle.className = "mcp-subsection-title";
     srTitle.textContent = "Tier 1.5 Smart Ranking (ONNX)";
-    sec.appendChild(srTitle);
+    body.appendChild(srTitle);
 
-    this.smartEnabledToggle = makeToggle(sec, "Enable Smart Ranking (0 B RAM when off)", (val) => {
+    this.smartEnabledToggle = makeToggle(body, "Enable Smart Ranking (0 B RAM when off)", (val) => {
       if (!this.config) {
         return;
       }
@@ -202,7 +214,7 @@ export class ProofreadSection {
 
     modelRow.appendChild(modelLbl);
     modelRow.appendChild(this.modelSelectEl);
-    sec.appendChild(modelRow);
+    body.appendChild(modelRow);
 
     this.statusEl = document.createElement("div");
     this.statusEl.className = "config-status-text";
@@ -211,14 +223,25 @@ export class ProofreadSection {
     const bar = makeProgressBar();
     this.progressTrackEl = bar.trackEl;
     this.progressFillEl = bar.fillEl;
-    sec.appendChild(this.statusEl);
-    sec.appendChild(this.progressTrackEl);
+    body.appendChild(this.statusEl);
+    body.appendChild(this.progressTrackEl);
   }
 
   private syncUi(): void {
     if (!this.config) {
       return;
     }
+    const on = this.config.enabled;
+    this.enabledToggle.checked = on;
+    this.controlsWrapEl.style.opacity = on ? "" : "0.48";
+    this.controlsWrapEl.style.pointerEvents = on ? "" : "none";
+    this.escalateSlider.disabled = !on;
+    this.hotkeyInput.disabled = !on;
+    this.phoneticToggle.disabled = !on;
+    this.autoPasteToggle.disabled = !on;
+    this.pollWgbToggle.disabled = !on;
+    this.smartEnabledToggle.disabled = !on;
+    this.modelSelectEl.disabled = !on;
     this.escalateSlider.value = String(this.config.auto_escalate_words);
     this.escalateValEl.textContent = `${this.config.auto_escalate_words} w`;
     this.hotkeyInput.value = this.config.hotkey;

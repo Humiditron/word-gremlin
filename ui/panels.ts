@@ -19,7 +19,7 @@ import { createDefaultThemeColorSettings } from "./default_config";
 import { fireAndLog, logIpcError, optionalIpc } from "./ipc_errors";
 import { DisposableBag } from "./lifecycle";
 import { ProofreadWidget } from "./proofread/proofread_widget";
-import type { ProofreadLaunchPayload } from "./proofread/types";
+import type { ProofreadConfig, ProofreadLaunchPayload } from "./proofread/types";
 import { BenchWidget } from "./settings/bench_widget";
 import { ConfigDrawer } from "./settings/drawer";
 import type { ConfigHandlers } from "./settings/ui_helpers";
@@ -63,6 +63,7 @@ interface PanelsState {
   ttsWarming: boolean;
   themeColor: ThemeColorSettings;
   themeStyleEl: HTMLStyleElement | null;
+  proofreadEnabled: boolean;
   proofreadMounted: boolean;
   benchMounted: boolean;
 }
@@ -604,6 +605,7 @@ async function loadInitialPanelsState(ctx: {
       radioState,
       weatherCfg,
       loadedThemeColor,
+      proofreadCfg,
     ] = await Promise.all([
       invoke<Record<string, number>>("get_skin_scales"),
       invoke<LoadedSkin>("get_active_skin"),
@@ -622,7 +624,10 @@ async function loadInitialPanelsState(ctx: {
       optionalIpc(invoke<RadioPlayerState>("get_radio_state"), "get_radio_state"),
       optionalIpc(invoke<WeatherSettings>("get_weather_settings"), "get_weather_settings"),
       invoke<ThemeColorSettings>("get_theme_color"),
+      optionalIpc(invoke<ProofreadConfig>("proofread_get_settings"), "proofread_get_settings"),
     ]);
+    state.proofreadEnabled = proofreadCfg?.enabled ?? true;
+    workbench.setTabVisible("proofread", state.proofreadEnabled);
 
     state.skinScales = loadedScales;
     configDrawer.setSkinScalesMap(state.skinScales);
@@ -732,9 +737,37 @@ async function subscribePanelsEvents(ctx: {
       fireAndLog(handleMainEvent(ev.payload), "main-event");
     }),
   );
+  const toggleProofreadWorkbench = async (): Promise<void> => {
+    if (!state.proofreadEnabled) {
+      return;
+    }
+    state.mascotHidden = false;
+    workbench.toggle("proofread");
+    workbench.anchorTo(state.mascotOrigin[0], state.mascotOrigin[1]);
+    if (workbench.isVisible()) {
+      await ensureTabMounted("proofread");
+      syncHitRegions();
+      focusWorkbench();
+    } else {
+      syncHitRegions();
+    }
+  };
+
   bag.add(
     await listen<void>("gremlin://toggle-chat", () => {
       fireAndLog(toggleChatWorkbench(), "toggle-chat");
+    }),
+  );
+  bag.add(
+    await listen<void>("gremlin://toggle-proofread", () => {
+      fireAndLog(toggleProofreadWorkbench(), "toggle-proofread");
+    }),
+  );
+  bag.add(
+    await listen<boolean>("proofread:enabled-changed", (ev) => {
+      state.proofreadEnabled = ev.payload;
+      workbench.setTabVisible("proofread", ev.payload);
+      syncHitRegions();
     }),
   );
   bag.add(
@@ -799,6 +832,9 @@ async function subscribePanelsEvents(ctx: {
 
   bag.add(
     await listen<ProofreadLaunchPayload | null>("proofread:open-docked", (ev) => {
+      if (!state.proofreadEnabled) {
+        return;
+      }
       fireAndLog(
         (async () => {
           state.mascotHidden = false;
@@ -841,6 +877,7 @@ async function bootstrapPanels(): Promise<void> {
     ttsWarming: false,
     themeColor: createDefaultThemeColorSettings(),
     themeStyleEl: null,
+    proofreadEnabled: true,
     proofreadMounted: false,
     benchMounted: false,
   };

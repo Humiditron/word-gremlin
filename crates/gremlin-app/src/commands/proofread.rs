@@ -128,6 +128,12 @@ pub fn open_proofread_window_internal(
     app: &AppHandle,
     payload: Option<ProofreadLaunchPayload>,
 ) -> Result<(), String> {
+    if let Some(state) = app.try_state::<AppState>()
+        && let Ok(cfg) = state.config.lock()
+        && !cfg.proofread.enabled
+    {
+        return Ok(());
+    }
     if let Some(ref launch) = payload
         && let Some(state) = app.try_state::<AppState>()
         && let Ok(mut slot) = state.proofread_launch_payload.lock()
@@ -193,23 +199,30 @@ pub fn proofread_get_settings(state: State<'_, AppState>) -> Result<ProofreadCon
 /// Returns an error if the config mutex is poisoned.
 #[tauri::command]
 pub fn proofread_save_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     mut settings: ProofreadConfig,
 ) -> Result<ProofreadConfig, String> {
     settings.smart_ranking.model_id = normalize_ranker_model_id(&settings.smart_ranking.model_id);
-    let should_unload = !settings.smart_ranking.enabled;
-    let saved = {
+    let should_unload = !settings.enabled || !settings.smart_ranking.enabled;
+    let (saved, shortcut_changed) = {
         let mut cfg = state
             .config
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
+        let changed =
+            cfg.proofread.enabled != settings.enabled || cfg.proofread.hotkey != settings.hotkey;
         cfg.proofread = settings;
         cfg.save_debounced();
-        cfg.proofread.clone()
+        (cfg.proofread.clone(), changed)
     };
     if should_unload && let Ok(mut session) = state.proofread.lock() {
         session.ranker_runtime.unload();
     }
+    if shortcut_changed {
+        crate::sync_app_shortcuts(&app);
+    }
+    let _ = app.emit("proofread:enabled-changed", saved.enabled);
     Ok(saved)
 }
 

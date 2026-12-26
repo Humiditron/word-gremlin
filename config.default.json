@@ -30,10 +30,10 @@
     "sniff": 4
   },
   "skin_scales": {
-    "cybernetic": 0.32,
-    "gremlin": 0.36,
-    "sourCherry": 0.29,
-    "kitty": 0.67
+    "gremlin": 0.18,
+    "sourCherry": 0.27,
+    "kitty": 0.33,
+    "cybernetic": 0.28
   },
   "hotkey": "CommandOrControl+Shift+Space",
   "accept_hotkey": "CommandOrControl+Shift+A",
@@ -142,6 +142,7 @@
     "unit": "fahrenheit"
   },
   "proofread": {
+    "enabled": true,
     "auto_escalate_words": 100,
     "hotkey": "CommandOrControl+Shift+P",
     "prose_threshold": 0.60,

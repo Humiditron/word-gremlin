@@ -1688,12 +1688,18 @@ mod tests {
     }
 
     #[test]
-    fn normalize_tts_text_strips_empty_parens_and_breaks_lines_cleanly() {
-        let raw = "Wikipedia — Potato:\nThe potato () is a **starchy** vegetable\nNext line.";
-        let norm = normalize_tts_text(raw);
+    fn normalize_tts_text_strips_empty_parens_and_preserves_sentence_flow() {
+        let wrapped = "Wikipedia — Potato:\nThe potato () is a **starchy** vegetable\nthat grows underground.";
         assert_eq!(
-            norm,
-            "Wikipedia — Potato: The potato is a starchy vegetable. Next line."
+            normalize_tts_text(wrapped),
+            "Wikipedia — Potato: The potato is a starchy vegetable that grows underground."
+        );
+
+        let paragraphs =
+            "Wikipedia — Potato:\nThe potato () is a **starchy** vegetable\n\nNext paragraph.";
+        assert_eq!(
+            normalize_tts_text(paragraphs),
+            "Wikipedia — Potato: The potato is a starchy vegetable. Next paragraph."
         );
     }
 

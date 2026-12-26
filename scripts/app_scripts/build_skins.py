@@ -87,8 +87,9 @@ STATE_ORDER = (
 )
 AGNES_COST_PER_CALL_USD = 0.0
 FRAME_PICKS_FILENAME = "frame_picks.json"
+COMPACT_SKINS = frozenset({"gremlin", "kitty"})
 COMPACT_TARGET_HEIGHT_PX = 200
-DEFAULT_TARGET_HEIGHT_PX = 400
+DEFAULT_TARGET_HEIGHT_PX = 350
 
 
 def _load_skin_tool(name: str) -> Any:
@@ -715,9 +716,9 @@ def compute_skin_scale_summary(
 ) -> tuple[list[SkinScaleRow], dict[str, float]]:
     """Compute height-normalized ``skin_scales`` suggestions for built skins.
 
-    When ``target_height`` is omitted, skins whose existing ``config.default.json``
-    scale renders at ``<= 280 px`` target ``200 px`` (compact desk pet) while tall
-    or newly added skins target ``400 px``.
+    When ``target_height`` is omitted, compact skins (``gremlin``, ``kitty``)
+    target ``200 px`` while tall skins (``cybernetic``, ``sourCherry``, and new
+    skins) target ``350 px``.
 
     Args:
         work_root: Path to the repository ``work/`` directory.
@@ -744,10 +745,9 @@ def compute_skin_scale_summary(
         if target_height is not None:
             target_px = target_height
         else:
-            prev = existing.get(skin_id)
             target_px = (
                 COMPACT_TARGET_HEIGHT_PX
-                if prev is not None and (height * prev) <= 280.0
+                if skin_id in COMPACT_SKINS
                 else DEFAULT_TARGET_HEIGHT_PX
             )
         chosen = round(target_px / height, 2)
@@ -776,7 +776,7 @@ def _print_skin_scale_summary(
         return
     print("\n=== Skin Scale Summary (height-normalized) ===")
     print(
-        f"  {'Skin':12s}  {'Canvas':>10s}  {'@200px':>6s}  {'@400px':>6s}  {'Suggested':>15s}"
+        f"  {'Skin':12s}  {'Canvas':>10s}  {'@200px':>6s}  {'@350px':>6s}  {'Suggested':>15s}"
     )
     for row in rows:
         canvas = f"{row.width}x{row.height}"
@@ -838,7 +838,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help=(
             "Optional uniform rendered mascot height in CSS px for the end-of-build "
-            "skin_scales summary (default: 200px compact / 400px tall)."
+            "skin_scales summary (default: 200px gremlin/kitty, 350px tall skins)."
         ),
     )
     parser.add_argument(
