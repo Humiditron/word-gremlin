@@ -36,6 +36,7 @@ AVG_PROMPT_TOKENS_PER_CALL = 300
 AVG_OUTPUT_TOKENS_PER_ROW = 40
 
 VALID_TIERS = frozenset({"auto_correct", "suggest", "retain"})
+VALID_THINKING_LEVELS = frozenset({"MINIMAL", "LOW", "MEDIUM", "HIGH"})
 TERMINAL_STATES = frozenset(
     {
         "JOB_STATE_SUCCEEDED",
@@ -81,7 +82,7 @@ class SeedConfig:
 
     model: str
     max_items_per_request: int
-    thinking_budget: int
+    thinking_level: str
     poll_interval_s: int
     system_instruction: str
     batches: tuple[BatchSpec, ...]
@@ -160,10 +161,15 @@ def load_seed_config(path: Path) -> SeedConfig:
         )
         for item in batches_raw
     )
+    thinking_level = str(raw.get("thinking_level", "MINIMAL")).strip().upper()
+    if thinking_level not in VALID_THINKING_LEVELS:
+        raise ValueError(
+            f"Invalid thinking_level {thinking_level!r}; expected one of {sorted(VALID_THINKING_LEVELS)}."
+        )
     return SeedConfig(
         model=str(raw.get("model", "gemini-3.5-flash-lite")),
         max_items_per_request=max(1, int(raw.get("max_items_per_request", 50))),
-        thinking_budget=max(0, int(raw.get("thinking_budget", 0))),
+        thinking_level=thinking_level,
         poll_interval_s=max(10, int(raw.get("poll_interval_s", 60))),
         system_instruction=str(raw["system_instruction"]),
         batches=batches,
@@ -236,7 +242,7 @@ def write_batch_input_jsonl(
             # gemini-3.5-flash-lite rules:
             # - Final turn MUST be role="user".
             # - Do NOT set temperature, topP, topK, frequencyPenalty, or presencePenalty.
-            # - Set thinkingBudget=0 to prevent hidden thinking token billing.
+            # - Use thinkingLevel (MINIMAL/LOW/MEDIUM/HIGH); thinkingBudget=0 returns HTTP 400 on 3.5 Flash-Lite.
             envelope = {
                 "key": plan.key,
                 "request": {
@@ -252,7 +258,7 @@ def write_batch_input_jsonl(
                     "generationConfig": {
                         "responseMimeType": "application/json",
                         "responseSchema": RESPONSE_SCHEMA,
-                        "thinkingConfig": {"thinkingBudget": cfg.thinking_budget},
+                        "thinkingConfig": {"thinkingLevel": cfg.thinking_level},
                     },
                 },
             }
@@ -409,7 +415,7 @@ def _submit_and_poll_batch(
 
     print(
         f"==> Submitting Batch API job on {cfg.model} "
-        f"(thinkingBudget={cfg.thinking_budget}, 50% off batch rates)..."
+        f"(thinkingLevel={cfg.thinking_level}, 50% off batch rates)..."
     )
     batch_job = client.batches.create(
         model=cfg.model,
@@ -455,7 +461,7 @@ def _print_plan_summary(cfg: SeedConfig, plans: list[ChunkPlan]) -> None:
     ) * BATCH_OUTPUT_USD_PER_M
     print(
         f"Plan: model={cfg.model}, calls={len(plans)}, target_rows={total_rows}, "
-        f"thinkingBudget={cfg.thinking_budget}, poll={cfg.poll_interval_s}s"
+        f"thinkingLevel={cfg.thinking_level}, poll={cfg.poll_interval_s}s"
     )
     print(
         f"Est. Batch API footprint: ~{est_in:,} in tok + ~{est_out:,} out tok "

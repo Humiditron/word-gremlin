@@ -2,7 +2,7 @@
   "schema_version": 2,
   "model": "gemini-3.5-flash-lite",
   "max_items_per_request": 50,
-  "thinking_budget": 0,
+  "thinking_level": "MINIMAL",
   "poll_interval_s": 60,
   "system_instruction": "You are a synthetic linguistics data generator for Word Gremlin (SPEC-WG-CALIB-001 / SPEC-WG-EVAL-001). Generate realistic, diverse English sentences (12 to 42 words each) containing ONE targeted token (`original`) that would survive a Stage 2 quick-break spellcheck filter and reach Stage 1.5 contextual disambiguation. Never generate trivial single-letter typos with obvious unique fixes like 'teh' or 'recieve'. Vary registers: technical docs, emails, Slack/chat notes, essays, and casual prose. Return ONLY a valid JSON array of objects with exact keys: `sentence`, `original`, `gold_word`, `expected_auth_tier` (`auto_correct`, `suggest`, or `retain`). `original` MUST appear verbatim as an exact substring of `sentence`. When `expected_auth_tier` is `retain`, `gold_word` MUST equal `original` verbatim; when `expected_auth_tier` is `auto_correct` or `suggest`, `gold_word` MUST differ from `original`.",
   "batches": [

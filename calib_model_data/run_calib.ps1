@@ -5,7 +5,7 @@
 .DESCRIPTION
     Isolated inside calib_model_data/:
     1. (Optional) Submits an asynchronous File-API Batch job on gemini-3.5-flash-lite
-       (thinkingBudget = 0, 50% off batch rates, 50 rows/call) using calib_model_data/gen_seed.json
+       (thinkingLevel = MINIMAL, 50% off batch rates, 50 rows/call) using calib_model_data/gen_seed.json
        and the key stored strictly in calib_model_data/.env (never reads shell environment variables),
        polling live until completion and atomically committing validated seeds + .rejects.jsonl.
     2. Runs the live Rust export_calib_dataset binary (LexicalEngine + gate.rs + dict.db + INT8 SafeDecide-140M)
