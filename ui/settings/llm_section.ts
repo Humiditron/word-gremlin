@@ -10,6 +10,7 @@
 ######################################################
 */
 
+import { Icons } from "../icons";
 import { LatestRequestGate } from "../lifecycle";
 import type {
   LlmSettings,
@@ -313,9 +314,11 @@ export class LlmSection {
       }
     };
     this.remoteRefreshBtnEl = document.createElement("button");
+    this.remoteRefreshBtnEl.type = "button";
     this.remoteRefreshBtnEl.className = "gremlin-btn";
-    this.remoteRefreshBtnEl.textContent = "↻";
+    this.remoteRefreshBtnEl.appendChild(Icons.refresh(12));
     this.remoteRefreshBtnEl.title = "Fetch models from provider /v1/models";
+    this.remoteRefreshBtnEl.setAttribute("aria-label", "Refresh remote models");
     this.remoteRefreshBtnEl.onclick = () => void this.refreshRemoteModels();
     remoteModelRow.append(this.remoteModelSelectEl, this.remoteRefreshBtnEl);
 

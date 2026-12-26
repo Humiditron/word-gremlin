@@ -11,6 +11,7 @@
 */
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { Icons } from "../icons";
 import { DisposableBag, ScopedTimer } from "../lifecycle";
 import type { PanelWidget, WindowHostContext } from "../windowing/widget";
 import { setStatusWithSpinner } from "./ui_helpers";
@@ -48,26 +49,13 @@ interface BenchSummary {
 
 type BenchSuite = "tts" | "tts-ab" | "llm" | "e2e" | "ranker";
 
-function svgIcon(pathD: string): SVGSVGElement {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "12");
-  svg.setAttribute("height", "12");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "2");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
+function benchIcon(svg: SVGSVGElement): SVGSVGElement {
   svg.classList.add("bench-icon");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", pathD);
-  svg.appendChild(path);
   return svg;
 }
 
 function makeIconButton(
-  iconPath: string,
+  makeIcon: () => SVGSVGElement,
   label: string,
   titleText: string,
   onClick: () => void,
@@ -76,27 +64,17 @@ function makeIconButton(
   btn.type = "button";
   btn.className = "wg-btn wg-btn-ghost bench-btn";
   btn.title = titleText;
-  btn.appendChild(svgIcon(iconPath));
+  btn.appendChild(benchIcon(makeIcon()));
   btn.appendChild(document.createTextNode(label));
   btn.onclick = onClick;
   return btn;
 }
 
-const ICONS = {
-  gauge: "M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0",
-  wave: "M2 12h2l3-7 4 14 3-7h2l2-3 2 3h2",
-  scale: "M12 3v18M5 7h14M5 7l-2 7h4l-2-7M19 7l-2 7h4l-2-7",
-  cpu: "M9 9h6v6H9zM9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3",
-  play: "M5 3l14 9-14 9V3z",
-  stop: "M6 6h12v12H6z",
-  copy: "M8 8h10v12H8zM6 16H4V4h10v2",
-};
-
 export class BenchWidget implements PanelWidget {
   public readonly id = "benchmark";
   public readonly defaultTitle = "Word Gremlin — Runtime Benchmarks";
   public readonly displayTitle = "Runtime Benchmarks";
-  public readonly icon = (): SVGSVGElement => svgIcon(ICONS.gauge);
+  public readonly icon = (): SVGSVGElement => benchIcon(Icons.gauge(12));
 
   private ctx: WindowHostContext | null = null;
   private rootEl: HTMLElement | null = null;
@@ -162,25 +140,45 @@ export class BenchWidget implements PanelWidget {
 
     const controls = document.createElement("div");
     controls.className = "bench-controls";
-    const addRun = (icon: string, label: string, tip: string, suite: BenchSuite) => {
-      const btn = makeIconButton(icon, label, tip, () => void this.runSuite(suite));
+    const addRun = (
+      makeIcon: () => SVGSVGElement,
+      label: string,
+      tip: string,
+      suite: BenchSuite,
+    ) => {
+      const btn = makeIconButton(makeIcon, label, tip, () => void this.runSuite(suite));
       this.runButtons.push(btn);
       controls.appendChild(btn);
     };
-    addRun(ICONS.wave, "TTS Suite", "Cold, Warm, and Neutral passes on active quant", "tts");
     addRun(
-      ICONS.scale,
+      () => Icons.wave(12),
+      "TTS Suite",
+      "Cold, Warm, and Neutral passes on active quant",
+      "tts",
+    );
+    addRun(
+      () => Icons.scale(12),
       "Q8 vs Q4",
       "Compare Q8_0 and Q4_0 side-by-side (expressive skins)",
       "tts-ab",
     );
-    addRun(ICONS.cpu, "LLM Bench", "Exact llama.cpp timings + prosody tag check", "llm");
-    addRun(ICONS.play, "E2E", "Combined LLM -> TTS prompt-to-audio benchmark", "e2e");
-    addRun(ICONS.scale, "Ranker", "Benchmark active Tier 1.5 ONNX decision ranker", "ranker");
+    addRun(() => Icons.cpu(12), "LLM Bench", "Exact llama.cpp timings + prosody tag check", "llm");
+    addRun(() => Icons.play(11), "E2E", "Combined LLM -> TTS prompt-to-audio benchmark", "e2e");
+    addRun(
+      () => Icons.scale(12),
+      "Ranker",
+      "Benchmark active Tier 1.5 ONNX decision ranker",
+      "ranker",
+    );
 
-    this.stopBtn = makeIconButton(ICONS.stop, "Stop", "Cancel active benchmark", () => {
-      void this.stop();
-    });
+    this.stopBtn = makeIconButton(
+      () => Icons.stop(11),
+      "Stop",
+      "Cancel active benchmark",
+      () => {
+        void this.stop();
+      },
+    );
     this.stopBtn.disabled = true;
     controls.appendChild(this.stopBtn);
     card.appendChild(controls);
@@ -228,7 +226,7 @@ export class BenchWidget implements PanelWidget {
     const footer = document.createElement("div");
     footer.className = "about-footer";
     this.copyBtn = makeIconButton(
-      ICONS.copy,
+      () => Icons.copy(12),
       "Copy Markdown",
       "Copy hardware block and Markdown metric table",
       () => void this.copyResults(),

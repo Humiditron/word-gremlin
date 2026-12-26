@@ -443,7 +443,7 @@ export class ChatDrawer {
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "chat-msg-delete";
-    delBtn.textContent = "×";
+    delBtn.appendChild(Icons.close(11));
     delBtn.title = "Delete message";
     delBtn.setAttribute("aria-label", "Delete message");
     delBtn.onclick = (ev) => {

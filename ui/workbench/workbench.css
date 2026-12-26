@@ -459,10 +459,26 @@
 }
 
 .wb-status-track {
-  max-width: 200px;
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: calc(24ch + 16px);
+  padding: 0 7px;
   overflow: hidden;
   text-overflow: ellipsis;
-  display: inline-block;
+  white-space: pre;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 22px;
+  letter-spacing: 0.02em;
+  vertical-align: middle;
+}
+
+.wb-status-track.is-scrolling {
+  width: calc(24ch + 16px);
+  text-overflow: clip;
+  background: var(--wb-surface-2);
+  border-color: var(--wb-hairline);
+  color: var(--gremlin-fg);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -471,6 +487,18 @@
   .wb-status-version:hover {
     background: var(--wb-surface-2);
     color: var(--gremlin-fg);
+  }
+
+  .wb-status-track.is-scrolling:hover {
+    background: var(--wb-surface-3);
+    border-color: var(--wb-accent-border);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-status-track.is-scrolling {
+    width: auto;
+    text-overflow: ellipsis;
   }
 }
 

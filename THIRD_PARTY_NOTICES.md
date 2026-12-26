@@ -27,9 +27,12 @@ Bundled datasets, neural model weights, artwork, and third-party libraries remai
 
 ---
 
-## 3. Pixel-Art Skins (`assets/skins/*.wgs`) & Application Icons
+## 3. Pixel-Art Skins (`assets/skins/*.wgs`), UI Icons & Application Icons
 
-* **Skins:** `gremlin.wgs`, `kitty.wgs`, `sourCherry.wgs`, and `cybernetic.wgs` (plus application icons in `crates/gremlin-app/icons/`) were authored and curated by **Humiditron**.
+* **Skins:** `gremlin.wgs`, `kitty.wgs`, `sourCherry.wgs`, and `cybernetic.wgs` (plus application icons in `crates/gremlin-app/icons/` and the custom shuffling-boxes loading spinner in `ui/icons.ts`) were authored and curated by **Humiditron**.
+* **UI Icons (`ui/icons.ts`):**
+  * **[Font Awesome Free 7.x](https://fontawesome.com)** ([`FortAwesome/Font-Awesome`](https://github.com/FortAwesome/Font-Awesome)) — Solid and Regular inline SVG icons across the Workbench, Chat, Radio, Proofread Studio, Bench, Weather, and Settings.
+  * **License:** Icons licensed under **Creative Commons Attribution 4.0 International (CC BY 4.0)** (<https://fontawesome.com/license/free>); code licensed under **MIT**.
 * **Generation & Authoring Pipeline (`scripts/skin_tools/`):**
   * **Google Gemini & Google DeepMind Developers** (`gemini-nano-banana-2.1` for cel-shaded master sprites, `gemini-omni-1.2-flash` for `720p` animation clips, and the engineers behind Antigravity and the Gemini developer tools used to build Word Gremlin).
   * **Agnes AI** (`Agnes 2.5 Flash` for `1K` black-and-white difference-matte passes).

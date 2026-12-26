@@ -51,9 +51,11 @@ export class McpSection {
       void this.persistOverviewChanges();
     });
     this.refreshBtnEl = document.createElement("button");
+    this.refreshBtnEl.type = "button";
     this.refreshBtnEl.className = "gremlin-btn";
-    this.refreshBtnEl.textContent = "↻";
+    this.refreshBtnEl.appendChild(Icons.refresh(12));
     this.refreshBtnEl.title = "Refresh MCP servers & tool schemas";
+    this.refreshBtnEl.setAttribute("aria-label", "Refresh MCP servers");
     this.refreshBtnEl.onclick = () => void this.refresh();
     topRow.appendChild(this.refreshBtnEl);
     sec.appendChild(topRow);

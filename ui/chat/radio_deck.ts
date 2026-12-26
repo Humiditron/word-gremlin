@@ -268,7 +268,7 @@ export class RadioDeck {
 
     this.el.classList.remove("hidden");
     const trackText = [state.title, state.artist].filter((s) => s !== "").join(" • ");
-    const displayTrack = trackText !== "" ? trackText : "Pandora Ready • Press ▶";
+    const displayTrack = trackText !== "" ? trackText : "Pandora Ready • Press Play";
     this.titleEl.textContent = displayTrack;
     this.titleEl.title = state.album !== "" ? `${displayTrack} (${state.album})` : displayTrack;
 

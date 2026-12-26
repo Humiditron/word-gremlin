@@ -12,6 +12,7 @@
 
 import { Icons } from "../icons";
 import { DisposableBag, ScopedTimer } from "../lifecycle";
+import { TICKER_INITIAL_DWELL_MS, TrackTickerBuffer } from "./track_ticker";
 
 export type WorkbenchTab = "chat" | "proofread" | "bench" | "settings";
 
@@ -76,6 +77,9 @@ export class WorkbenchShell {
   private readonly radioPopoverEl: HTMLElement;
   private readonly radioMiniTrackBtn: HTMLButtonElement;
   private readonly radioHideTimer = new ScopedTimer(this.bag);
+  private readonly trackTicker = new TrackTickerBuffer();
+  private readonly trackTickerTimer = new ScopedTimer(this.bag);
+  private trackTickerPaused = false;
   private radioPinned = false;
   private radioActive = false;
   private radioHovered = false;
@@ -233,14 +237,85 @@ export class WorkbenchShell {
         ? "Pandora Radio Paused (hover for controls, click to play, right-click for settings)"
         : "Launch Pandora Radio (right-click for settings)";
 
+    this.syncRadioMiniTrack(playing, trackLabel);
+  }
+
+  private syncRadioMiniTrack(playing: boolean, trackLabel?: string): void {
     const trimmed = trackLabel?.trim() ?? "";
-    if (playing && trimmed !== "") {
-      this.radioMiniTrackBtn.classList.remove("hidden");
-      this.radioMiniTrackBtn.textContent = trimmed;
-      this.radioMiniTrackBtn.title = `Now playing: ${trimmed} (click for Radio controls)`;
-    } else {
+    if (!playing || trimmed === "") {
+      this.trackTickerTimer.clear();
+      this.trackTicker.clear();
+      this.radioMiniTrackBtn.classList.remove("is-scrolling");
       this.radioMiniTrackBtn.classList.add("hidden");
+      return;
     }
+
+    const reducedMotion = this.prefersReducedMotion();
+    const trackChanged = this.trackTicker.setText(trimmed);
+    const shouldScroll = this.trackTicker.isOverflowing && !reducedMotion;
+
+    this.radioMiniTrackBtn.classList.remove("hidden");
+    this.radioMiniTrackBtn.classList.toggle("is-scrolling", shouldScroll);
+    this.radioMiniTrackBtn.title = `Now playing: ${trimmed} (hover to pause, click for Radio controls)`;
+    this.radioMiniTrackBtn.setAttribute("aria-label", `Now playing: ${trimmed}`);
+
+    if (reducedMotion) {
+      this.trackTickerTimer.clear();
+      this.radioMiniTrackBtn.textContent = trimmed;
+      return;
+    }
+
+    if (!trackChanged && this.trackTickerTimer.isActive()) {
+      return;
+    }
+
+    this.renderTrackTickerFrame();
+    if (!shouldScroll || this.trackTickerPaused) {
+      this.trackTickerTimer.clear();
+      return;
+    }
+    const delayMs = trackChanged ? TICKER_INITIAL_DWELL_MS : this.trackTicker.nextDelayMs();
+    this.scheduleTrackTickerTick(delayMs);
+  }
+
+  private prefersReducedMotion(): boolean {
+    return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  }
+
+  private renderTrackTickerFrame(): void {
+    this.radioMiniTrackBtn.textContent = this.trackTicker.currentFrame();
+  }
+
+  private scheduleTrackTickerTick(delayMs: number): void {
+    this.trackTickerTimer.clear();
+    if (!this.trackTicker.isOverflowing || this.trackTickerPaused || this.prefersReducedMotion()) {
+      return;
+    }
+    this.trackTickerTimer.schedule(delayMs, () => {
+      this.trackTicker.step();
+      this.renderTrackTickerFrame();
+      this.scheduleTrackTickerTick(this.trackTicker.nextDelayMs());
+    });
+  }
+
+  private pauseTrackTicker(): void {
+    this.trackTickerPaused = true;
+    this.trackTickerTimer.clear();
+  }
+
+  private resumeTrackTicker(): void {
+    this.trackTickerPaused = false;
+    if (
+      this.radioMiniTrackBtn.classList.contains("hidden") ||
+      !this.trackTicker.isOverflowing ||
+      this.prefersReducedMotion()
+    ) {
+      return;
+    }
+    const delayMs = this.trackTicker.isAtStart
+      ? TICKER_INITIAL_DWELL_MS
+      : this.trackTicker.nextDelayMs();
+    this.scheduleTrackTickerTick(delayMs);
   }
 
   public getActiveTab(): WorkbenchTab {
@@ -569,6 +644,10 @@ export class WorkbenchShell {
     const radioMiniTrackBtn = document.createElement("button");
     radioMiniTrackBtn.type = "button";
     radioMiniTrackBtn.className = "wb-status-track hidden";
+    this.bag.listen(radioMiniTrackBtn, "mouseenter", () => this.pauseTrackTicker());
+    this.bag.listen(radioMiniTrackBtn, "mouseleave", () => this.resumeTrackTicker());
+    this.bag.listen(radioMiniTrackBtn, "focus", () => this.pauseTrackTicker());
+    this.bag.listen(radioMiniTrackBtn, "blur", () => this.resumeTrackTicker());
     radioMiniTrackBtn.onclick = () => {
       this.radioPinned = !this.radioPinned;
       if (this.radioPinned) {

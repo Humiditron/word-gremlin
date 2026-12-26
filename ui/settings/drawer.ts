@@ -452,6 +452,14 @@ export class ConfigDrawer {
           "Desktop shell & global shortcuts (MIT/Apache-2.0), frontend bundler (MIT), and chat Markdown renderer (MIT).",
       },
       {
+        name: "Font Awesome Free 7.x",
+        detail: "UI iconography across the Workbench, Chat, Radio, and Settings (CC BY 4.0) — ",
+        link: {
+          label: "fontawesome.com",
+          href: "https://fontawesome.com",
+        },
+      },
+      {
         name: "Harper, BurntSushi fst, rusqlite & Kaikki.org",
         detail:
           "Offline English grammar (Apache-2.0), FST indexes (Unlicense/MIT), embedded SQLite (MIT), and Wiktionary corpus (CC BY-SA 4.0).",
