@@ -33,6 +33,7 @@ __all__ = [
     "build_onion_skin",
     "compute_coarse_affine",
     "compute_global_crop_box",
+    "compute_unclipped_crop_box",
     "decompose_affine",
     "main",
     "parse_args",
@@ -651,6 +652,108 @@ def compute_global_crop_box(
     return (x0, y0, x1, y1)
 
 
+def _shift_inverse_warp(warp_inv: np.ndarray, x0: int, y0: int) -> np.ndarray:
+    shifted = warp_inv.astype(np.float64, copy=True)
+    shifted[0, 2] += shifted[0, 0] * x0 + shifted[0, 1] * y0
+    shifted[1, 2] += shifted[1, 0] * x0 + shifted[1, 1] * y0
+    return shifted.astype(np.float32)
+
+
+def _blit_shifted_rgba(
+    rgba: np.ndarray, crop_box: tuple[int, int, int, int]
+) -> np.ndarray:
+    x0, y0, x1, y1 = crop_box
+    out_w, out_h = x1 - x0, y1 - y0
+    canvas = np.zeros((out_h, out_w, 4), dtype=np.uint8)
+    src_h, src_w = rgba.shape[:2]
+    sx0 = max(0, x0)
+    sy0 = max(0, y0)
+    sx1 = min(src_w, x1)
+    sy1 = min(src_h, y1)
+    if sx1 > sx0 and sy1 > sy0:
+        dx0 = sx0 - x0
+        dy0 = sy0 - y0
+        canvas[dy0 : dy0 + (sy1 - sy0), dx0 : dx0 + (sx1 - sx0)] = rgba[
+            sy0:sy1, sx0:sx1
+        ]
+    return canvas
+
+
+def compute_unclipped_crop_box(
+    loaded_frames: dict[str, list[np.ndarray]],
+    warps: dict[str, np.ndarray],
+    *,
+    anchor_rgba: np.ndarray,
+    pad: int = 16,
+    alpha_thresh: int = 128,
+) -> tuple[int, int, int, int]:
+    """Compute an unclipped even-dimension global union crop box in anchor space.
+
+    Projects every frame's morphologically-opened foreground bounds through the
+    forward state warp without clamping to the anchor frame edges, so scaled or
+    shifted states (e.g., wide ears) never clip at the canvas border.
+
+    Args:
+        loaded_frames: Mapping of ``state -> list[(H, W, 4) uint8 RGBA]``.
+        warps: Mapping of ``state -> 2x3 inverse affine warp`` (dest -> src).
+        anchor_rgba: Reference anchor Frame 1 RGBA array.
+        pad: Pixel margin added around the foreground union.
+        alpha_thresh: Minimum alpha value treated as foreground.
+
+    Returns:
+        ``(x0, y0, x1, y1)`` inclusive-exclusive bounds in anchor coordinates.
+        ``x0``/``y0`` may be negative and ``x1``/``y1`` may exceed anchor size.
+    """
+    h, w = anchor_rgba.shape[:2]
+    kernel = np.ones((3, 3), dtype=np.uint8)
+    min_x = math.inf
+    min_y = math.inf
+    max_x = -math.inf
+    max_y = -math.inf
+
+    for st, frames in loaded_frames.items():
+        inv_3x3 = np.vstack([warps[st].astype(np.float64), [0.0, 0.0, 1.0]])
+        fwd = np.linalg.inv(inv_3x3)[:2, :]
+        for rgba in frames:
+            fg = (rgba[:, :, 3] >= alpha_thresh).astype(np.uint8)
+            opened = cv2.morphologyEx(fg, cv2.MORPH_OPEN, kernel) > 0
+            ys, xs = np.nonzero(opened)
+            if xs.size == 0 or ys.size == 0:
+                continue
+            fx0, fx1 = float(xs.min()), float(xs.max() + 1)
+            fy0, fy1 = float(ys.min()), float(ys.max() + 1)
+            corners = np.array(
+                [[fx0, fy0, 1.0], [fx1, fy0, 1.0], [fx0, fy1, 1.0], [fx1, fy1, 1.0]],
+                dtype=np.float64,
+            )
+            proj = corners @ fwd.T
+            min_x = min(min_x, float(proj[:, 0].min()))
+            max_x = max(max_x, float(proj[:, 0].max()))
+            min_y = min(min_y, float(proj[:, 1].min()))
+            max_y = max(max_y, float(proj[:, 1].max()))
+
+    if not math.isfinite(min_x):
+        return (0, 0, w - (w % 2), h - (h % 2))
+
+    x0 = math.floor(min_x) - pad
+    x1 = math.ceil(max_x) + pad
+    y0 = math.floor(min_y) - pad
+    y1 = math.ceil(max_y) + pad
+
+    _, anc_xs = np.nonzero(anchor_rgba[:, :, 3] >= alpha_thresh)
+    if anc_xs.size > 0:
+        cx = float(anc_xs.mean())
+        half_w = max(cx - x0, x1 - cx)
+        x0 = min(x0, math.floor(cx - half_w))
+        x1 = max(x1, math.ceil(cx + half_w))
+
+    if (x1 - x0) % 2 != 0:
+        x1 += 1
+    if (y1 - y0) % 2 != 0:
+        y1 += 1
+    return (x0, y0, x1, y1)
+
+
 def _load_rgba(path: Path) -> np.ndarray:
     with Image.open(path) as im:
         return np.asarray(im.convert("RGBA"), dtype=np.uint8)
@@ -684,7 +787,7 @@ def _register_state_to_anchor(
     *,
     config: AlignConfig,
     reg_frame: np.ndarray | None = None,
-) -> tuple[list[np.ndarray], AlignMetrics]:
+) -> tuple[np.ndarray, AlignMetrics]:
     ref_rgba, ref_mask, ref_feat = anchor_bundle
     ref_h, ref_w = ref_rgba.shape[:2]
     f1 = reg_frame if reg_frame is not None else frames[0]
@@ -725,14 +828,7 @@ def _register_state_to_anchor(
     best_warp, used_ecc = refine_ecc_affine(
         src_feat, ref_feat, coarse_warp, config=config
     )
-    warped = [
-        warp_rgba_premultiplied(rgba, best_warp, (ref_w, ref_h)) for rgba in frames
-    ]
-    ali_f1 = (
-        warp_rgba_premultiplied(f1, best_warp, (ref_w, ref_h))
-        if reg_frame is not None
-        else warped[0]
-    )
+    ali_f1 = warp_rgba_premultiplied(f1, best_warp, (ref_w, ref_h))
     ali_mask = _extract_fg_mask(ali_f1, white_bg_thresh=config.white_bg_thresh)
     ali_feat = _build_feature_map(
         ali_f1, blur_sigma=config.blur_sigma, white_bg_thresh=config.white_bg_thresh
@@ -756,7 +852,7 @@ def _register_state_to_anchor(
         ncc_after=_compute_ncc(ref_feat, ali_feat),
         used_ecc=used_ecc,
     )
-    return warped, metrics
+    return best_warp, metrics
 
 
 @dataclass(frozen=True, slots=True)
@@ -785,7 +881,7 @@ def _save_self_align_qa(
     config = options.config
     onion_root.mkdir(parents=True, exist_ok=True)
     x0, y0, x1, y1 = crop_box
-    anc_crop = warped_f1s[options.anchor_state][y0:y1, x0:x1]
+    anc_crop = warped_f1s[options.anchor_state]
     before_dir = onion_root / "f1_before"
     after_dir = onion_root / "f1_after"
     before_dir.mkdir(parents=True, exist_ok=True)
@@ -793,14 +889,8 @@ def _save_self_align_qa(
 
     spec = PreviewSpec(cell_w=config.cell_w, cell_h=config.cell_h, fps=config.fps)
     for st, paths in saved_paths.items():
-        raw_crop = raw_f1s[st][y0:y1, x0:x1]
-        ali_crop = warped_f1s[st][y0:y1, x0:x1]
-        if raw_crop.shape[:2] != anc_crop.shape[:2]:
-            raw_crop = cv2.resize(
-                raw_f1s[st],
-                (anc_crop.shape[1], anc_crop.shape[0]),
-                interpolation=cv2.INTER_AREA,
-            )
+        raw_crop = _blit_shifted_rgba(raw_f1s[st], crop_box)
+        ali_crop = warped_f1s[st]
         bef_rgb = build_onion_skin(
             anc_crop, raw_crop, white_bg_thresh=config.white_bg_thresh
         )
@@ -890,11 +980,12 @@ def align_self_per_state(
     )
     anchor_bundle = (ref_rgba, ref_mask, ref_feat)
 
-    warped: dict[str, list[np.ndarray]] = {}
+    identity = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    warps: dict[str, np.ndarray] = {}
     metrics: list[AlignMetrics] = []
     for st in states:
         if st == anchor_state:
-            warped[st] = loaded[st]
+            warps[st] = identity
             metrics.append(_identity_align_metrics(st))
             continue
         reg_frame = (
@@ -902,23 +993,35 @@ def align_self_per_state(
             if anchor_vid_f0 is not None
             else None
         )
-        st_warped, st_metrics = _register_state_to_anchor(
+        st_warp, st_metrics = _register_state_to_anchor(
             st, loaded[st], anchor_bundle, config=config, reg_frame=reg_frame
         )
-        warped[st] = st_warped
+        warps[st] = st_warp
         metrics.append(st_metrics)
 
-    crop_box = compute_global_crop_box(
-        warped, anchor_rgba=anchor_alpha_f1, pad=options.pad
+    crop_box = compute_unclipped_crop_box(
+        loaded, warps, anchor_rgba=anchor_alpha_f1, pad=options.pad
     )
-    saved_paths = _save_cropped_states(
-        dst_dir, states=states, warped=warped, crop_box=crop_box
-    )
+    x0, y0, x1, y1 = crop_box
+    out_w, out_h = x1 - x0, y1 - y0
+    cropped: dict[str, list[np.ndarray]] = {}
+    for st in states:
+        if st == anchor_state:
+            cropped[st] = [
+                _blit_shifted_rgba(rgba, crop_box) for rgba in loaded[st]
+            ]
+        else:
+            shifted_warp = _shift_inverse_warp(warps[st], x0, y0)
+            cropped[st] = [
+                warp_rgba_premultiplied(rgba, shifted_warp, (out_w, out_h))
+                for rgba in loaded[st]
+            ]
+    saved_paths = _save_cropped_states(dst_dir, states=states, cropped=cropped)
     if options.onion_root is not None and not config.skip_onion_skin:
         _save_self_align_qa(
             (
                 {st: loaded[st][0] for st in states},
-                {st: warped[st][0] for st in states},
+                {st: cropped[st][0] for st in states},
             ),
             saved_paths,
             metrics=metrics,
@@ -950,10 +1053,8 @@ def _save_cropped_states(
     dst_dir: Path,
     *,
     states: list[str],
-    warped: dict[str, list[np.ndarray]],
-    crop_box: tuple[int, int, int, int],
+    cropped: dict[str, list[np.ndarray]],
 ) -> dict[str, list[Path]]:
-    x0, y0, x1, y1 = crop_box
     saved_paths: dict[str, list[Path]] = {}
     for st in states:
         st_out = dst_dir / st
@@ -961,11 +1062,9 @@ def _save_cropped_states(
         for old in st_out.glob("*.png"):
             old.unlink()
         out_list: list[Path] = []
-        for idx, rgba in enumerate(warped[st], start=1):
+        for idx, rgba in enumerate(cropped[st], start=1):
             dst_p = st_out / f"{idx}.png"
-            Image.fromarray(rgba[y0:y1, x0:x1], mode="RGBA").save(
-                dst_p, format="PNG", optimize=True
-            )
+            Image.fromarray(rgba, mode="RGBA").save(dst_p, format="PNG", optimize=True)
             out_list.append(dst_p)
         saved_paths[st] = out_list
     return saved_paths

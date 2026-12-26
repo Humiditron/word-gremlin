@@ -255,3 +255,54 @@ def test_self_align_recovers_state_drift_preserves_motion_and_autocrops(
     assert (qa_dir / "f1_before" / "sniff.png").is_file()
     assert (qa_dir / "f1_after" / "sniff.png").is_file()
     assert (qa_dir / "gif" / "sniff.gif").is_file()
+
+
+def test_self_align_expands_canvas_without_clipping_wide_scaled_ears(
+    tmp_path: Path,
+) -> None:
+    """Verify scaled states with wide ears expand the canvas instead of clipping tips."""
+    work_root = tmp_path / "work"
+    src_dir = work_root / "src_skin" / "gremlin" / "key_color" / "alphas"
+    out_dir = work_root / "src_skin" / "gremlin" / "exports"
+    (src_dir / "idle").mkdir(parents=True)
+    (src_dir / "drag").mkdir(parents=True)
+
+    # Anchor frame with wide ears near the left/right edges (x = 4..135 in 140px width).
+    base = _make_synthetic_character((140, 220))
+    cv2.rectangle(base, (4, 48), (44, 62), (120, 200, 90, 255), -1)
+    cv2.rectangle(base, (95, 48), (135, 62), (120, 200, 90, 255), -1)
+    Image.fromarray(base, mode="RGBA").save(src_dir / "idle" / "f1.png")
+
+    # Drag state is smaller in the raw video (0.85x) so ECC must scale it UP (~1.18x)
+    # and its F2 ears flare wider than idle's raw 140px frame.
+    drag_f1 = _apply_forward_warp(
+        base, dst_size=(140, 220), scale=0.85, rot_deg=0.0, shift=(0.0, 0.0)
+    )
+    drag_f2 = drag_f1.copy()
+    cv2.rectangle(drag_f2, (2, 46), (34, 64), (120, 200, 90, 255), -1)
+    cv2.rectangle(drag_f2, (106, 46), (138, 64), (120, 200, 90, 255), -1)
+    Image.fromarray(drag_f1, mode="RGBA").save(src_dir / "drag" / "f1.png")
+    Image.fromarray(drag_f2, mode="RGBA").save(src_dir / "drag" / "f2.png")
+
+    rc = af.main(
+        [
+            "--skin",
+            "gremlin",
+            "--work-root",
+            str(work_root),
+            "--src-dir",
+            str(src_dir),
+            "--output-dir",
+            str(out_dir),
+            "--self-align",
+            "--all-states",
+            "--pad",
+            "8",
+        ]
+    )
+    assert rc == 0
+    drag_out_2 = np.asarray(Image.open(out_dir / "drag" / "2.png"), dtype=np.uint8)
+    # Canvas must expand wider than the original 140px so neither ear tip touches the border.
+    assert drag_out_2.shape[1] > 140
+    assert int((drag_out_2[:, 0, 3] > 0).sum()) == 0
+    assert int((drag_out_2[:, -1, 3] > 0).sum()) == 0

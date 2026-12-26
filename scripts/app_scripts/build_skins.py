@@ -34,14 +34,18 @@ Run with zero arguments to build all video-backed and staged-only skins::
 """
 
 __all__ = [
+    "COMPACT_TARGET_HEIGHT_PX",
     "DEFAULT_PRESET",
+    "DEFAULT_TARGET_HEIGHT_PX",
     "FRAME_PICKS_FILENAME",
     "REPO_ROOT",
     "SKIN_TOOLS_DIR",
     "STATE_ORDER",
     "BuildConfig",
     "SkinPlan",
+    "SkinScaleRow",
     "clamp_exports_tree",
+    "compute_skin_scale_summary",
     "discover_staged_only_skins",
     "discover_video_skins",
     "extract_skin_videos",
@@ -63,6 +67,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, RootModel, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -82,6 +87,8 @@ STATE_ORDER = (
 )
 AGNES_COST_PER_CALL_USD = 0.0
 FRAME_PICKS_FILENAME = "frame_picks.json"
+COMPACT_TARGET_HEIGHT_PX = 200
+DEFAULT_TARGET_HEIGHT_PX = 400
 
 
 def _load_skin_tool(name: str) -> Any:
@@ -115,6 +122,7 @@ class BuildConfig:
     force_matte: bool = False
     skip_pack: bool = False
     dry_run: bool = False
+    target_height: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -567,19 +575,22 @@ def _build_one_skin(plan: SkinPlan, config: BuildConfig) -> None:
         print(f"  [extract] {skin}: all {len(plan.states)} state(s) already cached.")
 
     # 2. Agnes two-pass B&W matting (mandatory alpha backbone)
-    matte_cmd = [
-        py,
-        str(SKIN_TOOLS_DIR / "agnes_bw_matte.py"),
-        skin,
-        "--all-states",
-        "--size",
-        config.agnes_size,
-        "--work-root",
-        str(config.work_root),
-    ]
-    if not config.force_matte:
-        matte_cmd.append("--skip-existing")
-    _run_subprocess(matte_cmd, label="agnes-matte")
+    if plan.pending_matte_frames > 0 or config.force_matte:
+        matte_cmd = [
+            py,
+            str(SKIN_TOOLS_DIR / "agnes_bw_matte.py"),
+            skin,
+            "--all-states",
+            "--size",
+            config.agnes_size,
+            "--work-root",
+            str(config.work_root),
+        ]
+        if not config.force_matte:
+            matte_cmd.append("--skip-existing")
+        _run_subprocess(matte_cmd, label="agnes-matte")
+    else:
+        print(f"  [matte  ] {skin}: all {plan.total_frames} alpha(s) already cached.")
 
     # 3. Per-State Frame-1 ECC auto-alignment + morphological global autocrop
     align_cmd = [
@@ -648,6 +659,137 @@ def _pack_staged_skin(skin: str, config: BuildConfig) -> None:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class SkinScaleRow:
+    """Frame dimensions and suggested config.default.json scales for one skin."""
+
+    skin_id: str
+    width: int
+    height: int
+    scale_compact: float
+    scale_tall: float
+    suggested_scale: float
+    target_px: int
+
+
+def _load_existing_skin_scales(config_path: Path) -> dict[str, float]:
+    if not config_path.is_file():
+        return {}
+    try:
+        raw = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    scales = raw.get("skin_scales") if isinstance(raw, dict) else None
+    if not isinstance(scales, dict):
+        return {}
+    return {
+        str(k): float(v)
+        for k, v in scales.items()
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+    }
+
+
+def _sample_skin_frame_size(work_root: Path, skin_id: str) -> tuple[int, int] | None:
+    candidates = [
+        work_root / "staged" / skin_id / "sprites" / "idle" / "1.png",
+        work_root / "src_skin" / skin_id / "exports" / "idle" / "1.png",
+    ]
+    for path in candidates:
+        if path.is_file():
+            with Image.open(path) as im:
+                return (im.width, im.height)
+    sprites_dir = work_root / "staged" / skin_id / "sprites"
+    if sprites_dir.is_dir():
+        for png in sorted(sprites_dir.rglob("*.png")):
+            with Image.open(png) as im:
+                return (im.width, im.height)
+    return None
+
+
+def compute_skin_scale_summary(
+    work_root: Path,
+    skin_ids: list[str],
+    *,
+    target_height: int | None = None,
+    config_path: Path = REPO_ROOT / "config.default.json",
+) -> tuple[list[SkinScaleRow], dict[str, float]]:
+    """Compute height-normalized ``skin_scales`` suggestions for built skins.
+
+    When ``target_height`` is omitted, skins whose existing ``config.default.json``
+    scale renders at ``<= 280 px`` target ``200 px`` (compact desk pet) while tall
+    or newly added skins target ``400 px``.
+
+    Args:
+        work_root: Path to the repository ``work/`` directory.
+        skin_ids: Ordered list of built skin IDs.
+        target_height: Optional uniform target rendered height in CSS pixels.
+        config_path: Path to ``config.default.json`` for existing scale lookup.
+
+    Returns:
+        Tuple of ``(rows, merged_skin_scales_dict)``.
+    """
+    existing = _load_existing_skin_scales(config_path)
+    rows: list[SkinScaleRow] = []
+    suggested: dict[str, float] = dict(existing)
+
+    for skin_id in skin_ids:
+        dims = _sample_skin_frame_size(work_root, skin_id)
+        if dims is None:
+            continue
+        width, height = dims
+        if height <= 0:
+            continue
+        scale_compact = round(COMPACT_TARGET_HEIGHT_PX / height, 2)
+        scale_tall = round(DEFAULT_TARGET_HEIGHT_PX / height, 2)
+        if target_height is not None:
+            target_px = target_height
+        else:
+            prev = existing.get(skin_id)
+            target_px = (
+                COMPACT_TARGET_HEIGHT_PX
+                if prev is not None and (height * prev) <= 280.0
+                else DEFAULT_TARGET_HEIGHT_PX
+            )
+        chosen = round(target_px / height, 2)
+        suggested[skin_id] = chosen
+        rows.append(
+            SkinScaleRow(
+                skin_id=skin_id,
+                width=width,
+                height=height,
+                scale_compact=scale_compact,
+                scale_tall=scale_tall,
+                suggested_scale=chosen,
+                target_px=target_px,
+            )
+        )
+    return rows, suggested
+
+
+def _print_skin_scale_summary(
+    work_root: Path, skin_ids: list[str], *, target_height: int | None = None
+) -> None:
+    rows, merged = compute_skin_scale_summary(
+        work_root, skin_ids, target_height=target_height
+    )
+    if not rows:
+        return
+    print("\n=== Skin Scale Summary (height-normalized) ===")
+    print(
+        f"  {'Skin':12s}  {'Canvas':>10s}  {'@200px':>6s}  {'@400px':>6s}  {'Suggested':>15s}"
+    )
+    for row in rows:
+        canvas = f"{row.width}x{row.height}"
+        rendered = round(row.height * row.suggested_scale)
+        print(
+            f"  {row.skin_id:12s}  {canvas:>10s}  {row.scale_compact:6.2f}  "
+            f"{row.scale_tall:6.2f}  {row.suggested_scale:6.2f} (~{rendered}px)"
+        )
+    snippet = json.dumps({"skin_scales": merged}, indent=2)
+    print("\nCopy-paste for config.default.json:")
+    print(snippet)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse optional CLI overrides (zero args runs the full pipeline).
 
@@ -691,6 +833,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Stop after staging clean undithered sprites into work/staged/<id>/.",
     )
     parser.add_argument(
+        "--target-height",
+        type=int,
+        default=None,
+        help=(
+            "Optional uniform rendered mascot height in CSS px for the end-of-build "
+            "skin_scales summary (default: 200px compact / 400px tall)."
+        ),
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print discovered skins and exact pending Agnes API calls without running.",
@@ -717,6 +868,7 @@ def main(argv: list[str] | None = None) -> int:
         force_matte=args.force_matte,
         skip_pack=args.skip_pack,
         dry_run=args.dry_run,
+        target_height=args.target_height,
     )
     if args.skin:
         skins, staged_only = _discover_requested_skins(config.work_root, args.skin)
@@ -759,7 +911,11 @@ def main(argv: list[str] | None = None) -> int:
     for skin in staged_only:
         print(f"\n=== Packing staged-only skin: {skin} ===")
         _pack_staged_skin(skin, config)
-    total_built = len(plans) + len(staged_only)
+    built_ids = [p.skin_id for p in plans] + list(staged_only)
+    _print_skin_scale_summary(
+        config.work_root, built_ids, target_height=config.target_height
+    )
+    total_built = len(built_ids)
     print(f"\nPASS: Completed skin pipeline for {total_built} skin(s).")
     return 0
 
