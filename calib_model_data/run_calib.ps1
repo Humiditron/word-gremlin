@@ -10,10 +10,12 @@
        polling live until completion and atomically committing validated seeds + .rejects.jsonl.
     2. Runs the live Rust export_calib_dataset binary (LexicalEngine + gate.rs + dict.db + INT8 SafeDecide-140M)
        to drop Stage 2 quick-break items, populate exact features/glosses, and cache raw ONNX logits.
+       Auto-discovers onnxruntime.dll (>= 1.22.x) from calib_model_data\, .word-gremlin\backends\onnxruntime\,
+       or $env:USERPROFILE\.word-gremlin\backends\onnxruntime\ so Windows System32 (1.17.1) is never loaded.
     3. Fits SAFEDECIDE_TEMP_CHOICE and Stage 4 FusionParams via calib_model_data/calibrate_safedecide.py.
 
 .EXAMPLE
-    .\calib_model_data\run_calib.ps1 -SeedPath .\calib_model_data\my_seeds.json
+    .\calib_model_data\run_calib.ps1 -SeedPath .\calib_model_data\seeds_raw.jsonl
 
 .EXAMPLE
     # Put GEMINI_API_KEY=... in calib_model_data\.env first (Scale 6.0 = 6,000 rows / 120 calls / ~$0.31)
@@ -28,6 +30,7 @@ param(
     [string]$OutDir = "",
     [string]$AssetsDir = "",
     [string]$ModelDir = "",
+    [string]$OrtDll = "",
     [switch]$SkipOnnxScore,
     [switch]$DryRun
 )
@@ -78,6 +81,38 @@ try {
         throw "Seed file not found: '$SeedPath'. Pass -SeedPath <file.json|jsonl> or -GenerateSeeds."
     }
 
+    $ResolvedOrtDll = ""
+    if (-not $SkipOnnxScore) {
+        $OrtCandidates = @()
+        if (-not [string]::IsNullOrWhiteSpace($OrtDll)) {
+            $OrtCandidates += $OrtDll
+        } else {
+            $OrtCandidates += @(
+                (Join-Path $CalibDir "onnxruntime.dll"),
+                (Join-Path $RepoRoot ".word-gremlin\backends\onnxruntime\onnxruntime.dll"),
+                (Join-Path $env:USERPROFILE ".word-gremlin\backends\onnxruntime\onnxruntime.dll"),
+                (Join-Path $RepoRoot "target\release\onnxruntime.dll")
+            )
+        }
+        foreach ($cand in $OrtCandidates) {
+            if ($cand -and (Test-Path $cand)) {
+                $ResolvedOrtDll = (Resolve-Path $cand).Path
+                break
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($ResolvedOrtDll)) {
+            throw (
+                "ONNX Runtime DLL (>= 1.22.x) not found. Windows System32 ships an incompatible 1.17.1 DLL.`n" +
+                "Place onnxruntime.dll (>= 1.22.x) in one of:`n" +
+                "  1. $(Join-Path $CalibDir 'onnxruntime.dll')`n" +
+                "  2. $(Join-Path $RepoRoot '.word-gremlin\backends\onnxruntime\onnxruntime.dll')`n" +
+                "  3. $(Join-Path $env:USERPROFILE '.word-gremlin\backends\onnxruntime\onnxruntime.dll')`n" +
+                "Or pass -OrtDll <path\to\onnxruntime.dll> (or -SkipOnnxScore to skip ONNX scoring)."
+            )
+        }
+        Write-Host "==> Using ONNX Runtime DLL: $ResolvedOrtDll" -ForegroundColor DarkCyan
+    }
+
     Write-Host "==> Step 2: Running live Rust Stage 1/2 filter & export_calib_dataset..." -ForegroundColor Cyan
     $ExportArgs = @(
         "run", "--release", "-p", "word-gremlin", "--bin", "export_calib_dataset", "--",
@@ -86,7 +121,7 @@ try {
         "--out-dir", $OutDir
     )
     if (-not $SkipOnnxScore -and (Test-Path (Join-Path $ModelDir "model.onnx"))) {
-        $ExportArgs += @("--score-onnx", $ModelDir)
+        $ExportArgs += @("--score-onnx", $ModelDir, "--ort-dll", $ResolvedOrtDll)
     } elseif (-not $SkipOnnxScore) {
         Write-Warning "SafeDecide-140M model.onnx not found at $ModelDir; exporting shards without logits."
     }

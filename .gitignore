@@ -23,3 +23,4 @@
 # Calibration Generated Data
 /calib_model_data/shards/
 /calib_model_data/*.jsonl
+/calib_model_data/*.dll
