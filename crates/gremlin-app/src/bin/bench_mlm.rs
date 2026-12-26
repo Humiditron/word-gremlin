@@ -36,7 +36,7 @@ const OOV_FALLBACK_LOG_PROB: f32 = -18.0;
 const KEEP_ORIGINAL_OPTION_ID: &str = "keep_original";
 const KEEP_ORIG_OOV_STAT: f64 = -1.25;
 
-// Locked DistilBERT MLM calibration constants (matching decision.rs).
+// Locked DistilBERT MLM calibration constants (matching ranker.rs).
 const MLM_TEMP_CHOICE: f32 = 1.544_927_6;
 const ALPHA: f64 = 0.40;
 const BETA: f64 = 1.0;
@@ -272,7 +272,7 @@ fn discover_ort_dll() -> Option<PathBuf> {
 }
 
 fn parse_args() -> Result<CliArgs, String> {
-    let mut model_dir = PathBuf::from("assets/decision_models/distilbert-mlm-int8");
+    let mut model_dir = PathBuf::from("assets/ranker_models/distilbert-mlm-int8");
     let mut ort_dll = discover_ort_dll();
     let mut shard_path =
         Some(PathBuf::from("calib_model_data/shards/test_calib.jsonl")).filter(|p| p.is_file());
@@ -299,7 +299,7 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "Usage: bench_mlm [--model-dir assets/decision_models/distilbert-mlm-int8] \
+                    "Usage: bench_mlm [--model-dir assets/ranker_models/distilbert-mlm-int8] \
                      [--ort-dll calib_model_data/onnxruntime.dll] \
                      [--shards calib_model_data/shards/test_calib.jsonl] [--iters 50] [--threads 4]"
                 );
@@ -362,6 +362,155 @@ fn run_micro_bench(
     Ok((words[best_idx].to_string(), best_p))
 }
 
+#[derive(Default)]
+struct ShardEvalStats {
+    times_us: Vec<u128>,
+    raw_hits: usize,
+    fused_hits: usize,
+    auto_total: usize,
+    auto_hits: usize,
+    keep_total: usize,
+    keep_false_auto: usize,
+}
+
+fn fuse_shard_probs(rec: &ShardRecord, opt_ids: &[String], probs_ai: &[f64]) -> Vec<f32> {
+    let is_oov_spell = rec.category == "spelling" && rec.is_oov;
+    let gamma = if is_oov_spell {
+        GAMMA_OOV
+    } else {
+        GAMMA_IN_VOCAB
+    };
+    let keep_stat = if is_oov_spell {
+        KEEP_ORIG_OOV_STAT
+    } else {
+        0.0
+    };
+    let best_stat = rec.candidates.first().map_or(0.0, |c| c.stat_score);
+    let fused_raw: Vec<f64> = opt_ids
+        .iter()
+        .enumerate()
+        .map(|(i, oid)| {
+            let is_keep = oid == KEEP_ORIGINAL_OPTION_ID;
+            let centered = if is_keep {
+                keep_stat
+            } else {
+                rec.candidates
+                    .get(i)
+                    .map_or(0.0, |c| c.stat_score - best_stat)
+            };
+            let penalty = if is_keep { 0.0 } else { gamma };
+            BETA.mul_add(probs_ai[i].clamp(1e-6, 1.0).ln(), ALPHA * centered) - penalty
+        })
+        .collect();
+    let max_f = fused_raw.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let exps: Vec<f64> = fused_raw.iter().map(|&v| (v - max_f).exp()).collect();
+    let sum_e: f64 = exps.iter().sum::<f64>().max(1e-12);
+    exps.iter().map(|&e| (e / sum_e) as f32).collect()
+}
+
+fn evaluate_shard_record(
+    runner: &mut MlmBenchRunner,
+    rec: &ShardRecord,
+    stats: &mut ShardEvalStats,
+) -> Result<(), String> {
+    let mut masked = String::with_capacity(rec.sentence.len() + MASK_TOKEN.len());
+    masked.push_str(&rec.sentence[..rec.start_byte]);
+    masked.push_str(MASK_TOKEN);
+    masked.push_str(&rec.sentence[rec.end_byte..]);
+
+    let mut opt_ids: Vec<String> = Vec::with_capacity(rec.candidates.len() + 1);
+    let mut words: Vec<&str> = Vec::with_capacity(rec.candidates.len() + 1);
+    for (idx, c) in rec.candidates.iter().take(5).enumerate() {
+        opt_ids.push(format!("alt_{idx}"));
+        words.push(c.word.as_str());
+    }
+    let has_orig = rec
+        .candidates
+        .iter()
+        .any(|c| c.word.eq_ignore_ascii_case(&rec.original));
+    if !has_orig && !rec.original.trim().is_empty() {
+        opt_ids.push(KEEP_ORIGINAL_OPTION_ID.to_string());
+        words.push(rec.original.as_str());
+    }
+    let Some(gold_idx) = opt_ids.iter().position(|id| id == &rec.gold_option_id) else {
+        return Ok(());
+    };
+
+    let t0 = Instant::now();
+    let logits = runner.score_options(masked.trim(), &words)?;
+    stats.times_us.push(t0.elapsed().as_micros());
+
+    let raw_pred = logits
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map_or(0, |(i, _)| i);
+    if raw_pred == gold_idx {
+        stats.raw_hits += 1;
+    }
+
+    let probs_ai = softmax_temp(&logits, MLM_TEMP_CHOICE);
+    let fused_probs = fuse_shard_probs(rec, &opt_ids, &probs_ai);
+    let (pred, pred_p) = fused_probs
+        .iter()
+        .copied()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap_or((0, 0.0));
+    let pred_is_keep = opt_ids[pred] == KEEP_ORIGINAL_OPTION_ID;
+    let gold_is_keep = rec.gold_option_id == KEEP_ORIGINAL_OPTION_ID;
+
+    if pred == gold_idx {
+        stats.fused_hits += 1;
+    }
+    if gold_is_keep {
+        stats.keep_total += 1;
+        if !pred_is_keep && pred_p >= TAU_AUTO {
+            stats.keep_false_auto += 1;
+        }
+    }
+    if !pred_is_keep && pred_p >= TAU_AUTO {
+        stats.auto_total += 1;
+        if pred == gold_idx {
+            stats.auto_hits += 1;
+        }
+    }
+    Ok(())
+}
+
+fn print_shard_summary(shard_path: &Path, stats: &mut ShardEvalStats, wall_s: f64) {
+    let n = stats.times_us.len();
+    stats.times_us.sort_unstable();
+    println!("\n=== Held-Out Shard Benchmark ({n} slates) ===");
+    println!("Shard:      {}", shard_path.display());
+    println!(
+        "Latency:    mean={:.2}ms  p50={:.2}ms  p95={:.2}ms  max={:.2}ms  ({:.1} slates/s)",
+        mean_ms(&stats.times_us),
+        percentile_ms(&stats.times_us, 50),
+        percentile_ms(&stats.times_us, 95),
+        percentile_ms(&stats.times_us, 100),
+        (n as f64) / wall_s
+    );
+    let auto_prec = if stats.auto_total > 0 {
+        (stats.auto_hits as f64) / (stats.auto_total as f64)
+    } else {
+        1.0
+    };
+    let keep_fpr = if stats.keep_total > 0 {
+        (stats.keep_false_auto as f64) / (stats.keep_total as f64)
+    } else {
+        0.0
+    };
+    println!(
+        "Quality:    RawMLM={:.1}%  FusedTop1={:.1}%  AutoPrec={:.1}%  AutoCov={:.1}%  KeepFPR={:.4}",
+        100.0 * (stats.raw_hits as f64) / (n as f64),
+        100.0 * (stats.fused_hits as f64) / (n as f64),
+        100.0 * auto_prec,
+        100.0 * (stats.auto_total as f64) / (n as f64),
+        keep_fpr
+    );
+}
+
 fn run_shard_bench(runner: &mut MlmBenchRunner, shard_path: &Path) -> Result<(), String> {
     let raw = fs::read_to_string(shard_path)
         .map_err(|e| format!("Failed reading {}: {e}", shard_path.display()))?;
@@ -374,143 +523,16 @@ fn run_shard_bench(runner: &mut MlmBenchRunner, shard_path: &Path) -> Result<(),
         return Ok(());
     }
 
-    let mut times_us = Vec::with_capacity(records.len());
-    let mut raw_hits = 0usize;
-    let mut fused_hits = 0usize;
-    let mut auto_total = 0usize;
-    let mut auto_hits = 0usize;
-    let mut keep_total = 0usize;
-    let mut keep_false_auto = 0usize;
-
+    let mut stats = ShardEvalStats {
+        times_us: Vec::with_capacity(records.len()),
+        ..ShardEvalStats::default()
+    };
     let t_all = Instant::now();
     for rec in &records {
-        let mut masked = String::with_capacity(rec.sentence.len() + MASK_TOKEN.len());
-        masked.push_str(&rec.sentence[..rec.start_byte]);
-        masked.push_str(MASK_TOKEN);
-        masked.push_str(&rec.sentence[rec.end_byte..]);
-
-        let mut opt_ids: Vec<String> = Vec::with_capacity(rec.candidates.len() + 1);
-        let mut words: Vec<&str> = Vec::with_capacity(rec.candidates.len() + 1);
-        for (idx, c) in rec.candidates.iter().take(5).enumerate() {
-            opt_ids.push(format!("alt_{idx}"));
-            words.push(c.word.as_str());
-        }
-        let has_orig = rec
-            .candidates
-            .iter()
-            .any(|c| c.word.eq_ignore_ascii_case(&rec.original));
-        if !has_orig && !rec.original.trim().is_empty() {
-            opt_ids.push(KEEP_ORIGINAL_OPTION_ID.to_string());
-            words.push(rec.original.as_str());
-        }
-        let Some(gold_idx) = opt_ids.iter().position(|id| id == &rec.gold_option_id) else {
-            continue;
-        };
-
-        let t0 = Instant::now();
-        let logits = runner.score_options(masked.trim(), &words)?;
-        times_us.push(t0.elapsed().as_micros());
-
-        let raw_pred = logits
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .map_or(0, |(i, _)| i);
-        if raw_pred == gold_idx {
-            raw_hits += 1;
-        }
-
-        let probs_ai = softmax_temp(&logits, MLM_TEMP_CHOICE);
-        let is_oov_spell = rec.category == "spelling" && rec.is_oov;
-        let gamma = if is_oov_spell {
-            GAMMA_OOV
-        } else {
-            GAMMA_IN_VOCAB
-        };
-        let keep_stat = if is_oov_spell {
-            KEEP_ORIG_OOV_STAT
-        } else {
-            0.0
-        };
-        let best_stat = rec.candidates.first().map_or(0.0, |c| c.stat_score);
-        let fused_raw: Vec<f64> = opt_ids
-            .iter()
-            .enumerate()
-            .map(|(i, oid)| {
-                let is_keep = oid == KEEP_ORIGINAL_OPTION_ID;
-                let centered = if is_keep {
-                    keep_stat
-                } else {
-                    rec.candidates
-                        .get(i)
-                        .map_or(0.0, |c| c.stat_score - best_stat)
-                };
-                let penalty = if is_keep { 0.0 } else { gamma };
-                BETA.mul_add(probs_ai[i].clamp(1e-6, 1.0).ln(), ALPHA * centered) - penalty
-            })
-            .collect();
-        let max_f = fused_raw.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let exps: Vec<f64> = fused_raw.iter().map(|&v| (v - max_f).exp()).collect();
-        let sum_e: f64 = exps.iter().sum::<f64>().max(1e-12);
-        let fused_probs: Vec<f32> = exps.iter().map(|&e| (e / sum_e) as f32).collect();
-
-        let (pred, pred_p) = fused_probs
-            .iter()
-            .copied()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap_or((0, 0.0));
-        let pred_is_keep = opt_ids[pred] == KEEP_ORIGINAL_OPTION_ID;
-        let gold_is_keep = rec.gold_option_id == KEEP_ORIGINAL_OPTION_ID;
-
-        if pred == gold_idx {
-            fused_hits += 1;
-        }
-        if gold_is_keep {
-            keep_total += 1;
-            if !pred_is_keep && pred_p >= TAU_AUTO {
-                keep_false_auto += 1;
-            }
-        }
-        if !pred_is_keep && pred_p >= TAU_AUTO {
-            auto_total += 1;
-            if pred == gold_idx {
-                auto_hits += 1;
-            }
-        }
+        evaluate_shard_record(runner, rec, &mut stats)?;
     }
-
     let wall_s = t_all.elapsed().as_secs_f64().max(1e-6);
-    let n = times_us.len();
-    times_us.sort_unstable();
-    println!("\n=== Held-Out Shard Benchmark ({n} slates) ===");
-    println!("Shard:      {}", shard_path.display());
-    println!(
-        "Latency:    mean={:.2}ms  p50={:.2}ms  p95={:.2}ms  max={:.2}ms  ({:.1} slates/s)",
-        mean_ms(&times_us),
-        percentile_ms(&times_us, 50),
-        percentile_ms(&times_us, 95),
-        percentile_ms(&times_us, 100),
-        (n as f64) / wall_s
-    );
-    let auto_prec = if auto_total > 0 {
-        (auto_hits as f64) / (auto_total as f64)
-    } else {
-        1.0
-    };
-    let keep_fpr = if keep_total > 0 {
-        (keep_false_auto as f64) / (keep_total as f64)
-    } else {
-        0.0
-    };
-    println!(
-        "Quality:    RawMLM={:.1}%  FusedTop1={:.1}%  AutoPrec={:.1}%  AutoCov={:.1}%  KeepFPR={:.4}",
-        100.0 * (raw_hits as f64) / (n as f64),
-        100.0 * (fused_hits as f64) / (n as f64),
-        100.0 * auto_prec,
-        100.0 * (auto_total as f64) / (n as f64),
-        keep_fpr
-    );
+    print_shard_summary(shard_path, &mut stats, wall_s);
     Ok(())
 }
 

@@ -6,6 +6,7 @@ __all__ = [
     "atomic_write_text",
     "compress_dict_db_zst",
     "compute_frontend_input_hash",
+    "ensure_dict_db_zst",
     "ensure_frontend_built",
     "main",
     "run_step",
@@ -49,20 +50,10 @@ MIN_DICT_ZST_BYTES = 10 * 1024 * 1024
 MIN_FST_BYTES = 1 * 1024 * 1024
 
 
-def verify_dict_assets(dict_dir: Path) -> None:
-    """Validate dictionary assets (``dict.db`` or ``dict.db.zst``), ``lexicon.fst``, and ``phonetic.fst``.
-
-    Args:
-        dict_dir: Directory containing ``lexicon.fst``, ``phonetic.fst``, and ``dict.db`` or ``dict.db.zst``.
-
-    Raises:
-        RuntimeError: If required files are missing, malformed, or below minimum size/count.
-    """
-    db_path = dict_dir / "dict.db"
-    zst_path = dict_dir / "dict.db.zst"
-    fst_path = dict_dir / "lexicon.fst"
-    phon_path = dict_dir / "phonetic.fst"
-    for idx_path in (fst_path, phon_path):
+def _verify_fst_indexes(dict_dir: Path) -> tuple[float, float]:
+    sizes_mb: list[float] = []
+    for name in ("lexicon.fst", "phonetic.fst"):
+        idx_path = dict_dir / name
         if not idx_path.is_file():
             raise RuntimeError(
                 f"Missing {idx_path}. Run: python scripts/app_scripts/build_dict_db.py "
@@ -73,45 +64,64 @@ def verify_dict_assets(dict_dir: Path) -> None:
             raise RuntimeError(
                 f"{idx_path} is too small ({idx_size} bytes; expected >= {MIN_FST_BYTES})"
             )
-    fst_mb = fst_path.stat().st_size / (1024 * 1024)
-    phon_mb = phon_path.stat().st_size / (1024 * 1024)
+        sizes_mb.append(idx_size / (1024 * 1024))
+    return sizes_mb[0], sizes_mb[1]
 
+
+def _verify_dict_sqlite(db_path: Path, fst_mb: float, phon_mb: float) -> None:
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+        lex_count = conn.execute("SELECT COUNT(*) FROM lexicon").fetchone()[0]
+    if count < 50_000 or lex_count < 50_000:
+        raise RuntimeError(
+            f"{db_path} has only {count} entries / {lex_count} lexicon keys "
+            "(expected >= 50,000)"
+        )
+    print(
+        f"Verified dictionary assets: {count:,} SQLite entries, "
+        f"{lex_count:,} lexicon keys, lexicon.fst ({fst_mb:.1f} MB), "
+        f"phonetic.fst ({phon_mb:.1f} MB)"
+    )
+
+
+def _verify_dict_zst(zst_path: Path, fst_mb: float, phon_mb: float) -> None:
+    zst_size = zst_path.stat().st_size
+    if zst_size < MIN_DICT_ZST_BYTES:
+        raise RuntimeError(
+            f"{zst_path} is too small ({zst_size} bytes; expected >= {MIN_DICT_ZST_BYTES})"
+        )
+    with zst_path.open("rb") as fh:
+        magic = fh.read(4)
+    if magic != ZSTD_MAGIC:
+        raise RuntimeError(
+            f"{zst_path} failed Zstd magic check (got {magic!r}, expected {ZSTD_MAGIC!r})"
+        )
+    zst_mb = zst_size / (1024 * 1024)
+    print(
+        f"Verified pre-compressed dictionary assets: {zst_path.name} "
+        f"({zst_mb:.1f} MB), lexicon.fst ({fst_mb:.1f} MB), "
+        f"phonetic.fst ({phon_mb:.1f} MB)"
+    )
+
+
+def verify_dict_assets(dict_dir: Path) -> None:
+    """Validate dictionary assets (``dict.db`` or ``dict.db.zst``), ``lexicon.fst``, and ``phonetic.fst``.
+
+    Args:
+        dict_dir: Directory containing ``lexicon.fst``, ``phonetic.fst``, and ``dict.db`` or ``dict.db.zst``.
+
+    Raises:
+        RuntimeError: If required files are missing, malformed, or below minimum size/count.
+    """
+    fst_mb, phon_mb = _verify_fst_indexes(dict_dir)
+    db_path = dict_dir / "dict.db"
     if db_path.is_file():
-        with contextlib.closing(sqlite3.connect(db_path)) as conn:
-            count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-            lex_count = conn.execute("SELECT COUNT(*) FROM lexicon").fetchone()[0]
-        if count < 50_000 or lex_count < 50_000:
-            raise RuntimeError(
-                f"{db_path} has only {count} entries / {lex_count} lexicon keys "
-                "(expected >= 50,000)"
-            )
-        print(
-            f"Verified dictionary assets: {count:,} SQLite entries, "
-            f"{lex_count:,} lexicon keys, {fst_path.name} ({fst_mb:.1f} MB), "
-            f"{phon_path.name} ({phon_mb:.1f} MB)"
-        )
+        _verify_dict_sqlite(db_path, fst_mb, phon_mb)
         return
-
+    zst_path = dict_dir / "dict.db.zst"
     if zst_path.is_file():
-        zst_size = zst_path.stat().st_size
-        if zst_size < MIN_DICT_ZST_BYTES:
-            raise RuntimeError(
-                f"{zst_path} is too small ({zst_size} bytes; expected >= {MIN_DICT_ZST_BYTES})"
-            )
-        with zst_path.open("rb") as fh:
-            magic = fh.read(4)
-        if magic != ZSTD_MAGIC:
-            raise RuntimeError(
-                f"{zst_path} failed Zstd magic check (got {magic!r}, expected {ZSTD_MAGIC!r})"
-            )
-        zst_mb = zst_size / (1024 * 1024)
-        print(
-            f"Verified pre-compressed dictionary assets: {zst_path.name} "
-            f"({zst_mb:.1f} MB), {fst_path.name} ({fst_mb:.1f} MB), "
-            f"{phon_path.name} ({phon_mb:.1f} MB)"
-        )
+        _verify_dict_zst(zst_path, fst_mb, phon_mb)
         return
-
     raise RuntimeError(
         f"Missing {db_path} and {zst_path}. Run: python scripts/app_scripts/build_dict_db.py "
         "--out-dir assets"
@@ -224,6 +234,51 @@ def compress_dict_db_zst(src_db: Path, dst_zst: Path) -> None:
     print(
         f"Compressed {src_db.name}: {src_mb:.1f} MB -> {dst_zst.name}: {dst_mb:.1f} MB"
     )
+
+
+def ensure_dict_db_zst(
+    dict_assets_dir: Path,
+    *,
+    min_zst_bytes: int = MIN_DICT_ZST_BYTES,
+) -> Path:
+    """Return a fresh ``dict.db.zst`` path, reusing a SHA-256 cached archive when valid.
+
+    When ``dict.db`` is absent (pre-compressed CI asset mode), returns the existing
+    ``dict.db.zst`` directly. Otherwise hashes ``dict.db`` and skips Zstd level-19
+    recompression when ``dict.db.zst`` already matches ``.dict_db.sha256`` and
+    passes basic size and magic-header validation.
+
+    Args:
+        dict_assets_dir: Directory containing ``dict.db`` and/or ``dict.db.zst``.
+        min_zst_bytes: Minimum valid ``dict.db.zst`` size in bytes.
+
+    Returns:
+        Path to the ready-to-stage ``dict.db.zst`` archive.
+    """
+    src_db = dict_assets_dir / "dict.db"
+    cached_zst = dict_assets_dir / "dict.db.zst"
+    if not src_db.is_file():
+        return cached_zst
+
+    stamp_path = dict_assets_dir / ".dict_db.sha256"
+    db_hash = sha256_file(src_db)
+    cached_hash = (
+        stamp_path.read_text(encoding="utf-8").strip() if stamp_path.is_file() else ""
+    )
+    if (
+        cached_hash == db_hash
+        and cached_zst.is_file()
+        and cached_zst.stat().st_size >= min_zst_bytes
+    ):
+        with cached_zst.open("rb") as f:
+            magic = f.read(len(ZSTD_MAGIC))
+        if magic == ZSTD_MAGIC:
+            print(f"Reusing cached {cached_zst} (dict.db SHA-256 unchanged)")
+            return cached_zst
+
+    compress_dict_db_zst(src_db, cached_zst)
+    atomic_write_text(stamp_path, f"{db_hash}\n")
+    return cached_zst
 
 
 def _required_release_paths(out_dir: Path, ext: str) -> tuple[Path, ...]:
@@ -452,13 +507,9 @@ def _stage_files(
 
     out_data = out_dir / ".word-gremlin"
     (out_data / "models").mkdir(parents=True, exist_ok=True)
-    src_db = dict_assets_dir / "dict.db"
-    src_zst = dict_assets_dir / "dict.db.zst"
-    if src_db.is_file():
-        compress_dict_db_zst(src_db, out_data / "dict.db.zst")
-    else:
-        print(f"Staging pre-compressed {src_zst} -> {out_data / 'dict.db.zst'}")
-        shutil.copy2(src_zst, out_data / "dict.db.zst")
+    staged_zst = ensure_dict_db_zst(dict_assets_dir)
+    print(f"Staging {staged_zst} -> {out_data / 'dict.db.zst'}")
+    shutil.copy2(staged_zst, out_data / "dict.db.zst")
     shutil.copy2(dict_assets_dir / "lexicon.fst", out_data / "lexicon.fst")
     shutil.copy2(dict_assets_dir / "phonetic.fst", out_data / "phonetic.fst")
 
@@ -569,14 +620,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
-    """Build, stage, verify, and optionally zip a portable release.
-
-    Returns:
-        Process exit code (0 on success, 1 on failure).
-    """
-    args = _build_parser().parse_args()
-    repo_root = Path(__file__).resolve().parents[2]
+def _run_packaging(args: argparse.Namespace, repo_root: Path) -> None:
     data_dir = repo_root / ".word-gremlin"
     assets_dir = repo_root / "assets"
     dict_assets_dir = (
@@ -586,64 +630,72 @@ def main() -> int:
         )
         else data_dir
     )
-
-    try:
-        if args.rebuild_dict:
-            cmd = [
+    if args.rebuild_dict:
+        run_step(
+            [
                 sys.executable,
                 "scripts/app_scripts/build_dict_db.py",
                 "--out-dir",
                 "assets",
-            ]
-            run_step(cmd, repo_root)
-            dict_assets_dir = assets_dir
-
-        verify_dict_assets(dict_assets_dir)
-        app_cfg = json.loads(
-            (repo_root / "config.default.json").read_text(encoding="utf-8")
-        )
-        provider = str(app_cfg.get("llm", {}).get("provider", "local")).lower()
-        include_model = (
-            args.include_model and not args.skip_model_copy and provider == "local"
-        )
-        src_model = _validate_gguf_model(repo_root, app_cfg) if include_model else None
-
-        ensure_frontend_built(
+            ],
             repo_root,
-            skip_frontend=args.skip_frontend,
-            force_frontend=args.force_frontend,
         )
-        cargo_profile = "release-fast" if args.fast else "release"
-        cargo_cmd = (
-            ["cargo", "build", "--profile", "release-fast", "--workspace"]
-            if args.fast
-            else ["cargo", "build", "--release", "--workspace"]
-        )
-        run_step(cargo_cmd, repo_root)
+        dict_assets_dir = assets_dir
 
-        out_dir = (
-            args.out_dir if args.out_dir.is_absolute() else (repo_root / args.out_dir)
-        )
-        if out_dir.exists():
-            shutil.rmtree(out_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
+    verify_dict_assets(dict_assets_dir)
+    app_cfg = json.loads(
+        (repo_root / "config.default.json").read_text(encoding="utf-8")
+    )
+    provider = str(app_cfg.get("llm", {}).get("provider", "local")).lower()
+    include_model = (
+        args.include_model and not args.skip_model_copy and provider == "local"
+    )
+    src_model = _validate_gguf_model(repo_root, app_cfg) if include_model else None
 
-        ext = ".exe" if os.name == "nt" else ""
-        _stage_files(
-            repo_root, out_dir, dict_assets_dir, ext=ext, cargo_profile=cargo_profile
-        )
-        _stage_pocket_tts(repo_root, data_dir, out_dir / ".word-gremlin")
-        _stage_model_file(out_dir / ".word-gremlin" / "models", src_model)
+    ensure_frontend_built(
+        repo_root,
+        skip_frontend=args.skip_frontend,
+        force_frontend=args.force_frontend,
+    )
+    cargo_profile = "release-fast" if args.fast else "release"
+    cargo_cmd = (
+        ["cargo", "build", "--profile", "release-fast", "--workspace"]
+        if args.fast
+        else ["cargo", "build", "--release", "--workspace"]
+    )
+    run_step(cargo_cmd, repo_root)
 
-        verify_staged_release(out_dir, ext)
-        print(f"\nPortable release ready at: {out_dir}")
-        if args.zip:
-            _create_release_zip(repo_root, out_dir)
+    out_dir = args.out_dir if args.out_dir.is_absolute() else (repo_root / args.out_dir)
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    ext = ".exe" if os.name == "nt" else ""
+    _stage_files(
+        repo_root, out_dir, dict_assets_dir, ext=ext, cargo_profile=cargo_profile
+    )
+    _stage_pocket_tts(repo_root, data_dir, out_dir / ".word-gremlin")
+    _stage_model_file(out_dir / ".word-gremlin" / "models", src_model)
+    verify_staged_release(out_dir, ext)
+    print(f"\nPortable release ready at: {out_dir}")
+    if args.zip:
+        _create_release_zip(repo_root, out_dir)
+
+
+def main() -> int:
+    """Build, stage, verify, and optionally zip a portable release.
+
+    Returns:
+        Process exit code (0 on success, 1 on failure).
+    """
+    args = _build_parser().parse_args()
+    repo_root = Path(__file__).resolve().parents[2]
+    try:
+        _run_packaging(args, repo_root)
     except Exception as exc:
         print(f"ALERT: Packaging failed: {exc}", file=sys.stderr)
         return 1
-    else:
-        return 0
+    return 0
 
 
 if __name__ == "__main__":

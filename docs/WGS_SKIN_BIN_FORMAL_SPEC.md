@@ -221,4 +221,4 @@ Word Gremlin skins target crisp pixel art (`image-rendering: pixelated`, nearest
 4. **Theme CSS & Dynamic Prompts:** Define `--gremlin-bg`, `--gremlin-fg`, `--gremlin-accent`, `--gremlin-border`, `--gremlin-danger`, and `--gremlin-ok` in `theme.css` without external URLs or scripts. Do **not** hardcode MCP tool lists inside `manifest.json` `persona.system_prompt`—enabled tools are injected dynamically at runtime.
 5. **Decompression Bounds:** Runtime Zstd decompression enforces a `64 MiB` per-entry cap (`MAX_ENTRY_BYTES`) alongside strict mmap slice bounds checks.
 
-For the full authoring scripts and GIMP 3 plug-ins, see [scripts/skin_tools/README.md](../scripts/skin_tools/README.md).
+For the full authoring scripts, see [scripts/skin_tools/README.md](../scripts/skin_tools/README.md).

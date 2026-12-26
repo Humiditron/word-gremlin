@@ -79,7 +79,7 @@ Ctrl+Shift+Space / P ──► Unified Workbench (Chat · Proofread · Bench · 
 | `crates/gremlin-mcp-tools/` | Built-in stdio MCP server: local dictionary, custom words, local notes, plus opt-in web dictionary, Wikipedia, geocoding, and MET Norway weather. |
 | `crates/gremlin-radio-mcp/` | Pure-Rust Pandora radio daemon (`127.0.0.1:<port>`) and stdio MCP server with machine-bound encrypted `player.hash` credentials. |
 | `crates/gremlin-protocol/` | Shared Rust types for radio state snapshots and encrypted credential files (`player.hash`, `api_keys.hash`). |
-| `assets/` | Tracked `splash.png` plus gitignored dev binaries (`skins/*.wgs`, `dict.db`, `lexicon.fst`, `phonetic.fst`, `pocket_tts/`, optional `decision_models/`, `.kaikki/`) hosted as chunked archives on the `assets-v1` GitHub Release. |
+| `assets/` | Tracked `splash.png` plus gitignored dev binaries (`skins/*.wgs`, `dict.db`, `lexicon.fst`, `phonetic.fst`, `pocket_tts/`, optional `ranker_models/`, `.kaikki/`) hosted as chunked archives on the `assets-v1` GitHub Release. |
 | `scripts/` | Python 3.14, PowerShell, and Node utilities (`scripts/app_scripts/` with `_app_common.py`, dictionary/release/IPC/CI-asset scripts; `scripts/skin_tools/` with `_skin_common.py` for pixel-art skin authoring). |
 | `.word-gremlin/` | Local runtime state directory: `config.user.json`, `logs/word-gremlin.log`, `mcp_tool_calls.log`, `badges/`, `models/`, `pocket_tts/`, `.wgb` proofread crash backups, and portable dictionary files. |
 
@@ -116,7 +116,7 @@ Every frontend `invoke()` call is checked against Rust's `generate_handler![]` l
 
 ### 4.3 `.wgs` v1 Skins, On-Demand Pocket TTS & Chunked `assets-v1`
 - **`.wgs` Skin Archives:** Each mascot skin (`gremlin`, `sourCherry`, `kitty`, `cybernetic`) is packed into a single memory-mapped `.wgs` binary served over the custom `wgs://` protocol with header, alignment, CRC-32, and `64 MiB` Zstd decompression caps. For skin authoring, see [docs/HOW_TO_FILET_MIGNON.md](HOW_TO_FILET_MIGNON.md) and [scripts/skin_tools/README.md](../scripts/skin_tools/README.md).
-- **Offline Pocket TTS (`ptts`):** Runs neural text-to-speech in-process on CPU using GGUF-only (`q8_0` or `q4_0`) checkpoints (`english_18m_refl_2026-10` lightweight or `100m-v2` expressive). To keep portable release zips small, `assets-v1` hosts chunked archives (`lexical.zip`, `pocket_tts_bundle.zip`, `skins.zip`, optional `decision_models.zip`, and `assets.sha256`), and the app fetches only the selected GGUF checkpoint on demand into `.word-gremlin/pocket_tts/` with RAII `.part` cleanup (`part_file.rs`) and streams sentences gaplessly into the Web Audio queue.
+- **Offline Pocket TTS (`ptts`):** Runs neural text-to-speech in-process on CPU using GGUF-only (`q8_0` or `q4_0`) checkpoints (`english_18m_refl_2026-10` lightweight or `100m-v2` expressive). To keep portable release zips small, `assets-v1` hosts chunked archives (`lexical.zip`, `pocket_tts_bundle.zip`, `skins.zip`, optional `ranker_models.zip`, and `assets.sha256`), and the app fetches only the selected GGUF checkpoint on demand into `.word-gremlin/pocket_tts/` with RAII `.part` cleanup (`part_file.rs`) and streams sentences gaplessly into the Web Audio queue.
 
 ---
 
@@ -169,7 +169,7 @@ All runtime defaults live in [`config.default.json`](../config.default.json) and
    # Preview an automated dev -> main -> tag release cut (no git mutations)
    .\scripts\app_scripts\cut_release.ps1 -Target patch -DryRun
    ```
-   *(Add `-SyncDecisionModels` to `upload_ci_assets.ps1` when refreshing optional Stage 3 ONNX decision models.)*
+   *(Add `-SyncRankerModels` to `upload_ci_assets.ps1` when refreshing optional Stage 3 ONNX ranker models.)*
 5. **Inspect Runtime Logs or Run Full Pre-PR Verification Gates:**
    ```powershell
    # Tail the last 40 lines of the 5 MiB rotating runtime log

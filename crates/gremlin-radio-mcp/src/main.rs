@@ -126,6 +126,7 @@ fn default_data_dir() -> PathBuf {
 struct DaemonEngine {
     data_dir: PathBuf,
     state_path: PathBuf,
+    default_station: String,
     client: PandoraClient,
     stations: Vec<StationInfo>,
     queue: VecDeque<TrackInfo>,
@@ -147,10 +148,12 @@ impl DaemonEngine {
         };
         state.updated_at_ms = now_ms();
 
+        let default_station = env::var("GREMLIN_RADIO_DEFAULT_STATION").unwrap_or_default();
         let client = PandoraClient::new()?;
         let mut engine = Self {
             data_dir,
             state_path,
+            default_station,
             client,
             stations: Vec::new(),
             queue: VecDeque::new(),
@@ -285,7 +288,7 @@ impl DaemonEngine {
     fn next_track(&mut self) -> Result<(), RadioDaemonError> {
         self.ensure_logged_in_and_stations()?;
         if self.state.station_id.is_empty() {
-            let default_q = env::var("GREMLIN_RADIO_DEFAULT_STATION").unwrap_or_default();
+            let default_q = self.default_station.clone();
             return self.play_station(&default_q);
         }
         let was_paused =
@@ -340,7 +343,7 @@ impl DaemonEngine {
             }
             DaemonCommand::Play => {
                 if self.state.stream_url.is_empty() {
-                    let default_q = env::var("GREMLIN_RADIO_DEFAULT_STATION").unwrap_or_default();
+                    let default_q = self.default_station.clone();
                     self.play_station(&default_q)?;
                 } else {
                     self.state.active = true;
@@ -360,7 +363,7 @@ impl DaemonEngine {
             }
             DaemonCommand::Toggle => {
                 if self.state.stream_url.is_empty() {
-                    let default_q = env::var("GREMLIN_RADIO_DEFAULT_STATION").unwrap_or_default();
+                    let default_q = self.default_station.clone();
                     self.play_station(&default_q)?;
                 } else {
                     self.state.active = true;

@@ -38,6 +38,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from _skin_common import atomic_write_text
 from agnes_bw_matte import PreviewSpec, build_strip_and_gif
 from agnes_frame_edit import natural_frame_key
 from PIL import Image
@@ -815,8 +816,8 @@ def _save_self_align_qa(
         "canvas": {"width": x1 - x0, "height": y1 - y0},
         "states": [asdict(m) for m in metrics],
     }
-    (onion_root / "align_metrics.json").write_text(
-        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+    atomic_write_text(
+        onion_root / "align_metrics.json", json.dumps(report, indent=2) + "\n"
     )
 
 
@@ -884,23 +885,7 @@ def align_self_per_state(
     for st in states:
         if st == anchor_state:
             warped[st] = loaded[st]
-            metrics.append(
-                AlignMetrics(
-                    state=st,
-                    frame_name="1.png",
-                    dx=0.0,
-                    dy=0.0,
-                    sx=1.0,
-                    sy=1.0,
-                    rot_deg=0.0,
-                    shear=0.0,
-                    iou_before=1.0,
-                    iou_after=1.0,
-                    ncc_before=1.0,
-                    ncc_after=1.0,
-                    used_ecc=False,
-                )
-            )
+            metrics.append(_identity_align_metrics(st))
             continue
         reg_frame = (
             _optional_video_f0(options.videos_dir, st, loaded[st][0])
@@ -916,23 +901,9 @@ def align_self_per_state(
     crop_box = compute_global_crop_box(
         warped, anchor_rgba=anchor_alpha_f1, pad=options.pad
     )
-    x0, y0, x1, y1 = crop_box
-    saved_paths: dict[str, list[Path]] = {}
-    for st in states:
-        st_out = dst_dir / st
-        st_out.mkdir(parents=True, exist_ok=True)
-        for old in st_out.glob("*.png"):
-            old.unlink()
-        out_list: list[Path] = []
-        for idx, rgba in enumerate(warped[st], start=1):
-            cropped = rgba[y0:y1, x0:x1]
-            dst_p = st_out / f"{idx}.png"
-            Image.fromarray(cropped, mode="RGBA").save(
-                dst_p, format="PNG", optimize=True
-            )
-            out_list.append(dst_p)
-        saved_paths[st] = out_list
-
+    saved_paths = _save_cropped_states(
+        dst_dir, states=states, warped=warped, crop_box=crop_box
+    )
     if options.onion_root is not None and not config.skip_onion_skin:
         _save_self_align_qa(
             (
@@ -945,6 +916,49 @@ def align_self_per_state(
             options=options,
         )
     return metrics, crop_box
+
+
+def _identity_align_metrics(state: str) -> AlignMetrics:
+    return AlignMetrics(
+        state=state,
+        frame_name="1.png",
+        dx=0.0,
+        dy=0.0,
+        sx=1.0,
+        sy=1.0,
+        rot_deg=0.0,
+        shear=0.0,
+        iou_before=1.0,
+        iou_after=1.0,
+        ncc_before=1.0,
+        ncc_after=1.0,
+        used_ecc=False,
+    )
+
+
+def _save_cropped_states(
+    dst_dir: Path,
+    *,
+    states: list[str],
+    warped: dict[str, list[np.ndarray]],
+    crop_box: tuple[int, int, int, int],
+) -> dict[str, list[Path]]:
+    x0, y0, x1, y1 = crop_box
+    saved_paths: dict[str, list[Path]] = {}
+    for st in states:
+        st_out = dst_dir / st
+        st_out.mkdir(parents=True, exist_ok=True)
+        for old in st_out.glob("*.png"):
+            old.unlink()
+        out_list: list[Path] = []
+        for idx, rgba in enumerate(warped[st], start=1):
+            dst_p = st_out / f"{idx}.png"
+            Image.fromarray(rgba[y0:y1, x0:x1], mode="RGBA").save(
+                dst_p, format="PNG", optimize=True
+            )
+            out_list.append(dst_p)
+        saved_paths[st] = out_list
+    return saved_paths
 
 
 def _resolve_states(

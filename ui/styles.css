@@ -1715,6 +1715,16 @@ input[type="range"]:hover::-webkit-slider-thumb {
   color: var(--gremlin-accent);
 }
 
+.about-list a {
+  color: var(--gremlin-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.about-list a:hover {
+  opacity: 0.85;
+}
+
 .about-footer {
   display: flex;
   justify-content: space-between;
@@ -2519,6 +2529,10 @@ button.wg-win-ctrl-close:hover:not(:disabled) {
   font-size: 10.5px;
   padding: 2px 7px;
   min-height: 22px;
+}
+
+.wg-pr-card .diff-custom-row {
+  max-width: 280px;
 }
 
 .wg-pr-card .diff-custom-input {

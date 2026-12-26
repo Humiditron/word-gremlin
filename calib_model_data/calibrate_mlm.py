@@ -73,6 +73,52 @@ def _softmax(logits: np.ndarray, temperature: float) -> np.ndarray:
     return exps / np.maximum(np.sum(exps), 1e-12)
 
 
+def _parse_scored_row(row: dict[str, object]) -> ScoredRecord | None:
+    raw_logits_list = row.get("raw_logits")
+    option_ids_list = row.get("option_ids")
+    if not isinstance(raw_logits_list, list) or not isinstance(option_ids_list, list):
+        return None
+    if len(raw_logits_list) != len(option_ids_list) or len(raw_logits_list) < 2:
+        return None
+
+    option_ids = tuple(str(x) for x in option_ids_list)
+    gold_id = str(row["gold_option_id"])
+    if gold_id not in option_ids:
+        return None
+
+    is_oov_spelling = row.get("category") == "spelling" and bool(row.get("is_oov"))
+    cands = row.get("candidates", [])
+    cand_list = cands if isinstance(cands, list) else []
+    stat_by_id = {
+        f"alt_{i}": float(c["stat_score"])
+        for i, c in enumerate(cand_list)
+        if isinstance(c, dict)
+    }
+    best_stat = (
+        float(cand_list[0]["stat_score"])
+        if cand_list and isinstance(cand_list[0], dict)
+        else 0.0
+    )
+    keep_stat = KEEP_ORIG_OOV_STAT if is_oov_spelling else 0.0
+    centered_stats = [
+        keep_stat
+        if oid == KEEP_ORIGINAL_OPTION_ID
+        else stat_by_id.get(oid, best_stat) - best_stat
+        for oid in option_ids
+    ]
+    return ScoredRecord(
+        record_id=str(row["id"]),
+        split=str(row.get("split", "train")),
+        gate_reason=str(row.get("gate_reason", "")),
+        is_oov_spelling=is_oov_spelling,
+        option_ids=option_ids,
+        stat_scores=np.asarray(centered_stats, dtype=np.float64),
+        raw_logits=np.asarray(raw_logits_list, dtype=np.float64),
+        gold_index=option_ids.index(gold_id),
+        gold_is_keep=(gold_id == KEEP_ORIGINAL_OPTION_ID),
+    )
+
+
 def load_scored_jsonl(path: Path) -> list[ScoredRecord]:
     """Load scored ``SPEC-WG-CALIB-001`` JSONL records containing ``raw_logits``.
 
@@ -87,47 +133,9 @@ def load_scored_jsonl(path: Path) -> list[ScoredRecord]:
         trimmed = line.strip()
         if not trimmed:
             continue
-        row = json.loads(trimmed)
-        raw_logits_list = row.get("raw_logits")
-        option_ids_list = row.get("option_ids")
-        if not isinstance(raw_logits_list, list) or not isinstance(
-            option_ids_list, list
-        ):
-            continue
-        if len(raw_logits_list) != len(option_ids_list) or len(raw_logits_list) < 2:
-            continue
-
-        option_ids = tuple(str(x) for x in option_ids_list)
-        gold_id = str(row["gold_option_id"])
-        if gold_id not in option_ids:
-            continue
-        gold_index = option_ids.index(gold_id)
-
-        is_oov_spelling = row.get("category") == "spelling" and bool(row.get("is_oov"))
-        cands = row.get("candidates", [])
-        stat_by_id = {f"alt_{i}": float(c["stat_score"]) for i, c in enumerate(cands)}
-        best_stat = float(cands[0]["stat_score"]) if cands else 0.0
-
-        centered_stats = [
-            (KEEP_ORIG_OOV_STAT if is_oov_spelling else 0.0)
-            if oid == KEEP_ORIGINAL_OPTION_ID
-            else stat_by_id.get(oid, best_stat) - best_stat
-            for oid in option_ids
-        ]
-
-        records.append(
-            ScoredRecord(
-                record_id=str(row["id"]),
-                split=str(row.get("split", "train")),
-                gate_reason=str(row.get("gate_reason", "")),
-                is_oov_spelling=is_oov_spelling,
-                option_ids=option_ids,
-                stat_scores=np.asarray(centered_stats, dtype=np.float64),
-                raw_logits=np.asarray(raw_logits_list, dtype=np.float64),
-                gold_index=gold_index,
-                gold_is_keep=(gold_id == KEEP_ORIGINAL_OPTION_ID),
-            )
-        )
+        parsed = _parse_scored_row(json.loads(trimmed))
+        if parsed is not None:
+            records.append(parsed)
     return records
 
 
@@ -178,6 +186,25 @@ def calibrate_temperature(train_records: list[ScoredRecord]) -> float:
     return float(result.x)
 
 
+def _score_fusion_record(
+    rec: ScoredRecord, temperature: float, cfg: FusionConfig
+) -> tuple[bool, bool, bool]:
+    """Return ``(top1_hit, is_auto_apply, auto_hit)`` for one scored record."""
+    p_ai = np.clip(_softmax(rec.raw_logits, temperature), 1e-6, 1.0)
+    gamma = cfg.gamma_oov if rec.is_oov_spelling else cfg.gamma_in_vocab
+    penalties = np.asarray(
+        [0.0 if oid == KEEP_ORIGINAL_OPTION_ID else gamma for oid in rec.option_ids],
+        dtype=np.float64,
+    )
+    fused = cfg.alpha * rec.stat_scores + cfg.beta * np.log(p_ai) - penalties
+    probs = _softmax(fused, 1.0)
+    pred = int(np.argmax(probs))
+    pred_is_keep = rec.option_ids[pred] == KEEP_ORIGINAL_OPTION_ID
+    top1_hit = pred == rec.gold_index
+    is_auto = (not pred_is_keep) and float(probs[pred]) >= cfg.tau_auto
+    return top1_hit, is_auto, is_auto and top1_hit
+
+
 def evaluate_fusion(
     records: list[ScoredRecord],
     temperature: float,
@@ -205,33 +232,13 @@ def evaluate_fusion(
     keep_false_auto = 0
 
     for rec in records:
-        if int(np.argmax(rec.raw_logits)) == rec.gold_index:
-            raw_mlm_hits += 1
-        p_ai = np.clip(_softmax(rec.raw_logits, temperature), 1e-6, 1.0)
-        gamma = cfg.gamma_oov if rec.is_oov_spelling else cfg.gamma_in_vocab
-        penalties = np.asarray(
-            [
-                0.0 if oid == KEEP_ORIGINAL_OPTION_ID else gamma
-                for oid in rec.option_ids
-            ],
-            dtype=np.float64,
-        )
-        fused = cfg.alpha * rec.stat_scores + cfg.beta * np.log(p_ai) - penalties
-        probs = _softmax(fused, 1.0)
-        pred = int(np.argmax(probs))
-        pred_prob = float(probs[pred])
-        pred_is_keep = rec.option_ids[pred] == KEEP_ORIGINAL_OPTION_ID
-
-        if pred == rec.gold_index:
-            top1_hits += 1
-        if rec.gold_is_keep:
-            keep_total += 1
-            if not pred_is_keep and pred_prob >= cfg.tau_auto:
-                keep_false_auto += 1
-        if not pred_is_keep and pred_prob >= cfg.tau_auto:
-            auto_total += 1
-            if pred == rec.gold_index:
-                auto_hits += 1
+        raw_mlm_hits += int(int(np.argmax(rec.raw_logits)) == rec.gold_index)
+        top1_hit, is_auto, auto_hit = _score_fusion_record(rec, temperature, cfg)
+        top1_hits += int(top1_hit)
+        auto_total += int(is_auto)
+        auto_hits += int(auto_hit)
+        keep_total += int(rec.gold_is_keep)
+        keep_false_auto += int(rec.gold_is_keep and is_auto)
 
     return EvalMetrics(
         count=len(records),
@@ -242,6 +249,12 @@ def evaluate_fusion(
         keep_fpr=(keep_false_auto / keep_total) if keep_total else 0.0,
         ece=ece,
         nll=nll,
+    )
+
+
+def _is_better_fallback(candidate: EvalMetrics, current: EvalMetrics) -> bool:
+    return candidate.keep_fpr < current.keep_fpr or (
+        candidate.keep_fpr == current.keep_fpr and candidate.top1_acc > current.top1_acc
     )
 
 
@@ -264,38 +277,34 @@ def sweep_fusion_params(
     best_cfg = FusionConfig(0.35, 1.0, 0.15, 0.45, 0.70, 0.35)
     best_metrics = evaluate_fusion(records, temperature, best_cfg)
     best_score = -1.0
-    fallback_cfg = best_cfg
-    fallback_metrics = best_metrics
+    fallback_cfg, fallback_metrics = best_cfg, best_metrics
     found_feasible = False
 
-    for alpha in (0.10, 0.25, 0.40, 0.60):
-        for gamma_oov in (0.15, 0.35, 0.60, 1.00, 1.50, 2.25, 3.00):
-            for gamma_in in (0.45, 0.85, 1.25, 1.75, 2.50, 3.50):
-                for tau_auto in (0.70, 0.75, 0.80, 0.85, 0.90, 0.95):
-                    cfg = FusionConfig(alpha, 1.0, gamma_oov, gamma_in, tau_auto, 0.35)
-                    m = evaluate_fusion(records, temperature, cfg)
-                    if m.keep_fpr < fallback_metrics.keep_fpr or (
-                        m.keep_fpr == fallback_metrics.keep_fpr
-                        and m.top1_acc > fallback_metrics.top1_acc
-                    ):
-                        fallback_cfg = cfg
-                        fallback_metrics = m
-                    if m.keep_fpr > max_keep_fpr:
-                        continue
-                    found_feasible = True
-                    score = (
-                        0.55 * m.top1_acc
-                        + 0.25 * m.auto_precision
-                        + 0.20 * m.auto_coverage
-                    )
-                    if score > best_score:
-                        best_score = score
-                        best_cfg = cfg
-                        best_metrics = m
+    grid = itertools.product(
+        (0.10, 0.25, 0.40, 0.60),
+        (0.15, 0.35, 0.60, 1.00, 1.50, 2.25, 3.00),
+        (0.45, 0.85, 1.25, 1.75, 2.50, 3.50),
+        (0.70, 0.75, 0.80, 0.85, 0.90, 0.95),
+    )
+    for alpha, gamma_oov, gamma_in, tau_auto in grid:
+        cfg = FusionConfig(alpha, 1.0, gamma_oov, gamma_in, tau_auto, 0.35)
+        metrics = evaluate_fusion(records, temperature, cfg)
+        if _is_better_fallback(metrics, fallback_metrics):
+            fallback_cfg, fallback_metrics = cfg, metrics
+        if metrics.keep_fpr > max_keep_fpr:
+            continue
+        found_feasible = True
+        score = (
+            0.55 * metrics.top1_acc
+            + 0.25 * metrics.auto_precision
+            + 0.20 * metrics.auto_coverage
+        )
+        if score > best_score:
+            best_score, best_cfg, best_metrics = score, cfg, metrics
 
-    if not found_feasible:
-        return fallback_cfg, fallback_metrics
-    return best_cfg, best_metrics
+    return (
+        (best_cfg, best_metrics) if found_feasible else (fallback_cfg, fallback_metrics)
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -363,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
         f"AutoPrec={test_m.auto_precision:.3f}, AutoCov={test_m.auto_coverage:.3f}, "
         f"KeepFPR={test_m.keep_fpr:.4f}"
     )
-    print("\n--- Paste into crates/gremlin-app/src/proofread/decision.rs ---")
+    print("\n--- Paste into crates/gremlin-app/src/proofread/ranker.rs ---")
     print(f"const MLM_TEMP_CHOICE: f32 = {t_opt:.7f};")
     print("FusionParams {")
     print(f"    alpha: {best_cfg.alpha:.2f},")

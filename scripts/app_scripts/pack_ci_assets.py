@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
-"""Stage static binary asset chunks (lexical.zip, pocket_tts_bundle.zip, skins.zip, decision_models.zip, assets.sha256) for GitHub Release hosting."""
+"""Stage static binary asset chunks (lexical.zip, pocket_tts_bundle.zip, skins.zip, ranker_models.zip, assets.sha256) for GitHub Release hosting."""
 
 __all__ = [
-    "DECISION_BUNDLE_ALLOWED_NAMES",
-    "DECISION_MODELS_CHUNK_ZIP",
-    "DECISION_MODELS_DIR_NAME",
-    "DECISION_MODEL_IDS",
     "GGUF_CHECKPOINTS",
     "GGUF_QUANT_TARGETS",
     "LEXICAL_CHUNK_ZIP",
     "POCKET_TTS_BUNDLE_ZIP",
+    "RANKER_BUNDLE_ALLOWED_NAMES",
+    "RANKER_MODELS_CHUNK_ZIP",
+    "RANKER_MODELS_DIR_NAME",
+    "RANKER_MODEL_IDS",
     "REQUIRED_TTS_FILES",
     "ZSTD_MAGIC",
     "ensure_pocket_tts_ggufs",
     "main",
-    "pack_decision_model_zip",
     "pack_pocket_tts_zip",
+    "pack_ranker_model_zip",
     "pack_skins_zip",
     "pack_stored_chunk_zip",
     "sha256_file",
     "stage_ci_assets",
-    "stage_decision_assets",
+    "stage_ranker_assets",
     "stage_standalone_tts_ggufs",
 ]
 
@@ -34,7 +34,7 @@ import zipfile
 from pathlib import Path
 
 from _app_common import REPO_ROOT, ZSTD_MAGIC, atomic_write_text, sha256_file
-from fetch_decision_assets import sync_decision_models
+from fetch_ranker_assets import sync_ranker_models
 
 GGUF_HASH_MANIFEST = ".gguf_hashes.json"
 GGUF_CONVERTER_FLAGS = ("--force-bf16", "--no-mimi-encoder")
@@ -52,15 +52,13 @@ REQUIRED_TTS_FILES = (
     Path("languages/english_2026-09/tokenizer.model"),
 )
 EXCLUDED_TTS_NAMES = frozenset({"model.safetensors", GGUF_HASH_MANIFEST})
-DECISION_MODELS_DIR_NAME = "decision_models"
-DECISION_MODEL_IDS = ("distilbert-mlm-int8",)
-DECISION_BUNDLE_ALLOWED_NAMES = frozenset(
-    {"model.onnx", "tokenizer.json", "config.json"}
-)
+RANKER_MODELS_DIR_NAME = "ranker_models"
+RANKER_MODEL_IDS = ("distilbert-mlm-int8",)
+RANKER_BUNDLE_ALLOWED_NAMES = frozenset({"model.onnx", "tokenizer.json", "config.json"})
 MIN_ONNX_FILE_BYTES = 64
 LEXICAL_CHUNK_ZIP = "lexical.zip"
 POCKET_TTS_BUNDLE_ZIP = "pocket_tts_bundle.zip"
-DECISION_MODELS_CHUNK_ZIP = "decision_models.zip"
+RANKER_MODELS_CHUNK_ZIP = "ranker_models.zip"
 
 
 def _resolve_ptts_manifest(repo_root: Path) -> Path:
@@ -160,6 +158,65 @@ def _is_cached_gguf_valid(
     )
 
 
+def _ensure_checkpoint_ggufs(
+    ckpt_dir: Path,
+    cache_key: str,
+    entry: dict[str, object],
+    *,
+    repo_root: Path,
+    force: bool,
+) -> tuple[dict[str, object] | None, bool]:
+    """Ensure q8/q4 GGUFs exist for one checkpoint; returns ``(new_entry, dirty)``."""
+    src_st = ckpt_dir / "model.safetensors"
+    if not src_st.is_file():
+        if not force and all(
+            (ckpt_dir / fname).is_file() for _, fname in GGUF_QUANT_TARGETS
+        ):
+            return None, False
+        raise FileNotFoundError(
+            f"Missing source safetensors checkpoint {src_st} needed to build GGUF weights."
+        )
+
+    flags_list = list(GGUF_CONVERTER_FLAGS)
+    src_sha = sha256_file(src_st)
+    raw_outputs = entry.get("outputs")
+    cached_outputs = raw_outputs if isinstance(raw_outputs, dict) else {}
+    src_matches = (
+        not force
+        and entry.get("source_sha256") == src_sha
+        and entry.get("flags") == flags_list
+    )
+
+    ptts_manifest: Path | None = None
+    outputs_hashes: dict[str, str] = {}
+    dirty = False
+    for quant_arg, filename in GGUF_QUANT_TARGETS:
+        dst_gguf = ckpt_dir / filename
+        if _is_cached_gguf_valid(dst_gguf, cached_outputs, src_matches=src_matches):
+            outputs_hashes[filename] = str(cached_outputs[filename])
+            print(f"Skipping {cache_key}/{filename} (hash match)")
+            continue
+        ptts_manifest = ptts_manifest or _resolve_ptts_manifest(repo_root)
+        print(
+            f"Quantizing {cache_key}/model.safetensors -> {filename} ({quant_arg})..."
+        )
+        outputs_hashes[filename] = _quantize_single_gguf(
+            ptts_manifest=ptts_manifest,
+            src_st=src_st,
+            dst_gguf=dst_gguf,
+            quant_arg=quant_arg,
+            repo_root=repo_root,
+        )
+        dirty = True
+
+    new_entry: dict[str, object] = {
+        "source_sha256": src_sha,
+        "flags": flags_list,
+        "outputs": outputs_hashes,
+    }
+    return new_entry, dirty or (entry != new_entry)
+
+
 def ensure_pocket_tts_ggufs(
     tts_dir: Path,
     *,
@@ -183,62 +240,20 @@ def ensure_pocket_tts_ggufs(
     """
     cache_path = tts_dir / GGUF_HASH_MANIFEST
     cache = _load_gguf_hash_cache(cache_path)
-    ptts_manifest: Path | None = None
     cache_dirty = False
-    flags_list = list(GGUF_CONVERTER_FLAGS)
 
     for checkpoint_rel in GGUF_CHECKPOINTS:
-        ckpt_dir = tts_dir / checkpoint_rel
-        src_st = ckpt_dir / "model.safetensors"
         cache_key = checkpoint_rel.as_posix()
         raw_entry = cache.get(cache_key)
         entry = raw_entry if isinstance(raw_entry, dict) else {}
-
-        if not src_st.is_file():
-            if not force and all(
-                (ckpt_dir / fname).is_file() for _, fname in GGUF_QUANT_TARGETS
-            ):
-                continue
-            raise FileNotFoundError(
-                f"Missing source safetensors checkpoint {src_st} needed to build GGUF weights."
-            )
-
-        src_sha = sha256_file(src_st)
-        raw_outputs = entry.get("outputs")
-        cached_outputs = raw_outputs if isinstance(raw_outputs, dict) else {}
-        src_matches = (
-            not force
-            and entry.get("source_sha256") == src_sha
-            and entry.get("flags") == flags_list
+        new_entry, dirty = _ensure_checkpoint_ggufs(
+            tts_dir / checkpoint_rel,
+            cache_key,
+            entry,
+            repo_root=repo_root,
+            force=force,
         )
-
-        outputs_hashes: dict[str, str] = {}
-        for quant_arg, filename in GGUF_QUANT_TARGETS:
-            dst_gguf = ckpt_dir / filename
-            if _is_cached_gguf_valid(dst_gguf, cached_outputs, src_matches=src_matches):
-                outputs_hashes[filename] = str(cached_outputs[filename])
-                print(f"Skipping {cache_key}/{filename} (hash match)")
-                continue
-
-            ptts_manifest = ptts_manifest or _resolve_ptts_manifest(repo_root)
-            print(
-                f"Quantizing {cache_key}/model.safetensors -> {filename} ({quant_arg})..."
-            )
-            outputs_hashes[filename] = _quantize_single_gguf(
-                ptts_manifest=ptts_manifest,
-                src_st=src_st,
-                dst_gguf=dst_gguf,
-                quant_arg=quant_arg,
-                repo_root=repo_root,
-            )
-            cache_dirty = True
-
-        new_entry: dict[str, object] = {
-            "source_sha256": src_sha,
-            "flags": flags_list,
-            "outputs": outputs_hashes,
-        }
-        if entry != new_entry:
+        if new_entry is not None and dirty:
             cache[cache_key] = new_entry
             cache_dirty = True
 
@@ -373,8 +388,8 @@ def _validate_onnx_payload(path: Path) -> None:
         raise ValueError(f"ONNX file looks like an HTML error page: {path}")
 
 
-def pack_decision_model_zip(model_dir: Path, dst_zip: Path) -> Path:
-    """Pack a validated Tier 1.5 ONNX decision model directory into a flat ZIP archive.
+def pack_ranker_model_zip(model_dir: Path, dst_zip: Path) -> Path:
+    """Pack a validated Tier 1.5 ONNX ranker model directory into a flat ZIP archive.
 
     Args:
         model_dir: Directory containing ``model.onnx`` and ``tokenizer.json``.
@@ -390,18 +405,18 @@ def pack_decision_model_zip(model_dir: Path, dst_zip: Path) -> Path:
     primary_onnx = model_dir / "model.onnx"
     if not primary_onnx.is_file():
         raise FileNotFoundError(
-            f"Missing model.onnx in decision model directory: {model_dir}"
+            f"Missing model.onnx in ranker model directory: {model_dir}"
         )
     _validate_onnx_payload(primary_onnx)
     if not (model_dir / "tokenizer.json").is_file():
         raise FileNotFoundError(
-            f"Missing tokenizer.json in decision model directory: {model_dir}"
+            f"Missing tokenizer.json in ranker model directory: {model_dir}"
         )
 
     files = sorted(
         p
         for p in model_dir.iterdir()
-        if p.is_file() and p.name in DECISION_BUNDLE_ALLOWED_NAMES
+        if p.is_file() and p.name in RANKER_BUNDLE_ALLOWED_NAMES
     )
     tmp_zip = dst_zip.with_name(f".{dst_zip.name}.tmp")
     tmp_zip.unlink(missing_ok=True)
@@ -418,26 +433,26 @@ def pack_decision_model_zip(model_dir: Path, dst_zip: Path) -> Path:
     return dst_zip
 
 
-def stage_decision_assets(decision_dir: Path, out_dir: Path) -> list[Path]:
-    """Stage optional Tier 1.5 ONNX decision model ZIP bundles into ``out_dir``.
+def stage_ranker_assets(ranker_dir: Path, out_dir: Path) -> list[Path]:
+    """Stage optional Tier 1.5 ONNX ranker model ZIP bundles into ``out_dir``.
 
     Args:
-        decision_dir: Source ``assets/decision_models`` directory.
+        ranker_dir: Source ``assets/ranker_models`` directory.
         out_dir: Staging directory for per-model ZIP archives.
 
     Returns:
-        List of staged decision-model ZIP paths (empty when ``decision_dir`` is absent).
+        List of staged ranker-model ZIP paths (empty when ``ranker_dir`` is absent).
     """
-    if not decision_dir.is_dir():
+    if not ranker_dir.is_dir():
         return []
 
     staged: list[Path] = []
-    for model_id in DECISION_MODEL_IDS:
-        model_dir = decision_dir / model_id
+    for model_id in RANKER_MODEL_IDS:
+        model_dir = ranker_dir / model_id
         if not model_dir.is_dir():
             continue
-        dst_zip = out_dir / f"decision-{model_id}.zip"
-        pack_decision_model_zip(model_dir, dst_zip)
+        dst_zip = out_dir / f"ranker-{model_id}.zip"
+        pack_ranker_model_zip(model_dir, dst_zip)
         staged.append(dst_zip)
 
     return staged
@@ -484,7 +499,7 @@ def _cleanup_legacy_loose_assets(out_dir: Path) -> None:
     """Remove superseded loose asset files left over from older release layouts."""
     for name in ("dict.db.zst", "lexicon.fst", "phonetic.fst", "pocket_tts.zip"):
         (out_dir / name).unlink(missing_ok=True)
-    for pattern in ("pocket_tts-*.gguf", "decision-*.zip"):
+    for pattern in ("pocket_tts-*.gguf", "ranker-*.zip"):
         for stale in out_dir.glob(pattern):
             stale.unlink(missing_ok=True)
 
@@ -519,7 +534,7 @@ def _write_sha256_manifest(
         size = artifact.stat().st_size
         manifest_rows.append((artifact.name, digest, size))
         lines.append(f"{digest}  {artifact.name}")
-    (out_dir / "assets.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(out_dir / "assets.sha256", "\n".join(lines) + "\n")
     return manifest_rows
 
 
@@ -549,7 +564,7 @@ def stage_ci_assets(
     dst_lexical = out_dir / LEXICAL_CHUNK_ZIP
     dst_tts_bundle = out_dir / POCKET_TTS_BUNDLE_ZIP
     dst_skins = out_dir / "skins.zip"
-    dst_decision_chunk = out_dir / DECISION_MODELS_CHUNK_ZIP
+    dst_ranker_chunk = out_dir / RANKER_MODELS_CHUNK_ZIP
 
     pack_stored_chunk_zip(
         [
@@ -581,17 +596,17 @@ def stage_ci_assets(
         pack_skins_zip(src_skins, dst_skins)
         staged.append(dst_skins)
 
-        staged_decision = stage_decision_assets(
-            assets_dir / DECISION_MODELS_DIR_NAME, tmp_dir
+        staged_ranker = stage_ranker_assets(
+            assets_dir / RANKER_MODELS_DIR_NAME, tmp_dir
         )
-        if staged_decision:
+        if staged_ranker:
             pack_stored_chunk_zip(
-                [(path, path.name) for path in staged_decision],
-                dst_decision_chunk,
+                [(path, path.name) for path in staged_ranker],
+                dst_ranker_chunk,
             )
-            staged.append(dst_decision_chunk)
+            staged.append(dst_ranker_chunk)
         else:
-            dst_decision_chunk.unlink(missing_ok=True)
+            dst_ranker_chunk.unlink(missing_ok=True)
 
     _cleanup_legacy_loose_assets(out_dir)
     return _write_sha256_manifest(staged, out_dir)
@@ -601,7 +616,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Stage static CI release asset chunks (lexical.zip, pocket_tts_bundle.zip, "
-            "skins.zip, optional decision_models.zip, assets.sha256)."
+            "skins.zip, optional ranker_models.zip, assets.sha256)."
         )
     )
     parser.add_argument(
@@ -632,15 +647,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Skip GGUF conversion and require pre-built model.q8.gguf / model.q4.gguf files.",
     )
     parser.add_argument(
-        "--sync-decision-models",
+        "--sync-ranker-models",
         action="store_true",
-        help="Sync local Tier 1.5 ONNX decision model repos into assets/decision_models/ before staging.",
+        help="Sync local Tier 1.5 ONNX ranker model repos into assets/ranker_models/ before staging.",
     )
     parser.add_argument(
-        "--decision-models-src",
+        "--ranker-models-src",
         type=Path,
         default=REPO_ROOT.parent,
-        help="Parent directory containing cloned decision model repos (used with --sync-decision-models).",
+        help="Parent directory containing cloned ranker model repos (used with --sync-ranker-models).",
     )
     return parser
 
@@ -657,13 +672,13 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     assets_dir = args.assets_dir.resolve()
     try:
-        if args.sync_decision_models:
-            synced = sync_decision_models(
-                args.decision_models_src.resolve(),
-                assets_dir / DECISION_MODELS_DIR_NAME,
+        if args.sync_ranker_models:
+            synced = sync_ranker_models(
+                args.ranker_models_src.resolve(),
+                assets_dir / RANKER_MODELS_DIR_NAME,
             )
             if synced:
-                print(f"Synced decision models: {', '.join(synced)}")
+                print(f"Synced ranker models: {', '.join(synced)}")
         rows = stage_ci_assets(
             assets_dir,
             args.out_dir.resolve(),

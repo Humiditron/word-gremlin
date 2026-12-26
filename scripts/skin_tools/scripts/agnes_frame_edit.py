@@ -917,71 +917,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Run selective or full-state frame editing, B&W matting, and alpha clamping.
-
-    Args:
-        argv: Optional argument list overriding ``sys.argv``.
-
-    Returns:
-        Process exit code (``0`` on success).
-    """
-    args = parse_args(argv)
-    skin_root = args.work_root / "src_skin" / args.skin
-    ab_root = args.work_root / "ab_tests" / args.skin
-    source_dir = args.source_dir or (skin_root / "exports")
-    if args.white_only:
-        print(
-            "NOTE: --white-only produces visual proofing PNGs only. "
-            "Re-run full two-pass B&W matting before promoting any frame to exports/staged."
-        )
-    output_dir = (
-        source_dir if args.in_place else (args.output_dir or (ab_root / "edits_out"))
-    )
-    edits_root = ab_root / "edits_work"
-
-    if not source_dir.is_dir():
-        raise FileNotFoundError(f"FAIL: Source directory not found: {source_dir}")
-
-    ref_paths = tuple(args.ref)
-    for ref in ref_paths:
-        if not ref.is_file():
-            raise FileNotFoundError(f"FAIL: Reference image not found: {ref}")
-
-    states = _resolve_states(source_dir, args.state, all_states=args.all_states)
-    frame_filter = parse_frame_filter(args.frames)
-    total_refs = len(ref_paths) + (1 if args.ref_dir is not None else 0)
-    config = EditConfig(
-        backend=args.backend,
-        size=args.size,
-        ratio=args.ratio,
-        low=args.low,
-        high=args.high,
-        gamma=args.gamma,
-        delay=args.delay,
-        fps=args.fps,
-        white_prompt=build_white_edit_prompt(args.prompt, ref_count=total_refs),
-        ref_paths=ref_paths,
-        ref_dir=args.ref_dir,
-        white_only=args.white_only,
-        in_place=args.in_place,
-        skip_existing=args.skip_existing,
-        skip_previews=args.skip_previews,
-    )
-    jobs = collect_frame_jobs(
-        source_dir,
-        output_dir,
-        edits_root,
-        states=states,
-        frame_filter=frame_filter,
-    )
-    if config.ref_dir is not None:
-        jobs = attach_paired_refs(jobs, config.ref_dir)
-
-    if args.dry_run:
-        _print_dry_run(jobs, config, source_dir=source_dir, output_dir=output_dir)
-        return 0
-
+def _execute_edit_jobs(
+    args: argparse.Namespace,
+    jobs: list[FrameJob],
+    *,
+    states: list[str],
+    config: EditConfig,
+    ab_root: Path,
+) -> None:
     creds = _load_credentials(
         config.backend, args.work_root, white_only=config.white_only
     )
@@ -989,7 +932,6 @@ def main(argv: list[str] | None = None) -> int:
         low_threshold=config.low, high_threshold=config.high, gamma=config.gamma
     )
     ref_bytes = [flatten_rgba_to_png_bytes(ref) for ref in config.ref_paths]
-
     pending_count = sum(
         1
         for j in jobs
@@ -1015,6 +957,69 @@ def main(argv: list[str] | None = None) -> int:
     if not config.skip_previews:
         _rebuild_state_previews(jobs, ab_root / "previews", config)
 
+
+def main(argv: list[str] | None = None) -> int:
+    """Run selective or full-state frame editing, B&W matting, and alpha clamping.
+
+    Args:
+        argv: Optional argument list overriding ``sys.argv``.
+
+    Returns:
+        Process exit code (``0`` on success).
+    """
+    args = parse_args(argv)
+    skin_root = args.work_root / "src_skin" / args.skin
+    ab_root = args.work_root / "ab_tests" / args.skin
+    source_dir = args.source_dir or (skin_root / "exports")
+    if args.white_only:
+        print(
+            "NOTE: --white-only produces visual proofing PNGs only. "
+            "Re-run full two-pass B&W matting before promoting any frame to exports/staged."
+        )
+    output_dir = (
+        source_dir if args.in_place else (args.output_dir or (ab_root / "edits_out"))
+    )
+    if not source_dir.is_dir():
+        raise FileNotFoundError(f"FAIL: Source directory not found: {source_dir}")
+
+    ref_paths = tuple(args.ref)
+    for ref in ref_paths:
+        if not ref.is_file():
+            raise FileNotFoundError(f"FAIL: Reference image not found: {ref}")
+
+    states = _resolve_states(source_dir, args.state, all_states=args.all_states)
+    total_refs = len(ref_paths) + (1 if args.ref_dir is not None else 0)
+    config = EditConfig(
+        backend=args.backend,
+        size=args.size,
+        ratio=args.ratio,
+        low=args.low,
+        high=args.high,
+        gamma=args.gamma,
+        delay=args.delay,
+        fps=args.fps,
+        white_prompt=build_white_edit_prompt(args.prompt, ref_count=total_refs),
+        ref_paths=ref_paths,
+        ref_dir=args.ref_dir,
+        white_only=args.white_only,
+        in_place=args.in_place,
+        skip_existing=args.skip_existing,
+        skip_previews=args.skip_previews,
+    )
+    jobs = collect_frame_jobs(
+        source_dir,
+        output_dir,
+        ab_root / "edits_work",
+        states=states,
+        frame_filter=parse_frame_filter(args.frames),
+    )
+    if config.ref_dir is not None:
+        jobs = attach_paired_refs(jobs, config.ref_dir)
+    if args.dry_run:
+        _print_dry_run(jobs, config, source_dir=source_dir, output_dir=output_dir)
+        return 0
+
+    _execute_edit_jobs(args, jobs, states=states, config=config, ab_root=ab_root)
     print(f"OK: Frame edit complete -> {output_dir}")
     return 0
 

@@ -1,21 +1,21 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:       decision_installer.rs               ||
-||  Abstract:   Decision model asset manager.       ||
+||  File:       ranker_installer.rs               ||
+||  Abstract:   Ranker model asset manager.       ||
 ||  Date:       12/24/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||                                                  ||
 ######################################################
 */
 
-//! Downloadable and uploadable Tier 1.5 ONNX decision-model asset manager.
+//! Downloadable and uploadable Tier 1.5 ONNX ranker-model asset manager.
 //!
-//! Fetches pre-packaged `decision-<model_id>.zip` bundles exclusively from the GitHub
+//! Fetches pre-packaged `ranker-<model_id>.zip` bundles exclusively from the GitHub
 //! `assets-v1` release (no Hugging Face fallback), pulls Microsoft's upstream ONNX Runtime
 //! release ZIP directly from `microsoft/onnxruntime` GitHub Releases into
 //! `<data_dir>/backends/onnxruntime/` (mirroring `llama.cpp`), and supports validated local
-//! `.onnx` + `tokenizer.json` upload/import into `.word-gremlin/models/decision/custom/`.
+//! `.onnx` + `tokenizer.json` upload/import into `.word-gremlin/models/ranker/custom/`.
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -30,15 +30,15 @@ use zip::ZipArchive;
 
 use crate::config::resolve_onnx_runtime_dll_path;
 use crate::part_file::PartFileGuard;
-use crate::proofread::decision::DecisionModelKind;
 use crate::proofread::pass2::CancelToken;
+use crate::proofread::ranker::RankerModelKind;
 
 /// Default and sole built-in Tier 1.5 Smart Ranker model identifier.
 pub const DEFAULT_DECISION_MODEL_ID: &str = "distilbert-mlm-int8";
 /// Reserved model ID for user-imported local ONNX bundles.
 pub const CUSTOM_MODEL_ID: &str = "custom";
-/// Zero-compression chunk archive containing the `decision-distilbert-mlm-int8.zip` bundle on `assets-v1`.
-pub const DECISION_MODELS_BUNDLE_ASSET: &str = "decision_models.zip";
+/// Zero-compression chunk archive containing the `ranker-distilbert-mlm-int8.zip` bundle on `assets-v1`.
+pub const DECISION_MODELS_BUNDLE_ASSET: &str = "ranker_models.zip";
 const DEFAULT_DECISION_RELEASE_HOST: &str = "github.com";
 const DEFAULT_DECISION_RELEASE_REPO: &str = "Humiditron/word-gremlin";
 const DEFAULT_DECISION_RELEASE_TAG: &str = "assets-v1";
@@ -53,11 +53,11 @@ const MIN_ONNX_FILE_BYTES: u64 = 64;
 const PROGRESS_THROTTLE_MS: u64 = 100;
 const ALLOWED_BUNDLE_ENTRIES: &[&str] = &["model.onnx", "tokenizer.json", "config.json"];
 
-/// Recoverable errors during decision-model download, verification, or local import.
+/// Recoverable errors during ranker-model download, verification, or local import.
 #[derive(Debug, Error)]
 pub enum DecisionInstallError {
     /// Requested model ID is not in [`DECISION_MODEL_CATALOG`].
-    #[error("unknown decision model id: {0}")]
+    #[error("unknown ranker model id: {0}")]
     UnknownModel(String),
     /// HTTP transport or non-success response status.
     #[error("http download error: {0}")]
@@ -66,41 +66,35 @@ pub enum DecisionInstallError {
     #[error("filesystem error: {0}")]
     Io(#[from] std::io::Error),
     /// Model directory is missing required files or failed ONNX/tokenizer validation.
-    #[error("invalid decision model bundle: {0}")]
+    #[error("invalid ranker model bundle: {0}")]
     InvalidBundle(String),
     /// Caller cancelled an in-flight download via [`CancelToken`].
-    #[error("decision model download cancelled")]
+    #[error("ranker model download cancelled")]
     Cancelled,
 }
 
-/// Static catalog entry for an auto-fetchable Tier 1.5 decision model.
+/// Static catalog entry for an auto-fetchable Tier 1.5 ranker model.
 #[derive(Debug, Clone, Copy)]
-pub struct DecisionModelSpec {
+pub struct RankerModelSpec {
     /// Stable model identifier stored in config.
     pub id: &'static str,
     /// Human-readable display label.
     pub label: &'static str,
     /// Adapter architecture family.
-    pub kind: DecisionModelKind,
+    pub kind: RankerModelKind,
     /// Human-readable download size hint.
     pub size_hint: &'static str,
-    /// Recommended default `automate_threshold`.
-    #[expect(
-        dead_code,
-        reason = "Catalog metadata used when resetting model defaults in Settings"
-    )]
-    pub default_automate_threshold: f32,
 }
 
 /// Status row returned to Settings / Proofread UI for each cataloged or custom model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DecisionModelStatus {
+pub struct RankerModelStatus {
     /// Model identifier (`"distilbert-mlm-int8"`, `"custom"`, etc.).
     pub id: String,
     /// Display label.
     pub label: String,
     /// Architecture family.
-    pub kind: DecisionModelKind,
+    pub kind: RankerModelKind,
     /// Human-readable size hint.
     pub size_hint: String,
     /// Whether a validated bundle is present on disk.
@@ -130,24 +124,23 @@ pub struct DecisionDownloadProgress {
     pub stage: String,
 }
 
-/// Built-in catalog of downloadable Tier 1.5 ONNX decision models.
-pub const DECISION_MODEL_CATALOG: &[DecisionModelSpec] = &[DecisionModelSpec {
+/// Built-in catalog of downloadable Tier 1.5 ONNX ranker models.
+pub const DECISION_MODEL_CATALOG: &[RankerModelSpec] = &[RankerModelSpec {
     id: DEFAULT_DECISION_MODEL_ID,
     label: "DistilBERT MLM (INT8)",
-    kind: DecisionModelKind::MaskedLm,
+    kind: RankerModelKind::MaskedLm,
     size_hint: "68 MB",
-    default_automate_threshold: 0.85,
 }];
 
-/// Returns the root directory for decision-model assets (`<data_dir>/models/decision`).
+/// Returns the root directory for ranker-model assets (`<data_dir>/models/ranker`).
 #[must_use]
-pub fn decision_models_root(data_dir: &Path) -> PathBuf {
-    data_dir.join("models").join("decision")
+pub fn ranker_models_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("models").join("ranker")
 }
 
 /// Looks up a catalog entry by `model_id`.
 #[must_use]
-pub fn find_catalog_model(model_id: &str) -> Option<&'static DecisionModelSpec> {
+pub fn find_catalog_model(model_id: &str) -> Option<&'static RankerModelSpec> {
     DECISION_MODEL_CATALOG
         .iter()
         .find(|spec| spec.id == model_id)
@@ -155,7 +148,7 @@ pub fn find_catalog_model(model_id: &str) -> Option<&'static DecisionModelSpec> 
 
 /// Normalizes any retired or unknown non-custom model ID back to [`DEFAULT_DECISION_MODEL_ID`].
 #[must_use]
-pub fn normalize_decision_model_id(model_id: &str) -> String {
+pub fn normalize_ranker_model_id(model_id: &str) -> String {
     if model_id == CUSTOM_MODEL_ID || find_catalog_model(model_id).is_some() {
         model_id.to_string()
     } else {
@@ -163,11 +156,11 @@ pub fn normalize_decision_model_id(model_id: &str) -> String {
     }
 }
 
-/// Resolves the [`DecisionModelKind`] for a cataloged or custom `model_id`.
+/// Resolves the [`RankerModelKind`] for a cataloged or custom `model_id`.
 #[must_use]
-pub fn resolve_model_kind(model_id: &str) -> Option<DecisionModelKind> {
+pub fn resolve_model_kind(model_id: &str) -> Option<RankerModelKind> {
     if model_id == CUSTOM_MODEL_ID {
-        return Some(DecisionModelKind::CustomMaskedLm);
+        return Some(RankerModelKind::CustomMaskedLm);
     }
     find_catalog_model(model_id).map(|spec| spec.kind)
 }
@@ -224,15 +217,15 @@ pub fn validate_onnx_bundle(dir: &Path) -> Result<(), DecisionInstallError> {
     Ok(())
 }
 
-/// Lists all cataloged decision models plus any imported `custom` model with local status.
+/// Lists all cataloged ranker models plus any imported `custom` model with local status.
 #[must_use]
-pub fn list_decision_models(models_root: &Path, active_model_id: &str) -> Vec<DecisionModelStatus> {
-    let mut rows: Vec<DecisionModelStatus> = DECISION_MODEL_CATALOG
+pub fn list_ranker_models(models_root: &Path, active_model_id: &str) -> Vec<RankerModelStatus> {
+    let mut rows: Vec<RankerModelStatus> = DECISION_MODEL_CATALOG
         .iter()
         .map(|spec| {
             let local_dir = models_root.join(spec.id);
             let downloaded = validate_onnx_bundle(&local_dir).is_ok();
-            DecisionModelStatus {
+            RankerModelStatus {
                 id: spec.id.to_string(),
                 label: spec.label.to_string(),
                 kind: spec.kind,
@@ -248,10 +241,10 @@ pub fn list_decision_models(models_root: &Path, active_model_id: &str) -> Vec<De
     let custom_dir = models_root.join(CUSTOM_MODEL_ID);
     let custom_valid = validate_onnx_bundle(&custom_dir).is_ok();
     if custom_valid || active_model_id == CUSTOM_MODEL_ID {
-        rows.push(DecisionModelStatus {
+        rows.push(RankerModelStatus {
             id: CUSTOM_MODEL_ID.to_string(),
             label: "Custom Local ONNX Model".to_string(),
-            kind: DecisionModelKind::CustomMaskedLm,
+            kind: RankerModelKind::CustomMaskedLm,
             size_hint: "Local".to_string(),
             downloaded: custom_valid,
             active: active_model_id == CUSTOM_MODEL_ID,
@@ -263,7 +256,7 @@ pub fn list_decision_models(models_root: &Path, active_model_id: &str) -> Vec<De
     rows
 }
 
-/// Resolves the base URL for `assets-v1` decision-model downloads, honoring
+/// Resolves the base URL for `assets-v1` ranker-model downloads, honoring
 /// `WORD_GREMLIN_DECISION_ASSETS_URL` when set.
 #[must_use]
 pub fn decision_assets_base_url() -> String {
@@ -278,9 +271,9 @@ pub fn decision_assets_base_url() -> String {
     )
 }
 
-/// Returns the `assets-v1` download URL for the consolidated `decision_models.zip` chunk.
+/// Returns the `assets-v1` download URL for the consolidated `ranker_models.zip` chunk.
 #[must_use]
-pub fn decision_models_bundle_release_url() -> String {
+pub fn ranker_models_bundle_release_url() -> String {
     format!(
         "{}/{}",
         decision_assets_base_url(),
@@ -288,9 +281,9 @@ pub fn decision_models_bundle_release_url() -> String {
     )
 }
 
-/// Downloads and validates a cataloged decision model into `<models_root>/<model_id>/`
-/// by pulling the consolidated `decision_models.zip` chunk from the GitHub `assets-v1`
-/// release and extracting all bundled decision models into `models_root`, streaming
+/// Downloads and validates a cataloged ranker model into `<models_root>/<model_id>/`
+/// by pulling the consolidated `ranker_models.zip` chunk from the GitHub `assets-v1`
+/// release and extracting all bundled ranker models into `models_root`, streaming
 /// throttled progress updates via `on_progress`.
 ///
 /// # Returns
@@ -301,7 +294,7 @@ pub fn decision_models_bundle_release_url() -> String {
 ///
 /// Returns [`DecisionInstallError`] on unknown model ID, cancellation, HTTP/IO error,
 /// or bundle validation failure.
-pub async fn download_decision_model<F>(
+pub async fn download_ranker_model<F>(
     models_root: &Path,
     model_id: &str,
     cancel: &CancelToken,
@@ -357,7 +350,7 @@ where
         return Err(DecisionInstallError::Cancelled);
     }
     fs::create_dir_all(models_root)?;
-    let url = decision_models_bundle_release_url();
+    let url = ranker_models_bundle_release_url();
     let resp = client
         .get(&url)
         .send()
@@ -371,7 +364,7 @@ where
         )));
     }
 
-    let zip_part = models_root.join(".decision_models.zip.part");
+    let zip_part = models_root.join(".ranker_models.zip.part");
     let mut guard = PartFileGuard::new(zip_part.clone());
     let meta = StreamMeta {
         dest: &zip_part,
@@ -379,19 +372,19 @@ where
         file_name: DECISION_MODELS_BUNDLE_ASSET,
     };
     stream_response_to_file(resp, &meta, cancel, on_progress).await?;
-    extract_decision_models_chunk_zip(&zip_part, models_root)?;
+    extract_ranker_models_chunk_zip(&zip_part, models_root)?;
     let _ = fs::remove_file(&zip_part);
     guard.defuse();
     Ok(())
 }
 
-fn extract_decision_models_chunk_zip(
+fn extract_ranker_models_chunk_zip(
     chunk_zip_path: &Path,
     models_root: &Path,
 ) -> Result<Vec<String>, DecisionInstallError> {
     let file = File::open(chunk_zip_path)?;
     let mut archive = ZipArchive::new(file).map_err(|err| {
-        DecisionInstallError::InvalidBundle(format!("invalid decision_models.zip chunk: {err}"))
+        DecisionInstallError::InvalidBundle(format!("invalid ranker_models.zip chunk: {err}"))
     })?;
 
     let mut extracted_ids = Vec::new();
@@ -404,20 +397,20 @@ fn extract_decision_models_chunk_zip(
         }
         let enclosed = entry.enclosed_name().ok_or_else(|| {
             DecisionInstallError::InvalidBundle(format!(
-                "unsafe path in decision_models.zip: {}",
+                "unsafe path in ranker_models.zip: {}",
                 entry.name()
             ))
         })?;
         let mut components = enclosed.components();
         let Some(Component::Normal(file_name)) = components.next() else {
             return Err(DecisionInstallError::InvalidBundle(format!(
-                "unexpected path in decision_models.zip: {}",
+                "unexpected path in ranker_models.zip: {}",
                 entry.name()
             )));
         };
         if components.next().is_some() {
             return Err(DecisionInstallError::InvalidBundle(format!(
-                "nested path not allowed in decision_models.zip: {}",
+                "nested path not allowed in ranker_models.zip: {}",
                 entry.name()
             )));
         }
@@ -425,7 +418,7 @@ fn extract_decision_models_chunk_zip(
             continue;
         };
         let Some(model_id) = name_str
-            .strip_prefix("decision-")
+            .strip_prefix("ranker-")
             .and_then(|rest| rest.strip_suffix(".zip"))
         else {
             continue;
@@ -438,7 +431,7 @@ fn extract_decision_models_chunk_zip(
         std::io::copy(&mut entry, &mut out)?;
         out.flush()?;
         drop(out);
-        extract_decision_bundle_zip(&nested_part, &model_dir)?;
+        extract_ranker_bundle_zip(&nested_part, &model_dir)?;
         let _ = fs::remove_file(&nested_part);
         guard.defuse();
         extracted_ids.push(model_id.to_string());
@@ -446,13 +439,13 @@ fn extract_decision_models_chunk_zip(
 
     if extracted_ids.is_empty() {
         return Err(DecisionInstallError::InvalidBundle(
-            "decision_models.zip contained no decision-<id>.zip bundles".to_string(),
+            "ranker_models.zip contained no ranker-<id>.zip bundles".to_string(),
         ));
     }
     Ok(extracted_ids)
 }
 
-fn extract_decision_bundle_zip(
+fn extract_ranker_bundle_zip(
     zip_path: &Path,
     target_dir: &Path,
 ) -> Result<(), DecisionInstallError> {
@@ -517,33 +510,9 @@ fn extract_decision_bundle_zip(
 ///
 /// The resolved [`PathBuf`] to `onnxruntime.dll`.
 ///
-/// # Errors
-///
-/// Returns [`DecisionInstallError`] on cancellation, GitHub API/HTTP error, or ZIP extraction
-/// failure.
-pub async fn ensure_onnx_runtime_installed<F>(
-    dest_dir: &Path,
-    cancel: &CancelToken,
-    mut on_progress: F,
-) -> Result<PathBuf, DecisionInstallError>
-where
-    F: FnMut(DecisionDownloadProgress),
-{
-    if let Some(existing) = resolve_onnx_runtime_dll_path() {
-        return Ok(existing);
-    }
-    if cancel.is_cancelled() {
-        return Err(DecisionInstallError::Cancelled);
-    }
-    fs::create_dir_all(dest_dir)?;
-
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .read_timeout(Duration::from_secs(60))
-        .user_agent("word-gremlin/0.1.6")
-        .build()
-        .map_err(|err| DecisionInstallError::Http(err.to_string()))?;
-
+async fn fetch_ort_releases(
+    client: &Client,
+) -> Result<Vec<serde_json::Value>, DecisionInstallError> {
     let releases_url =
         format!("https://{GITHUB_API_HOST}/repos/{ORT_RELEASE_REPO}/releases?per_page=10");
     let mut req = client
@@ -579,10 +548,39 @@ where
         release_bytes.extend_from_slice(&chunk);
     }
 
-    let releases: Vec<serde_json::Value> =
-        serde_json::from_slice(&release_bytes).map_err(|err| {
-            DecisionInstallError::Http(format!("Failed to parse ONNX Runtime releases JSON: {err}"))
-        })?;
+    serde_json::from_slice(&release_bytes).map_err(|err| {
+        DecisionInstallError::Http(format!("Failed to parse ONNX Runtime releases JSON: {err}"))
+    })
+}
+
+/// # Errors
+///
+/// Returns [`DecisionInstallError`] on cancellation, GitHub API/HTTP error, or ZIP extraction
+/// failure.
+pub async fn ensure_onnx_runtime_installed<F>(
+    dest_dir: &Path,
+    cancel: &CancelToken,
+    mut on_progress: F,
+) -> Result<PathBuf, DecisionInstallError>
+where
+    F: FnMut(DecisionDownloadProgress),
+{
+    if let Some(existing) = resolve_onnx_runtime_dll_path() {
+        return Ok(existing);
+    }
+    if cancel.is_cancelled() {
+        return Err(DecisionInstallError::Cancelled);
+    }
+    fs::create_dir_all(dest_dir)?;
+
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .user_agent(concat!("word-gremlin/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|err| DecisionInstallError::Http(err.to_string()))?;
+
+    let releases = fetch_ort_releases(&client).await?;
     let (_tag, asset_name, asset_url) = select_ort_win_x64_asset(&releases)?;
 
     let resp = client.get(&asset_url).send().await.map_err(|err| {
@@ -739,7 +737,7 @@ fn extract_ort_dlls_from_zip(
 ///
 /// Returns [`DecisionInstallError::InvalidBundle`] if either source file fails validation,
 /// or [`DecisionInstallError::Io`] on filesystem failure.
-pub fn import_custom_decision_model(
+pub fn import_custom_ranker_model(
     models_root: &Path,
     onnx_src: &Path,
     tokenizer_src: &Path,
@@ -959,7 +957,7 @@ mod tests {
     #[test]
     fn import_custom_model_round_trip_and_catalog_listing() {
         let tmp = TempDir::new().expect("tempdir");
-        let models_root = decision_models_root(tmp.path());
+        let models_root = ranker_models_root(tmp.path());
 
         let src_onnx = tmp.path().join("my_ranker.onnx");
         let src_tok = tmp.path().join("my_tok.json");
@@ -967,11 +965,11 @@ mod tests {
         write_valid_tokenizer(&src_tok);
 
         let dest =
-            import_custom_decision_model(&models_root, &src_onnx, &src_tok).expect("import custom");
+            import_custom_ranker_model(&models_root, &src_onnx, &src_tok).expect("import custom");
         assert!(dest.join("model.onnx").is_file());
         assert!(dest.join("tokenizer.json").is_file());
 
-        let listed = list_decision_models(&models_root, CUSTOM_MODEL_ID);
+        let listed = list_ranker_models(&models_root, CUSTOM_MODEL_ID);
         assert_eq!(listed.len(), DECISION_MODEL_CATALOG.len() + 1);
         let custom_row = listed
             .iter()
@@ -990,18 +988,18 @@ mod tests {
         assert!(model_dir_for(tmp.path(), "").is_err());
         assert!(model_dir_for(tmp.path(), "distilbert-mlm-int8").is_ok());
         assert_eq!(
-            normalize_decision_model_id("safedecide-140m"),
+            normalize_ranker_model_id("safedecide-140m"),
             DEFAULT_DECISION_MODEL_ID
         );
     }
 
     #[test]
     fn release_asset_names_and_urls_format_cleanly() {
-        assert!(decision_models_bundle_release_url().ends_with("/decision_models.zip"));
+        assert!(ranker_models_bundle_release_url().ends_with("/ranker_models.zip"));
     }
 
     #[test]
-    fn extract_decision_bundle_zip_unpacks_valid_and_rejects_traversal() {
+    fn extract_ranker_bundle_zip_unpacks_valid_and_rejects_traversal() {
         use zip::CompressionMethod;
         use zip::write::SimpleFileOptions;
 
@@ -1028,18 +1026,18 @@ mod tests {
 
         let out_dir = tmp.path().join("out");
         fs::create_dir_all(&out_dir).expect("mkdir out");
-        extract_decision_bundle_zip(&valid_zip, &out_dir).expect("extract valid");
+        extract_ranker_bundle_zip(&valid_zip, &out_dir).expect("extract valid");
         assert!(validate_onnx_bundle(&out_dir).is_ok());
         assert!(!out_dir.join("README.md").exists());
 
-        // Pack into a zero-compression outer decision_models.zip chunk and verify full unpack.
-        let chunk_zip = tmp.path().join("decision_models.zip");
+        // Pack into a zero-compression outer ranker_models.zip chunk and verify full unpack.
+        let chunk_zip = tmp.path().join("ranker_models.zip");
         {
             let file = File::create(&chunk_zip).expect("create chunk zip");
             let mut writer = zip::ZipWriter::new(file);
             let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
             writer
-                .start_file("decision-distilbert-mlm-int8.zip", opts)
+                .start_file("ranker-distilbert-mlm-int8.zip", opts)
                 .expect("start inner");
             writer
                 .write_all(&fs::read(&valid_zip).expect("read valid zip"))
@@ -1047,8 +1045,7 @@ mod tests {
             writer.finish().expect("finish chunk zip");
         }
         let models_root = tmp.path().join("models_root");
-        let ids =
-            extract_decision_models_chunk_zip(&chunk_zip, &models_root).expect("extract chunk");
+        let ids = extract_ranker_models_chunk_zip(&chunk_zip, &models_root).expect("extract chunk");
         assert_eq!(ids, vec!["distilbert-mlm-int8".to_string()]);
         assert!(validate_onnx_bundle(&models_root.join("distilbert-mlm-int8")).is_ok());
 
@@ -1061,7 +1058,7 @@ mod tests {
             writer.write_all(b"nope").expect("write evil");
             writer.finish().expect("finish bad zip");
         }
-        assert!(extract_decision_bundle_zip(&bad_zip, &out_dir).is_err());
+        assert!(extract_ranker_bundle_zip(&bad_zip, &out_dir).is_err());
     }
 
     #[test]

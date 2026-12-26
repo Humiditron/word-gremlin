@@ -49,7 +49,7 @@ if ([string]::IsNullOrWhiteSpace($AssetsDir)) {
     $AssetsDir = Join-Path $RepoRoot "assets"
 }
 if ([string]::IsNullOrWhiteSpace($ModelDir)) {
-    $ModelDir = Join-Path $RepoRoot "assets\decision_models\distilbert-mlm-int8"
+    $ModelDir = Join-Path $RepoRoot "assets\ranker_models\distilbert-mlm-int8"
 }
 
 Push-Location $RepoRoot

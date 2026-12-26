@@ -28,12 +28,12 @@ use tempfile::TempDir;
 
 use crate::lexical::LexicalEngine;
 use crate::phonetic::double_metaphone;
-use crate::proofread::decision::{
-    DecisionAction, DecisionBackend, DecisionError, DecisionKind, DecisionOption, DecisionRequest,
-    DecisionResult, FusionParams, SmartRankContext, SmartRankingConfig, apply_smart_ranking,
+use crate::proofread::pass2::CancelToken;
+use crate::proofread::ranker::{
+    FusionParams, RankerAction, RankerBackend, RankerError, RankerKind, RankerOption,
+    RankerRequest, RankerResult, SmartRankContext, SmartRankingConfig, apply_smart_ranking,
     fuse_candidate_scores,
 };
-use crate::proofread::pass2::CancelToken;
 use crate::proofread::segmenter::GraderConfig;
 use crate::proofread::{AuthorizationTier, IssueOrigin, ProofreadIssue, run_pass1};
 
@@ -219,7 +219,7 @@ impl EvalFixture {
     }
 }
 
-/// Calibrated deterministic mock backend simulating a gloss-aware Tier 1.5 decision model.
+/// Calibrated deterministic mock backend simulating a gloss-aware Tier 1.5 ranker model.
 struct EvalMockBackend {
     preferred_by_original: HashMap<&'static str, &'static str>,
 }
@@ -232,12 +232,12 @@ impl EvalMockBackend {
     }
 }
 
-impl DecisionBackend for EvalMockBackend {
+impl RankerBackend for EvalMockBackend {
     fn model_id(&self) -> &'static str {
         "eval-mock-calibrated"
     }
 
-    fn decide(&self, req: &DecisionRequest) -> Result<DecisionResult, DecisionError> {
+    fn decide(&self, req: &RankerRequest) -> Result<RankerResult, RankerError> {
         let mut logits: Vec<f32> = Vec::with_capacity(req.options.len());
         let preferred = self
             .preferred_by_original
@@ -264,11 +264,11 @@ impl DecisionBackend for EvalMockBackend {
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap_or((0, 0.0));
         let action = if best_confidence >= req.automate_threshold {
-            DecisionAction::Automate
+            RankerAction::Automate
         } else {
-            DecisionAction::Escalate
+            RankerAction::Escalate
         };
-        Ok(DecisionResult {
+        Ok(RankerResult {
             scores,
             best_index,
             best_confidence,
@@ -532,29 +532,29 @@ fn fusion_calibration_protects_clean_words_while_authorizing_clear_fixes() {
         auth_tier: AuthorizationTier::Suggest,
         candidate_features: Vec::new(),
     };
-    let clean_req = DecisionRequest {
+    let clean_req = RankerRequest {
         state: "Open the panel settings.".to_string(),
         question:
             "Select the best replacement for 'panel' in this sentence, or keep the original word."
                 .to_string(),
         options: vec![
-            DecisionOption {
+            RankerOption {
                 id: "alt_0".to_string(),
                 label: "paned".to_string(),
                 description: None,
             },
-            DecisionOption {
+            RankerOption {
                 id: "alt_1".to_string(),
                 label: "paled".to_string(),
                 description: None,
             },
-            DecisionOption {
+            RankerOption {
                 id: "keep_original".to_string(),
                 label: "panel".to_string(),
                 description: None,
             },
         ],
-        kind: DecisionKind::Choice,
+        kind: RankerKind::Choice,
         automate_threshold: params.tau_auto,
     };
     let fused_clean = fuse_candidate_scores(&clean_issue, &clean_req, &[0.48, 0.08, 0.44], &params);
@@ -577,27 +577,27 @@ fn fusion_calibration_protects_clean_words_while_authorizing_clear_fixes() {
         auth_tier: AuthorizationTier::Suggest,
         candidate_features: Vec::new(),
     };
-    let homophone_req = DecisionRequest {
+    let homophone_req = RankerRequest {
         state: "Yesterday, my colleage and I met the client.".to_string(),
         question: "Select the best replacement for 'colleage' in this sentence, or keep the original word.".to_string(),
         options: vec![
-            DecisionOption {
+            RankerOption {
                 id: "alt_0".to_string(),
                 label: "college".to_string(),
                 description: None,
             },
-            DecisionOption {
+            RankerOption {
                 id: "alt_1".to_string(),
                 label: "colleague".to_string(),
                 description: None,
             },
-            DecisionOption {
+            RankerOption {
                 id: "keep_original".to_string(),
                 label: "colleage".to_string(),
                 description: None,
             },
         ],
-        kind: DecisionKind::Choice,
+        kind: RankerKind::Choice,
         automate_threshold: params.tau_auto,
     };
     let fused_fix = fuse_candidate_scores(

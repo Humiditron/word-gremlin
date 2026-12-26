@@ -637,14 +637,9 @@ async fn fetch_bounded_json(
 
     if !status.is_success() {
         let preview: String = String::from_utf8_lossy(&bytes).chars().take(240).collect();
-        if status == reqwest::StatusCode::NOT_FOUND {
-            eprintln!(
-                "[gremlin-mcp-tools][weather] HTTP 404 Not Found from {url} (server/endpoint issue): {preview}"
-            );
-        } else {
-            eprintln!("[gremlin-mcp-tools][weather] HTTP {status} from {url}: {preview}");
-        }
-        return Err(WeatherError::ApiDecode(format!("HTTP {status}: {preview}")));
+        return Err(WeatherError::ApiDecode(format!(
+            "HTTP {status} from {url}: {preview}"
+        )));
     }
 
     serde_json::from_slice::<Value>(&bytes)

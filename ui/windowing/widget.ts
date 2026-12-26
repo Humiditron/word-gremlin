@@ -24,16 +24,3 @@ export interface PanelWidget {
   onCloseRequested?(): boolean | Promise<boolean>;
   dispose(): void | Promise<void>;
 }
-
-export type WidgetFactory = () => PanelWidget | Promise<PanelWidget>;
-
-export const WIDGET_REGISTRY: Readonly<Record<string, WidgetFactory>> = {
-  benchmark: async () => {
-    const { BenchWidget } = await import("../settings/bench_widget");
-    return new BenchWidget();
-  },
-  proofread: async () => {
-    const { ProofreadWidget } = await import("../proofread/proofread_widget");
-    return new ProofreadWidget();
-  },
-};

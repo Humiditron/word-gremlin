@@ -178,7 +178,7 @@ fn next_arg(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<Strin
 fn print_usage() {
     eprintln!(
         "Usage: export_calib_dataset --seeds <seeds.json|jsonl> [--assets-dir assets] \
-         [--out-dir calib_model_data/shards] [--score-onnx assets/decision_models/distilbert-mlm-int8] \
+         [--out-dir calib_model_data/shards] [--score-onnx assets/ranker_models/distilbert-mlm-int8] \
          [--ort-dll <path/to/onnxruntime.dll>]"
     );
 }
@@ -417,6 +417,33 @@ fn mean_subword_log_prob(pos_dists: &[Vec<f32>], subwords: &[u32]) -> f32 {
     sum / (subwords.len() as f32)
 }
 
+fn build_calib_candidates(
+    features: Vec<CandidateFeatures>,
+    original: &str,
+    engine: &LexicalEngine,
+) -> (Vec<CalibCandidate>, Option<String>) {
+    let mut gloss_words: Vec<String> = features.iter().map(|f| f.word.clone()).collect();
+    gloss_words.push(original.to_string());
+    let gloss_map = engine.lookup_short_gloss_batch(&gloss_words);
+    let original_gloss = gloss_map.get(&original.to_ascii_lowercase()).cloned();
+    let candidates = features
+        .into_iter()
+        .map(|f| {
+            let gloss = gloss_map.get(&f.word.to_ascii_lowercase()).cloned();
+            CalibCandidate {
+                word: f.word,
+                stat_score: f.stat_score,
+                edit_distance: f.edit_distance,
+                phonetic_distance: f.phonetic_distance,
+                qwerty_penalty: f.qwerty_penalty,
+                in_core_dict: f.in_core_dict,
+                gloss,
+            }
+        })
+        .collect();
+    (candidates, original_gloss)
+}
+
 fn process_seed(
     idx: usize,
     seed: &SeedInput,
@@ -455,8 +482,7 @@ fn process_seed(
         return None;
     }
 
-    let is_keep = seed.gold_word.eq_ignore_ascii_case(&original);
-    let gold_option_id = if is_keep {
+    let gold_option_id = if seed.gold_word.eq_ignore_ascii_case(&original) {
         KEEP_ORIGINAL_OPTION_ID.to_string()
     } else if let Some(pos) = features
         .iter()
@@ -468,31 +494,12 @@ fn process_seed(
         return None;
     };
 
-    let mut gloss_words: Vec<String> = features.iter().map(|f| f.word.clone()).collect();
-    gloss_words.push(original.clone());
-    let gloss_map = engine.lookup_short_gloss_batch(&gloss_words);
-
-    let candidates: Vec<CalibCandidate> = features
-        .into_iter()
-        .map(|f| {
-            let gloss = gloss_map.get(&f.word.to_ascii_lowercase()).cloned();
-            CalibCandidate {
-                word: f.word,
-                stat_score: f.stat_score,
-                edit_distance: f.edit_distance,
-                phonetic_distance: f.phonetic_distance,
-                qwerty_penalty: f.qwerty_penalty,
-                in_core_dict: f.in_core_dict,
-                gloss,
-            }
-        })
-        .collect();
+    let (candidates, original_gloss) = build_calib_candidates(features, &original, engine);
     let difficulty = if gold_option_id == "alt_0" {
         "standard"
     } else {
         "hard"
     };
-
     stats.admitted += 1;
     *stats.by_reason.entry(gate.reason).or_insert(0) += 1;
 
@@ -507,7 +514,7 @@ fn process_seed(
         sentence: seed.sentence.clone(),
         start_byte,
         end_byte,
-        original_gloss: gloss_map.get(&original.to_ascii_lowercase()).cloned(),
+        original_gloss,
         original,
         candidates,
         gold_option_id,

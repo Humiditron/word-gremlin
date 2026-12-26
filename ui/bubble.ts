@@ -617,20 +617,7 @@ export class DiffBubble {
     let activeIdx = 0;
     let customOpen = false;
 
-    const header = document.createElement("div");
-    header.className = "bubble-header";
-    const headerTitle = document.createElement("span");
-    headerTitle.className = "bubble-header-title";
-    headerTitle.textContent = this.formatReportSubtitle(report);
-    header.appendChild(headerTitle);
-    if (sortedIssues.length > 0) {
-      const badge = document.createElement("span");
-      badge.className = "bubble-issue-badge";
-      badge.textContent = `${sortedIssues.length} issue${sortedIssues.length === 1 ? "" : "s"}`;
-      header.appendChild(badge);
-    }
-    this.bindDrag(header);
-    target.appendChild(header);
+    target.appendChild(this.buildReportHeader(report, sortedIssues.length));
 
     const preview = document.createElement("div");
     preview.className = "diff-preview";
@@ -654,46 +641,34 @@ export class DiffBubble {
     const renderDiffContent = () => {
       preview.innerHTML = "";
       altBarWrap.innerHTML = "";
-
       if (report.dict_entry && sortedIssues.length === 0) {
         this.renderDictReport(preview, report.dict_entry);
         altBarWrap.classList.add("hidden");
         return;
       }
-
       if (sortedIssues.length === 0) {
         this.renderCleanReport(preview, report.original);
         altBarWrap.classList.add("hidden");
         return;
       }
-
       altBarWrap.classList.remove("hidden");
-      const chars = Array.from(report.original);
-      let cursor = 0;
-      sortedIssues.forEach((issue: LexicalIssue, idx: number) => {
-        if (issue.start > cursor) {
-          preview.appendChild(document.createTextNode(chars.slice(cursor, issue.start).join("")));
-        }
-        const isEnabled = Boolean(enabled[idx]);
-        const replacement = selectedText[idx] ?? "";
-        preview.appendChild(
-          this.createDiffFixToken(issue, isEnabled, idx === activeIdx, replacement, () => {
-            if (activeIdx !== idx) {
-              activeIdx = idx;
-              customOpen = false;
-            } else {
-              enabled[idx] = enabled[idx] !== true;
-            }
-            renderDiffContent();
-          }),
-        );
-        cursor = issue.end;
-      });
-
-      if (cursor < chars.length) {
-        preview.appendChild(document.createTextNode(chars.slice(cursor).join("")));
-      }
-
+      this.renderReportIssueSpans(
+        preview,
+        report.original,
+        sortedIssues,
+        enabled,
+        selectedText,
+        activeIdx,
+        (idx) => {
+          if (activeIdx !== idx) {
+            activeIdx = idx;
+            customOpen = false;
+          } else {
+            enabled[idx] = enabled[idx] !== true;
+          }
+          renderDiffContent();
+        },
+      );
       const activeIssue = sortedIssues[activeIdx];
       if (activeIssue) {
         this.renderActiveIssueBar(altBarWrap, {
@@ -726,18 +701,84 @@ export class DiffBubble {
           },
         });
       }
-
-      const selectedCount = enabled.filter(Boolean).length;
-      acceptBtn.textContent = this.formatAcceptButtonLabel(sortedIssues.length, selectedCount);
+      acceptBtn.textContent = this.formatAcceptButtonLabel(
+        sortedIssues.length,
+        enabled.filter(Boolean).length,
+      );
       acceptBtn.disabled = false;
     };
 
     renderDiffContent();
+    this.populateReportActions(
+      actions,
+      acceptBtn,
+      report,
+      sortedIssues,
+      enabled,
+      buildSelectedText,
+    );
 
+    target.classList.remove("hidden");
+    this.scheduleAutoHide();
+  }
+
+  private buildReportHeader(report: LexicalReport, issueCount: number): HTMLDivElement {
+    const header = document.createElement("div");
+    header.className = "bubble-header";
+    const headerTitle = document.createElement("span");
+    headerTitle.className = "bubble-header-title";
+    headerTitle.textContent = this.formatReportSubtitle(report);
+    header.appendChild(headerTitle);
+    if (issueCount > 0) {
+      const badge = document.createElement("span");
+      badge.className = "bubble-issue-badge";
+      badge.textContent = `${issueCount} issue${issueCount === 1 ? "" : "s"}`;
+      header.appendChild(badge);
+    }
+    this.bindDrag(header);
+    return header;
+  }
+
+  private renderReportIssueSpans(
+    preview: HTMLElement,
+    original: string,
+    sortedIssues: LexicalIssue[],
+    enabled: boolean[],
+    selectedText: string[],
+    activeIdx: number,
+    onSelect: (idx: number) => void,
+  ): void {
+    const chars = Array.from(original);
+    let cursor = 0;
+    sortedIssues.forEach((issue: LexicalIssue, idx: number) => {
+      if (issue.start > cursor) {
+        preview.appendChild(document.createTextNode(chars.slice(cursor, issue.start).join("")));
+      }
+      const isEnabled = Boolean(enabled[idx]);
+      const replacement = selectedText[idx] ?? "";
+      preview.appendChild(
+        this.createDiffFixToken(issue, isEnabled, idx === activeIdx, replacement, () =>
+          onSelect(idx),
+        ),
+      );
+      cursor = issue.end;
+    });
+    if (cursor < chars.length) {
+      preview.appendChild(document.createTextNode(chars.slice(cursor).join("")));
+    }
+  }
+
+  private populateReportActions(
+    actions: HTMLElement,
+    acceptBtn: HTMLButtonElement,
+    report: LexicalReport,
+    sortedIssues: LexicalIssue[],
+    enabled: boolean[],
+    buildSelectedText: () => string,
+  ): void {
     if (sortedIssues.length > 0 && report.corrected !== report.original) {
       const performAccept = async (): Promise<boolean> => {
-        const selectedCount = enabled.filter(Boolean).length;
-        if (selectedCount === 0) {
+        if (enabled.filter(Boolean).length === 0) {
           this.hide();
           this.handlers.onDismiss();
           return true;
@@ -766,52 +807,7 @@ export class DiffBubble {
 
     const onSmartFix = this.handlers.onSmartFix;
     if (onSmartFix && !report.dict_entry) {
-      const smartBtn = document.createElement("button");
-      smartBtn.className = "gremlin-btn";
-      smartBtn.style.display = "inline-flex";
-      smartBtn.style.alignItems = "center";
-      smartBtn.style.gap = "4px";
-      smartBtn.appendChild(Icons.sparkles(11));
-      smartBtn.appendChild(document.createTextNode("Smart Fix"));
-      smartBtn.title = "Rewrite with active LLM (local or remote)";
-      smartBtn.onclick = async () => {
-        const t0 = performance.now();
-        smartBtn.disabled = true;
-        smartBtn.innerHTML = "";
-        smartBtn.appendChild(Icons.spinner(11));
-        smartBtn.appendChild(document.createTextNode("Fixing..."));
-        try {
-          const fixed = await onSmartFix(report.original);
-          const elapsedMicros = Math.round((performance.now() - t0) * 1000);
-          this.showReport({
-            skipped_as_noise: false,
-            tier_used: 3,
-            elapsed_micros: elapsedMicros,
-            original: report.original,
-            corrected: fixed,
-            issues:
-              fixed === report.original
-                ? []
-                : [
-                    {
-                      start: 0,
-                      end: Array.from(report.original).length,
-                      original: report.original,
-                      suggestion: fixed,
-                      message: "LLM phonetic & grammar rewrite",
-                      kind: "smart_fix",
-                      alternatives: [fixed],
-                    },
-                  ],
-            dict_entry: null,
-          });
-          this.handlers.onLayoutChange?.();
-        } catch (err) {
-          this.showAlert("Smart Fix Failed", String(err));
-          this.handlers.onLayoutChange?.();
-        }
-      };
-      actions.appendChild(smartBtn);
+      actions.appendChild(this.createSmartFixButton(report.original, onSmartFix));
     }
 
     const dismissBtn = document.createElement("button");
@@ -820,9 +816,58 @@ export class DiffBubble {
     dismissBtn.textContent = "Dismiss";
     dismissBtn.onclick = () => this.handlers.onDismiss();
     actions.appendChild(dismissBtn);
+  }
 
-    target.classList.remove("hidden");
-    this.scheduleAutoHide();
+  private createSmartFixButton(
+    original: string,
+    onSmartFix: (text: string) => Promise<string>,
+  ): HTMLButtonElement {
+    const smartBtn = document.createElement("button");
+    smartBtn.className = "gremlin-btn";
+    smartBtn.style.display = "inline-flex";
+    smartBtn.style.alignItems = "center";
+    smartBtn.style.gap = "4px";
+    smartBtn.appendChild(Icons.sparkles(11));
+    smartBtn.appendChild(document.createTextNode("Smart Fix"));
+    smartBtn.title = "Rewrite with active LLM (local or remote)";
+    smartBtn.onclick = async () => {
+      const t0 = performance.now();
+      smartBtn.disabled = true;
+      smartBtn.innerHTML = "";
+      smartBtn.appendChild(Icons.spinner(11));
+      smartBtn.appendChild(document.createTextNode("Fixing..."));
+      try {
+        const fixed = await onSmartFix(original);
+        const elapsedMicros = Math.round((performance.now() - t0) * 1000);
+        this.showReport({
+          skipped_as_noise: false,
+          tier_used: 3,
+          elapsed_micros: elapsedMicros,
+          original,
+          corrected: fixed,
+          issues:
+            fixed === original
+              ? []
+              : [
+                  {
+                    start: 0,
+                    end: Array.from(original).length,
+                    original,
+                    suggestion: fixed,
+                    message: "LLM phonetic & grammar rewrite",
+                    kind: "smart_fix",
+                    alternatives: [fixed],
+                  },
+                ],
+          dict_entry: null,
+        });
+        this.handlers.onLayoutChange?.();
+      } catch (err) {
+        this.showAlert("Smart Fix Failed", String(err));
+        this.handlers.onLayoutChange?.();
+      }
+    };
+    return smartBtn;
   }
 
   private bindDrag(handle: HTMLElement): void {

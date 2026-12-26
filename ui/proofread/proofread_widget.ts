@@ -164,8 +164,29 @@ export class ProofreadWidget implements PanelWidget {
   private buildLayout(): HTMLDivElement {
     const root = document.createElement("div");
     root.className = "wg-proofread-root";
+    root.appendChild(this.buildToolbar());
+    root.appendChild(this.buildProgressBar());
 
-    // Row 2: Action & telemetry toolbar
+    this.recoveryBannerEl = document.createElement("div");
+    this.recoveryBannerEl.className = "wg-pr-banner hidden";
+    this.recoveryBannerEl.setAttribute("role", "status");
+    this.recoveryBannerEl.setAttribute("aria-live", "polite");
+    root.appendChild(this.recoveryBannerEl);
+
+    this.errorBannerEl = document.createElement("div");
+    this.errorBannerEl.className = "wg-pr-banner wg-pr-banner-error hidden";
+    this.errorBannerEl.setAttribute("role", "alert");
+    root.appendChild(this.errorBannerEl);
+
+    root.appendChild(this.buildSplitPanes());
+    root.appendChild(this.buildFooter());
+
+    this.guardModalEl = this.buildUnsavedGuardModal();
+    root.appendChild(this.guardModalEl);
+    return root;
+  }
+
+  private buildToolbar(): HTMLDivElement {
     const toolbar = document.createElement("div");
     toolbar.className = "wg-pr-toolbar";
 
@@ -189,37 +210,21 @@ export class ProofreadWidget implements PanelWidget {
       this.fileInputEl.value = "";
     };
 
-    const openBtn = document.createElement("button");
-    openBtn.type = "button";
-    openBtn.className = "wg-btn wg-btn-ghost";
-    openBtn.appendChild(Icons.fileOpen(12));
-    openBtn.appendChild(document.createTextNode("Open"));
-    openBtn.title = "Open a UTF-8 text or Markdown file (stages .wgb backup)";
-    openBtn.onclick = () => void this.openNativeFile();
-
-    const pasteBtn = document.createElement("button");
-    pasteBtn.type = "button";
-    pasteBtn.className = "wg-btn wg-btn-ghost";
-    pasteBtn.appendChild(Icons.paste(12));
-    pasteBtn.appendChild(document.createTextNode("Paste"));
-    pasteBtn.title = "Paste clipboard text into Proofread Review";
-    pasteBtn.onclick = () => void this.pasteFromClipboard();
-
-    const recheckBtn = document.createElement("button");
-    recheckBtn.type = "button";
-    recheckBtn.className = "wg-btn wg-btn-ghost";
-    recheckBtn.appendChild(Icons.refresh(12));
-    recheckBtn.appendChild(document.createTextNode("Re-check"));
-    recheckBtn.title = "Reload settings and re-run Tier 1 + Smart Ranking on current text";
-    recheckBtn.onclick = () => void this.rerunPipeline();
-
-    const clearBtn = document.createElement("button");
-    clearBtn.type = "button";
-    clearBtn.className = "wg-btn wg-btn-ghost";
-    clearBtn.appendChild(Icons.trash(12));
-    clearBtn.appendChild(document.createTextNode("Clear"));
-    clearBtn.title = "Clear the Proofread editor and reset metrics";
-    clearBtn.onclick = () => this.clearEditor();
+    const makeActionBtn = (
+      icon: SVGSVGElement,
+      label: string,
+      title: string,
+      onClick: () => void,
+    ): HTMLButtonElement => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "wg-btn wg-btn-ghost";
+      btn.appendChild(icon);
+      btn.appendChild(document.createTextNode(label));
+      btn.title = title;
+      btn.onclick = onClick;
+      return btn;
+    };
 
     this.telemetryEl = document.createElement("span");
     this.telemetryEl.className = "wg-pr-telemetry";
@@ -227,13 +232,29 @@ export class ProofreadWidget implements PanelWidget {
     this.telemetryEl.setAttribute("aria-live", "polite");
     this.telemetryEl.textContent = "Ready";
 
-    tbLeft.appendChild(this.sourceBadgeEl);
-    tbLeft.appendChild(openBtn);
-    tbLeft.appendChild(pasteBtn);
-    tbLeft.appendChild(recheckBtn);
-    tbLeft.appendChild(clearBtn);
-    tbLeft.appendChild(this.telemetryEl);
-    tbLeft.appendChild(this.fileInputEl);
+    tbLeft.append(
+      this.sourceBadgeEl,
+      makeActionBtn(
+        Icons.fileOpen(12),
+        "Open",
+        "Open a UTF-8 text or Markdown file (stages .wgb backup)",
+        () => void this.openNativeFile(),
+      ),
+      makeActionBtn(Icons.paste(12), "Paste", "Paste clipboard text into Proofread Review", () => {
+        void this.pasteFromClipboard();
+      }),
+      makeActionBtn(
+        Icons.refresh(12),
+        "Re-check",
+        "Reload settings and re-run Tier 1 + Smart Ranking on current text",
+        () => void this.rerunPipeline(),
+      ),
+      makeActionBtn(Icons.trash(12), "Clear", "Clear the Proofread editor and reset metrics", () =>
+        this.clearEditor(),
+      ),
+      this.telemetryEl,
+      this.fileInputEl,
+    );
 
     const tbRight = document.createElement("div");
     tbRight.className = "wg-pr-toolbar-group";
@@ -248,13 +269,12 @@ export class ProofreadWidget implements PanelWidget {
     this.deepPassBtn.className = "wg-btn";
     this.deepPassBtn.onclick = () => void this.togglePass2();
 
-    tbRight.appendChild(this.smartBadgeEl);
-    tbRight.appendChild(this.deepPassBtn);
-    toolbar.appendChild(tbLeft);
-    toolbar.appendChild(tbRight);
-    root.appendChild(toolbar);
+    tbRight.append(this.smartBadgeEl, this.deepPassBtn);
+    toolbar.append(tbLeft, tbRight);
+    return toolbar;
+  }
 
-    // Determinate progress bar row
+  private buildProgressBar(): HTMLDivElement {
     this.progressWrapEl = document.createElement("div");
     this.progressWrapEl.className = "wg-progress wg-pr-progress hidden";
     const track = document.createElement("div");
@@ -266,23 +286,11 @@ export class ProofreadWidget implements PanelWidget {
     this.progressLabelEl.className = "wg-progress-label";
     this.progressLabelEl.setAttribute("role", "status");
     this.progressLabelEl.setAttribute("aria-live", "polite");
-    this.progressWrapEl.appendChild(track);
-    this.progressWrapEl.appendChild(this.progressLabelEl);
-    root.appendChild(this.progressWrapEl);
+    this.progressWrapEl.append(track, this.progressLabelEl);
+    return this.progressWrapEl;
+  }
 
-    // Crash recovery & error banners
-    this.recoveryBannerEl = document.createElement("div");
-    this.recoveryBannerEl.className = "wg-pr-banner hidden";
-    this.recoveryBannerEl.setAttribute("role", "status");
-    this.recoveryBannerEl.setAttribute("aria-live", "polite");
-    root.appendChild(this.recoveryBannerEl);
-
-    this.errorBannerEl = document.createElement("div");
-    this.errorBannerEl.className = "wg-pr-banner wg-pr-banner-error hidden";
-    this.errorBannerEl.setAttribute("role", "alert");
-    root.appendChild(this.errorBannerEl);
-
-    // Split workspace: DocPane (left) + TriagePane (right)
+  private buildSplitPanes(): HTMLDivElement {
     const split = document.createElement("div");
     split.className = "wg-pr-split";
 
@@ -340,11 +348,11 @@ export class ProofreadWidget implements PanelWidget {
       },
     });
 
-    split.appendChild(this.docPane.el);
-    split.appendChild(this.triagePane.el);
-    root.appendChild(split);
+    split.append(this.docPane.el, this.triagePane.el);
+    return split;
+  }
 
-    // Footer
+  private buildFooter(): HTMLDivElement {
     const footer = document.createElement("div");
     footer.className = "wg-pr-footer";
 
@@ -382,20 +390,9 @@ export class ProofreadWidget implements PanelWidget {
     this.applyBtn.className = "wg-btn wg-btn-primary";
     this.applyBtn.onclick = () => void this.applyPrimary();
 
-    footerRight.appendChild(this.wgbBadgeEl);
-    footerRight.appendChild(cancelBtn);
-    footerRight.appendChild(this.saveAsBtn);
-    footerRight.appendChild(this.magicFixBtn);
-    footerRight.appendChild(this.applyBtn);
-    footer.appendChild(this.footerLeftEl);
-    footer.appendChild(footerRight);
-    root.appendChild(footer);
-
-    // Unsaved-changes guard modal
-    this.guardModalEl = this.buildUnsavedGuardModal();
-    root.appendChild(this.guardModalEl);
-
-    return root;
+    footerRight.append(this.wgbBadgeEl, cancelBtn, this.saveAsBtn, this.magicFixBtn, this.applyBtn);
+    footer.append(this.footerLeftEl, footerRight);
+    return footer;
   }
 
   private buildUnsavedGuardModal(): HTMLDivElement {

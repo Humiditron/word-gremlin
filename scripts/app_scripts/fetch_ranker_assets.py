@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Sync local Tier 1.5 ONNX decision model repos into assets/decision_models/ for assets-v1 packaging."""
+"""Sync local Tier 1.5 ONNX ranker model repos into assets/ranker_models/ for assets-v1 packaging."""
 
 __all__ = [
     "REPO_MODEL_SPECS",
     "main",
-    "sync_decision_models",
+    "sync_ranker_models",
 ]
 
 import argparse
@@ -18,7 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 @dataclass(frozen=True, slots=True)
 class RepoModelSpec:
-    """Mapping from a local model repo/folder into a normalized assets/decision_models/<model_id>/ bundle."""
+    """Mapping from a local model repo/folder into a normalized assets/ranker_models/<model_id>/ bundle."""
 
     model_id: str
     folder_names: tuple[str, ...]
@@ -85,15 +85,15 @@ def _sync_single_model(src_root: Path, dst_root: Path, spec: RepoModelSpec) -> b
     return True
 
 
-def sync_decision_models(src_root: Path, dst_root: Path) -> list[str]:
-    """Copy and normalize local decision model repos from ``src_root`` into ``dst_root``.
+def sync_ranker_models(src_root: Path, dst_root: Path) -> list[str]:
+    """Copy and normalize local ranker model repos from ``src_root`` into ``dst_root``.
 
     Supports both normalized ``distilbert-mlm-int8/`` folders and raw Hugging Face clone layouts
     (e.g. ``distilbert-base-uncased/onnx/``).
 
     Args:
         src_root: Parent directory containing model repo subdirectories.
-        dst_root: Destination ``assets/decision_models/`` directory.
+        dst_root: Destination ``assets/ranker_models/`` directory.
 
     Returns:
         List of model IDs synced into ``dst_root``.
@@ -111,15 +111,15 @@ def sync_decision_models(src_root: Path, dst_root: Path) -> list[str]:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Sync local Tier 1.5 ONNX decision model repos into assets/decision_models/ "
+            "Sync local Tier 1.5 ONNX ranker model repos into assets/ranker_models/ "
             "for assets-v1 packaging."
         )
     )
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=REPO_ROOT / "assets" / "decision_models",
-        help="Destination directory (default: assets/decision_models/).",
+        default=REPO_ROOT / "assets" / "ranker_models",
+        help="Destination directory (default: assets/ranker_models/).",
     )
     parser.add_argument(
         "--from-dir",
@@ -131,7 +131,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point for staging Tier 1.5 ONNX decision models into ``assets/decision_models/``.
+    """Entry point for staging Tier 1.5 ONNX ranker models into ``assets/ranker_models/``.
 
     Args:
         argv: Optional CLI argument list (defaults to ``sys.argv[1:]``).
@@ -144,16 +144,16 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        synced = sync_decision_models(args.from_dir.resolve(), out_dir)
+        synced = sync_ranker_models(args.from_dir.resolve(), out_dir)
         if synced:
-            print(f"Synced decision models into {out_dir}: {', '.join(synced)}")
+            print(f"Synced ranker models into {out_dir}: {', '.join(synced)}")
         else:
             print(
-                f"No decision models found under {args.from_dir.resolve()} "
-                "(pass --from-dir <path> or place <model_id>/ folders directly in assets/decision_models/)."
+                f"No ranker models found under {args.from_dir.resolve()} "
+                "(pass --from-dir <path> or place <model_id>/ folders directly in assets/ranker_models/)."
             )
     except Exception as exc:
-        print(f"ALERT: Failed to sync decision models: {exc}", file=sys.stderr)
+        print(f"ALERT: Failed to sync ranker models: {exc}", file=sys.stderr)
         return 1
 
     print("\nNext steps:")

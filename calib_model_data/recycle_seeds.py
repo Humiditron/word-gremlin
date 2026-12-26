@@ -11,6 +11,7 @@ __all__ = ["main", "recycle_seeds"]
 
 import argparse
 import json
+import os
 import random
 import re
 from pathlib import Path
@@ -256,6 +257,41 @@ def _emit_two_edit_typo(
     }
 
 
+def _recycle_clean_row(
+    row: dict[str, str],
+    *,
+    rows: list[dict[str, str]],
+    seen: set[tuple[str, str, str]],
+    stats: dict[str, int],
+    rng: random.Random,
+) -> None:
+    if str(row["original"]).lower() != str(row["gold_word"]).lower():
+        return
+    sentence = str(row["sentence"])
+    matches = list(WORD_RE.finditer(sentence))
+    if not matches:
+        return
+
+    corrupted, control = _emit_homophone_pair(sentence, matches, rng)
+    if corrupted and _append_unique(rows, seen, corrupted):
+        stats["homophone_corrupted"] += 1
+    if control and _append_unique(rows, seen, control):
+        stats["homophone_controls"] += 1
+
+    typo_row = _emit_two_edit_typo(sentence, matches, rng)
+    if typo_row and _append_unique(rows, seen, typo_row):
+        stats["two_edit_typos"] += 1
+
+
+def _write_jsonl_atomic(out_path: Path, rows: list[dict[str, str]]) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(f"{out_path.name}.tmp.{os.getpid()}")
+    with tmp_path.open("w", encoding="utf-8", newline="\n") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    tmp_path.replace(out_path)
+
+
 def recycle_seeds(
     in_path: Path,
     out_path: Path,
@@ -278,30 +314,10 @@ def recycle_seeds(
         "homophone_controls": 0,
         "two_edit_typos": 0,
     }
-
     for row in tuple(rows):
-        if str(row["original"]).lower() != str(row["gold_word"]).lower():
-            continue
-        sentence = str(row["sentence"])
-        matches = list(WORD_RE.finditer(sentence))
-        if not matches:
-            continue
+        _recycle_clean_row(row, rows=rows, seen=seen, stats=stats, rng=rng)
 
-        corrupted, control = _emit_homophone_pair(sentence, matches, rng)
-        if corrupted and _append_unique(rows, seen, corrupted):
-            stats["homophone_corrupted"] += 1
-        if control and _append_unique(rows, seen, control):
-            stats["homophone_controls"] += 1
-
-        typo_row = _emit_two_edit_typo(sentence, matches, rng)
-        if typo_row and _append_unique(rows, seen, typo_row):
-            stats["two_edit_typos"] += 1
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("w", encoding="utf-8", newline="\n") as fh:
-        for row in rows:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-
+    _write_jsonl_atomic(out_path, rows)
     stats["total_out"] = len(rows)
     return stats
 

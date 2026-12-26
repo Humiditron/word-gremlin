@@ -18,9 +18,9 @@ This document defines the complete architectural blueprint, data-flow contracts,
 | :--- | :--- | :--- | :--- |
 | 0.1.0 | 2026-12-24 | Humiditron & Gemini | Initial architectural blueprint covering auto-escalation, Markdown masking, Tier 1+ ranking, two-pass proofing, uniform SVG chrome, write-in, Read Aloud, and `.wgb` staging. |
 | 0.2.0 | 2026-12-24 | Humiditron & Gemini | Expanded to full dialog specification: added raw paste entry, replaced format-specific code-fence parsing with a format-agnostic prose-vs-code confidence grader, added Double-Metaphone phonetic index for phonetic spelling corrections, enforced paragraph-gated chunking (`<br>` / blank lines), added `Edit` / `Diff` / `Preview` modes, added startup `.wgb` crash-recovery polling, and specified full UI/IPC/config contracts. |
-| 0.3.0 | 2026-12-24 | Humiditron & Gemini | Added Stage 3.5 pluggable Tier 1.5 Smart-Ranking ONNX Decision Layer (`SafeDecide-140m` default + hot-swappable `decima-small`, `bekko-17m`, `bekko-68m`) behind a single `DecisionBackend` trait with master `smart_ranking.enabled` off-switch and lazy load/unload lifecycle. |
+| 0.3.0 | 2026-12-24 | Humiditron & Gemini | Added Stage 3.5 pluggable Tier 1.5 Smart-Ranking ONNX Decision Layer (`SafeDecide-140m` default + hot-swappable `decima-small`, `bekko-17m`, `bekko-68m`) behind a single `RankerBackend` trait with master `smart_ranking.enabled` off-switch and lazy load/unload lifecycle. |
 | 0.4.0 | 2026-12-24 | Humiditron & Gemini | Added Global Responsiveness & Busy-State Feedback Contract: off-thread execution invariant (`<= 16.7 ms` UI frame budget) plus uniform monochrome SVG spinners (`.wg-spinner`) and determinate progress bars (`.wg-progress`) across Proofread, Chat, Bubble, Settings, and Benchmark windows. |
-| 0.4.1 | 2026-12-24 | Humiditron & Gemini | Specified decision models as uploadable/auto-fetched ONNX assets under `.word-gremlin/models/decision/` and bound all buttons, spinners, progress bars, and UI elements strictly to active profile `--gremlin-*` theme CSS variables. |
+| 0.4.1 | 2026-12-24 | Humiditron & Gemini | Specified ranker models as uploadable/auto-fetched ONNX assets under `.word-gremlin/models/ranker/` and bound all buttons, spinners, progress bars, and UI elements strictly to active profile `--gremlin-*` theme CSS variables. |
 | 0.4.2 | 2026-12-24 | Humiditron & Gemini | Transitioned to `ACTIVE` upon completing Phases 1–6 implementation across Rust, TypeScript, and Python; updated `.wg-spinner` to the 3-block `blocks-shuffle-3` animated SVG geometry. |
 
 ---
@@ -102,7 +102,7 @@ The Proofread Review Dialog is a dedicated, resizable Word Gremlin window built 
 +-------------------------------+                              |
 | 3.5. TIER 1.5 SMART RANKING   |                              |
 |  - Lazy-loaded ONNX (ort)     |                              |
-|  - Trait: DecisionBackend     |                              |
+|  - Trait: RankerBackend     |                              |
 |    * safedecide-140m (built-in)|                             |
 |    * custom (.onnx import)    |                              |
 |  - Tie-breaks MIXED blocks &  |                              |
@@ -190,9 +190,9 @@ The dialog supports three session source types (`FileSession`, `ClipboardSession
 
 ### Stage 3.5: Pluggable Tier 1.5 Smart-Ranking Decision Layer (Optional ONNX)
 - **Master Toggle:** Controlled by `proofread.smart_ranking.enabled` (default `true` when an ONNX model is downloaded, `false` otherwise; toggleable in Settings -> Proofread or the dialog header). When disabled, `0 B` of ONNX runtime memory is allocated and Stage 2 + Stage 3 operate purely deterministically in `<= 20 ms`.
-- **Unified Swappable Trait (`DecisionBackend`):** All supported System One decision models execute in-process via Rust ONNX Runtime (`ort`) with zero Python runtime behind a single polymorphic interface (analogous to a C++ pure-virtual base class):
-  - Input: `DecisionRequest { state: &str, question: &str, options: &[&str], alpha_threshold: f32 }`
-  - Output: `DecisionResult { chosen_index: usize, probabilities: Vec<f32>, action: Automate | Escalate, elapsed_ms: f32 }`
+- **Unified Swappable Trait (`RankerBackend`):** All supported System One ranker models execute in-process via Rust ONNX Runtime (`ort`) with zero Python runtime behind a single polymorphic interface (analogous to a C++ pure-virtual base class):
+  - Input: `RankerRequest { state: &str, question: &str, options: &[&str], alpha_threshold: f32 }`
+  - Output: `RankerResult { chosen_index: usize, probabilities: Vec<f32>, action: Automate | Escalate, elapsed_ms: f32 }`
 - **Supported Model Adapter (`proofread.smart_ranking.model_id`):**
 
 | Config Key | Upstream Model (License) | ONNX Size | CPU Latency (1-core) | Adapter Shape & Flip Rate |

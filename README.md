@@ -16,7 +16,7 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 * [Kyutai Pocket TTS Models (Hugging Face)](https://huggingface.co/kyutai/pocket-tts)
 * [OpenRouter (Free / Remote LLM Provider)](https://openrouter.ai/)
 * Docs: [REMEDIAL.md](docs/REMEDIAL.md) · [REMEDIAL.html](docs/REMEDIAL.html) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [SPEC-WG-PROOF-001.md](docs/specs/SPEC-WG-PROOF-001.md) · [SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md) · [ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md) · [AGENTS.md](AGENTS.md)
-* Skin Authoring & GIMP Plug-ins: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
+* Skin Authoring Tools: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
 
 ## Capabilities
 
@@ -42,7 +42,7 @@ Word Gremlin runs **local-first** with zero telemetry (see [docs/ARCHITECTURE.md
 6. **Theme-Synced Overlay, `.wgs` v1 Skins, Weather Pill & Live HSV Hue Cycling:**
    - Skins are distributed as single-file, memory-mapped `.wgs` v1 archives (`assets/skins/*.wgs`) served over the `wgs://` custom protocol with strict header, alignment, and CRC-32 validation.
    - Optional **MET Norway** weather pill cycles inside the chat-header marquee with monochrome SVG icons, an attached top-expanding 3-day forecast hood, and automatic startup + 15-minute background refresh.
-   - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 60`) and customizable in **Settings → Theme & Colors**.
+   - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 20`) and customizable in **Settings → Theme & Colors**.
 
 ## Privacy & Data Handling
 
@@ -86,7 +86,22 @@ python scripts/app_scripts/package_release.py
 Pass `--zip` to also generate `release/WordGremlin-v<version>-Portable.zip` and its matching `.sha256` checksum sidecar (`release/WordGremlin-v<version>-Portable.zip.sha256`), or `--include-model` to bundle the configured `.gguf` model. Release packaging automatically resets window coordinates, strips API keys, and enables `clipboard_watch` and `mcp.enabled` (with `hue_cycle`, `allow_web`, `tts.enabled`, and `auto_speak` defaulting to `false`).
 
 ### Hosting Static Assets (`assets-v1`) & Automated Windows Releases
-Large binary assets are gitignored and hosted outside Git history on the dedicated **`assets-v1`** GitHub Release as chunked archives (`lexical.zip`, `pocket_tts_bundle.zip`, `skins.zip`, optional `decision_models.zip`, and `assets.sha256`). The [Windows Portable Release workflow](.github/workflows/release.yml) downloads and SHA-256-verifies these bundles, builds the app, and publishes a lightweight portable `.zip` without bundled model checkpoints—the app fetches only the selected Pocket TTS GGUF (`q8_0` or `q4_0`) on startup/selection.
+Large binary assets are gitignored and hosted outside Git history on the dedicated **`assets-v1`** GitHub Release as chunked archives (`lexical.zip`, `pocket_tts_bundle.zip`, `skins.zip`, optional `ranker_models.zip`, and `assets.sha256`). The [Windows Portable Release workflow](.github/workflows/release.yml) downloads and SHA-256-verifies these bundles, builds the app, and publishes a lightweight portable `.zip` without bundled model checkpoints—the app fetches only the selected Pocket TTS GGUF (`q8_0` or `q4_0`) on startup/selection.
+
+#### Fetched Asset Source URLs (For Independent Verification & Scanning)
+Every binary or model checkpoint that Word Gremlin can download at runtime comes from one of these canonical sources:
+
+| Asset | When Fetched | Source URL |
+| :--- | :--- | :--- |
+| Static bundles (`lexical.zip`, `pocket_tts_bundle.zip`, `skins.zip`, `ranker_models.zip`), `assets.sha256` & Pocket TTS GGUFs | Release build / TTS / Smart Ranking | [GitHub Release `assets-v1`](../../releases/tag/assets-v1) (`Humiditron/word-gremlin`) |
+| Pocket TTS upstream weights (`CC BY 4.0`) | Upstream reference | <https://huggingface.co/kyutai/pocket-tts> |
+| DistilBERT (`distilbert-mlm-int8`) upstream weights (`Apache-2.0`) | Upstream reference | <https://huggingface.co/distilbert/distilbert-base-uncased> |
+| Microsoft ONNX Runtime (`onnxruntime.dll`, Win x64 CPU) | Opt-in Smart Ranking | <https://github.com/microsoft/onnxruntime> (GitHub Releases) |
+| `llama.cpp` (`llama-server`, Win x64 Vulkan / CPU) | Settings → LLM & Models | <https://github.com/ggml-org/llama.cpp/releases> |
+| `Qwen3.5-4B-Q3_K_M.gguf` | Settings → LLM & Models | <https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q3_K_M.gguf> |
+| `Qwen3.5-2B-Q4_K_M.gguf` | Settings → LLM & Models | <https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf> |
+| `LFM3-1.7B-QAD-Q4_0.gguf` | Settings → LLM & Models | <https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf> |
+| `Qwen3.5-0.8B-Q6_K.gguf` | Settings → LLM & Models | <https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q6_K.gguf> |
 
 For the canonical from-scratch asset rebuild, turnkey `assets-v1` sync, and automated release workflow (`cut_release.ps1` / `upload_ci_assets.ps1 -Pack -IfChanged`), see [CONTRIBUTING.md](CONTRIBUTING.md#from-scratch-asset-build--release-workflow). You can also trigger **Actions → Release (Windows Portable) → Run workflow** for a manual dry-run.
 
@@ -111,13 +126,13 @@ Word Gremlin stands on the shoulders of an extraordinary open-source ecosystem�
 
 * **Desktop Shell & Frontend:** [Tauri v2](https://github.com/tauri-apps/tauri) (`MIT OR Apache-2.0`), [Vite 8 / Rolldown](https://github.com/vitejs/vite) (`MIT`), [TypeScript](https://github.com/microsoft/TypeScript) (`Apache-2.0`), [`markdown-it-ts`](https://github.com/Simon-He95/markdown-it-ts) (`MIT`), and [Biome](https://github.com/biomejs/biome) / [Oxlint](https://github.com/oxc-project/oxc) / [ESLint](https://github.com/eslint/eslint) (`MIT / Apache-2.0`).
 * **Dictionary, Spellcheck & Offline Grammar:** [Kaikki.org](https://kaikki.org/) English Wiktionary JSONL via [`tatuylonen/wiktextract`](https://github.com/tatuylonen/wiktextract) (**CC BY-SA 4.0**, separate from MIT source code), [Harper (`harper-core`)](https://github.com/automattic/harper) (**Apache-2.0**), [BurntSushi `fst`](https://github.com/BurntSushi/fst) (**Unlicense/MIT**), and [`rusqlite`](https://github.com/rusqlite/rusqlite) / [SQLite](https://www.sqlite.org/) (**MIT** / Public Domain).
-* **Opt-In Neural Ranking & Tokenization:** [pyke `ort`](https://github.com/pykeio/ort) (**MIT OR Apache-2.0**), [Microsoft ONNX Runtime](https://github.com/microsoft/onnxruntime) (**MIT**), Hugging Face [`tokenizers`](https://github.com/huggingface/tokenizers), [`hf-hub`](https://github.com/huggingface/hf-hub), and [`safetensors`](https://github.com/huggingface/safetensors) (**Apache-2.0**).
+* **Opt-In Neural Ranking & Tokenization:** [DistilBERT (`distilbert-base-uncased`)](https://huggingface.co/distilbert/distilbert-base-uncased) (**Apache-2.0**), [pyke `ort`](https://github.com/pykeio/ort) (**MIT OR Apache-2.0**), [Microsoft ONNX Runtime](https://github.com/microsoft/onnxruntime) (**MIT**), Hugging Face [`tokenizers`](https://github.com/huggingface/tokenizers), [`hf-hub`](https://github.com/huggingface/hf-hub), and [`safetensors`](https://github.com/huggingface/safetensors) (**Apache-2.0**).
 * **Offline Neural TTS & Audio:** [Kyutai Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (`english_18m_refl_2026-10` and `100m-v2`, **CC BY 4.0** weights / **MIT** inference) via [`Humiditron/xn-ptts`](https://github.com/Humiditron/xn-ptts) (fork of [`gradium-ai/xn-ptts`](https://github.com/gradium-ai/xn-ptts), **MIT OR Apache-2.0**) & [`LaurentMazare/xn`](https://github.com/LaurentMazare/xn) (**MIT OR Apache-2.0**), [Google SentencePiece](https://github.com/google/sentencepiece) (**Apache-2.0**), and [Symphonia](https://github.com/pdeljanov/Symphonia) (**MPL-2.0**).
 * **Core Rust Infrastructure:** [Tokio](https://github.com/tokio-rs/tokio) & [`tracing`](https://github.com/tokio-rs/tracing) (**MIT**), [Serde](https://github.com/serde-rs/serde) (**MIT OR Apache-2.0**), [Reqwest](https://github.com/seanmonstar/reqwest) & [Rustls](https://github.com/rustls/rustls) (**MIT OR Apache-2.0**), [Rayon](https://github.com/rayon-rs/rayon) (**MIT OR Apache-2.0**), [`arboard`](https://github.com/1Password/arboard) (**MIT OR Apache-2.0**), [`notify`](https://github.com/notify-rs/notify) (**CC0-1.0**), [`memmap2`](https://github.com/RazrFalcon/memmap2-rs) (**MIT OR Apache-2.0**), [`zstd-rs`](https://github.com/gyscos/zstd-rs) (**BSD-3-Clause / MIT**), [`zip`](https://github.com/zip-rs/zip) (**MIT**), [Microsoft `mimalloc`](https://github.com/microsoft/mimalloc) (**MIT**), and [`thiserror`](https://github.com/dtolnay/thiserror) / [`anyhow`](https://github.com/dtolnay/anyhow) (**MIT OR Apache-2.0**).
 * **Local LLM Runtime (Optional):** [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (**MIT**).
 * **Pandora Radio Protocol (`crates/gremlin-radio-mcp`):** Pure-Rust port of the `libpiano` Pandora JSON API and Blowfish-ECB C implementation from [`pianobar`](https://codeberg.org/purplesym/pianobar) (**MIT**).
 * **Weather & Geocoding (Optional):** [MET Norway (`api.met.no`)](https://api.met.no/) global weather forecasts (**CC BY 4.0**) and [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/) ZIP/city geocoding (**ODbL**).
-* **AI, Skin Art & Build Tooling:** Thank you to **Google & Google DeepMind** (Gemini & Antigravity), **Agnes AI** (`Agnes 2.5 Flash`), [GIMP 3](https://www.gimp.org/), [`ffmpeg`](https://ffmpeg.org/), [Pillow](https://github.com/python-pillow/Pillow), [NumPy](https://github.com/numpy/numpy), [OpenCV](https://github.com/opencv/opencv), [scikit-image](https://github.com/scikit-image/scikit-image), [Pydantic](https://github.com/pydantic/pydantic), and [Ruff](https://github.com/astral-sh/ruff).
+* **AI, Skin Art & Build Tooling:** Thank you to **Google & Google DeepMind** (Gemini & Antigravity), **Agnes AI** (`Agnes 2.5 Flash`), [`ffmpeg`](https://ffmpeg.org/), [Pillow](https://github.com/python-pillow/Pillow), [NumPy](https://github.com/numpy/numpy), [OpenCV](https://github.com/opencv/opencv), [scikit-image](https://github.com/scikit-image/scikit-image), [Pydantic](https://github.com/pydantic/pydantic), and [Ruff](https://github.com/astral-sh/ruff).
 * **Full License & Dependency Notices:** See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Contributors

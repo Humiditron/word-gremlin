@@ -539,7 +539,7 @@ cargo build --workspace</code></pre>
           </tr>
           <tr>
             <td><code>assets/</code></td>
-            <td>Tracked <code>splash.png</code> plus gitignored dev binaries (<code>skins/*.wgs</code>, <code>dict.db</code>, <code>lexicon.fst</code>, <code>phonetic.fst</code>, <code>pocket_tts/</code>, optional <code>decision_models/</code>, <code>.kaikki/</code>) hosted as chunked archives on the <code>assets-v1</code> GitHub Release.</td>
+            <td>Tracked <code>splash.png</code> plus gitignored dev binaries (<code>skins/*.wgs</code>, <code>dict.db</code>, <code>lexicon.fst</code>, <code>phonetic.fst</code>, <code>pocket_tts/</code>, optional <code>ranker_models/</code>, <code>.kaikki/</code>) hosted as chunked archives on the <code>assets-v1</code> GitHub Release.</td>
           </tr>
           <tr>
             <td><code>scripts/</code></td>
@@ -641,7 +641,7 @@ cargo build --workspace</code></pre>
       <h3>4.3 <code>.wgs</code> v1 Skins, On-Demand Pocket TTS &amp; Chunked <code>assets-v1</code></h3>
       <ul>
         <li><strong><code>.wgs</code> Skin Archives:</strong> Each mascot skin (<code>gremlin</code>, <code>sourCherry</code>, <code>kitty</code>, <code>cybernetic</code>) is packed into a single memory-mapped <code>.wgs</code> binary served over the custom <code>wgs://</code> protocol with header, alignment, CRC-32, and <code>64 MiB</code> Zstd decompression caps. For skin authoring, see <a href="HOW_TO_FILET_MIGNON.md">docs/HOW_TO_FILET_MIGNON.md</a> and <a href="../scripts/skin_tools/README.md">scripts/skin_tools/README.md</a>.</li>
-        <li><strong>Offline Pocket TTS (<code>ptts</code>):</strong> Runs neural text-to-speech in-process on CPU using GGUF-only (<code>q8_0</code> or <code>q4_0</code>) checkpoints (<code>english_18m_refl_2026-10</code> lightweight or <code>100m-v2</code> expressive). To keep portable release zips small, <code>assets-v1</code> hosts chunked archives (<code>lexical.zip</code>, <code>pocket_tts_bundle.zip</code>, <code>skins.zip</code>, optional <code>decision_models.zip</code>, and <code>assets.sha256</code>), and the app fetches only the selected GGUF checkpoint on demand into <code>.word-gremlin/pocket_tts/</code> with RAII <code>.part</code> cleanup (<code>part_file.rs</code>) and streams sentences gaplessly into the Web Audio queue.</li>
+        <li><strong>Offline Pocket TTS (<code>ptts</code>):</strong> Runs neural text-to-speech in-process on CPU using GGUF-only (<code>q8_0</code> or <code>q4_0</code>) checkpoints (<code>english_18m_refl_2026-10</code> lightweight or <code>100m-v2</code> expressive). To keep portable release zips small, <code>assets-v1</code> hosts chunked archives (<code>lexical.zip</code>, <code>pocket_tts_bundle.zip</code>, <code>skins.zip</code>, optional <code>ranker_models.zip</code>, and <code>assets.sha256</code>), and the app fetches only the selected GGUF checkpoint on demand into <code>.word-gremlin/pocket_tts/</code> with RAII <code>.part</code> cleanup (<code>part_file.rs</code>) and streams sentences gaplessly into the Web Audio queue.</li>
       </ul>
 
       <div class="figure">
@@ -657,7 +657,7 @@ cargo build --workspace</code></pre>
           <text x="135" y="78" text-anchor="middle" fill="#e6edf3" font-family="Consolas, monospace" font-size="12">lexical.zip (db+2 FSTs)</text>
           <text x="135" y="100" text-anchor="middle" fill="#e6edf3" font-family="Consolas, monospace" font-size="12">pocket_tts_bundle.zip</text>
           <text x="135" y="122" text-anchor="middle" fill="#e6edf3" font-family="Consolas, monospace" font-size="12">skins.zip (*.wgs v1)</text>
-          <text x="135" y="144" text-anchor="middle" fill="#e6edf3" font-family="Consolas, monospace" font-size="12">decision_models.zip</text>
+          <text x="135" y="144" text-anchor="middle" fill="#e6edf3" font-family="Consolas, monospace" font-size="12">ranker_models.zip</text>
           <text x="135" y="168" text-anchor="middle" fill="#9fb0c0" font-family="Consolas, monospace" font-size="12">assets.sha256</text>
 
           <line x1="253" y1="74" x2="318" y2="62" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)" />
@@ -823,7 +823,7 @@ cargo build --workspace</code></pre>
 
 # Preview an automated dev -&gt; main -&gt; tag release cut (no git mutations)
 .\scripts\app_scripts\cut_release.ps1 -Target patch -DryRun</code></pre>
-          <p><em>Tip:</em> Add <code>-SyncDecisionModels</code> to <code>upload_ci_assets.ps1</code> when refreshing optional Stage 3 ONNX decision models.</p>
+          <p><em>Tip:</em> Add <code>-SyncRankerModels</code> to <code>upload_ci_assets.ps1</code> when refreshing optional Stage 3 ONNX ranker models.</p>
         </li>
         <li>
           <strong>Inspect Runtime Logs or Run Full Pre-PR Verification Gates:</strong>

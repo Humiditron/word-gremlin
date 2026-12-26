@@ -96,6 +96,12 @@ export class TtsSection {
   }
 
   private build(ttsSec: HTMLDivElement): void {
+    this.buildCoreToggles(ttsSec);
+    this.buildSelectRows(ttsSec);
+    this.buildRuntimeVoiceControls(ttsSec);
+  }
+
+  private buildCoreToggles(ttsSec: HTMLDivElement): void {
     this.ttsEnabledInput = makeToggle(ttsSec, "Enable Local TTS (Pocket TTS)", () =>
       this.persistTtsSettings(),
     );
@@ -110,59 +116,63 @@ export class TtsSection {
     this.expressiveHintEl.className = "config-status-text";
     this.expressiveHintEl.textContent = "Normal mode (active skin has no expressive voice pack)";
     ttsSec.appendChild(this.expressiveHintEl);
+  }
 
-    const fxRow = document.createElement("div");
-    fxRow.className = "config-row";
-    const fxLbl = document.createElement("span");
-    fxLbl.textContent = "Audio FX";
-    this.dspProfileSelectEl = document.createElement("select");
-    this.dspProfileSelectEl.className = "gremlin-select";
-    this.dspProfileSelectEl.style.flex = "1";
-    this.dspProfileSelectEl.style.minWidth = "0";
-    const fxPresets: Array<[string, string]> = [
-      ["post-gen-tts", "Post-Gen TTS (Studio Default)"],
-      ["raw-clone", "Raw Clone (-18 LUFS Transparent)"],
-      ["pre-extract", "Dry / Linear (0% THD)"],
-      ["spoken-word", "Spoken Word / Podcast"],
-      ["broadcast-vo", "Broadcast VO (EBU R128)"],
-      ["music-lead", "Studio Presence"],
-      ["off", "Off (Raw PCM Bypass)"],
-    ];
-    for (const [value, label] of fxPresets) {
-      const opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = label;
-      this.dspProfileSelectEl.appendChild(opt);
-    }
-    this.dspProfileSelectEl.value = "post-gen-tts";
-    this.dspProfileSelectEl.onchange = () => void this.persistTtsSettings();
-    fxRow.appendChild(fxLbl);
-    fxRow.appendChild(this.dspProfileSelectEl);
-    ttsSec.appendChild(fxRow);
+  private buildSelectRows(ttsSec: HTMLDivElement): void {
+    const makeSelectRow = (
+      label: string,
+      options: ReadonlyArray<readonly [string, string]>,
+      defaultVal?: string,
+    ): { row: HTMLDivElement; select: HTMLSelectElement } => {
+      const row = document.createElement("div");
+      row.className = "config-row";
+      const lbl = document.createElement("span");
+      lbl.textContent = label;
+      const select = document.createElement("select");
+      select.className = "gremlin-select";
+      select.style.flex = "1";
+      select.style.minWidth = "0";
+      for (const [value, text] of options) {
+        const opt = document.createElement("option");
+        opt.value = value;
+        opt.textContent = text;
+        select.appendChild(opt);
+      }
+      if (defaultVal !== undefined) {
+        select.value = defaultVal;
+      }
+      select.onchange = () => void this.persistTtsSettings();
+      row.append(lbl, select);
+      return { row, select };
+    };
 
-    const quantRow = document.createElement("div");
-    quantRow.className = "config-row";
-    this.quantRowEl = quantRow;
-    const quantLbl = document.createElement("span");
-    quantLbl.textContent = "Quant";
-    this.quantSelectEl = document.createElement("select");
-    this.quantSelectEl.className = "gremlin-select";
-    this.quantSelectEl.style.flex = "1";
-    this.quantSelectEl.style.minWidth = "0";
-    for (const [value, label] of [
-      ["q8_0", "Q8_0 (Balanced)"],
-      ["q4_0", "Q4_0 (Fastest)"],
-    ] as const) {
-      const opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = label;
-      this.quantSelectEl.appendChild(opt);
-    }
-    this.quantSelectEl.value = "q8_0";
-    this.quantSelectEl.onchange = () => void this.persistTtsSettings();
-    quantRow.appendChild(quantLbl);
-    quantRow.appendChild(this.quantSelectEl);
-    ttsSec.appendChild(quantRow);
+    const fxRow = makeSelectRow(
+      "Audio FX",
+      [
+        ["post-gen-tts", "Post-Gen TTS (Studio Default)"],
+        ["raw-clone", "Raw Clone (-18 LUFS Transparent)"],
+        ["pre-extract", "Dry / Linear (0% THD)"],
+        ["spoken-word", "Spoken Word / Podcast"],
+        ["broadcast-vo", "Broadcast VO (EBU R128)"],
+        ["music-lead", "Studio Presence"],
+        ["off", "Off (Raw PCM Bypass)"],
+      ],
+      "post-gen-tts",
+    );
+    this.dspProfileSelectEl = fxRow.select;
+    ttsSec.appendChild(fxRow.row);
+
+    const quantRow = makeSelectRow(
+      "Quant",
+      [
+        ["q8_0", "Q8_0 (Balanced)"],
+        ["q4_0", "Q4_0 (Fastest)"],
+      ],
+      "q8_0",
+    );
+    this.quantRowEl = quantRow.row;
+    this.quantSelectEl = quantRow.select;
+    ttsSec.appendChild(quantRow.row);
 
     this.quantizeMimiInput = makeToggle(ttsSec, "Q8 Mimi Decoder (Opt-In)", () =>
       this.persistTtsSettings(),
@@ -178,23 +188,16 @@ export class TtsSection {
     this.randomizeSeedInput.title =
       "Off: fixed manifest seed (42 / 0x2A). On: random seed each reply for natural variation.";
 
-    const ttsVoiceRow = document.createElement("div");
-    ttsVoiceRow.className = "config-row";
-    const ttsVoiceLbl = document.createElement("span");
-    ttsVoiceLbl.textContent = "Voice";
-    this.ttsVoiceSelectEl = document.createElement("select");
-    this.ttsVoiceSelectEl.className = "gremlin-select";
-    this.ttsVoiceSelectEl.style.flex = "1";
-    this.ttsVoiceSelectEl.style.minWidth = "0";
-    this.ttsVoiceSelectEl.onchange = () => void this.persistTtsSettings();
-    ttsVoiceRow.appendChild(ttsVoiceLbl);
-    ttsVoiceRow.appendChild(this.ttsVoiceSelectEl);
-    ttsSec.appendChild(ttsVoiceRow);
+    const voiceRow = makeSelectRow("Voice", []);
+    this.ttsVoiceSelectEl = voiceRow.select;
+    ttsSec.appendChild(voiceRow.row);
 
     this.ttsVoiceDescEl = document.createElement("div");
     this.ttsVoiceDescEl.className = "config-status-text hidden";
     ttsSec.appendChild(this.ttsVoiceDescEl);
+  }
 
+  private buildRuntimeVoiceControls(ttsSec: HTMLDivElement): void {
     const runtimeTitle = document.createElement("div");
     runtimeTitle.className = "mcp-subsection-title";
     runtimeTitle.textContent = "Runtime Voice Controls";
@@ -312,8 +315,7 @@ export class TtsSection {
     const ttsBar = makeProgressBar();
     this.ttsProgressTrackEl = ttsBar.trackEl;
     this.ttsProgressFillEl = ttsBar.fillEl;
-    ttsSec.appendChild(this.ttsStatusEl);
-    ttsSec.appendChild(this.ttsProgressTrackEl);
+    ttsSec.append(this.ttsStatusEl, this.ttsProgressTrackEl);
   }
 
   public setTtsLoading(loading: boolean, message?: string): void {

@@ -28,12 +28,10 @@ use crate::config::{
 };
 use crate::expressive_tts::manifest::VoiceManifest;
 use crate::expressive_tts::tags::parse_tagged_stream;
-use crate::proofread::decision::{
-    DecisionKind, DecisionModelKind, DecisionOption, DecisionRequest,
-};
+use crate::proofread::ranker::{RankerKind, RankerModelKind, RankerOption, RankerRequest};
 use crate::proofread::{
-    CancelToken, ProofreadSessionState, decision_models_root, ensure_onnx_runtime_installed,
-    model_dir_for, normalize_decision_model_id, resolve_model_kind,
+    CancelToken, ProofreadSessionState, ensure_onnx_runtime_installed, model_dir_for,
+    normalize_ranker_model_id, ranker_models_root, resolve_model_kind,
 };
 use crate::sidecar::{ChatReply, LlmReplyMetrics};
 use crate::skins::{ExpressiveVoicePackBytes, SkinVoiceParams};
@@ -1086,74 +1084,74 @@ pub async fn bench_run_e2e(
 
 type BenchRow = (String, Vec<String>, Option<String>);
 
-fn build_pill_bench_request(labels: &[&str], threshold: f32) -> DecisionRequest {
-    DecisionRequest {
+fn build_pill_bench_request(labels: &[&str], threshold: f32) -> RankerRequest {
+    RankerRequest {
         state: "Please [MASK] the updated schematic before Friday morning.".to_string(),
         question: "Which replacement best fits 'recieve' in this sentence?".to_string(),
         options: labels
             .iter()
-            .map(|w| DecisionOption {
+            .map(|w| RankerOption {
                 id: (*w).to_string(),
                 label: (*w).to_string(),
                 description: None,
             })
             .collect(),
-        kind: DecisionKind::Choice,
+        kind: RankerKind::Choice,
         automate_threshold: threshold,
     }
 }
 
-fn build_mixed_block_bench_request(threshold: f32) -> DecisionRequest {
-    DecisionRequest {
+fn build_mixed_block_bench_request(threshold: f32) -> RankerRequest {
+    RankerRequest {
         state: "This snippet is [MASK]: Call `proofread_pass1` in crates/gremlin-app/src/main.rs, then review the spelling suggestions carefully.".to_string(),
         question: "Should this paragraph be proofread as natural-language prose or skipped as source code?".to_string(),
         options: vec![
-            DecisionOption {
+            RankerOption {
                 id: "prose".to_string(),
                 label: "prose".to_string(),
                 description: Some("Natural-language prose that should be proofread".to_string()),
             },
-            DecisionOption {
+            RankerOption {
                 id: "code".to_string(),
                 label: "code".to_string(),
                 description: Some("Source code, CLI commands, or structured config to skip".to_string()),
             },
         ],
-        kind: DecisionKind::Choice,
+        kind: RankerKind::Choice,
         automate_threshold: threshold,
     }
 }
 
-fn build_subword_bench_request(threshold: f32) -> DecisionRequest {
-    DecisionRequest {
+fn build_subword_bench_request(threshold: f32) -> RankerRequest {
+    RankerRequest {
         state: "Yesterday, my [MASK] and I reviewed the updated schematic.".to_string(),
         question: "Which replacement best fits 'colleage' in this sentence?".to_string(),
         options: ["collage", "colleague", "college", "colleage"]
             .iter()
-            .map(|w| DecisionOption {
+            .map(|w| RankerOption {
                 id: (*w).to_string(),
                 label: (*w).to_string(),
                 description: None,
             })
             .collect(),
-        kind: DecisionKind::Choice,
+        kind: RankerKind::Choice,
         automate_threshold: threshold,
     }
 }
 
-fn build_homophone_bench_request(threshold: f32) -> DecisionRequest {
-    DecisionRequest {
+fn build_homophone_bench_request(threshold: f32) -> RankerRequest {
+    RankerRequest {
         state: "The firmware update will [MASK] battery life on older boards.".to_string(),
         question: "Which homophone fits this sentence?".to_string(),
         options: ["effect", "affect"]
             .iter()
-            .map(|w| DecisionOption {
+            .map(|w| RankerOption {
                 id: (*w).to_string(),
                 label: (*w).to_string(),
                 description: None,
             })
             .collect(),
-        kind: DecisionKind::Choice,
+        kind: RankerKind::Choice,
         automate_threshold: threshold,
     }
 }
@@ -1168,120 +1166,49 @@ fn percentile_ms(sorted_us: &[u128], pct: usize) -> f64 {
 
 struct RankerBenchTarget<'a> {
     model_id: &'a str,
-    kind: DecisionModelKind,
+    kind: RankerModelKind,
     model_dir: &'a Path,
     threshold: f32,
 }
 
-fn run_ranker_passes(
-    proofread: &Mutex<ProofreadSessionState>,
+struct RankerStepSpec<'a> {
+    step_label: &'a str,
+    progress_msg: &'a str,
+    row_label: &'a str,
+    req: &'a RankerRequest,
+    note: Option<&'a str>,
+}
+
+fn run_ranker_step(
+    backend: &dyn crate::proofread::ranker::RankerBackend,
+    on_event: &tauri::ipc::Channel<BenchEvent>,
+    model_id: &str,
+    spec: &RankerStepSpec<'_>,
+) -> Result<(BenchRow, String), String> {
+    send_progress(on_event, spec.step_label, spec.progress_msg);
+    let res = backend.decide(spec.req).map_err(|err| err.to_string())?;
+    let pick = spec.req.options[res.best_index].label.clone();
+    let row = (
+        spec.row_label.to_string(),
+        vec![
+            spec.row_label.to_string(),
+            model_id.to_string(),
+            res.elapsed_ms.to_string(),
+            format!("{pick} ({:.0}%)", res.best_confidence * 100.0),
+            format!("{:?}", res.action),
+        ],
+        spec.note.map(str::to_string),
+    );
+    Ok((row, pick))
+}
+
+fn run_ranker_throughput_step(
+    backend: &dyn crate::proofread::ranker::RankerBackend,
     on_event: &tauri::ipc::Channel<BenchEvent>,
     target: &RankerBenchTarget<'_>,
-) -> Result<Vec<BenchRow>, String> {
-    let mut out_rows = Vec::new();
-    let load_t0 = Instant::now();
-    let mut session = proofread
-        .lock()
-        .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
-    session.decision_runtime.unload();
-    session
-        .decision_runtime
-        .load_from_dir(target.model_id, target.kind, target.model_dir)
-        .map_err(|err| err.to_string())?;
-    let load_ms = load_t0.elapsed().as_millis() as u64;
-    out_rows.push((
-        "1. Cold Load".to_string(),
-        vec![
-            "1. Cold Load".to_string(),
-            target.model_id.to_string(),
-            load_ms.to_string(),
-            "Loaded".to_string(),
-            format!("threshold={:.0}%", target.threshold * 100.0),
-        ],
-        None,
-    ));
-
-    let Some(backend) = session.decision_runtime.backend() else {
-        return Err("Decision runtime failed to initialize".to_string());
-    };
-
-    send_progress(on_event, "Step 2/6", "Scoring MIXED block prose vs code...");
-    let mix_req = build_mixed_block_bench_request(target.threshold);
-    let mix_res = backend.decide(&mix_req).map_err(|err| err.to_string())?;
-    let mix_pick = mix_req.options[mix_res.best_index].label.clone();
-    out_rows.push((
-        "2. Code vs Prose".to_string(),
-        vec![
-            "2. Code vs Prose".to_string(),
-            target.model_id.to_string(),
-            mix_res.elapsed_ms.to_string(),
-            format!("{mix_pick} ({:.0}%)", mix_res.best_confidence * 100.0),
-            format!("{:?}", mix_res.action),
-        ],
-        None,
-    ));
-
-    send_progress(
-        on_event,
-        "Step 3/6",
-        "Scoring 1-pass single-token pills (4 candidates)...",
-    );
-    let pill_labels = ["receive", "relieve", "deceive", "achieve"];
-    let pill_req = build_pill_bench_request(&pill_labels, target.threshold);
-    let pill_res = backend.decide(&pill_req).map_err(|err| err.to_string())?;
-    let pill_pick = pill_req.options[pill_res.best_index].label.clone();
-    out_rows.push((
-        "3. Single-Token Pill (4)".to_string(),
-        vec![
-            "3. Single-Token Pill (4)".to_string(),
-            target.model_id.to_string(),
-            pill_res.elapsed_ms.to_string(),
-            format!("{pill_pick} ({:.0}%)", pill_res.best_confidence * 100.0),
-            format!("{:?}", pill_res.action),
-        ],
-        Some(format!("Candidates: {}", pill_labels.join(", "))),
-    ));
-
-    send_progress(
-        on_event,
-        "Step 4/6",
-        "Scoring multi-subword k-[MASK] pill slate...",
-    );
-    let sub_req = build_subword_bench_request(target.threshold);
-    let sub_res = backend.decide(&sub_req).map_err(|err| err.to_string())?;
-    let sub_pick = sub_req.options[sub_res.best_index].label.clone();
-    out_rows.push((
-        "4. Multi-Subword Pill".to_string(),
-        vec![
-            "4. Multi-Subword Pill".to_string(),
-            target.model_id.to_string(),
-            sub_res.elapsed_ms.to_string(),
-            format!("{sub_pick} ({:.0}%)", sub_res.best_confidence * 100.0),
-            format!("{:?}", sub_res.action),
-        ],
-        Some("Candidates: collage, colleague, college, colleage".to_string()),
-    ));
-
-    send_progress(
-        on_event,
-        "Step 5/6",
-        "Scoring in-vocab homophone disambiguation...",
-    );
-    let homo_req = build_homophone_bench_request(target.threshold);
-    let homo_res = backend.decide(&homo_req).map_err(|err| err.to_string())?;
-    let homo_pick = homo_req.options[homo_res.best_index].label.clone();
-    out_rows.push((
-        "5. Homophone Context".to_string(),
-        vec![
-            "5. Homophone Context".to_string(),
-            target.model_id.to_string(),
-            homo_res.elapsed_ms.to_string(),
-            format!("{homo_pick} ({:.0}%)", homo_res.best_confidence * 100.0),
-            format!("{:?}", homo_res.action),
-        ],
-        Some("affect vs effect".to_string()),
-    ));
-
+    pill_req: &RankerRequest,
+    expected_pick: &str,
+) -> Result<BenchRow, String> {
     send_progress(
         on_event,
         "Step 6/6",
@@ -1293,11 +1220,11 @@ fn run_ranker_passes(
     let mut flip_count = 0usize;
     let loop_t0 = Instant::now();
     for idx in 0..20 {
-        let req = if idx % 2 == 0 { &pill_req } else { &rev_req };
+        let req = if idx % 2 == 0 { pill_req } else { &rev_req };
         let t0 = Instant::now();
         let res = backend.decide(req).map_err(|err| err.to_string())?;
         samples_us.push(t0.elapsed().as_micros());
-        if req.options[res.best_index].label != pill_pick {
+        if req.options[res.best_index].label != expected_pick {
             flip_count += 1;
         }
     }
@@ -1311,7 +1238,7 @@ fn run_ranker_passes(
     } else {
         "ORDER FLIP"
     };
-    out_rows.push((
+    Ok((
         "6. Throughput (20x)".to_string(),
         vec![
             "6. Throughput (20x)".to_string(),
@@ -1321,32 +1248,115 @@ fn run_ranker_passes(
             format!("p50/p95 ms · {invariant}"),
         ],
         None,
-    ));
+    ))
+}
+
+fn run_ranker_passes(
+    proofread: &Mutex<ProofreadSessionState>,
+    on_event: &tauri::ipc::Channel<BenchEvent>,
+    target: &RankerBenchTarget<'_>,
+) -> Result<Vec<BenchRow>, String> {
+    let load_t0 = Instant::now();
+    let mut session = proofread
+        .lock()
+        .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+    session.ranker_runtime.unload();
+    session
+        .ranker_runtime
+        .load_from_dir(target.model_id, target.kind, target.model_dir)
+        .map_err(|err| err.to_string())?;
+    let load_ms = load_t0.elapsed().as_millis() as u64;
+
+    let Some(backend) = session.ranker_runtime.backend() else {
+        return Err("Ranker runtime failed to initialize".to_string());
+    };
+
+    let mut out_rows = vec![(
+        "1. Cold Load".to_string(),
+        vec![
+            "1. Cold Load".to_string(),
+            target.model_id.to_string(),
+            load_ms.to_string(),
+            "Loaded".to_string(),
+            format!("threshold={:.0}%", target.threshold * 100.0),
+        ],
+        None,
+    )];
+
+    let mix_req = build_mixed_block_bench_request(target.threshold);
+    let pill_req = build_pill_bench_request(
+        &["receive", "relieve", "deceive", "achieve"],
+        target.threshold,
+    );
+    let sub_req = build_subword_bench_request(target.threshold);
+    let homo_req = build_homophone_bench_request(target.threshold);
+
+    let specs = [
+        RankerStepSpec {
+            step_label: "Step 2/6",
+            progress_msg: "Scoring MIXED block prose vs code...",
+            row_label: "2. Code vs Prose",
+            req: &mix_req,
+            note: None,
+        },
+        RankerStepSpec {
+            step_label: "Step 3/6",
+            progress_msg: "Scoring 1-pass single-token pills (4 candidates)...",
+            row_label: "3. Single-Token Pill (4)",
+            req: &pill_req,
+            note: Some("Candidates: receive, relieve, deceive, achieve"),
+        },
+        RankerStepSpec {
+            step_label: "Step 4/6",
+            progress_msg: "Scoring multi-subword k-[MASK] pill slate...",
+            row_label: "4. Multi-Subword Pill",
+            req: &sub_req,
+            note: Some("Candidates: collage, colleague, college, colleage"),
+        },
+        RankerStepSpec {
+            step_label: "Step 5/6",
+            progress_msg: "Scoring in-vocab homophone disambiguation...",
+            row_label: "5. Homophone Context",
+            req: &homo_req,
+            note: Some("affect vs effect"),
+        },
+    ];
+
+    let mut pill_pick = String::new();
+    for (idx, spec) in specs.iter().enumerate() {
+        let (row, pick) = run_ranker_step(backend, on_event, target.model_id, spec)?;
+        if idx == 1 {
+            pill_pick = pick;
+        }
+        out_rows.push(row);
+    }
+
+    out_rows.push(run_ranker_throughput_step(
+        backend, on_event, target, &pill_req, &pill_pick,
+    )?);
     Ok(out_rows)
 }
 
 fn resolve_bench_model_dir(model_id: &str) -> Result<PathBuf, String> {
-    let models_root = decision_models_root(&resolve_data_dir());
+    let models_root = ranker_models_root(&resolve_data_dir());
     let primary = model_dir_for(&models_root, model_id).map_err(|err| err.to_string())?;
     if primary.join("model.onnx").is_file() {
         return Ok(primary);
     }
-    let dev_fallback = PathBuf::from("assets")
-        .join("decision_models")
-        .join(model_id);
+    let dev_fallback = PathBuf::from("assets").join("ranker_models").join(model_id);
     if dev_fallback.join("model.onnx").is_file() {
         return Ok(dev_fallback);
     }
     Ok(primary)
 }
 
-/// Benchmarks the active Tier 1.5 ONNX decision ranker (cold load, mixed prose-vs-code
+/// Benchmarks the active Tier 1.5 ONNX ranker (cold load, mixed prose-vs-code
 /// tie-breaking, single-token & multi-subword pill reranking, homophone disambiguation,
 /// and 20x warm throughput / order-invariance).
 ///
 /// # Errors
 ///
-/// Returns an error if the configured decision model is missing, ONNX Runtime cannot be
+/// Returns an error if the configured ranker model is missing, ONNX Runtime cannot be
 /// installed/loaded, or inference fails.
 #[tauri::command]
 pub async fn bench_run_ranker(
@@ -1382,9 +1392,9 @@ pub async fn bench_run_ranker(
         ],
     );
 
-    let model_id = normalize_decision_model_id(&sr_cfg.model_id);
+    let model_id = normalize_ranker_model_id(&sr_cfg.model_id);
     let kind = resolve_model_kind(&model_id)
-        .ok_or_else(|| format!("Unknown decision model id: {model_id}"))?;
+        .ok_or_else(|| format!("Unknown ranker model id: {model_id}"))?;
     let model_dir = resolve_bench_model_dir(&model_id)?;
 
     if resolve_onnx_runtime_dll_path().is_none() {
@@ -1403,7 +1413,7 @@ pub async fn bench_run_ranker(
     send_progress(
         &on_event,
         "Step 1/6",
-        &format!("Loading ONNX decision model '{model_id}'..."),
+        &format!("Loading ONNX ranker model '{model_id}'..."),
     );
 
     let proofread = Arc::clone(&state.proofread);

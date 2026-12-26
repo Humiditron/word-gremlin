@@ -111,12 +111,6 @@ impl Pcg32 {
         let _ = rng.next_u32();
         rng
     }
-
-    /// Returns a uniform float in `[0.0, 1.0)` with 24-bit mantissa precision.
-    #[expect(dead_code, reason = "Part of Pcg32 utility surface")]
-    pub fn next_unit_f32(&mut self) -> f32 {
-        (self.next_u32() >> 8) as f32 * (1.0 / 16_777_216.0)
-    }
 }
 
 impl RngCore for Pcg32 {

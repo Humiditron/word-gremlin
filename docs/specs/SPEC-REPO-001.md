@@ -92,7 +92,7 @@ word-gremlin/
 │   └── .kaikki/                     # [IGNORED] Raw Wiktionary JSONL download cache
 ├── scripts/                         # [TRACKED] Automation, build, release, and asset tooling
 │   ├── app_scripts/                 # build_dict_db.py, bump_version.py, check_ipc_commands.mjs, ensure_dist.mjs, pack_ci_assets.py, package_release.py
-│   └── skin_tools/                  # Generative/matting/packing pipeline, presets, GIMP 3 plug-ins
+│   └── skin_tools/                  # Generative/matting/packing pipeline and Bayer presets
 ├── tests/                           # [TRACKED] Node-runner TypeScript unit tests (*.test.ts)
 ├── docs/                            # [TRACKED] Architecture, configuration, remedial handbook, formal specs
 │   └── specs/                       # Formal SPEC-XXX-001.md specifications
@@ -129,7 +129,7 @@ word-gremlin/
 
 ### 4.4 Scripts (`scripts/`)
 - **`scripts/app_scripts/`:** Application build, version bumping, dictionary compilation, IPC parity, hash-gated `dist/` building, and portable release packaging.
-- **`scripts/skin_tools/`:** Skin authoring pipeline (`scripts/`, `presets/`, `gimp_plugins/`).
+- **`scripts/skin_tools/`:** Skin authoring pipeline (`scripts/`, `presets/`).
 
 ### 4.5 Tests (`tests/`)
 - Houses TypeScript unit tests executed via `node --test tests/*.test.ts` (`npm test`), importing directly from `../ui/*.ts`.

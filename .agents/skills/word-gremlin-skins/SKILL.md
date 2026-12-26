@@ -6,7 +6,7 @@ description: >-
   -> optional make_contact_sheet.py frame picking -> build_skins.py (resumable Agnes 2.5
   Flash 1K B&W matting, extract.py, Per-State F1 ECC --self-align + global autocrop,
   alpha_clamp.py, paired-cell CIELAB normalize_sprites.py, 12-bit 03b Bayer dither, and
-  pack_wgs.py verification) with optional GIMP 3 manual plug-ins.
+  pack_wgs.py verification).
 ---
 
 # Word Gremlin Skins Pipeline (`word-gremlin-skins`)
@@ -53,4 +53,4 @@ Run all commands from the repository root (`.\.venv\Scripts\python.exe` on Windo
 5. **Stages 2B–5 — Automated Video-to-Skin Build (`build_skins.py`):**
    - Run `scripts/app_scripts/build_skins.py --skin <skin_id> --dry-run` and obtain §2.1 confirmation for pending Agnes B&W calls (`$0.00` free, resumable via `--skip-existing`).
    - Run `scripts/app_scripts/build_skins.py --skin <skin_id>` to execute: keyframe extraction → `agnes_bw_matte.py --skip-existing` + `extract.py` → `align_frames.py --self-align` (Per-State F1 ECC + global autocrop) → `alpha_clamp.py` (`38/204/1.0`) → mirror clean undithered PNGs to `work/staged/<skin_id>/sprites/` → `pack_wgs.py --verify` (ephemeral paired-cell Huber-IRLS CIELAB normalization + 12-bit `03b_chan_16_b8.json` Bayer dither → `assets/skins/<skin_id>.wgs`).
-   - For single-frame touch-ups, use `agnes_frame_edit.py` (`--white-only` for proofing; full B&W matte before promotion). For manual GIMP 3 overrides, use the optional plug-ins listed in [`scripts/skin_tools/README.md`](../../../scripts/skin_tools/README.md).
+   - For single-frame touch-ups, use `agnes_frame_edit.py` (`--white-only` for proofing; full B&W matte before promotion).

@@ -176,7 +176,7 @@ struct ActiveWgbEntry {
     session_pid: u32,
 }
 
-/// RAII guard that removes a staged `.wgb` backup when dropped unless explicitly disarmed.
+/// RAII guard that removes a staged `.wgb` backup when dropped.
 #[cfg_attr(
     not(test),
     expect(
@@ -188,11 +188,10 @@ struct ActiveWgbEntry {
 pub struct WgbSessionGuard {
     wgb_path: PathBuf,
     registry_path: PathBuf,
-    armed: bool,
 }
 
 impl WgbSessionGuard {
-    /// Create an armed guard bound to `wgb_path` and `registry_path`.
+    /// Create a guard bound to `wgb_path` and `registry_path`.
     #[cfg_attr(
         not(test),
         expect(
@@ -204,25 +203,13 @@ impl WgbSessionGuard {
         Self {
             wgb_path,
             registry_path,
-            armed: true,
         }
-    }
-
-    /// Disarm automatic cleanup (for example after explicit cleanup already succeeded).
-    #[expect(
-        dead_code,
-        reason = "RAII guard disarm method for callers retaining .wgb on intentional exit"
-    )]
-    pub const fn disarm(&mut self) {
-        self.armed = false;
     }
 }
 
 impl Drop for WgbSessionGuard {
     fn drop(&mut self) {
-        if self.armed {
-            let _ = cleanup_wgb_session(&self.wgb_path, &self.registry_path);
-        }
+        let _ = cleanup_wgb_session(&self.wgb_path, &self.registry_path);
     }
 }
 

@@ -429,42 +429,65 @@ export class ConfigDrawer {
 
     const list = document.createElement("ul");
     list.className = "about-list";
-    const credits: Array<[string, string]> = [
-      [
-        "Tauri v2, Vite 8 & markdown-it-ts",
-        "Desktop shell & global shortcuts (MIT/Apache-2.0), frontend bundler (MIT), and chat Markdown renderer (MIT).",
-      ],
-      [
-        "Harper, BurntSushi fst, rusqlite & Kaikki.org",
-        "Offline English grammar (Apache-2.0), FST indexes (Unlicense/MIT), embedded SQLite (MIT), and Wiktionary corpus (CC BY-SA 4.0).",
-      ],
-      [
-        "pyke ort, ONNX Runtime & Hugging Face (tokenizers, hf-hub, safetensors)",
-        "Opt-in Stage 3 neural context ranking and tokenization (MIT / Apache-2.0).",
-      ],
-      [
-        "Kyutai Labs (Pocket TTS), xn-ptts, xn, SentencePiece & Symphonia",
-        "Offline neural speech weights (CC BY 4.0), Rust inference (MIT/Apache-2.0), tokenization (Apache-2.0), and audio decoding (MPL-2.0).",
-      ],
-      [
-        "Tokio, Serde, Reqwest, Rayon, arboard, notify, memmap2, zstd & mimalloc",
-        "Async runtime, serialization, HTTP/TLS, parallelism, clipboard, watchers, mmap, compression, and allocator (MIT / Apache-2.0 / BSD-3-Clause / CC0-1.0).",
-      ],
-      [
-        "llama.cpp, pianobar, MET Norway & OpenStreetMap Nominatim",
-        "Optional local LLM runtime (MIT), Pandora radio reference (MIT), weather forecasts (CC BY 4.0), and geocoding (ODbL).",
-      ],
-      [
-        "Google, Google DeepMind, Agnes AI, GIMP 3, ffmpeg & Python Tooling",
-        "Gemini & Antigravity engineering tools, 1K B&W mattes, and Pillow / NumPy / OpenCV / scikit-image / Pydantic / Ruff sprite & release tooling.",
-      ],
+    const credits: Array<{
+      name: string;
+      detail: string;
+      link?: { label: string; href: string };
+    }> = [
+      {
+        name: "Tauri v2, Vite 8 & markdown-it-ts",
+        detail:
+          "Desktop shell & global shortcuts (MIT/Apache-2.0), frontend bundler (MIT), and chat Markdown renderer (MIT).",
+      },
+      {
+        name: "Harper, BurntSushi fst, rusqlite & Kaikki.org",
+        detail:
+          "Offline English grammar (Apache-2.0), FST indexes (Unlicense/MIT), embedded SQLite (MIT), and Wiktionary corpus (CC BY-SA 4.0).",
+      },
+      {
+        name: "DistilBERT (Hugging Face), pyke ort & ONNX Runtime",
+        detail: "Opt-in Stage 3 neural context ranking and tokenization (Apache-2.0 / MIT) — ",
+        link: {
+          label: "distilbert/distilbert-base-uncased",
+          href: "https://huggingface.co/distilbert/distilbert-base-uncased",
+        },
+      },
+      {
+        name: "Kyutai Labs (Pocket TTS), xn-ptts, xn, SentencePiece & Symphonia",
+        detail:
+          "Offline neural speech weights (CC BY 4.0), Rust inference (MIT/Apache-2.0), tokenization (Apache-2.0), and audio decoding (MPL-2.0).",
+      },
+      {
+        name: "Tokio, Serde, Reqwest, Rayon, arboard, notify, memmap2, zstd & mimalloc",
+        detail:
+          "Async runtime, serialization, HTTP/TLS, parallelism, clipboard, watchers, mmap, compression, and allocator (MIT / Apache-2.0 / BSD-3-Clause / CC0-1.0).",
+      },
+      {
+        name: "llama.cpp, pianobar, MET Norway & OpenStreetMap Nominatim",
+        detail:
+          "Optional local LLM runtime (MIT), Pandora radio reference (MIT), weather forecasts (CC BY 4.0), and geocoding (ODbL).",
+      },
+      {
+        name: "Google, Google DeepMind, Agnes AI, ffmpeg & Python Tooling",
+        detail:
+          "Gemini & Antigravity engineering tools, 1K B&W mattes, and Pillow / NumPy / OpenCV / scikit-image / Pydantic / Ruff sprite & release tooling.",
+      },
     ];
-    for (const [name, detail] of credits) {
+    for (const entry of credits) {
       const li = document.createElement("li");
       const strong = document.createElement("strong");
-      strong.textContent = `${name}: `;
+      strong.textContent = `${entry.name}: `;
       li.appendChild(strong);
-      li.appendChild(document.createTextNode(detail));
+      li.appendChild(document.createTextNode(entry.detail));
+      if (entry.link) {
+        const anchor = document.createElement("a");
+        anchor.href = entry.link.href;
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+        anchor.textContent = entry.link.label;
+        li.appendChild(anchor);
+        li.appendChild(document.createTextNode("."));
+      }
       list.appendChild(li);
     }
     card.appendChild(list);

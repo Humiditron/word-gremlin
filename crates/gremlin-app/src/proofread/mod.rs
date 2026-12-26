@@ -14,35 +14,32 @@
 //! `.wgb` crash-recovery backup lifecycle.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
 use crate::lexical::{CandidateFeatures, LexicalEngine, LexicalError, MAX_STAGE1_CANDIDATES};
 
-pub mod decision;
-pub mod decision_installer;
 pub mod gate;
 pub mod pass2;
+pub mod ranker;
+pub mod ranker_installer;
 pub mod segmenter;
 pub mod wgb;
 
 #[cfg(test)]
 mod eval;
 
-pub use self::decision::{
-    DecisionRuntime, SmartRankContext, SmartRankingConfig, apply_smart_ranking,
-};
-pub use self::decision_installer::{
-    DecisionModelStatus, decision_models_root, download_decision_model,
-    ensure_onnx_runtime_installed, import_custom_decision_model, list_decision_models,
-    model_dir_for, normalize_decision_model_id, resolve_model_kind, validate_onnx_bundle,
-};
 pub use self::gate::evaluate_early_exit;
 pub use self::pass2::{
     CancelToken, Pass2AnchoredIssue, build_pass2_user_prompt, filter_pass2_against_locked_pass1,
     pack_chunks, parse_and_anchor_issues,
+};
+pub use self::ranker::{RankerRuntime, SmartRankContext, SmartRankingConfig, apply_smart_ranking};
+pub use self::ranker_installer::{
+    RankerModelStatus, download_ranker_model, ensure_onnx_runtime_installed,
+    import_custom_ranker_model, list_ranker_models, model_dir_for, normalize_ranker_model_id,
+    ranker_models_root, resolve_model_kind, validate_onnx_bundle,
 };
 pub use self::segmenter::{
     BlockOverride, GraderConfig, ParagraphBlock, ParagraphKind, TextSpan, segment_document,
@@ -53,31 +50,13 @@ pub use self::wgb::{
     stage_wgb_backup,
 };
 
-/// Provenance of the text currently open in the Proofread Review dialog.
-#[expect(
-    dead_code,
-    reason = "Typed source enum retained for structured session provenance"
-)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProofreadSource {
-    /// Auto-escalated from clipboard (`> 250 chars`).
-    Clipboard,
-    /// Opened from a local UTF-8 file via drag-and-drop or File Picker.
-    File(PathBuf),
-    /// Pasted directly into the dialog (`Ctrl+V` / Paste button).
-    RawPaste,
-    /// Opened from an orphaned `.wgb` crash recovery record.
-    CrashRecovery(PathBuf),
-}
-
 /// Origin tier that produced or ranked a [`ProofreadIssue`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IssueOrigin {
     /// Deterministic Tier 1+ (`harper-core` + `lexicon.fst` + `phonetic.fst`).
     Tier1,
-    /// Tier 1+ issue reranked by a Tier 1.5 ONNX decision model.
+    /// Tier 1+ issue reranked by a Tier 1.5 ONNX ranker model.
     SmartRanked,
     /// User-triggered Pass 2 local LLM issue.
     Pass2Llm,
@@ -119,7 +98,7 @@ pub struct ProofreadIssue {
     pub message: String,
     /// Engine tier that produced or ranked this issue.
     pub origin: IssueOrigin,
-    /// Optional Tier 1.5 decision ranker summary (e.g., `Picked "X" over "Y" (87%)`).
+    /// Optional Tier 1.5 ranker summary (e.g., `Picked "X" over "Y" (87%)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank_note: Option<String>,
     /// `true` when Stage 2 Early-Exit Margin Gate resolved this issue without Tier 1.5.
@@ -153,8 +132,8 @@ pub struct ProofreadSessionState {
     pub active_wgb: Option<WgbSession>,
     /// Cooperative cancellation token for any in-flight Pass 2 LLM run.
     pub pass2_cancel: Option<CancelToken>,
-    /// Lazy-loaded Tier 1.5 ONNX decision runtime (`0 B` retained when closed or disabled).
-    pub decision_runtime: DecisionRuntime,
+    /// Lazy-loaded Tier 1.5 ONNX ranker runtime (`0 B` retained when closed or disabled).
+    pub ranker_runtime: RankerRuntime,
 }
 
 fn char_to_byte_offset(slice: &str, char_idx: usize) -> usize {

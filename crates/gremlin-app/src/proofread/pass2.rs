@@ -32,13 +32,6 @@ pub const PARA_HARD_CHARS: usize = 2400;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Pass2Error {
-    /// Pass 2 execution was cancelled by the user or by closing the dialog.
-    #[expect(
-        dead_code,
-        reason = "Error variant for callers preferring Result-based Pass 2 cancellation"
-    )]
-    #[error("Deep Pass was cancelled")]
-    Cancelled,
     /// LLM returned non-JSON or schema-incompatible output.
     #[error("Malformed Pass 2 JSON payload: {0}")]
     MalformedJson(String),

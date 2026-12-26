@@ -615,31 +615,16 @@ impl SidecarSupervisor {
     ///
     /// # Errors
     ///
-    /// Returns an error if `backend_name` is unknown, querying GitHub releases or downloading the archive fails,
-    /// ZIP extraction fails, or `llama-server` is missing from the extracted archive.
-    pub async fn install_llama_backend(
-        &self,
-        backend_name: &str,
-        app: &AppHandle,
-    ) -> Result<(String, u32, String), SidecarError> {
-        let clean_name = backend_name.trim();
-        let preset = BACKEND_PRESETS
-            .iter()
-            .find(|p| p.name == clean_name)
-            .ok_or_else(|| {
-                SidecarError::InvalidInput(format!("Unknown installable backend '{backend_name}'"))
-            })?;
-
-        let api_client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
-            .read_timeout(Duration::from_secs(60))
-            .build()
-            .map_err(|e| SidecarError::Http(format!("Failed to create HTTP client: {e}")))?;
-
+    async fn fetch_llama_releases(
+        api_client: &reqwest::Client,
+    ) -> Result<Vec<Value>, SidecarError> {
         let mut req = api_client
             .get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15")
             .timeout(Duration::from_secs(30))
-            .header("User-Agent", "word-gremlin/0.1")
+            .header(
+                "User-Agent",
+                concat!("word-gremlin/", env!("CARGO_PKG_VERSION")),
+            )
             .header("Accept", "application/vnd.github+json");
         if let Ok(token) = std::env::var("GITHUB_TOKEN") {
             let trimmed = token.trim();
@@ -672,10 +657,32 @@ impl SidecarSupervisor {
             }
             release_bytes.extend_from_slice(&chunk);
         }
-        let releases_json: Vec<Value> = serde_json::from_slice(&release_bytes).map_err(|e| {
-            SidecarError::Json(format!("Failed to parse GitHub releases JSON: {e}"))
-        })?;
+        serde_json::from_slice(&release_bytes)
+            .map_err(|e| SidecarError::Json(format!("Failed to parse GitHub releases JSON: {e}")))
+    }
 
+    /// Returns an error if `backend_name` is unknown, querying GitHub releases or downloading the archive fails,
+    /// ZIP extraction fails, or `llama-server` is missing from the extracted archive.
+    pub async fn install_llama_backend(
+        &self,
+        backend_name: &str,
+        app: &AppHandle,
+    ) -> Result<(String, u32, String), SidecarError> {
+        let clean_name = backend_name.trim();
+        let preset = BACKEND_PRESETS
+            .iter()
+            .find(|p| p.name == clean_name)
+            .ok_or_else(|| {
+                SidecarError::InvalidInput(format!("Unknown installable backend '{backend_name}'"))
+            })?;
+
+        let api_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .read_timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| SidecarError::Http(format!("Failed to create HTTP client: {e}")))?;
+
+        let releases_json = Self::fetch_llama_releases(&api_client).await?;
         let (tag_name, downloads) = select_backend_release(&releases_json, preset)?;
 
         let dest_dir = resolve_data_dir().join("backends").join(preset.name);
@@ -711,16 +718,12 @@ impl SidecarSupervisor {
             Err(_) => server_exe.to_string_lossy().to_string(),
         };
 
-        let _ = app.emit(
-            "gremlin://model-download-progress",
-            ModelDownloadProgress {
-                key: preset.name.to_string(),
-                filename: format!("{} ({})", preset.name, tag_name),
-                downloaded_bytes: 0,
-                total_bytes: None,
-                percent: Some(100),
-                done: true,
-            },
+        emit_model_download_done(
+            app,
+            preset.name,
+            &format!("{} ({})", preset.name, tag_name),
+            0,
+            None,
         );
         Ok((server_exe_str, preset.n_gpu_layers, tag_name))
     }

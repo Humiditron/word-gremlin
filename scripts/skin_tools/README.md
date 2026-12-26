@@ -1,6 +1,6 @@
-# Word Gremlin — Skin Authoring Tools & Optional GIMP Plug-ins
+# Word Gremlin — Skin Authoring Tools
 
-This directory contains the **git-tracked** asset-authoring scripts (`scripts/skin_tools/scripts/`), versioned Bayer presets (`scripts/skin_tools/presets/`), and optional GIMP 3 plug-ins (`scripts/skin_tools/gimp_plugins/`) used to produce Word Gremlin pixel-art skins.
+This directory contains the **git-tracked** asset-authoring scripts (`scripts/skin_tools/scripts/`) and versioned Bayer presets (`scripts/skin_tools/presets/`) used to produce Word Gremlin pixel-art skins.
 
 Generated workspaces, intermediate frames, videos, and API keys stay isolated inside the **gitignored** `work/` directory (`work/.env`, `work/src_skin/<skin_id>/`, `work/src_splash/`, `work/staged/<skin_id>/`, `work/ab_tests/<skin_id>/`; see [`docs/specs/SPEC-WORK-001.md`](../../docs/specs/SPEC-WORK-001.md) and the end-to-end cookbook in [`docs/HOW_TO_FILET_MIGNON.md`](../../docs/HOW_TO_FILET_MIGNON.md)).
 
@@ -26,12 +26,7 @@ scripts/skin_tools/
 │   ├── bayer_dither.py             # Ordered Bayer dithering (channel or palette; default 03b 12-bit)
 │   ├── pack_wgs.py                 # Validate & pack .wgs binary skin archive (--preset, --verify)
 │   └── test_skin_pipeline.py       # A/B proof harness (norm proof, alignment GIFs, Bayer matrix)
-├── presets/                        # Versioned Bayer JSON presets (default: 03b_chan_16_b8.json)
-└── gimp_plugins/                   # Optional manual GIMP 3.2 Python plug-ins
-    ├── install_gimp_plugins.py
-    ├── wg-alpha-level-clamp/
-    ├── wg-autocrop-center-groups/
-    └── wg-export-layers-by-group/
+└── presets/                        # Versioned Bayer JSON presets (default: 03b_chan_16_b8.json)
 ```
 
 ## Quick Reference
@@ -52,7 +47,6 @@ scripts/skin_tools/
 | [bayer_dither.py](scripts/bayer_dither.py) | Pre-Pack Step 2 | Ordered Bayer dithering (default `presets/03b_chan_16_b8.json`: 12-bit `16/16/16`, `8x8` Bayer, `0.75` strength) |
 | [pack_wgs.py](scripts/pack_wgs.py) | Stage 5 | Runs ephemeral normalize + Bayer dither (`--preset`) and packs/verifies `assets/skins/<id>.wgs` |
 | [test_skin_pipeline.py](scripts/test_skin_pipeline.py) | QA / A/B | Generates normalized proofs, alignment GIFs, and preset comparison matrices in `work/ab_tests/<skin>/` |
-| [install_gimp_plugins.py](gimp_plugins/install_gimp_plugins.py) | Optional GIMP 3 | Installs optional Word Gremlin plug-ins into `%APPDATA%\GIMP\3.2\plug-ins` |
 
 ## Prerequisites & Environment
 

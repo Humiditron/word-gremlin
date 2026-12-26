@@ -107,6 +107,7 @@ class SeedConfig:
     poll_interval_s: int
     system_instruction: str
     batches: tuple[BatchSpec, ...]
+    max_wait_s: int = 7200
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +212,9 @@ def build_chunk_plans(cfg: SeedConfig, scale: float) -> list[ChunkPlan]:
     plans: list[ChunkPlan] = []
     global_idx = 0
     for batch in cfg.batches:
-        remaining = max(1, math.ceil(batch.target_count * scale * cfg.oversample_factor))
+        remaining = max(
+            1, math.ceil(batch.target_count * scale * cfg.oversample_factor)
+        )
         chunk_idx = 0
         while remaining > 0:
             chunk_n = min(remaining, cfg.max_items_per_request)
@@ -493,9 +496,8 @@ def _submit_and_poll_batch(
     print(f"    Batch job name:  {batch_job.name}")
 
     t_start = time.monotonic()
-    poll_num = 0
-    while True:
-        poll_num += 1
+    max_polls = max(1, (cfg.max_wait_s // max(cfg.poll_interval_s, 1)) + 1)
+    for poll_num in range(1, max_polls + 1):
         current = client.batches.get(name=batch_job.name)
         state_name = current.state.name if current.state else "JOB_STATE_UNSPECIFIED"
         elapsed_s = int(time.monotonic() - t_start)
@@ -515,7 +517,14 @@ def _submit_and_poll_batch(
             raw_bytes = client.files.download(file=current.dest.file_name)
             return raw_bytes.decode("utf-8")
 
+        if elapsed_s >= cfg.max_wait_s:
+            break
         time.sleep(cfg.poll_interval_s)
+
+    raise TimeoutError(
+        f"Batch job {batch_job.name} did not reach a terminal state within "
+        f"{cfg.max_wait_s}s ({max_polls} polls)."
+    )
 
 
 def _print_plan_summary(cfg: SeedConfig, plans: list[ChunkPlan]) -> None:

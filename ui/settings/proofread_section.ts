@@ -2,13 +2,14 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { DEFAULT_PROOFREAD_HOTKEY } from "../default_config";
 import { Icons } from "../icons";
 import { logIpcError } from "../ipc_errors";
 import { DisposableBag } from "../lifecycle";
 import type {
   DecisionDownloadProgress,
-  DecisionModelStatus,
   ProofreadConfig,
+  RankerModelStatus,
   SmartRankingConfig,
 } from "../proofread/types";
 import {
@@ -28,7 +29,7 @@ export class ProofreadSection {
   private handlers: ConfigHandlers;
 
   private config: ProofreadConfig | null = null;
-  private models: DecisionModelStatus[] = [];
+  private models: RankerModelStatus[] = [];
 
   private escalateSlider!: HTMLInputElement;
   private escalateValEl!: HTMLSpanElement;
@@ -95,7 +96,7 @@ export class ProofreadSection {
     try {
       const [cfg, models] = await Promise.all([
         invoke<ProofreadConfig>("proofread_get_settings"),
-        invoke<DecisionModelStatus[]>("proofread_list_decision_models"),
+        invoke<RankerModelStatus[]>("proofread_list_ranker_models"),
       ]);
       this.config = cfg;
       this.models = models;
@@ -131,7 +132,7 @@ export class ProofreadSection {
     this.hotkeyInput = document.createElement("input");
     this.hotkeyInput.type = "text";
     this.hotkeyInput.className = "diff-custom-input";
-    this.hotkeyInput.value = "CommandOrControl+Shift+P";
+    this.hotkeyInput.value = DEFAULT_PROOFREAD_HOTKEY;
     this.hotkeyInput.onchange = () => {
       if (!this.config) {
         return;
@@ -296,7 +297,7 @@ export class ProofreadSection {
         this.config = { ...this.config, smart_ranking: saved };
       }
       hideProgressBar(this.progressTrackEl, this.progressFillEl);
-      this.models = await invoke<DecisionModelStatus[]>("proofread_list_decision_models");
+      this.models = await invoke<RankerModelStatus[]>("proofread_list_ranker_models");
       this.syncUi();
       const activeModel = this.models.find((m) => m.id === saved.model_id);
       if (!saved.enabled) {
@@ -324,7 +325,7 @@ export class ProofreadSection {
     this.importBtnEl.disabled = true;
     setStatusWithSpinner(this.statusEl, "Validating and importing custom ONNX bundle...", true);
     try {
-      const imported = await invoke<DecisionModelStatus>("proofread_import_decision_model", {
+      const imported = await invoke<RankerModelStatus>("proofread_import_ranker_model", {
         onnxPath,
         tokenizerPath,
       });

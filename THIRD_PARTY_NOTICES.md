@@ -33,7 +33,7 @@ Bundled datasets, neural model weights, artwork, and third-party libraries remai
 * **Generation & Authoring Pipeline (`scripts/skin_tools/`):**
   * **Google Gemini & Google DeepMind Developers** (`gemini-nano-banana-2.1` for cel-shaded master sprites, `gemini-omni-1.2-flash` for `720p` animation clips, and the engineers behind Antigravity and the Gemini developer tools used to build Word Gremlin).
   * **Agnes AI** (`Agnes 2.5 Flash` for `1K` black-and-white difference-matte passes).
-  * **[GIMP 3](https://www.gimp.org/)** (optional manual alpha cleanup, alignment, and layer export via `scripts/skin_tools/gimp_plugins/`), **[`ffmpeg`](https://ffmpeg.org/)**, **[Pillow](https://github.com/python-pillow/Pillow)**, **[NumPy](https://github.com/numpy/numpy)**, **[OpenCV](https://github.com/opencv/opencv)**, **[scikit-image](https://github.com/scikit-image/scikit-image)**, **[Pydantic](https://github.com/pydantic/pydantic)**, and **[Ruff](https://github.com/astral-sh/ruff)**.
+  * **[`ffmpeg`](https://ffmpeg.org/)**, **[Pillow](https://github.com/python-pillow/Pillow)**, **[NumPy](https://github.com/numpy/numpy)**, **[OpenCV](https://github.com/opencv/opencv)**, **[scikit-image](https://github.com/scikit-image/scikit-image)**, **[Pydantic](https://github.com/pydantic/pydantic)**, and **[Ruff](https://github.com/astral-sh/ruff)**.
 
 ---
 
@@ -87,6 +87,7 @@ Dependency manifests (`Cargo.lock` and `package-lock.json`) were vetted for lice
 
 * **`llama.cpp` (`llama-server`):** <https://github.com/ggml-org/llama.cpp> (**MIT License**) — Optionally downloaded by the user via **Settings → LLM & Models**.
 * **Microsoft ONNX Runtime (`onnxruntime.dll`):** <https://github.com/microsoft/onnxruntime> (**MIT License**) — Optionally downloaded on demand when Stage 3 Smart Ranking (`proofread.smart_ranking.enabled`) is turned on.
+* **Hugging Face DistilBERT (`distilbert-base-uncased`, INT8 ONNX):** <https://huggingface.co/distilbert/distilbert-base-uncased> (**Apache-2.0**) — Optional masked-LM context ranker (`distilbert-mlm-int8`) downloaded on demand for Stage 3 Smart Ranking.
 * **Free Dictionary API v2 & English Wikipedia (MediaWiki Action API):** Optional online lookups gated behind `mcp.allow_web` / `--allow-web`. Wikipedia content is licensed under **CC BY-SA 4.0**.
 * **MET Norway Weather API (`api.met.no`):** Optional global weather & forecast lookups gated behind `mcp.allow_web` / `--allow-web`, provided by the Norwegian Meteorological Institute (<https://api.met.no/>) under **Creative Commons Attribution 4.0 International (CC BY 4.0)** (commercial use permitted).
 * **OpenStreetMap Nominatim:** Optional user-initiated ZIP code and city geocoding (<https://nominatim.openstreetmap.org/>; OpenStreetMap data © OpenStreetMap contributors under **ODbL**).

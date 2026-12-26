@@ -1,3 +1,4 @@
+import { createDefaultThemeColorSettings } from "../default_config";
 import type { ThemeColorSettings } from "../types";
 import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_helpers";
 
@@ -30,23 +31,7 @@ export class ThemeSection {
   private opacitySliderEl!: HTMLInputElement;
   private opacityValEl!: HTMLElement;
 
-  private themeColorState: ThemeColorSettings = {
-    hue_cycle: false,
-    custom_enabled: false,
-    hue: 199,
-    saturation: 78,
-    value: 90,
-    cycle_seconds: 20,
-    border_glow_enabled: false,
-    border_glow_custom: false,
-    sync_theme_glow: true,
-    border_glow_hue: 199,
-    border_glow_intensity: 100,
-    border_glow_cycle: false,
-    border_glow_cycle_seconds: 20,
-    transparency_enabled: false,
-    window_opacity: 85,
-  };
+  private themeColorState: ThemeColorSettings = createDefaultThemeColorSettings();
 
   private handlers: ConfigHandlers;
 

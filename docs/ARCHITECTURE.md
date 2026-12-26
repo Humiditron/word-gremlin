@@ -32,7 +32,7 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
   * `commands/*`: Modular Tauri IPC handlers (`skin.rs`, `lexical.rs`, `proofread.rs`, `llm.rs`, `mcp.rs`, `tts.rs`, `radio.rs`, `bench.rs`, `weather.rs`), offloading blocking disk/process calls onto `tokio::task::spawn_blocking`.
   * `phonetic.rs`: Double-Metaphone encoder and staggered ANSI QWERTY-weighted OSA edit distance (`qwerty_osa_distance`).
   * `lexical.rs`: Persistent `Mutex<Connection>` SQLite handle (`dict.db`, auto-inflated from `dict.db.zst`) + memory-mapped `fst` (`lexicon.fst` and Double-Metaphone `phonetic.fst`) + `harper-core` powering Stage 1 candidate generation.
-  * `proofread/*`: Document proofing engine (`mod.rs`, `segmenter.rs`, `gate.rs`, `decision.rs`, `decision_installer.rs`, `pass2.rs`, `wgb.rs`, `eval.rs`) providing format-agnostic prose-vs-code grading, the 4-stage spellchecking pipeline (Stage 2 Early-Exit Margin Gate, opt-in Stage 3 glossed ONNX ranking with 'Keep Original', Stage 4 log-space score fusion & 3-tier `AutoCorrect`/`Suggest`/`Retain` authorization with `0 B` retained when disabled), paragraph-gated Tier 2 LLM chunking, and session-scoped `.wgb` atomic backup staging & crash recovery.
+  * `proofread/*`: Document proofing engine (`mod.rs`, `segmenter.rs`, `gate.rs`, `ranker.rs`, `ranker_installer.rs`, `pass2.rs`, `wgb.rs`, `eval.rs`) providing format-agnostic prose-vs-code grading, the 4-stage spellchecking pipeline (Stage 2 Early-Exit Margin Gate, opt-in Stage 3 glossed ONNX ranking with 'Keep Original', Stage 4 log-space score fusion & 3-tier `AutoCorrect`/`Suggest`/`Retain` authorization with `0 B` retained when disabled), paragraph-gated Tier 2 LLM chunking, and session-scoped `.wgb` atomic backup staging & crash recovery.
   * `clipboard.rs`: Clipboard listener with noise/code filter, auto-escalation to the Proofread Review Dialog (`> 250 chars`), unconditional Win32 foreground focus restoration on Accept, and optional `Ctrl+V` auto-paste.
   * `skins.rs` + `wgs.rs`: Hot-reloadable `.wgs` v1 skin archive loader (`assets/skins/*.wgs` in dev, `skins/*.wgs` in portable builds) over `wgs://` serving zstd-compressed PNG frames, `theme.css`, `manifest.json`, and 64-byte-aligned raw safetensors voice buffers via `memmap2`.
   * `sidecar/*`: Modular LLM & MCP supervisor (`mod.rs`, `process.rs`, `installer.rs`, `mcp.rs`, `chat.rs`) with persistent `McpSessionPool`, 5-turn multi-tool chat loop, dynamic system-prompt tool & prosody injection, and cross-platform `llama.cpp` installer.
@@ -123,7 +123,7 @@ word-gremlin/
 │   │   ├── check_ipc_commands.mjs
 │   │   ├── cut_release.ps1
 │   │   ├── ensure_dist.mjs
-│   │   ├── fetch_decision_assets.py
+│   │   ├── fetch_ranker_assets.py
 │   │   ├── pack_ci_assets.py
 │   │   ├── package_release.py
 │   │   └── upload_ci_assets.ps1
@@ -176,11 +176,9 @@ word-gremlin/
     │   ├── triage_pane.ts
     │   └── types.ts
     ├── windowing/
-    │   ├── overlay_panel.ts
     │   ├── resize_controller.ts
     │   ├── snap_solver.ts
-    │   ├── widget.ts
-    │   └── window_shell.ts
+    │   └── widget.ts
     ├── workbench/
     │   ├── workbench.css
     │   └── workbench_shell.ts

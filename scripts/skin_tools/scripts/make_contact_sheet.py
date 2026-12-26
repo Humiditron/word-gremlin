@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import cv2
+from _skin_common import atomic_write_text
 from gemini_video_state import (
     EXTRACTED_STAMP_NAME,
     STATE_SPECS,
@@ -222,9 +223,7 @@ def _maybe_stamp_existing_green_cache(
     existing = {p.name for p in g_dir.glob("f*.png")}
     expected = {f"f{i}.png" for i in range(1, len(indices) + 1)}
     if existing == expected:
-        stamp_path.write_text(
-            json.dumps({"indices": indices}, indent=2) + "\n", encoding="utf-8"
-        )
+        atomic_write_text(stamp_path, json.dumps({"indices": indices}, indent=2) + "\n")
 
 
 def process_skin(
@@ -271,8 +270,7 @@ def process_skin(
             _maybe_stamp_existing_green_cache(skin_root, st, smart_indices)
 
     if opts.write_config:
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        cfg_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+        atomic_write_text(cfg_path, json.dumps(merged, indent=2) + "\n")
 
     render_states = (
         tuple(st for st in all_states if st in set(opts.states_filter))

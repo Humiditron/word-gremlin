@@ -1,3 +1,4 @@
+import { DEFAULT_THEME_COLOR_SETTINGS } from "./default_config.ts";
 import type { ThemeColorSettings } from "./types.ts";
 
 export interface DerivedThemePalette {
@@ -160,8 +161,8 @@ export class ThemeColorController {
   private readonly onLiveHue: ((hue: number) => void) | undefined;
   private hueCycleTimer: ReturnType<typeof globalThis.setInterval> | null = null;
   private glowCycleTimer: ReturnType<typeof globalThis.setInterval> | null = null;
-  private liveCycleHue = 199;
-  private liveGlowHue = 199;
+  private liveCycleHue = DEFAULT_THEME_COLOR_SETTINGS.hue;
+  private liveGlowHue = DEFAULT_THEME_COLOR_SETTINGS.border_glow_hue;
 
   constructor(options: ThemeColorControllerOptions = {}) {
     this.shouldSkipTick = options.shouldSkipTick ?? (() => false);
@@ -191,7 +192,10 @@ export class ThemeColorController {
 
   private applyThemeVars(settings: ThemeColorSettings): void {
     if (settings.hue_cycle) {
-      const { stepMs, hueStep } = computeCycleTiming(settings.cycle_seconds, 360);
+      const { stepMs, hueStep } = computeCycleTiming(
+        settings.cycle_seconds,
+        DEFAULT_THEME_COLOR_SETTINGS.cycle_seconds,
+      );
       this.liveCycleHue = ((Math.round(settings.hue) % 360) + 360) % 360;
       applyThemeColorVars(this.liveCycleHue, settings.saturation, settings.value);
       this.onLiveHue?.(this.liveCycleHue);
@@ -226,7 +230,10 @@ export class ThemeColorController {
       });
       return;
     }
-    const { stepMs, hueStep } = computeCycleTiming(settings.cycle_seconds, 20);
+    const { stepMs, hueStep } = computeCycleTiming(
+      settings.cycle_seconds,
+      DEFAULT_THEME_COLOR_SETTINGS.border_glow_cycle_seconds,
+    );
     this.liveGlowHue = ((Math.round(settings.border_glow_hue) % 360) + 360) % 360;
     applyWindowEffects({
       borderGlowEnabled: true,

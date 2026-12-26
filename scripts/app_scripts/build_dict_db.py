@@ -737,6 +737,39 @@ def _merge_entry(
     erec[7] = erec[7] or etymology
 
 
+def _is_valid_form_word(form_word: str, lemma: str) -> bool:
+    return bool(
+        form_word
+        and form_word != lemma
+        and form_word not in EXCLUDED_WORDS
+        and len(form_word) <= 64
+        and "\n" not in form_word
+        and " " not in form_word
+    )
+
+
+def _merge_form_entry(
+    lexicon_agg: dict[str, list[Any]],
+    form_word: str,
+    lemma: str,
+    *,
+    meta: tuple[int, int, int],
+) -> None:
+    pos_bit, flags, weight = meta
+    existing = lexicon_agg.get(form_word)
+    if existing is None:
+        lexicon_agg[form_word] = [lemma, pos_bit, flags, "", weight]
+        return
+    if weight <= existing[4]:
+        return
+    existing[1] |= pos_bit
+    existing[4] = weight
+    if not (flags & FLAG_KNOWN_MISSPELLING):
+        existing[2] &= ~FLAG_KNOWN_MISSPELLING
+        if not existing[0]:
+            existing[0] = lemma
+
+
 def _register_forms(
     lexicon_agg: dict[str, list[Any]],
     entry: dict[str, Any],
@@ -750,32 +783,22 @@ def _register_forms(
         if not isinstance(form_obj, dict):
             continue
         fw = str(form_obj.get("form") or "").strip().lower()
-        if (
-            not fw
-            or fw == word
-            or fw in EXCLUDED_WORDS
-            or len(fw) > 64
-            or "\n" in fw
-            or " " in fw
-        ):
+        if not _is_valid_form_word(fw, word):
             continue
         ftags = {str(t).lower() for t in (form_obj.get("tags") or ())}
         if "table-tags" in ftags or "inflection-template" in ftags:
             continue
         is_variant_trap = bool(ftags & VARIANT_FORM_TAGS)
-        f_flags = FLAG_KNOWN_MISSPELLING if is_variant_trap else 0
-        f_weight = 1 if is_variant_trap else form_weight
-
-        existing = lexicon_agg.get(fw)
-        if existing is None:
-            lexicon_agg[fw] = [word, pos_bit, f_flags, "", f_weight]
-        elif f_weight > existing[4]:
-            existing[1] |= pos_bit
-            existing[4] = f_weight
-            if not is_variant_trap:
-                existing[2] &= ~FLAG_KNOWN_MISSPELLING
-                if not existing[0]:
-                    existing[0] = word
+        _merge_form_entry(
+            lexicon_agg,
+            fw,
+            word,
+            meta=(
+                pos_bit,
+                FLAG_KNOWN_MISSPELLING if is_variant_trap else 0,
+                1 if is_variant_trap else form_weight,
+            ),
+        )
 
 
 def _process_kaikki_entry(
@@ -882,7 +905,25 @@ def parse_kaikki(kaikki_path: Path) -> tuple[list[LexiconRow], list[EntryRow]]:
                 continue
             _process_kaikki_entry(entry, entries_agg, lexicon_agg)
 
-    entry_rows: list[EntryRow] = [
+    entry_rows = _materialize_entry_rows(entries_agg)
+    lexicon_rows: list[LexiconRow] = [
+        (word, lemma, pos_mask, flags, ipa, weight)
+        for word, (lemma, pos_mask, flags, ipa, weight) in lexicon_agg.items()
+    ]
+    if malformed_json > 0:
+        print(
+            f"WARN: Skipped {malformed_json:,} malformed JSON lines in {kaikki_path}",
+            file=sys.stderr,
+        )
+    print(
+        f"Parsed {lines_read:,} Kaikki lines -> "
+        f"{len(lexicon_rows):,} lexicon keys, {len(entry_rows):,} cold-path entries"
+    )
+    return lexicon_rows, entry_rows
+
+
+def _materialize_entry_rows(entries_agg: dict[str, list[Any]]) -> list[EntryRow]:
+    return [
         (
             word,
             ", ".join(pos_list) if pos_list else "entry",
@@ -908,21 +949,90 @@ def parse_kaikki(kaikki_path: Path) -> tuple[list[LexiconRow], list[EntryRow]]:
             etym,
         ) in entries_agg.items()
     ]
-    lexicon_rows: list[LexiconRow] = [
-        (word, lemma, pos_mask, flags, ipa, weight)
-        for word, (lemma, pos_mask, flags, ipa, weight) in lexicon_agg.items()
-    ]
 
-    if malformed_json > 0:
-        print(
-            f"WARN: Skipped {malformed_json:,} malformed JSON lines in {kaikki_path}",
-            file=sys.stderr,
-        )
-    print(
-        f"Parsed {lines_read:,} Kaikki lines -> "
-        f"{len(lexicon_rows):,} lexicon keys, {len(entry_rows):,} cold-path entries"
+
+def _create_dict_tables(cur: sqlite3.Cursor) -> None:
+    cur.execute("PRAGMA page_size = 8192;")
+    cur.execute("PRAGMA journal_mode = OFF;")
+    cur.execute("PRAGMA synchronous = OFF;")
+    cur.execute("PRAGMA temp_store = MEMORY;")
+    cur.execute(
+        """
+        CREATE TABLE lexicon (
+            word TEXT PRIMARY KEY,
+            lemma TEXT NOT NULL,
+            pos_mask INTEGER NOT NULL,
+            flags INTEGER NOT NULL,
+            ipa TEXT NOT NULL,
+            weight INTEGER NOT NULL
+        ) WITHOUT ROWID
+        """
     )
-    return lexicon_rows, entry_rows
+    cur.execute(
+        """
+        CREATE TABLE entries (
+            word TEXT PRIMARY KEY,
+            pos TEXT NOT NULL,
+            ipa TEXT NOT NULL,
+            hyphenation TEXT NOT NULL,
+            senses_json TEXT NOT NULL,
+            thesaurus_json TEXT NOT NULL,
+            etymology TEXT NOT NULL,
+            short_gloss TEXT NOT NULL DEFAULT ''
+        ) WITHOUT ROWID
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE user_dictionary (
+            word TEXT PRIMARY KEY,
+            pos TEXT NOT NULL DEFAULT 'custom',
+            definition TEXT NOT NULL DEFAULT '',
+            added_at TEXT NOT NULL DEFAULT (datetime('now'))
+        ) WITHOUT ROWID
+        """
+    )
+
+
+def _insert_curated_overrides(cur: sqlite3.Cursor) -> None:
+    curated_entries = [
+        (
+            w,
+            pos,
+            ipa,
+            hyph,
+            json.dumps(senses, separators=(",", ":"), ensure_ascii=False),
+            json.dumps(thes, separators=(",", ":"), ensure_ascii=False),
+            etym,
+            _build_short_gloss(pos, senses),
+        )
+        for (w, pos, ipa, hyph, senses, thes, etym, _pm, _wt) in CURATED_OVERRIDES
+    ]
+    curated_lexicon = [
+        (w, "", pos_mask, 0, ipa, weight)
+        for (
+            w,
+            _pos,
+            ipa,
+            _hyph,
+            _senses,
+            _thes,
+            _etym,
+            pos_mask,
+            weight,
+        ) in CURATED_OVERRIDES
+    ]
+    cur.executemany(
+        "INSERT OR REPLACE INTO entries "
+        "(word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology, short_gloss) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        curated_entries,
+    )
+    cur.executemany(
+        "INSERT OR REPLACE INTO lexicon "
+        "(word, lemma, pos_mask, flags, ipa, weight) VALUES (?, ?, ?, ?, ?, ?)",
+        curated_lexicon,
+    )
 
 
 def _write_sqlite_db(
@@ -937,47 +1047,7 @@ def _write_sqlite_db(
 
     with contextlib.closing(sqlite3.connect(tmp_db_path)) as conn:
         cur = conn.cursor()
-        cur.execute("PRAGMA page_size = 8192;")
-        cur.execute("PRAGMA journal_mode = OFF;")
-        cur.execute("PRAGMA synchronous = OFF;")
-        cur.execute("PRAGMA temp_store = MEMORY;")
-
-        cur.execute(
-            """
-            CREATE TABLE lexicon (
-                word TEXT PRIMARY KEY,
-                lemma TEXT NOT NULL,
-                pos_mask INTEGER NOT NULL,
-                flags INTEGER NOT NULL,
-                ipa TEXT NOT NULL,
-                weight INTEGER NOT NULL
-            ) WITHOUT ROWID
-            """
-        )
-        cur.execute(
-            """
-            CREATE TABLE entries (
-                word TEXT PRIMARY KEY,
-                pos TEXT NOT NULL,
-                ipa TEXT NOT NULL,
-                hyphenation TEXT NOT NULL,
-                senses_json TEXT NOT NULL,
-                thesaurus_json TEXT NOT NULL,
-                etymology TEXT NOT NULL,
-                short_gloss TEXT NOT NULL DEFAULT ''
-            ) WITHOUT ROWID
-            """
-        )
-        cur.execute(
-            """
-            CREATE TABLE user_dictionary (
-                word TEXT PRIMARY KEY,
-                pos TEXT NOT NULL DEFAULT 'custom',
-                definition TEXT NOT NULL DEFAULT '',
-                added_at TEXT NOT NULL DEFAULT (datetime('now'))
-            ) WITHOUT ROWID
-            """
-        )
+        _create_dict_tables(cur)
         cur.executemany(
             "INSERT INTO lexicon (word, lemma, pos_mask, flags, ipa, weight) "
             "VALUES (?, ?, ?, ?, ?, ?)",
@@ -989,45 +1059,7 @@ def _write_sqlite_db(
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             entry_rows,
         )
-
-        curated_entries = [
-            (
-                w,
-                pos,
-                ipa,
-                hyph,
-                json.dumps(senses, separators=(",", ":"), ensure_ascii=False),
-                json.dumps(thes, separators=(",", ":"), ensure_ascii=False),
-                etym,
-                _build_short_gloss(pos, senses),
-            )
-            for (w, pos, ipa, hyph, senses, thes, etym, _pm, _wt) in CURATED_OVERRIDES
-        ]
-        curated_lexicon = [
-            (w, "", pos_mask, 0, ipa, weight)
-            for (
-                w,
-                _pos,
-                ipa,
-                _hyph,
-                _senses,
-                _thes,
-                _etym,
-                pos_mask,
-                weight,
-            ) in CURATED_OVERRIDES
-        ]
-        cur.executemany(
-            "INSERT OR REPLACE INTO entries "
-            "(word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology, short_gloss) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            curated_entries,
-        )
-        cur.executemany(
-            "INSERT OR REPLACE INTO lexicon "
-            "(word, lemma, pos_mask, flags, ipa, weight) VALUES (?, ?, ?, ?, ?, ?)",
-            curated_lexicon,
-        )
+        _insert_curated_overrides(cur)
         conn.commit()
         total_entries = cur.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
         total_lexicon = cur.execute("SELECT COUNT(*) FROM lexicon").fetchone()[0]

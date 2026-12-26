@@ -14,7 +14,7 @@
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::config::{AppConfig, resolve_data_dir};
@@ -262,8 +262,67 @@ impl SidecarSupervisor {
     ///
     /// # Errors
     ///
+    fn build_llama_server_command(
+        preflight: &SidecarPreflight,
+        cfg: &AppConfig,
+        log_file: File,
+        err_file: File,
+    ) -> Command {
+        let is_cpu_only = preflight.n_gpu_layers == 0;
+        let ubatch_size = if is_cpu_only { "256" } else { "512" };
+        let reasoning_mode = if cfg.llm.thinking_enabled && cfg.llm.reasoning_budget > 0 {
+            "auto"
+        } else {
+            "off"
+        };
+        let reasoning_budget = if cfg.llm.thinking_enabled {
+            cfg.llm.reasoning_budget.to_string()
+        } else {
+            "0".to_string()
+        };
+
+        let mut cmd = silent_command(&preflight.server_exe);
+        cmd.args([
+            "--host",
+            &cfg.llm.host,
+            "--port",
+            &cfg.llm.port.to_string(),
+            "-c",
+            &cfg.llm.ctx_size.max(8192).to_string(),
+            "-np",
+            "1",
+            "-b",
+            "2048",
+            "-ub",
+            ubatch_size,
+            "-fa",
+            "on",
+            "--jinja",
+            "--reasoning",
+            reasoning_mode,
+            "--reasoning-budget",
+            &reasoning_budget,
+            "--n-gpu-layers",
+            &preflight.n_gpu_layers.to_string(),
+        ])
+        .arg("-m")
+        .arg(&preflight.model_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(err_file));
+
+        if is_cpu_only {
+            let phys_cores = num_cpus::get_physical().max(1);
+            cmd.arg("-t").arg(phys_cores.to_string());
+        }
+        if let Some(ref mcp_cfg) = preflight.mcp_config_path {
+            cmd.arg("--mcp-servers-config").arg(mcp_cfg);
+        }
+        cmd
+    }
+
     /// Returns an error if LLM inference is disabled, preflight fails, spawning `llama-server` fails,
-    /// the child exits prematurely, or `/health` does not succeed within 30 seconds.
+    /// the child exits prematurely, or `/health` does not succeed within 60 seconds.
     pub async fn ensure_started(&self) -> Result<(), SidecarError> {
         let cfg = self.config_snapshot()?;
         if !cfg.llm.enabled {
@@ -298,56 +357,7 @@ impl SidecarSupervisor {
             source,
         })?;
 
-        let is_cpu_only = preflight.n_gpu_layers == 0;
-        let ubatch_size = if is_cpu_only { "256" } else { "512" };
-
-        let mut cmd = silent_command(&preflight.server_exe);
-        cmd.arg("--host")
-            .arg(&cfg.llm.host)
-            .arg("--port")
-            .arg(cfg.llm.port.to_string())
-            .arg("-m")
-            .arg(&preflight.model_path)
-            .arg("-c")
-            .arg(cfg.llm.ctx_size.max(8192).to_string())
-            .arg("-np")
-            .arg("1")
-            .arg("-b")
-            .arg("2048")
-            .arg("-ub")
-            .arg(ubatch_size)
-            .arg("-fa")
-            .arg("on")
-            .arg("--jinja")
-            .arg("--reasoning")
-            .arg(
-                if cfg.llm.thinking_enabled && cfg.llm.reasoning_budget > 0 {
-                    "auto"
-                } else {
-                    "off"
-                },
-            )
-            .arg("--reasoning-budget")
-            .arg(if cfg.llm.thinking_enabled {
-                cfg.llm.reasoning_budget.to_string()
-            } else {
-                "0".to_string()
-            })
-            .arg("--n-gpu-layers")
-            .arg(preflight.n_gpu_layers.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log_file))
-            .stderr(Stdio::from(err_file));
-
-        if is_cpu_only {
-            let phys_cores = num_cpus::get_physical().max(1);
-            cmd.arg("-t").arg(phys_cores.to_string());
-        }
-
-        if let Some(ref mcp_cfg) = preflight.mcp_config_path {
-            cmd.arg("--mcp-servers-config").arg(mcp_cfg);
-        }
-
+        let mut cmd = Self::build_llama_server_command(&preflight, &cfg, log_file, err_file);
         let child = cmd.spawn().map_err(|source| SidecarError::Io {
             context: "Failed to spawn llama-server".to_string(),
             source,

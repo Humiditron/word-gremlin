@@ -5,14 +5,14 @@
 
 .DESCRIPTION
     Turnkey companion script for scripts\app_scripts\pack_ci_assets.py.
-    Supports optional on-demand packing (-Pack), optional decision-model sync
-    (-SyncDecisionModels), and checksum-diff skipping (-IfChanged) so release
+    Supports optional on-demand packing (-Pack), optional ranker-model sync
+    (-SyncRankerModels), and checksum-diff skipping (-IfChanged) so release
     scripts and git hooks share one single source of truth.
 
 .EXAMPLE
     .\scripts\app_scripts\upload_ci_assets.ps1
     .\scripts\app_scripts\upload_ci_assets.ps1 -Pack -IfChanged
-    .\scripts\app_scripts\upload_ci_assets.ps1 -Pack -SyncDecisionModels -IfChanged
+    .\scripts\app_scripts\upload_ci_assets.ps1 -Pack -SyncRankerModels -IfChanged
     .\scripts\app_scripts\upload_ci_assets.ps1 -DryRun
 #>
 [CmdletBinding()]
@@ -20,7 +20,7 @@ param(
     [string]$Tag = "assets-v1",
     [string]$AssetDir = "",
     [switch]$Pack,
-    [switch]$SyncDecisionModels,
+    [switch]$SyncRankerModels,
     [switch]$IfChanged,
     [switch]$DryRun
 )
@@ -77,8 +77,8 @@ if ($Pack) {
         "--tag", $Tag,
         "--out-dir", $AssetDir
     )
-    if ($SyncDecisionModels) {
-        $packArgs += "--sync-decision-models"
+    if ($SyncRankerModels) {
+        $packArgs += "--sync-ranker-models"
     }
     if ($DryRun) {
         Write-Host "[DRY RUN] $pythonExe $($packArgs -join ' ')"

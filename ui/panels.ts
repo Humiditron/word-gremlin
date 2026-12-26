@@ -3,12 +3,14 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./workbench/workbench.css";
 import { ChatDrawer } from "./chat";
+import { createDefaultThemeColorSettings } from "./default_config";
 import { fireAndLog, logIpcError, optionalIpc } from "./ipc_errors";
 import { DisposableBag } from "./lifecycle";
 import { ProofreadWidget } from "./proofread/proofread_widget";
 import type { ProofreadLaunchPayload } from "./proofread/types";
 import { BenchWidget } from "./settings/bench_widget";
 import { ConfigDrawer } from "./settings/drawer";
+import type { ConfigHandlers } from "./settings/ui_helpers";
 import { ThemeColorController } from "./theme_color";
 import type {
   ChatReply,
@@ -40,11 +42,30 @@ import { WorkbenchShell, type WorkbenchTab } from "./workbench/workbench_shell";
 
 const RESIZE_HIT_PAD_PX = 6;
 
+interface PanelsState {
+  mascotHidden: boolean;
+  mascotOrigin: [number, number];
+  activeSystemPrompt: string;
+  skinScales: Record<string, number>;
+  ttsAutoSpeak: boolean;
+  ttsWarming: boolean;
+  themeColor: ThemeColorSettings;
+  themeStyleEl: HTMLStyleElement | null;
+  proofreadMounted: boolean;
+  benchMounted: boolean;
+}
+
 const emitToMain = (action: PanelsAction): void => {
   void emit("gremlin://panels-action", action).catch((err) =>
     logIpcError(`emit(${action.type})`, err),
   );
 };
+
+function focusWorkbench(): void {
+  void getCurrentWindow()
+    .setFocus()
+    .catch((err) => logIpcError("setFocus(workbench)", err));
+}
 
 function buildHitSignature(rects: readonly HitRect[], anyDragging: boolean): string {
   const body = rects
@@ -89,66 +110,18 @@ async function mountLazyWidget(
   await widget.mount(container, ctx);
 }
 
-async function bootstrapPanels(): Promise<void> {
-  const overlayRoot = document.getElementById("overlay-root");
-  const workbenchEl = document.getElementById("workbench-root");
-  if (!workbenchEl) {
-    return;
-  }
-
-  let mascotHidden = false;
-  let mascotOrigin: [number, number] = [Math.round(window.innerWidth / 2), window.innerHeight - 16];
-  let activeSystemPrompt = "";
-  let skinScales: Record<string, number> = {};
-  let ttsAutoSpeak = false;
-  let ttsWarming = false;
-  let themeColor: ThemeColorSettings = {
-    hue_cycle: false,
-    custom_enabled: false,
-    hue: 199,
-    saturation: 78,
-    value: 90,
-    cycle_seconds: 20,
-    border_glow_enabled: false,
-    border_glow_custom: false,
-    sync_theme_glow: true,
-    border_glow_hue: 199,
-    border_glow_intensity: 100,
-    border_glow_cycle: false,
-    border_glow_cycle_seconds: 20,
-    transparency_enabled: false,
-    window_opacity: 85,
-  };
-
-  let themeStyleEl: HTMLStyleElement | null = null;
-
+function createPanelsHitSync(options: {
+  workbenchEl: HTMLElement;
+  state: PanelsState;
+  getExtraHitRects: () => HitRect[];
+  isDragging: () => boolean;
+}): () => void {
   let hitSyncRaf: number | null = null;
   let lastHitSignature = "";
   let wasDragging = false;
-  let proofreadMounted = false;
-  let benchMounted = false;
 
-  const proofreadWidget = new ProofreadWidget();
-  const benchWidget = new BenchWidget();
-
-  let resizeHandle: { dispose: () => void; isResizing: () => boolean } | null = null;
-
-  const collectVisibleHitRects = (): HitRect[] => {
-    const rects: HitRect[] = [...configDrawer.getExtraHitRects()];
-    if (!workbenchEl.classList.contains("hidden")) {
-      const r = workbenchEl.getBoundingClientRect();
-      rects.push({
-        x: r.left - RESIZE_HIT_PAD_PX,
-        y: r.top - RESIZE_HIT_PAD_PX,
-        width: r.width + RESIZE_HIT_PAD_PX * 2,
-        height: r.height + RESIZE_HIT_PAD_PX * 2,
-      });
-    }
-    return rects;
-  };
-
-  const flushHitRegions = (): void => {
-    if (mascotHidden) {
+  const flush = (): void => {
+    if (options.state.mascotHidden) {
       if (lastHitSignature === "hidden") {
         return;
       }
@@ -159,13 +132,22 @@ async function bootstrapPanels(): Promise<void> {
       return;
     }
 
-    const anyDragging = workbench.isDragging() || resizeHandle?.isResizing() === true;
+    const anyDragging = options.isDragging();
     if (anyDragging && wasDragging) {
       return;
     }
     wasDragging = anyDragging;
 
-    const rects = collectVisibleHitRects();
+    const rects: HitRect[] = [...options.getExtraHitRects()];
+    if (!options.workbenchEl.classList.contains("hidden")) {
+      const r = options.workbenchEl.getBoundingClientRect();
+      rects.push({
+        x: r.left - RESIZE_HIT_PAD_PX,
+        y: r.top - RESIZE_HIT_PAD_PX,
+        width: r.width + RESIZE_HIT_PAD_PX * 2,
+        height: r.height + RESIZE_HIT_PAD_PX * 2,
+      });
+    }
     const sig = buildHitSignature(rects, anyDragging);
     if (sig === lastHitSignature) {
       return;
@@ -176,488 +158,22 @@ async function bootstrapPanels(): Promise<void> {
     );
   };
 
-  const syncHitRegions = (): void => {
+  return () => {
     if (hitSyncRaf !== null) {
       return;
     }
     hitSyncRaf = requestAnimationFrame(() => {
       hitSyncRaf = null;
-      flushHitRegions();
+      flush();
     });
   };
+}
 
-  const ensureTabMounted = async (tab: WorkbenchTab): Promise<void> => {
-    if (tab === "proofread") {
-      if (!proofreadMounted) {
-        proofreadMounted = true;
-        await mountLazyWidget(proofreadWidget, workbench.getPane("proofread"), () => {
-          workbench.setActiveTab("chat");
-        });
-      } else {
-        await proofreadWidget.refreshConfig();
-      }
-    } else if (tab === "bench" && !benchMounted) {
-      benchMounted = true;
-      await mountLazyWidget(benchWidget, workbench.getPane("bench"), () => {
-        workbench.setActiveTab("chat");
-      });
-    } else if (tab === "settings") {
-      await configDrawer.refreshSkins();
-    } else if (tab === "chat") {
-      chat.focusInput();
-      await chat.refreshStatus();
-    }
-  };
-
-  const focusWorkbench = (): void => {
-    void getCurrentWindow()
-      .setFocus()
-      .catch((err) => logIpcError("setFocus(workbench)", err));
-  };
-
-  const workbench = new WorkbenchShell(workbenchEl, {
-    onLayoutChange: () => syncHitRegions(),
-    onPositionCommit: (x, y) => {
-      void invoke("save_panel_position", { panelId: "chat", x, y }).catch((err) =>
-        logIpcError("save_panel_position(workbench)", err),
-      );
-    },
-    onTabChange: (tab) => {
-      if (tab !== "settings") {
-        configDrawer.onTabDeactivated();
-      }
-      fireAndLog(ensureTabMounted(tab), `mount-tab(${tab})`);
-    },
-    onRadioToggle: () => {
-      chat.toggleRadioPlayback();
-    },
-    onOpenRadioSettings: () => {
-      workbench.open("settings");
-      configDrawer.openCategory("connections");
-    },
-    onToggleAbout: () => {
-      configDrawer.toggleAbout();
-    },
-    onQuitApp: () => {
-      fireAndLog(invoke<void>("quit_app"), "quit_app");
-    },
-  });
-
-  const themeController = new ThemeColorController({
-    shouldSkipTick: () =>
-      mascotHidden || !workbench.isVisible() || configDrawer.isScrollingActive(),
-    onLiveHue: (hue) => configDrawer.syncLiveHue(hue),
-  });
-
-  const warmupTtsInBackground = async (currentStatus: TtsStatus): Promise<void> => {
-    if (ttsWarming || !currentStatus.enabled || currentStatus.loaded || currentStatus.loading) {
-      return;
-    }
-    ttsWarming = true;
-    const modelLabel =
-      currentStatus.expressive_enabled &&
-      currentStatus.expressive_model !== null &&
-      currentStatus.expressive_model !== ""
-        ? currentStatus.expressive_model
-        : "18M";
-    configDrawer.setTtsLoading(true, `Loading Pocket TTS (${modelLabel})...`);
-    chat.setTtsLoading(true);
-    try {
-      const warmed = await invoke<TtsStatus>("tts_warmup");
-      configDrawer.setTtsStatus(warmed);
-      chat.setTtsStatus(warmed);
-      emitToMain({ type: "tts-status", status: warmed });
-    } catch (err) {
-      const errStatus = { ...currentStatus, loaded: false, error: String(err) };
-      configDrawer.setTtsStatus(errStatus);
-      chat.setTtsStatus(errStatus);
-      emitToMain({ type: "tts-status", status: errStatus });
-    } finally {
-      ttsWarming = false;
-      configDrawer.setTtsLoading(false);
-      chat.setTtsLoading(false);
-    }
-  };
-
-  const applyLocalThemeCss = (skin: LoadedSkin): void => {
-    activeSystemPrompt = skin.manifest.persona.system_prompt;
-    configDrawer.setActiveSkin(skin.manifest.id);
-    configDrawer.setSkinMetrics(
-      skin.manifest.id,
-      skin.manifest.frame_width,
-      skin.manifest.frame_height,
-    );
-    if (skin.theme_css !== "") {
-      if (!themeStyleEl) {
-        themeStyleEl = document.createElement("style");
-        themeStyleEl.id = "gremlin-skin-theme";
-        document.head.appendChild(themeStyleEl);
-      }
-      themeStyleEl.textContent = skin.theme_css;
-    } else if (themeStyleEl) {
-      themeStyleEl.remove();
-      themeStyleEl = null;
-    }
-  };
-
-  const chat = new ChatDrawer(workbench.getPane("chat"), {
-    onSend: async (message) => {
-      emitToMain({ type: "animator-state", state: "thinking" });
-      try {
-        const reply = await invoke<ChatReply>("chat_send", {
-          prompt: message,
-          systemPrompt: activeSystemPrompt,
-        });
-        emitToMain({
-          type: "animator-state",
-          state: reply.used_mcp_tools ? "casting" : "smug",
-          nextState: "idle",
-        });
-        return reply;
-      } catch (err) {
-        emitToMain({ type: "animator-state", state: "idle" });
-        throw err;
-      }
-    },
-    onRefreshStatus: async () => invoke<SidecarStatus>("sidecar_status"),
-    onToggleConfig: () => {
-      workbench.open("settings");
-      return Promise.resolve();
-    },
-    onQuitApp: async () => invoke<void>("quit_app"),
-    onRadioControl: async (action, value) =>
-      invoke<void>("radio_control", { action, value: value ?? null }),
-    onOpenRadioSettings: () => {
-      workbench.open("settings");
-      configDrawer.openCategory("connections");
-    },
-    onToggleContext: async (enabled) => invoke<void>("set_chat_context", { enabled }),
-    onClearHistory: async () => invoke<void>("clear_chat_history"),
-    onDeleteMessage: async (role, text) => invoke<void>("delete_chat_message", { role, text }),
-    onSpeak: (text, sourceId) => {
-      emitToMain({
-        type: "speak-text",
-        text,
-        ...(sourceId !== undefined ? { sourceId } : {}),
-      });
-      return Promise.resolve();
-    },
-    onStopSpeak: () => emitToMain({ type: "stop-speak" }),
-    shouldAutoSpeak: () => ttsAutoSpeak,
-    onLayoutChange: () => syncHitRegions(),
-    onStatusUpdate: (summary) => workbench.setStatusSummary(summary),
-    onWeatherChipUpdate: (chip) => workbench.setWeatherChip(chip),
-    onRadioSummaryUpdate: (active, playing, trackLabel) =>
-      workbench.setRadioState(active, playing, trackLabel),
-  });
-
-  workbench.mountRadioDeck(chat.getRadioDeckEl());
-  workbench.mountWeatherHood(
-    chat.getWeatherHoodEl(),
-    () => chat.showWeatherHood(),
-    () => chat.scheduleHideWeatherHood(),
-  );
-
-  const configDrawer = new ConfigDrawer(
-    workbench.getPane("settings"),
-    {
-      onListSkins: async () => invoke<string[]>("list_skins"),
-      onGetSkinPreview: async (skinId) => invoke<SkinPreview>("get_skin_preview", { skinId }),
-      onSelectSkin: async (skinId) => {
-        try {
-          const skin = await invoke<LoadedSkin>("reload_skin", { skinId });
-          applyLocalThemeCss(skin);
-          const savedScale = skinScales[skin.manifest.id];
-          emitToMain({
-            type: "apply-skin",
-            skin,
-            preservePos: true,
-            ...(savedScale !== undefined ? { scale: savedScale } : {}),
-          });
-          const refreshedTts = await invoke<TtsStatus>("get_tts_status");
-          ttsAutoSpeak = refreshedTts.auto_speak;
-          configDrawer.setTtsStatus(refreshedTts);
-          chat.setTtsStatus(refreshedTts);
-          emitToMain({ type: "tts-status", status: refreshedTts });
-          if (refreshedTts.enabled && !refreshedTts.loaded && !refreshedTts.loading) {
-            void warmupTtsInBackground(refreshedTts);
-          }
-          syncHitRegions();
-        } catch (err) {
-          emitToMain({ type: "bubble-alert", title: "Switch Skin Failed", message: String(err) });
-        }
-      },
-      onSetSkinScale: async (skinId, scale, persist) => {
-        skinScales[skinId] = scale;
-        emitToMain({ type: "skin-scale", scale });
-        if (persist) {
-          try {
-            skinScales = await invoke<Record<string, number>>("save_skin_scale", { skinId, scale });
-            configDrawer.setSkinScalesMap(skinScales);
-          } catch (err) {
-            emitToMain({
-              type: "bubble-alert",
-              title: "Save Skin Scale Failed",
-              message: String(err),
-            });
-          }
-        }
-      },
-      onSetClipboardWatch: async (enabled) => {
-        await invoke("set_clipboard_watch", { enabled });
-      },
-      onSetAutoPaste: async (enabled) => {
-        await invoke("set_auto_paste", { enabled });
-      },
-      onSetBubbleAutoHide: async (seconds) => {
-        const saved = await invoke<number>("save_bubble_auto_hide", { seconds });
-        emitToMain({ type: "bubble-auto-hide", seconds: saved });
-      },
-      onSetAllowWeb: async (allow) => {
-        await invoke("set_allow_web", { allow });
-      },
-      onGetMcpOverview: async () => invoke<McpOverview>("get_mcp_overview"),
-      onSaveMcpSettings: async (enabled, allowWeb, disabledServers, disabledTools) =>
-        invoke<McpOverview>("save_mcp_settings", {
-          enabled,
-          allowWeb,
-          disabledServers,
-          disabledTools,
-        }),
-      onAddMcpServer: async (name, command, args) =>
-        invoke<McpOverview>("add_mcp_server", { name, command, args }),
-      onRemoveMcpServer: async (name) => invoke<McpOverview>("remove_mcp_server", { name }),
-      onSaveLlmSettings: async (
-        provider,
-        baseUrl,
-        model,
-        apiKey,
-        activeBackend,
-        temperature,
-        topK,
-        topP,
-        maxTokens,
-        reasoningBudget,
-        thinkingEnabled,
-      ) => {
-        const updated = await invoke<LlmSettings>("save_llm_settings", {
-          request: {
-            provider,
-            baseUrl,
-            model,
-            apiKey,
-            activeBackend: activeBackend ?? null,
-            temperature: temperature ?? null,
-            topK: topK ?? null,
-            topP: topP ?? null,
-            maxTokens: maxTokens ?? null,
-            thinkingEnabled: thinkingEnabled ?? null,
-            reasoningBudget: reasoningBudget ?? null,
-          },
-        });
-        await chat.refreshStatus();
-        return updated;
-      },
-      onListRemoteModels: async (provider, baseUrl, apiKey, freeOnly, chatOnly) =>
-        invoke<RemoteModelInfo[]>("list_remote_models", {
-          provider,
-          baseUrl,
-          apiKey,
-          freeOnly,
-          chatOnly,
-        }),
-      onSelectOrDownloadModel: async (profileKey) => {
-        const updated = await invoke<LlmSettings>("select_or_download_model", { profileKey });
-        await chat.refreshStatus();
-        return updated;
-      },
-      onInstallBackend: async (backendName) => {
-        const updated = await invoke<LlmSettings>("install_llama_backend", { backendName });
-        await chat.refreshStatus();
-        return updated;
-      },
-      onListModelProfiles: async () => invoke<ModelProfileStatus[]>("list_model_profiles"),
-      onSaveTtsSettings: async (
-        enabled,
-        autoSpeak,
-        voice,
-        speed,
-        temperature,
-        samplerDecodeSteps,
-        noiseClamp,
-        eosThreshold,
-        expressiveEnabled,
-        dspProfile,
-        quant,
-        quantizeMimi,
-        randomizeSeed,
-      ) => {
-        const next = await invoke<TtsStatus>("save_tts_settings", {
-          request: {
-            enabled,
-            autoSpeak,
-            voice,
-            speed: speed ?? null,
-            temperature: temperature ?? null,
-            samplerDecodeSteps: samplerDecodeSteps ?? null,
-            noiseClamp: noiseClamp ?? null,
-            eosThreshold: eosThreshold ?? null,
-            expressiveEnabled: expressiveEnabled ?? null,
-            dspProfile: dspProfile ?? null,
-            quant: quant ?? null,
-            quantizeMimi: quantizeMimi ?? null,
-            randomizeSeed: randomizeSeed ?? null,
-          },
-        });
-        ttsAutoSpeak = next.auto_speak;
-        chat.setTtsStatus(next);
-        emitToMain({ type: "tts-auto-speak", enabled: next.auto_speak });
-        emitToMain({ type: "tts-status", status: next });
-        if (next.enabled && !next.loaded && !next.loading) {
-          void warmupTtsInBackground(next);
-        }
-        return next;
-      },
-      onWarmupTts: async () => invoke<TtsStatus>("tts_warmup"),
-      onTestSpeak: (text, sourceId) => {
-        emitToMain({
-          type: "speak-text",
-          text,
-          ...(sourceId !== undefined ? { sourceId } : {}),
-        });
-        return Promise.resolve();
-      },
-      onQuickInspect: async () => {
-        const report = await invoke<LexicalReport>("inspect_text", {
-          text: "I recieve teh message.",
-        });
-        if (report.issues.length > 0 || report.dict_entry) {
-          emitToMain({ type: "quick-inspect", report });
-        }
-      },
-      onSaveThemeColor: async (settings, persist) => {
-        themeColor = settings;
-        themeController.apply(themeColor);
-        emitToMain({ type: "theme-color", themeColor });
-        if (persist) {
-          try {
-            themeColor = await invoke<ThemeColorSettings>("save_theme_color", {
-              settings,
-            });
-            themeController.apply(themeColor);
-            emitToMain({ type: "theme-color", themeColor });
-          } catch (err) {
-            emitToMain({
-              type: "bubble-alert",
-              title: "Save Theme Color Failed",
-              message: String(err),
-            });
-          }
-        }
-      },
-      onSetStateFps: async (stateName, fps) => {
-        emitToMain({ type: "state-fps", map: { [stateName]: fps } });
-        try {
-          const savedMap = await invoke<Record<string, number>>("save_state_fps", {
-            stateName,
-            fps,
-          });
-          emitToMain({ type: "state-fps", map: savedMap });
-          configDrawer.setStateFpsMap(savedMap);
-        } catch (err) {
-          emitToMain({
-            type: "bubble-alert",
-            title: "Save Action Speed Failed",
-            message: String(err),
-          });
-        }
-      },
-      onDemoState: (stateName, loops = 3) => {
-        emitToMain({ type: "animator-demo", state: stateName, loops });
-      },
-      onSaveRadioSettings: async (
-        enabled,
-        username,
-        password,
-        defaultStation,
-        autostart,
-        squelchOnSpeak,
-      ) => {
-        const updated = await invoke<RadioSettings>("save_radio_settings", {
-          enabled,
-          username,
-          password,
-          defaultStation,
-          autostart,
-          squelchOnSpeak,
-        });
-        emitToMain({ type: "radio-squelch", enabled: updated.squelch_on_speak ?? true });
-        try {
-          configDrawer.setMcpOverview(await invoke<McpOverview>("get_mcp_overview"));
-        } catch (err) {
-          logIpcError("get_mcp_overview(after-radio-save)", err);
-        }
-        return updated;
-      },
-      onRelaunchRadio: async () => invoke<RadioSettings>("relaunch_radio_daemon"),
-      onStopRadio: async () => invoke<RadioSettings>("stop_radio_daemon"),
-      onSaveWeatherSettings: async (latitude, longitude, placeLabel, unit) =>
-        invoke<WeatherSettings>("save_weather_settings", {
-          latitude,
-          longitude,
-          placeLabel,
-          unit,
-        }),
-      onLookupWeatherLocation: async (query) =>
-        invoke<GeocodeCandidate[]>("lookup_weather_location", { query }),
-      onShowLogs: async () => {
-        const logs = await invoke<
-          Array<{
-            timestamp_ms: number;
-            source: string;
-            tool_name: string;
-            elapsed_ms: number;
-            ok: boolean;
-            output_preview: string;
-          }>
-        >("get_tool_call_logs", { limit: 15 });
-        if (logs.length === 0) {
-          emitToMain({
-            type: "bubble-alert",
-            title: "MCP Tool Call Log",
-            message: "No MCP tool calls recorded yet.",
-            level: "info",
-          });
-          return;
-        }
-        const lines = logs.map((r) => {
-          const ts = new Date(r.timestamp_ms).toLocaleTimeString();
-          return `[${ts}] ${r.source} -> ${r.tool_name} (${r.ok ? "ok" : "ERR"}, ${r.elapsed_ms}ms)\n  ${r.output_preview}`;
-        });
-        emitToMain({
-          type: "bubble-alert",
-          title: `MCP Tool Calls (${logs.length})`,
-          message: lines.join("\n\n"),
-          level: "info",
-        });
-      },
-      onStopSidecar: async () => {
-        await invoke("sidecar_stop");
-        emitToMain({ type: "animator-state", state: "idle" });
-        await chat.refreshStatus();
-      },
-      onQuitApp: async () => invoke<void>("quit_app"),
-      onOpenBench: () => {
-        workbench.open("bench");
-        focusWorkbench();
-      },
-      onLayoutChange: () => syncHitRegions(),
-    },
-    (version) => workbench.setVersion(version),
-  );
-
-  workbench.mountAboutOverlay(configDrawer.getAboutOverlayEl());
-
+function wireWorkbenchResize(
+  workbenchEl: HTMLElement,
+  workbench: WorkbenchShell,
+  syncHitRegions: () => void,
+): { dispose: () => void; isResizing: () => boolean } {
   const getDynamicBounds = () => ({
     minW: workbench.getActiveTab() === "chat" ? 320 : 600,
     minH: 360,
@@ -665,11 +181,11 @@ async function bootstrapPanels(): Promise<void> {
     maxH: Math.max(360, Math.floor(window.innerHeight * 0.92)),
   });
 
-  resizeHandle = attachResizeHandles(workbenchEl, {
+  return attachResizeHandles(workbenchEl, {
     bounds: getDynamicBounds(),
     getBounds: getDynamicBounds,
     getRect: () => getElementRect(workbenchEl),
-    onResizeStart: () => syncHitRegions(),
+    onResizeStart: syncHitRegions,
     onResize: (nextRect) => {
       workbenchEl.style.left = `${Math.round(nextRect.x)}px`;
       workbenchEl.style.top = `${Math.round(nextRect.y)}px`;
@@ -687,28 +203,386 @@ async function bootstrapPanels(): Promise<void> {
       syncHitRegions();
     },
   });
+}
 
-  const bag = new DisposableBag();
-  bag.add(() => resizeHandle?.dispose());
-  bag.add(() => workbench.dispose());
-  bag.add(() => chat.dispose());
-  bag.add(() => configDrawer.dispose());
-  bag.add(() => {
-    void proofreadWidget.dispose();
-    void benchWidget.dispose();
+async function warmupTtsInBackground(
+  state: PanelsState,
+  configDrawer: ConfigDrawer,
+  chat: ChatDrawer,
+  currentStatus: TtsStatus,
+): Promise<void> {
+  if (state.ttsWarming || !currentStatus.enabled || currentStatus.loaded || currentStatus.loading) {
+    return;
+  }
+  state.ttsWarming = true;
+  const modelLabel =
+    currentStatus.expressive_enabled &&
+    currentStatus.expressive_model !== null &&
+    currentStatus.expressive_model !== ""
+      ? currentStatus.expressive_model
+      : "18M";
+  configDrawer.setTtsLoading(true, `Loading Pocket TTS (${modelLabel})...`);
+  chat.setTtsLoading(true);
+  try {
+    const warmed = await invoke<TtsStatus>("tts_warmup");
+    configDrawer.setTtsStatus(warmed);
+    chat.setTtsStatus(warmed);
+    emitToMain({ type: "tts-status", status: warmed });
+  } catch (err) {
+    const errStatus = { ...currentStatus, loaded: false, error: String(err) };
+    configDrawer.setTtsStatus(errStatus);
+    chat.setTtsStatus(errStatus);
+    emitToMain({ type: "tts-status", status: errStatus });
+  } finally {
+    state.ttsWarming = false;
+    configDrawer.setTtsLoading(false);
+    chat.setTtsLoading(false);
+  }
+}
+
+function applyLocalThemeCss(
+  state: PanelsState,
+  configDrawer: ConfigDrawer,
+  skin: LoadedSkin,
+): void {
+  state.activeSystemPrompt = skin.manifest.persona.system_prompt;
+  configDrawer.setActiveSkin(skin.manifest.id);
+  configDrawer.setSkinMetrics(
+    skin.manifest.id,
+    skin.manifest.frame_width,
+    skin.manifest.frame_height,
+  );
+  if (skin.theme_css !== "") {
+    if (!state.themeStyleEl) {
+      state.themeStyleEl = document.createElement("style");
+      state.themeStyleEl.id = "gremlin-skin-theme";
+      document.head.appendChild(state.themeStyleEl);
+    }
+    state.themeStyleEl.textContent = skin.theme_css;
+  } else if (state.themeStyleEl) {
+    state.themeStyleEl.remove();
+    state.themeStyleEl = null;
+  }
+}
+
+async function showMcpToolCallLogs(): Promise<void> {
+  const logs = await invoke<
+    Array<{
+      timestamp_ms: number;
+      source: string;
+      tool_name: string;
+      elapsed_ms: number;
+      ok: boolean;
+      output_preview: string;
+    }>
+  >("get_tool_call_logs", { limit: 15 });
+  if (logs.length === 0) {
+    emitToMain({
+      type: "bubble-alert",
+      title: "MCP Tool Call Log",
+      message: "No MCP tool calls recorded yet.",
+      level: "info",
+    });
+    return;
+  }
+  const lines = logs.map((r) => {
+    const ts = new Date(r.timestamp_ms).toLocaleTimeString();
+    return `[${ts}] ${r.source} -> ${r.tool_name} (${r.ok ? "ok" : "ERR"}, ${r.elapsed_ms}ms)\n  ${r.output_preview}`;
   });
-  bag.add(() => themeController.dispose());
-  window.addEventListener("beforeunload", () => bag.dispose(), { once: true });
+  emitToMain({
+    type: "bubble-alert",
+    title: `MCP Tool Calls (${logs.length})`,
+    message: lines.join("\n\n"),
+    level: "info",
+  });
+}
 
-  const observer = new MutationObserver(() => syncHitRegions());
-  observer.observe(workbenchEl, { attributes: true, attributeFilter: ["class"] });
-  bag.add(() => observer.disconnect());
+function createConfigDrawerHandlers(ctx: {
+  state: PanelsState;
+  workbench: WorkbenchShell;
+  chat: ChatDrawer;
+  themeController: ThemeColorController;
+  getConfigDrawer: () => ConfigDrawer;
+  syncHitRegions: () => void;
+}): ConfigHandlers {
+  const { state, workbench, chat, themeController, getConfigDrawer, syncHitRegions } = ctx;
+  return {
+    onListSkins: async () => invoke<string[]>("list_skins"),
+    onGetSkinPreview: async (skinId) => invoke<SkinPreview>("get_skin_preview", { skinId }),
+    onSelectSkin: async (skinId) => {
+      try {
+        const skin = await invoke<LoadedSkin>("reload_skin", { skinId });
+        const configDrawer = getConfigDrawer();
+        applyLocalThemeCss(state, configDrawer, skin);
+        const savedScale = state.skinScales[skin.manifest.id];
+        emitToMain({
+          type: "apply-skin",
+          skin,
+          preservePos: true,
+          ...(savedScale !== undefined ? { scale: savedScale } : {}),
+        });
+        const refreshedTts = await invoke<TtsStatus>("get_tts_status");
+        state.ttsAutoSpeak = refreshedTts.auto_speak;
+        configDrawer.setTtsStatus(refreshedTts);
+        chat.setTtsStatus(refreshedTts);
+        emitToMain({ type: "tts-status", status: refreshedTts });
+        if (refreshedTts.enabled && !refreshedTts.loaded && !refreshedTts.loading) {
+          void warmupTtsInBackground(state, configDrawer, chat, refreshedTts);
+        }
+        syncHitRegions();
+      } catch (err) {
+        emitToMain({ type: "bubble-alert", title: "Switch Skin Failed", message: String(err) });
+      }
+    },
+    onSetSkinScale: async (skinId, scale, persist) => {
+      state.skinScales[skinId] = scale;
+      emitToMain({ type: "skin-scale", scale });
+      if (!persist) {
+        return;
+      }
+      try {
+        state.skinScales = await invoke<Record<string, number>>("save_skin_scale", {
+          skinId,
+          scale,
+        });
+        getConfigDrawer().setSkinScalesMap(state.skinScales);
+      } catch (err) {
+        emitToMain({
+          type: "bubble-alert",
+          title: "Save Skin Scale Failed",
+          message: String(err),
+        });
+      }
+    },
+    onSetClipboardWatch: async (enabled) => {
+      await invoke("set_clipboard_watch", { enabled });
+    },
+    onSetAutoPaste: async (enabled) => {
+      await invoke("set_auto_paste", { enabled });
+    },
+    onSetBubbleAutoHide: async (seconds) => {
+      const saved = await invoke<number>("save_bubble_auto_hide", { seconds });
+      emitToMain({ type: "bubble-auto-hide", seconds: saved });
+    },
+    onSetAllowWeb: async (allow) => {
+      await invoke("set_allow_web", { allow });
+    },
+    onGetMcpOverview: async () => invoke<McpOverview>("get_mcp_overview"),
+    onSaveMcpSettings: async (enabled, allowWeb, disabledServers, disabledTools) =>
+      invoke<McpOverview>("save_mcp_settings", {
+        enabled,
+        allowWeb,
+        disabledServers,
+        disabledTools,
+      }),
+    onAddMcpServer: async (name, command, args) =>
+      invoke<McpOverview>("add_mcp_server", { name, command, args }),
+    onRemoveMcpServer: async (name) => invoke<McpOverview>("remove_mcp_server", { name }),
+    onSaveLlmSettings: async (
+      provider,
+      baseUrl,
+      model,
+      apiKey,
+      activeBackend,
+      temperature,
+      topK,
+      topP,
+      maxTokens,
+      reasoningBudget,
+      thinkingEnabled,
+    ) => {
+      const updated = await invoke<LlmSettings>("save_llm_settings", {
+        request: {
+          provider,
+          baseUrl,
+          model,
+          apiKey,
+          activeBackend: activeBackend ?? null,
+          temperature: temperature ?? null,
+          topK: topK ?? null,
+          topP: topP ?? null,
+          maxTokens: maxTokens ?? null,
+          thinkingEnabled: thinkingEnabled ?? null,
+          reasoningBudget: reasoningBudget ?? null,
+        },
+      });
+      await chat.refreshStatus();
+      return updated;
+    },
+    onListRemoteModels: async (provider, baseUrl, apiKey, freeOnly, chatOnly) =>
+      invoke<RemoteModelInfo[]>("list_remote_models", {
+        provider,
+        baseUrl,
+        apiKey,
+        freeOnly,
+        chatOnly,
+      }),
+    onSelectOrDownloadModel: async (profileKey) => {
+      const updated = await invoke<LlmSettings>("select_or_download_model", { profileKey });
+      await chat.refreshStatus();
+      return updated;
+    },
+    onInstallBackend: async (backendName) => {
+      const updated = await invoke<LlmSettings>("install_llama_backend", { backendName });
+      await chat.refreshStatus();
+      return updated;
+    },
+    onListModelProfiles: async () => invoke<ModelProfileStatus[]>("list_model_profiles"),
+    onSaveTtsSettings: async (
+      enabled,
+      autoSpeak,
+      voice,
+      speed,
+      temperature,
+      samplerDecodeSteps,
+      noiseClamp,
+      eosThreshold,
+      expressiveEnabled,
+      dspProfile,
+      quant,
+      quantizeMimi,
+      randomizeSeed,
+    ) => {
+      const next = await invoke<TtsStatus>("save_tts_settings", {
+        request: {
+          enabled,
+          autoSpeak,
+          voice,
+          speed: speed ?? null,
+          temperature: temperature ?? null,
+          samplerDecodeSteps: samplerDecodeSteps ?? null,
+          noiseClamp: noiseClamp ?? null,
+          eosThreshold: eosThreshold ?? null,
+          expressiveEnabled: expressiveEnabled ?? null,
+          dspProfile: dspProfile ?? null,
+          quant: quant ?? null,
+          quantizeMimi: quantizeMimi ?? null,
+          randomizeSeed: randomizeSeed ?? null,
+        },
+      });
+      state.ttsAutoSpeak = next.auto_speak;
+      chat.setTtsStatus(next);
+      emitToMain({ type: "tts-auto-speak", enabled: next.auto_speak });
+      emitToMain({ type: "tts-status", status: next });
+      if (next.enabled && !next.loaded && !next.loading) {
+        void warmupTtsInBackground(state, getConfigDrawer(), chat, next);
+      }
+      return next;
+    },
+    onWarmupTts: async () => invoke<TtsStatus>("tts_warmup"),
+    onTestSpeak: (text, sourceId) => {
+      emitToMain({
+        type: "speak-text",
+        text,
+        ...(sourceId !== undefined ? { sourceId } : {}),
+      });
+      return Promise.resolve();
+    },
+    onQuickInspect: async () => {
+      const report = await invoke<LexicalReport>("inspect_text", {
+        text: "I recieve teh message.",
+      });
+      if (report.issues.length > 0 || report.dict_entry) {
+        emitToMain({ type: "quick-inspect", report });
+      }
+    },
+    onSaveThemeColor: async (settings, persist) => {
+      state.themeColor = settings;
+      themeController.apply(state.themeColor);
+      emitToMain({ type: "theme-color", themeColor: state.themeColor });
+      if (!persist) {
+        return;
+      }
+      try {
+        state.themeColor = await invoke<ThemeColorSettings>("save_theme_color", { settings });
+        themeController.apply(state.themeColor);
+        emitToMain({ type: "theme-color", themeColor: state.themeColor });
+      } catch (err) {
+        emitToMain({
+          type: "bubble-alert",
+          title: "Save Theme Color Failed",
+          message: String(err),
+        });
+      }
+    },
+    onSetStateFps: async (stateName, fps) => {
+      emitToMain({ type: "state-fps", map: { [stateName]: fps } });
+      try {
+        const savedMap = await invoke<Record<string, number>>("save_state_fps", {
+          stateName,
+          fps,
+        });
+        emitToMain({ type: "state-fps", map: savedMap });
+        getConfigDrawer().setStateFpsMap(savedMap);
+      } catch (err) {
+        emitToMain({
+          type: "bubble-alert",
+          title: "Save Action Speed Failed",
+          message: String(err),
+        });
+      }
+    },
+    onDemoState: (stateName, loops = 3) => {
+      emitToMain({ type: "animator-demo", state: stateName, loops });
+    },
+    onSaveRadioSettings: async (
+      enabled,
+      username,
+      password,
+      defaultStation,
+      autostart,
+      squelchOnSpeak,
+    ) => {
+      const updated = await invoke<RadioSettings>("save_radio_settings", {
+        enabled,
+        username,
+        password,
+        defaultStation,
+        autostart,
+        squelchOnSpeak,
+      });
+      emitToMain({ type: "radio-squelch", enabled: updated.squelch_on_speak ?? true });
+      try {
+        getConfigDrawer().setMcpOverview(await invoke<McpOverview>("get_mcp_overview"));
+      } catch (err) {
+        logIpcError("get_mcp_overview(after-radio-save)", err);
+      }
+      return updated;
+    },
+    onRelaunchRadio: async () => invoke<RadioSettings>("relaunch_radio_daemon"),
+    onStopRadio: async () => invoke<RadioSettings>("stop_radio_daemon"),
+    onSaveWeatherSettings: async (latitude, longitude, placeLabel, unit) =>
+      invoke<WeatherSettings>("save_weather_settings", {
+        latitude,
+        longitude,
+        placeLabel,
+        unit,
+      }),
+    onLookupWeatherLocation: async (query) =>
+      invoke<GeocodeCandidate[]>("lookup_weather_location", { query }),
+    onShowLogs: showMcpToolCallLogs,
+    onStopSidecar: async () => {
+      await invoke("sidecar_stop");
+      emitToMain({ type: "animator-state", state: "idle" });
+      await chat.refreshStatus();
+    },
+    onQuitApp: async () => invoke<void>("quit_app"),
+    onOpenBench: () => {
+      workbench.open("bench");
+      focusWorkbench();
+    },
+    onLayoutChange: syncHitRegions,
+  };
+}
 
-  const resizeObserver = new ResizeObserver(() => syncHitRegions());
-  resizeObserver.observe(workbenchEl);
-  bag.add(() => resizeObserver.disconnect());
-  bag.listen(window, "resize", () => workbench.anchorTo(mascotOrigin[0], mascotOrigin[1]));
-
+async function loadInitialPanelsState(ctx: {
+  state: PanelsState;
+  workbench: WorkbenchShell;
+  chat: ChatDrawer;
+  configDrawer: ConfigDrawer;
+  themeController: ThemeColorController;
+}): Promise<void> {
+  const { state, workbench, chat, configDrawer, themeController } = ctx;
   try {
     const [
       loadedScales,
@@ -748,14 +622,14 @@ async function bootstrapPanels(): Promise<void> {
       invoke<ThemeColorSettings>("get_theme_color"),
     ]);
 
-    skinScales = loadedScales;
-    configDrawer.setSkinScalesMap(skinScales);
-    applyLocalThemeCss(skin);
+    state.skinScales = loadedScales;
+    configDrawer.setSkinScalesMap(state.skinScales);
+    applyLocalThemeCss(state, configDrawer, skin);
     await configDrawer.refreshSkins();
     configDrawer.setActiveSkin(skin.manifest.id);
 
     if (savedPos) {
-      mascotOrigin = [savedPos.x, savedPos.y];
+      state.mascotOrigin = [savedPos.x, savedPos.y];
     }
     if (savedPanels.chat) {
       workbench.setPosition(savedPanels.chat.x, savedPanels.chat.y);
@@ -771,11 +645,11 @@ async function bootstrapPanels(): Promise<void> {
     }
     configDrawer.setLlmSettings(llmSettings);
     configDrawer.setModelProfiles(modelProfiles);
-    ttsAutoSpeak = ttsStatus.auto_speak;
+    state.ttsAutoSpeak = ttsStatus.auto_speak;
     configDrawer.setTtsStatus(ttsStatus);
     chat.setTtsStatus(ttsStatus);
     if (ttsStatus.enabled && !ttsStatus.loaded && !ttsStatus.loading) {
-      void warmupTtsInBackground(ttsStatus);
+      void warmupTtsInBackground(state, configDrawer, chat, ttsStatus);
     }
     if (radioCfg) {
       configDrawer.setRadioSettings(radioCfg);
@@ -786,36 +660,68 @@ async function bootstrapPanels(): Promise<void> {
     if (weatherCfg) {
       configDrawer.setWeatherSettings(weatherCfg);
     }
-    themeColor = loadedThemeColor;
-    configDrawer.setThemeColor(themeColor);
-    themeController.apply(themeColor);
+    state.themeColor = loadedThemeColor;
+    configDrawer.setThemeColor(state.themeColor);
+    themeController.apply(state.themeColor);
     await chat.refreshStatus();
   } catch (err) {
     emitToMain({ type: "bubble-alert", title: "Panels Init Failed", message: String(err) });
   }
+}
+
+async function subscribePanelsEvents(ctx: {
+  bag: DisposableBag;
+  overlayRoot: HTMLElement | null;
+  state: PanelsState;
+  workbench: WorkbenchShell;
+  chat: ChatDrawer;
+  configDrawer: ConfigDrawer;
+  ensureTabMounted: (tab: WorkbenchTab) => Promise<void>;
+  syncHitRegions: () => void;
+}): Promise<void> {
+  const {
+    bag,
+    overlayRoot,
+    state,
+    workbench,
+    chat,
+    configDrawer,
+    ensureTabMounted,
+    syncHitRegions,
+  } = ctx;
+
+  const toggleChatWorkbench = async (): Promise<void> => {
+    state.mascotHidden = false;
+    workbench.toggle("chat");
+    workbench.anchorTo(state.mascotOrigin[0], state.mascotOrigin[1]);
+    if (workbench.isVisible()) {
+      chat.focusInput();
+      await chat.refreshStatus();
+      focusWorkbench();
+    }
+  };
 
   const handleMainEvent = async (msg: MainEvent): Promise<void> => {
-    if (msg.type === "speak-state") {
-      chat.setActiveSpeakId(msg.id);
-      configDrawer.setActiveSpeakId(msg.id);
-    } else if (msg.type === "tts-status") {
-      ttsAutoSpeak = msg.status.auto_speak;
-      configDrawer.setTtsStatus(msg.status);
-      chat.setTtsStatus(msg.status);
-    } else if (msg.type === "mascot-origin") {
-      mascotOrigin = [msg.x, msg.y];
-      workbench.anchorTo(mascotOrigin[0], mascotOrigin[1]);
-    } else if (msg.type === "mascot-toggle-chat") {
-      mascotHidden = false;
-      workbench.toggle("chat");
-      workbench.anchorTo(mascotOrigin[0], mascotOrigin[1]);
-      if (workbench.isVisible()) {
-        chat.focusInput();
-        await chat.refreshStatus();
-        focusWorkbench();
-      }
-    } else if (msg.type === "radio-squelch") {
-      chat.setRadioSquelched(msg.squelched);
+    switch (msg.type) {
+      case "speak-state":
+        chat.setActiveSpeakId(msg.id);
+        configDrawer.setActiveSpeakId(msg.id);
+        break;
+      case "tts-status":
+        state.ttsAutoSpeak = msg.status.auto_speak;
+        configDrawer.setTtsStatus(msg.status);
+        chat.setTtsStatus(msg.status);
+        break;
+      case "mascot-origin":
+        state.mascotOrigin = [msg.x, msg.y];
+        workbench.anchorTo(state.mascotOrigin[0], state.mascotOrigin[1]);
+        break;
+      case "mascot-toggle-chat":
+        await toggleChatWorkbench();
+        break;
+      case "radio-squelch":
+        chat.setRadioSquelched(msg.squelched);
+        break;
     }
   };
 
@@ -824,32 +730,18 @@ async function bootstrapPanels(): Promise<void> {
       fireAndLog(handleMainEvent(ev.payload), "main-event");
     }),
   );
-
   bag.add(
     await listen<void>("gremlin://toggle-chat", () => {
-      fireAndLog(
-        (async () => {
-          mascotHidden = false;
-          workbench.toggle("chat");
-          workbench.anchorTo(mascotOrigin[0], mascotOrigin[1]);
-          if (workbench.isVisible()) {
-            chat.focusInput();
-            await chat.refreshStatus();
-            focusWorkbench();
-          }
-        })(),
-        "toggle-chat",
-      );
+      fireAndLog(toggleChatWorkbench(), "toggle-chat");
     }),
   );
-
   bag.add(
     await listen<void>("gremlin://open-settings", () => {
       fireAndLog(
         (async () => {
-          mascotHidden = false;
+          state.mascotHidden = false;
           workbench.open("settings");
-          workbench.anchorTo(mascotOrigin[0], mascotOrigin[1]);
+          workbench.anchorTo(state.mascotOrigin[0], state.mascotOrigin[1]);
           await configDrawer.refreshSkins();
           focusWorkbench();
         })(),
@@ -857,57 +749,47 @@ async function bootstrapPanels(): Promise<void> {
       );
     }),
   );
-
   bag.add(
     await listen<void>("gremlin://open-about", () => {
-      mascotHidden = false;
+      state.mascotHidden = false;
       workbench.open("settings");
-      workbench.anchorTo(mascotOrigin[0], mascotOrigin[1]);
+      workbench.anchorTo(state.mascotOrigin[0], state.mascotOrigin[1]);
       configDrawer.showAbout();
       focusWorkbench();
     }),
   );
-
   bag.add(
-    await listen<boolean>("gremlin://clipboard-watch-changed", (ev) => {
-      configDrawer.setClipboardWatch(ev.payload);
-    }),
+    await listen<boolean>("gremlin://clipboard-watch-changed", (ev) =>
+      configDrawer.setClipboardWatch(ev.payload),
+    ),
   );
-
   bag.add(
-    await listen<boolean>("gremlin://auto-paste-changed", (ev) => {
-      configDrawer.setAutoPaste(ev.payload);
-    }),
+    await listen<boolean>("gremlin://auto-paste-changed", (ev) =>
+      configDrawer.setAutoPaste(ev.payload),
+    ),
   );
-
   bag.add(
-    await listen<number>("gremlin://bubble-auto-hide-changed", (ev) => {
-      configDrawer.setBubbleAutoHide(ev.payload);
-    }),
+    await listen<number>("gremlin://bubble-auto-hide-changed", (ev) =>
+      configDrawer.setBubbleAutoHide(ev.payload),
+    ),
   );
-
   bag.add(
-    await listen<ModelDownloadProgress>("gremlin://model-download-progress", (ev) => {
-      configDrawer.updateDownloadProgress(ev.payload);
-    }),
+    await listen<ModelDownloadProgress>("gremlin://model-download-progress", (ev) =>
+      configDrawer.updateDownloadProgress(ev.payload),
+    ),
   );
-
   bag.add(
-    await listen<TtsDownloadProgress>("gremlin://tts-download-progress", (ev) => {
-      configDrawer.updateTtsDownloadProgress(ev.payload);
-    }),
+    await listen<TtsDownloadProgress>("gremlin://tts-download-progress", (ev) =>
+      configDrawer.updateTtsDownloadProgress(ev.payload),
+    ),
   );
-
   bag.add(
-    await listen<RadioPlayerState>("gremlin://radio-state", (ev) => {
-      chat.setRadioState(ev.payload);
-    }),
+    await listen<RadioPlayerState>("gremlin://radio-state", (ev) => chat.setRadioState(ev.payload)),
   );
-
   bag.add(
-    await listen<ExternalBadge[]>("gremlin://badges-updated", (ev) => {
-      chat.setExternalBadges(ev.payload);
-    }),
+    await listen<ExternalBadge[]>("gremlin://badges-updated", (ev) =>
+      chat.setExternalBadges(ev.payload),
+    ),
   );
   void invoke<ExternalBadge[]>("get_external_badges")
     .then((badges) => chat.setExternalBadges(badges))
@@ -917,10 +799,10 @@ async function bootstrapPanels(): Promise<void> {
     await listen<ProofreadLaunchPayload | null>("proofread:open-docked", (ev) => {
       fireAndLog(
         (async () => {
-          mascotHidden = false;
-          const wasMounted = proofreadMounted;
+          state.mascotHidden = false;
+          const wasMounted = state.proofreadMounted;
           workbench.open("proofread");
-          workbench.anchorTo(mascotOrigin[0], mascotOrigin[1]);
+          workbench.anchorTo(state.mascotOrigin[0], state.mascotOrigin[1]);
           await ensureTabMounted("proofread");
           if (wasMounted && ev.payload !== null) {
             await emit("proofread:launch", ev.payload);
@@ -932,16 +814,203 @@ async function bootstrapPanels(): Promise<void> {
       );
     }),
   );
-
   bag.add(
     await listen<void>("gremlin://toggle-hide", () => {
-      mascotHidden = !mascotHidden;
-      if (overlayRoot) {
-        overlayRoot.classList.toggle("hidden", mascotHidden);
-      }
+      state.mascotHidden = !state.mascotHidden;
+      overlayRoot?.classList.toggle("hidden", state.mascotHidden);
       syncHitRegions();
     }),
   );
+}
+
+async function bootstrapPanels(): Promise<void> {
+  const overlayRoot = document.getElementById("overlay-root");
+  const workbenchEl = document.getElementById("workbench-root");
+  if (!workbenchEl) {
+    return;
+  }
+
+  const state: PanelsState = {
+    mascotHidden: false,
+    mascotOrigin: [Math.round(window.innerWidth / 2), window.innerHeight - 16],
+    activeSystemPrompt: "",
+    skinScales: {},
+    ttsAutoSpeak: false,
+    ttsWarming: false,
+    themeColor: createDefaultThemeColorSettings(),
+    themeStyleEl: null,
+    proofreadMounted: false,
+    benchMounted: false,
+  };
+
+  const proofreadWidget = new ProofreadWidget();
+  const benchWidget = new BenchWidget();
+  let resizeHandle: { dispose: () => void; isResizing: () => boolean } | null = null;
+
+  const syncHitRegions = createPanelsHitSync({
+    workbenchEl,
+    state,
+    getExtraHitRects: () => configDrawer.getExtraHitRects(),
+    isDragging: () => workbench.isDragging() || resizeHandle?.isResizing() === true,
+  });
+
+  const ensureTabMounted = async (tab: WorkbenchTab): Promise<void> => {
+    if (tab === "proofread") {
+      if (!state.proofreadMounted) {
+        state.proofreadMounted = true;
+        await mountLazyWidget(proofreadWidget, workbench.getPane("proofread"), () =>
+          workbench.setActiveTab("chat"),
+        );
+      } else {
+        await proofreadWidget.refreshConfig();
+      }
+    } else if (tab === "bench" && !state.benchMounted) {
+      state.benchMounted = true;
+      await mountLazyWidget(benchWidget, workbench.getPane("bench"), () =>
+        workbench.setActiveTab("chat"),
+      );
+    } else if (tab === "settings") {
+      await configDrawer.refreshSkins();
+    } else if (tab === "chat") {
+      chat.focusInput();
+      await chat.refreshStatus();
+    }
+  };
+
+  const workbench = new WorkbenchShell(workbenchEl, {
+    onLayoutChange: syncHitRegions,
+    onPositionCommit: (x, y) => {
+      void invoke("save_panel_position", { panelId: "chat", x, y }).catch((err) =>
+        logIpcError("save_panel_position(workbench)", err),
+      );
+    },
+    onTabChange: (tab) => {
+      if (tab !== "settings") {
+        configDrawer.onTabDeactivated();
+      }
+      fireAndLog(ensureTabMounted(tab), `mount-tab(${tab})`);
+    },
+    onRadioToggle: () => chat.toggleRadioPlayback(),
+    onOpenRadioSettings: () => {
+      workbench.open("settings");
+      configDrawer.openCategory("connections");
+    },
+    onToggleAbout: () => configDrawer.toggleAbout(),
+    onQuitApp: () => fireAndLog(invoke<void>("quit_app"), "quit_app"),
+  });
+
+  const themeController = new ThemeColorController({
+    shouldSkipTick: () =>
+      state.mascotHidden || !workbench.isVisible() || configDrawer.isScrollingActive(),
+    onLiveHue: (hue) => configDrawer.syncLiveHue(hue),
+  });
+
+  const chat = new ChatDrawer(workbench.getPane("chat"), {
+    onSend: async (message) => {
+      emitToMain({ type: "animator-state", state: "thinking" });
+      try {
+        const reply = await invoke<ChatReply>("chat_send", {
+          prompt: message,
+          systemPrompt: state.activeSystemPrompt,
+        });
+        emitToMain({
+          type: "animator-state",
+          state: reply.used_mcp_tools ? "casting" : "smug",
+          nextState: "idle",
+        });
+        return reply;
+      } catch (err) {
+        emitToMain({ type: "animator-state", state: "idle" });
+        throw err;
+      }
+    },
+    onRefreshStatus: async () => invoke<SidecarStatus>("sidecar_status"),
+    onToggleConfig: () => {
+      workbench.open("settings");
+      return Promise.resolve();
+    },
+    onQuitApp: async () => invoke<void>("quit_app"),
+    onRadioControl: async (action, value) =>
+      invoke<void>("radio_control", { action, value: value ?? null }),
+    onOpenRadioSettings: () => {
+      workbench.open("settings");
+      configDrawer.openCategory("connections");
+    },
+    onToggleContext: async (enabled) => invoke<void>("set_chat_context", { enabled }),
+    onClearHistory: async () => invoke<void>("clear_chat_history"),
+    onDeleteMessage: async (role, text) => invoke<void>("delete_chat_message", { role, text }),
+    onSpeak: (text, sourceId) => {
+      emitToMain({
+        type: "speak-text",
+        text,
+        ...(sourceId !== undefined ? { sourceId } : {}),
+      });
+      return Promise.resolve();
+    },
+    onStopSpeak: () => emitToMain({ type: "stop-speak" }),
+    shouldAutoSpeak: () => state.ttsAutoSpeak,
+    onLayoutChange: syncHitRegions,
+    onStatusUpdate: (summary) => workbench.setStatusSummary(summary),
+    onWeatherChipUpdate: (chip) => workbench.setWeatherChip(chip),
+    onRadioSummaryUpdate: (active, playing, trackLabel) =>
+      workbench.setRadioState(active, playing, trackLabel),
+  });
+
+  workbench.mountRadioDeck(chat.getRadioDeckEl());
+  workbench.mountWeatherHood(
+    chat.getWeatherHoodEl(),
+    () => chat.showWeatherHood(),
+    () => chat.scheduleHideWeatherHood(),
+  );
+
+  const configDrawer: ConfigDrawer = new ConfigDrawer(
+    workbench.getPane("settings"),
+    createConfigDrawerHandlers({
+      state,
+      workbench,
+      chat,
+      themeController,
+      getConfigDrawer: () => configDrawer,
+      syncHitRegions,
+    }),
+    (version) => workbench.setVersion(version),
+  );
+  workbench.mountAboutOverlay(configDrawer.getAboutOverlayEl());
+
+  resizeHandle = wireWorkbenchResize(workbenchEl, workbench, syncHitRegions);
+
+  const bag = new DisposableBag();
+  bag.add(() => resizeHandle?.dispose());
+  bag.add(() => workbench.dispose());
+  bag.add(() => chat.dispose());
+  bag.add(() => configDrawer.dispose());
+  bag.add(() => {
+    void proofreadWidget.dispose();
+    void benchWidget.dispose();
+  });
+  bag.add(() => themeController.dispose());
+  const observer = new MutationObserver(syncHitRegions);
+  observer.observe(workbenchEl, { attributes: true, attributeFilter: ["class"] });
+  bag.add(() => observer.disconnect());
+  const resizeObserver = new ResizeObserver(syncHitRegions);
+  resizeObserver.observe(workbenchEl);
+  bag.add(() => resizeObserver.disconnect());
+  bag.listen(window, "resize", () =>
+    workbench.anchorTo(state.mascotOrigin[0], state.mascotOrigin[1]),
+  );
+  window.addEventListener("beforeunload", () => bag.dispose(), { once: true });
+
+  await loadInitialPanelsState({ state, workbench, chat, configDrawer, themeController });
+  await subscribePanelsEvents({
+    bag,
+    overlayRoot,
+    state,
+    workbench,
+    chat,
+    configDrawer,
+    ensureTabMounted,
+    syncHitRegions,
+  });
 }
 
 fireAndLog(bootstrapPanels(), "bootstrapPanels");

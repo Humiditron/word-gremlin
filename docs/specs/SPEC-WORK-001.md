@@ -26,7 +26,7 @@ This specification defines the canonical directory topology, strict directory ow
 
 ## 1. Plain-Language Summary & Scope
 
-`work/` is a gitignored local production workspace split into **five** top-level directories: `src_splash/` (splash art), `src_skin/<id>/` (flat, GIMP-free video-to-skin authoring roots), `staged/<id>/` (clean, undithered pack-ready masters), `ab_tests/<id>/` (disposable QA, edits, proofs, and onion-skin alignment checks), and `archive/` (cold backups of retired workspaces). Packed runtime `.wgs` archives write directly to `assets/skins/<id>.wgs`, never into `work/`. Keeping `work/staged/<id>/sprites/` strictly undithered lets `build_skins.py` and `pack_wgs.py --preset` normalize, Bayer-dither in an OS temp folder, and pack `.wgs` with zero leftover directories.
+`work/` is a gitignored local production workspace split into **five** top-level directories: `src_splash/` (splash art), `src_skin/<id>/` (flat video-to-skin authoring roots), `staged/<id>/` (clean, undithered pack-ready masters), `ab_tests/<id>/` (disposable QA, edits, proofs, and onion-skin alignment checks), and `archive/` (cold backups of retired workspaces). Packed runtime `.wgs` archives write directly to `assets/skins/<id>.wgs`, never into `work/`. Keeping `work/staged/<id>/sprites/` strictly undithered lets `build_skins.py` and `pack_wgs.py --preset` normalize, Bayer-dither in an OS temp folder, and pack `.wgs` with zero leftover directories.
 
 **Scope:**
 - **In Scope:** Canonical `work/` directory tree, flat `src_skin/<id>/` layout, Agnes B&W alpha backbone, Per-State Frame-1 ECC auto-alignment, and the 3-script master pipeline (`build_skins.py`, `pack_ci_assets.py` + `upload_ci_assets.ps1`, `package_release.py`).
@@ -78,7 +78,7 @@ work/                                          # [GITIGNORED] Local production w
 ├── README.md                                  # Quick operator index
 ├── archive/                                   # Cold backups of retired workspaces (e.g. src_skin_legacy_*.zip)
 ├── src_splash/                                # Splash screen authoring
-│   ├── source/                                # Editable GIMP masters (*.xcf)
+│   ├── source/                                # Editable splash masters
 │   ├── masters/                               # Raw/generated high-res splash masters
 │   └── exports/                               # Final splash candidates (promoted to assets/splash.png)
 ├── src_skin/<skin_id>/                        # Flat video-to-skin authoring root (Stages 0–3)
@@ -179,7 +179,7 @@ release/                                       # [GITIGNORED] CI asset bundles &
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `ENV_FILE` | `work/.env` | Designer | Permanent | `GEMINI_API_KEY`, `AGNES_API_KEY` | Committed secrets |
 | `ARCHIVE_ROOT` | `work/archive/` | Archival backup | Cold backup | Timestamped legacy workspace `.zip` archives | Live build outputs |
-| `SPLASH_ROOT` | `work/src_splash/{source,masters,exports}/` | Designer (GIMP 3) | Permanent | `.xcf`, raw PNG/JPEG, `splash*.png` | Skin assets |
+| `SPLASH_ROOT` | `work/src_splash/{source,masters,exports}/` | Designer | Permanent | Raw PNG/JPEG, `splash*.png` | Skin assets |
 | `SKIN_REF` | `work/src_skin/<id>/reference/` | Designer | Permanent | `>= 1` reference image | Generated outputs |
 | `SKIN_MASTERS` | `work/src_skin/<id>/masters/` | `gemini_master.py` | Permanent | `master_white.png`, `master_green.png`, `master_meta.json` | Frame sequences |
 | `SKIN_VIDEOS` | `work/src_skin/<id>/videos/` | `gemini_video_state.py` | Permanent | `<= 8` MP4 clips (`720 x 1280 px`, `24 fps`) + meta | Edits or proofs |

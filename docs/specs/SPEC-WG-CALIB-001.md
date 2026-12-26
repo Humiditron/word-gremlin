@@ -10,7 +10,7 @@
 
 ## Preface
 
-This specification defines the exact data contract, Stage 2 exclusion rules, prompt serialization format, stratification quotas, and validation invariants for synthesizing calibration datasets targeting **SafeDecide-140M (`safedecide-140m`)** at **Stage 1.5 Smart Rank** inside Word Gremlin (`v1.0.0`). Every constant, predicate, and prompt template is derived directly from live Rust sources (`crates/gremlin-app/src/proofread/gate.rs`, `decision.rs`, and `lexical.rs`) so calibration data matches production inference bit-for-bit.
+This specification defines the exact data contract, Stage 2 exclusion rules, prompt serialization format, stratification quotas, and validation invariants for synthesizing calibration datasets targeting **SafeDecide-140M (`safedecide-140m`)** at **Stage 1.5 Smart Rank** inside Word Gremlin (`v1.0.0`). Every constant, predicate, and prompt template is derived directly from live Rust sources (`crates/gremlin-app/src/proofread/gate.rs`, `ranker.rs`, and `lexical.rs`) so calibration data matches production inference bit-for-bit.
 
 ## Revision History
 
@@ -27,7 +27,7 @@ Word Gremlin's proofreading pipeline resolves routine, unambiguous single-charac
 This specification defines the JSONL schema, admission predicates, and class quotas required to synthesize a realistic calibration corpus strictly representing **Stage 1.5-admitted items**. Calibrating temperature (`T_choice`) and Stage 4 log-space fusion hyperparameters (`alpha`, `beta`, `gamma_oov`, `gamma_in_vocab`, `tau_auto`, `tau_suggest`) on this filtered distribution prevents overconfidence caused by easy fast-exit typos that `safedecide-140m` never sees at runtime.
 
 **Operational Boundary:**
-- **In Scope:** Stage 1.5 selection-pill reranking (`DecisionKind::Choice`) for spelling and multi-alternative `harper-core` issues across both Proofread Review and clipboard Hot-Fix, including `"keep_original"` negative/abstention examples.
+- **In Scope:** Stage 1.5 selection-pill reranking (`RankerKind::Choice`) for spelling and multi-alternative `harper-core` issues across both Proofread Review and clipboard Hot-Fix, including `"keep_original"` negative/abstention examples.
 - **Out of Scope:** Stage 2 fast-exit typos, single-candidate slates (`len(alternatives) <= 1`), `MIXED` paragraph code-vs-prose tie-breaking, and Pass 2 LLM deep-pass JSON generation.
 
 ---
@@ -36,7 +36,7 @@ This specification defines the JSONL schema, admission predicates, and class quo
 
 - **Core Constraints:**
   - **Strict Stage 2 Mirroring:** Every synthetic record `MUST` fail the Stage 2 Early-Exit Margin Gate (`fast_exit == False`) and carry `2 <= len(alternatives) <= 5` distinct replacement candidates. Any record that would trigger `clear_oov_margin` or `singleton_oov_core_match` `MUST` be rejected prior to writing.
-  - **Exact Production Prompt Parity:** Option text, `"keep_original"` synthesis, sentence windowing (`<= 480 B` per side), and `short_gloss` formatting `MUST` match `crates/gremlin-app/src/proofread/decision.rs` (`build_pill_rerank_request` and `format_cross_encoder_input`) verbatim.
+  - **Exact Production Prompt Parity:** Option text, `"keep_original"` synthesis, sentence windowing (`<= 480 B` per side), and `short_gloss` formatting `MUST` match `crates/gremlin-app/src/proofread/ranker.rs` (`build_pill_rerank_request` and `format_cross_encoder_input`) verbatim.
   - **Permutation Invariance:** Because `safedecide-140m` scores each `(state, question, option)` triple independently (`0%` option-order flip), candidate ordering in `alternatives` `MUST` reflect realistic Stage 1 descending `stat_score` order (`w_1` highest statistical score, not necessarily the gold answer).
   - **Conservatism Grounding:** At least `22%` of the corpus `MUST` have `"keep_original"` as the gold target (`gold_option_id == "keep_original"`) so calibration of `gamma_oov` and `gamma_in_vocab` penalizes lateral synonym swaps and protects valid jargon, proper nouns, and technical identifiers.
 - **Assumptions:**
@@ -277,7 +277,7 @@ Recommended initial corpus size is `N = 6,000` admitted records (`4,200` train /
 | Early-Exit Margin (`EARLY_EXIT_MIN_MARGIN`) | `1.15` | `1.15` (score units, exact) | Mismatch with `gate.rs`; leaks quick-break data into Stage 1.5 |
 | Max Ranked Alternatives (`MAX_RANKED_ALTS`) | `5` | `2 to 5` (candidates) | Truncated candidates or dropped singleton slates |
 | Total Option Slate Size (`K_options`) | `4` | `2 to 6` (options incl. Keep) | Latency blowup (`O(K)` ONNX passes) or invalid `< 2` request |
-| Sentence Context Half-Window (`MAX_SENTENCE_SIDE_BYTES`) | `480` | `1 to 480 B` per side | Byte-window truncation divergence from `decision.rs` |
+| Sentence Context Half-Window (`MAX_SENTENCE_SIDE_BYTES`) | `480` | `1 to 480 B` per side | Byte-window truncation divergence from `ranker.rs` |
 | Cross-Encoder Sequence Cap (`CROSS_ENCODER_MAX_TOKENS`) | `512` | `16 to 512 tokens` | Silent right-truncation of `Option:` glosses |
 | Short Gloss Length (`L_gloss`) | `64` | `0 to 120 chars` | Pushes `Option:` payload past `512`-token cap |
 | Initial Temperature (`SAFEDECIDE_TEMP_CHOICE`) | `1.1134612` | `0.50 to 2.50` (dimensionless) | Overconfident (`T` too low) or flat (`T` too high) posteriors |
@@ -285,7 +285,7 @@ Recommended initial corpus size is `N = 6,000` admitted records (`4,200` train /
 | Fusion AI Weight (`beta`) | `1.00` | `0.25 to 2.00` (dimensionless) | Overwhelms or starves neural log-probability |
 | OOV Conservatism Penalty (`gamma_oov`) | `0.15` | `0.00 to 0.50` (nats) | Overwrites valid neologisms/acronyms or blocks real typos |
 | In-Vocab Conservatism Penalty (`gamma_in_vocab`) | `0.45` | `0.15 to 1.50` (nats) | Performs lateral synonym swaps on clean prose |
-| Keep-Original OOV Stat Prior (`KEEP_ORIG_OOV_STAT`) | `-1.25` | `-1.25` (exact in `decision.rs`) | Diverges from live `fuse_candidate_scores` math |
+| Keep-Original OOV Stat Prior (`KEEP_ORIG_OOV_STAT`) | `-1.25` | `-1.25` (exact in `ranker.rs`) | Diverges from live `fuse_candidate_scores` math |
 | Auto-Correct Threshold (`tau_auto`) | `0.70` | `0.55 to 0.95` (probability) | Unwanted auto-edits on ambiguous slates |
 | Suggest Threshold (`tau_suggest`) | `0.35` | `0.15 to 0.65` (probability) | Suppresses helpful suggestions or spams weak ones |
 | Calibration Corpus Size (`N_total`) | `6,000` | `2,000 to 25,000 records` | Underfitting `gamma`/`tau` (< 2k) or diminishing returns |
@@ -296,7 +296,7 @@ Recommended initial corpus size is `N = 6,000` admitted records (`4,200` train /
 
 ## 6. Annotated Reference Implementation
 
-The runnable Python 3.14 reference below mirrors `gate.rs` and `decision.rs` verbatim. Any data-generation agent `MUST` validate every synthesized JSONL record through `validate_calibration_record()` before committing it to a shard.
+The runnable Python 3.14 reference below mirrors `gate.rs` and `ranker.rs` verbatim. Any data-generation agent `MUST` validate every synthesized JSONL record through `validate_calibration_record()` before committing it to a shard.
 
 ```python
 """Reference Stage 2 gate mirror, prompt serializer, and JSONL validator for SPEC-WG-CALIB-001."""
@@ -437,7 +437,7 @@ def format_safedecide_prompts(
     candidates: list[CandidateFeature],
     original_gloss: str | None = None,
 ) -> list[tuple[str, str, str]]:
-    """Return [(option_id, label, exact_cross_encoder_prompt), ...] matching decision.rs."""
+    """Return [(option_id, label, exact_cross_encoder_prompt), ...] matching ranker.rs."""
     raw = sentence.encode("utf-8")
     trimmed_sentence = sentence.strip()
     question = (
@@ -550,7 +550,7 @@ def validate_calibration_record(record: dict[str, object]) -> None:
 
 - **Design Invariants (By Construction):**
   - **Zero Quick-Break Contamination:** `validate_calibration_record()` enforces `evaluate_early_exit(...).fast_exit == False` and `len(candidates) >= 2`.
-  - **Bit-Exact Prompt Serialization:** `format_safedecide_prompts()` matches `build_pill_rerank_request()` + `format_cross_encoder_input()` in `decision.rs` (em-dash `—` U+2014 separator, `|` gloss delimiter, verbatim `Question:` string).
+  - **Bit-Exact Prompt Serialization:** `format_safedecide_prompts()` matches `build_pill_rerank_request()` + `format_cross_encoder_input()` in `ranker.rs` (em-dash `—` U+2014 separator, `|` gloss delimiter, verbatim `Question:` string).
   - **Leak-Free Splits:** Template families and target confusion pairs (e.g., all `colleague`/`collage`/`college` items, or disjoint sentence templates) are grouped by split hash so validation ECE reflects true out-of-sample generalization.
 - **Behavior Near Rated Limits (Derating Zone):**
   - **Long Sentences (`> 380 tokens` with gloss):** `encode_truncated()` silently truncates past `512` tokens, which can clip the `Option:` gloss at the tail of the prompt. Synthetic sentences `SHOULD` stay within `12 to 45 words` (`<= 300 B`) so the full `Option:` line always fits inside `512` tokens.
@@ -560,7 +560,7 @@ def validate_calibration_record(record: dict[str, object]) -> None:
   - **Artificial Margin Separation:** If synthetic `stat_score` values are fabricated as round numbers (`-1.0, -2.0`), `alpha` calibration will not transfer to real `lexical.rs` scores. Mitigation: run generated `(original, sentence)` pairs through Word Gremlin's real `LexicalEngine` (or the exact Stage 4.1 cost equation) to populate `stat_score` and `candidates`.
   - **Over-Clean Synthetic Prose:** Real clipboard/proofread captures contain contractions, markdown punctuation, parentheses, quotes, and technical terms. Include at least `25%` informal/technical prose registers.
 - **Known Edge Cases & Trade-Offs:**
-  - **INT8 Quantization Shift:** `safedecide-140m` ships as INT8 (`model_quantized.onnx`), whose raw logits shift slightly relative to FP32. All calibration forward passes `MUST` execute against the exact shipped INT8 `assets/decision_models/safedecide-140m/model.onnx` via ONNX Runtime (`ort`), not an FP32 PyTorch checkpoint.
+  - **INT8 Quantization Shift:** `safedecide-140m` ships as INT8 (`model_quantized.onnx`), whose raw logits shift slightly relative to FP32. All calibration forward passes `MUST` execute against the exact shipped INT8 `assets/ranker_models/safedecide-140m/model.onnx` via ONNX Runtime (`ort`), not an FP32 PyTorch checkpoint.
   - **Exact Achievable ECE & Top-1 Ceiling:** Marked `TBD` until the first `N = 6,000` calibration sweep completes on `safedecide-140m` INT8.
 
 ---
@@ -578,7 +578,7 @@ def validate_calibration_record(record: dict[str, object]) -> None:
 | `S_stat(w)` | Stage 1 statistical score (`-cost(w)`) | score units |
 | `Delta` | Statistical margin `S_stat(w_1) - S_stat(w_2)` | score units |
 | `P_AI(w)` | Temperature-calibrated SafeDecide-140M softmax probability | probability `[0, 1]` |
-| `T_choice` | Scalar softmax temperature for `DecisionKind::Choice` | dimensionless |
+| `T_choice` | Scalar softmax temperature for `RankerKind::Choice` | dimensionless |
 | `alpha`, `beta` | Stage 4 log-space fusion weights on `S_stat_centered` and `ln(P_AI)` | dimensionless |
 | `gamma_oov`, `gamma_in_vocab` | Stage 4 conservatism penalties when `w != x` | nats |
 | `tau_auto`, `tau_suggest` | Stage 4 posterior thresholds for `AutoCorrect` and `Suggest` | probability `[0, 1]` |
@@ -588,5 +588,5 @@ def validate_calibration_record(record: dict[str, object]) -> None:
 - `SPEC-META-001` — Formal Specification Blueprint (`user:docs-technical-spec`)
 - `SPEC-WG-PROOF-001` — Word Gremlin Proofread Review & Tier 1.5 Smart Ranking Specification (`docs/specs/SPEC-WG-PROOF-001.md`)
 - `crates/gremlin-app/src/proofread/gate.rs` — Authoritative Stage 2 Early-Exit Margin Gate
-- `crates/gremlin-app/src/proofread/decision.rs` — Authoritative `CrossEncoderAdapter`, prompt formatter, and Stage 4 `fuse_candidate_scores()`
+- `crates/gremlin-app/src/proofread/ranker.rs` — Authoritative `CrossEncoderAdapter`, prompt formatter, and Stage 4 `fuse_candidate_scores()`
 - `crates/gremlin-app/src/lexical.rs` — Authoritative Stage 1 `CandidateFeatures` and `score_candidate()` cost function

@@ -167,12 +167,12 @@ def test_stage_ci_assets_creates_archives_and_checksums(tmp_path: Path) -> None:
         assert zf.namelist() == ["gremlin.wgs"]
 
 
-def test_stage_ci_assets_includes_decision_models_and_onnx_dll(tmp_path: Path) -> None:
-    """Verify stage_ci_assets bundles decision-<id>.zip inside zero-compression decision_models.zip."""
+def test_stage_ci_assets_includes_ranker_models_and_onnx_dll(tmp_path: Path) -> None:
+    """Verify stage_ci_assets bundles ranker-<id>.zip inside zero-compression ranker_models.zip."""
     assets_dir = tmp_path / "assets"
     tts_dir = assets_dir / "pocket_tts"
     skins_dir = assets_dir / "skins"
-    decision_dir = assets_dir / "decision_models"
+    ranker_dir = assets_dir / "ranker_models"
     out_dir = tmp_path / "out"
 
     assets_dir.mkdir()
@@ -193,9 +193,9 @@ def test_stage_ci_assets_includes_decision_models_and_onnx_dll(tmp_path: Path) -
         for _quant_arg, filename in pack_ci_assets.GGUF_QUANT_TARGETS:
             (ckpt_dir / filename).write_bytes(b"GGUF\x03\x00\x00\x00")
 
-    mlm_dir = decision_dir / "distilbert-mlm-int8"
+    mlm_dir = ranker_dir / "distilbert-mlm-int8"
     mlm_dir.mkdir(parents=True)
-    (decision_dir / "onnxruntime.dll").write_bytes(b"MZ" + b"\x00" * 128)
+    (ranker_dir / "onnxruntime.dll").write_bytes(b"MZ" + b"\x00" * 128)
     (mlm_dir / "model.onnx").write_bytes(b"\x08\x03" * 64)
     (mlm_dir / "tokenizer.json").write_text('{"version":"1.0"}', encoding="utf-8")
     (mlm_dir / "ignored.tmp").write_bytes(b"skip-me")
@@ -204,27 +204,27 @@ def test_stage_ci_assets_includes_decision_models_and_onnx_dll(tmp_path: Path) -
     names = [name for name, _digest, _size in rows]
     assert "onnxruntime.dll" not in names
     assert "onnxruntime-win-x64.dll" not in names
-    assert pack_ci_assets.DECISION_MODELS_CHUNK_ZIP in names
+    assert pack_ci_assets.RANKER_MODELS_CHUNK_ZIP in names
 
-    with zipfile.ZipFile(out_dir / pack_ci_assets.DECISION_MODELS_CHUNK_ZIP) as outer:
-        assert outer.namelist() == ["decision-distilbert-mlm-int8.zip"]
+    with zipfile.ZipFile(out_dir / pack_ci_assets.RANKER_MODELS_CHUNK_ZIP) as outer:
+        assert outer.namelist() == ["ranker-distilbert-mlm-int8.zip"]
         assert all(
             info.compress_type == zipfile.ZIP_STORED for info in outer.infolist()
         )
         import io
 
         with zipfile.ZipFile(
-            io.BytesIO(outer.read("decision-distilbert-mlm-int8.zip"))
+            io.BytesIO(outer.read("ranker-distilbert-mlm-int8.zip"))
         ) as inner:
             assert sorted(inner.namelist()) == ["model.onnx", "tokenizer.json"]
 
 
-def test_fetch_decision_assets_syncs_models(tmp_path: Path) -> None:
-    """Verify local decision model clone layouts sync cleanly into assets/decision_models/."""
+def test_fetch_ranker_assets_syncs_models(tmp_path: Path) -> None:
+    """Verify local ranker model clone layouts sync cleanly into assets/ranker_models/."""
     fetch_mod = _load_script(
-        "scripts/app_scripts/fetch_decision_assets.py", "wg_fetch_decision_assets"
+        "scripts/app_scripts/fetch_ranker_assets.py", "wg_fetch_ranker_assets"
     )
-    decision_dir = tmp_path / "assets" / "decision_models"
+    ranker_dir = tmp_path / "assets" / "ranker_models"
 
     repos_root = tmp_path / "github_clones"
     mlm_onnx = repos_root / "distilbert-base-uncased" / "onnx"
@@ -241,13 +241,13 @@ def test_fetch_decision_assets_syncs_models(tmp_path: Path) -> None:
         "{}", encoding="utf-8"
     )
 
-    synced = fetch_mod.sync_decision_models(repos_root, decision_dir)
+    synced = fetch_mod.sync_ranker_models(repos_root, ranker_dir)
     assert synced == ["distilbert-mlm-int8"]
-    assert sorted(p.name for p in (decision_dir / "distilbert-mlm-int8").iterdir()) == [
+    assert sorted(p.name for p in (ranker_dir / "distilbert-mlm-int8").iterdir()) == [
         "model.onnx",
         "tokenizer.json",
     ]
-    assert not (decision_dir / "safedecide-140m").exists()
+    assert not (ranker_dir / "safedecide-140m").exists()
 
 
 def test_normalize_sprites_paired_affine_bimodal_invariance() -> None:
@@ -396,3 +396,41 @@ def test_pack_wgs_rejects_malformed_manifest_via_pydantic(tmp_path: Path) -> Non
     )
     with pytest.raises(ValueError, match="Invalid skin manifest"):
         pack_wgs.pack_wgs(bad_skin, tmp_path / "out.wgs")
+
+
+def test_ensure_dict_db_zst_caches_and_rebuilds_on_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify ensure_dict_db_zst reuses cached archive when dict.db is unchanged."""
+    pkg = _load_script("scripts/app_scripts/package_release.py", "wg_package_release")
+    src_db = tmp_path / "dict.db"
+    src_db.write_bytes(b"sqlite-payload-v1")
+
+    calls: list[tuple[Path, Path]] = []
+
+    def fake_compress(src: Path, dst: Path) -> None:
+        calls.append((src, dst))
+        dst.write_bytes(pkg.ZSTD_MAGIC + b"compressed-" + src.read_bytes())
+
+    monkeypatch.setattr(pkg, "compress_dict_db_zst", fake_compress)
+
+    out1 = pkg.ensure_dict_db_zst(tmp_path, min_zst_bytes=8)
+    assert out1 == tmp_path / "dict.db.zst"
+    assert len(calls) == 1
+
+    # Unchanged dict.db must hit cache without recompressing.
+    out2 = pkg.ensure_dict_db_zst(tmp_path, min_zst_bytes=8)
+    assert out2 == out1
+    assert len(calls) == 1
+
+    # Mutated dict.db must invalidate stamp and recompress once.
+    src_db.write_bytes(b"sqlite-payload-v2-updated")
+    out3 = pkg.ensure_dict_db_zst(tmp_path, min_zst_bytes=8)
+    assert out3 == out1
+    assert len(calls) == 2
+    assert out3.read_bytes().endswith(b"sqlite-payload-v2-updated")
+
+    # Pre-compressed mode (no dict.db) returns existing dict.db.zst directly.
+    src_db.unlink()
+    assert pkg.ensure_dict_db_zst(tmp_path, min_zst_bytes=8) == out1
+    assert len(calls) == 2

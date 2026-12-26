@@ -1,8 +1,9 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import "./workbench/workbench.css";
 import { SpriteAnimator } from "./animator";
 import { DiffBubble } from "./bubble";
+import { createDefaultThemeColorSettings } from "./default_config";
 import { fireAndLog, logIpcError, optionalIpc } from "./ipc_errors";
 import { DisposableBag } from "./lifecycle";
 import { ThemeColorController } from "./theme_color";
@@ -19,6 +20,16 @@ import type {
 import { attachResizeHandles } from "./windowing/resize_controller";
 import { type Rect, solveSnap } from "./windowing/snap_solver";
 
+type TtsStreamEvent =
+  | { event: "chunk"; seq: number; sample_rate: number; wav_base64: string }
+  | {
+      event: "done";
+      total_chunks: number;
+      total_audio_secs: number;
+      elapsed_ms: number;
+      cancelled: boolean;
+    };
+
 const emitToPanels = (ev: MainEvent): void => {
   void emit("gremlin://main-event", ev).catch((err) => logIpcError(`emit(${ev.type})`, err));
 };
@@ -32,127 +43,110 @@ function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-async function bootstrap(): Promise<void> {
-  const canvas = document.getElementById("gremlin-canvas");
-  const bubbleEl = document.getElementById("diff-bubble");
-  if (!(canvas instanceof HTMLCanvasElement) || !bubbleEl) {
-    return;
+class TtsStreamPlayer {
+  private audioCtx: AudioContext | null = null;
+  private speakGeneration = 0;
+  private slowRenderMode = false;
+  private nextStartTime = 0;
+  private activeSpeakId: string | null = null;
+  private cancelPendingStreamWait: (() => void) | null = null;
+  private radioSquelchEnabled = true;
+  private squelchedByTts = false;
+  private readonly activeSources = new Set<AudioBufferSourceNode>();
+  private readonly onSpeakIdChange: (id: string | null) => void;
+  private readonly onSpeakError: (err: unknown) => void;
+
+  constructor(onSpeakIdChange: (id: string | null) => void, onSpeakError: (err: unknown) => void) {
+    this.onSpeakIdChange = onSpeakIdChange;
+    this.onSpeakError = onSpeakError;
   }
 
-  const animator = new SpriteAnimator(canvas);
-  const overlayRoot = document.getElementById("overlay-root");
-  let mascotHidden = false;
-  let skinScales: Record<string, number> = {};
-  let themeColor: ThemeColorSettings = {
-    hue_cycle: false,
-    custom_enabled: false,
-    hue: 199,
-    saturation: 78,
-    value: 90,
-    cycle_seconds: 20,
-    border_glow_enabled: false,
-    border_glow_custom: false,
-    sync_theme_glow: true,
-    border_glow_hue: 199,
-    border_glow_intensity: 100,
-    border_glow_cycle: false,
-    border_glow_cycle_seconds: 20,
-    transparency_enabled: false,
-    window_opacity: 85,
-  };
-  const themeController = new ThemeColorController({
-    shouldSkipTick: () => mascotHidden || bubbleEl.classList.contains("hidden"),
-  });
-  let radioSquelchEnabled = true;
-  let squelchedByTts = false;
-  let audioCtx: AudioContext | null = null;
-  let speakGeneration = 0;
-  let ttsSlowRenderMode = false;
-  let nextStartTime = 0;
-  let activeSpeakId: string | null = null;
-  let cancelPendingStreamWait: (() => void) | null = null;
-  const activeSources = new Set<AudioBufferSourceNode>();
+  public setRadioSquelchEnabled(enabled: boolean): void {
+    this.radioSquelchEnabled = enabled;
+  }
 
-  const setActiveSpeakId = (id: string | null): void => {
-    activeSpeakId = id;
-    bubble.setActiveSpeakId(id);
-    emitToPanels({ type: "speak-state", id });
-  };
-
-  type TtsStreamEvent =
-    | { event: "chunk"; seq: number; sample_rate: number; wav_base64: string }
-    | {
-        event: "done";
-        total_chunks: number;
-        total_audio_secs: number;
-        elapsed_ms: number;
-        cancelled: boolean;
-      };
-
-  const ensureAudioContext = async (): Promise<AudioContext> => {
-    if (!audioCtx) {
-      audioCtx = new AudioContext();
-    }
-    if (audioCtx.state === "suspended") {
-      await audioCtx.resume();
-    }
-    return audioCtx;
-  };
-
-  const squelchRadioForSpeak = () => {
-    if (!radioSquelchEnabled || squelchedByTts) {
-      return;
-    }
-    squelchedByTts = true;
-    emitToPanels({ type: "radio-squelch", squelched: true });
-  };
-
-  const unsquelchRadioAfterSpeak = () => {
-    if (!squelchedByTts) {
-      return;
-    }
-    squelchedByTts = false;
-    emitToPanels({ type: "radio-squelch", squelched: false });
-  };
-
-  const stopStreamingAudio = () => {
-    speakGeneration += 1;
-    cancelPendingStreamWait?.();
-    cancelPendingStreamWait = null;
-    for (const src of activeSources) {
+  public stop(): void {
+    this.speakGeneration += 1;
+    this.cancelPendingStreamWait?.();
+    this.cancelPendingStreamWait = null;
+    for (const src of this.activeSources) {
       try {
         src.stop();
       } catch {
         // Ignore already-stopped source nodes.
       }
     }
-    activeSources.clear();
-    nextStartTime = 0;
-    setActiveSpeakId(null);
-    unsquelchRadioAfterSpeak();
+    this.activeSources.clear();
+    this.nextStartTime = 0;
+    this.setActiveSpeakId(null);
+    this.unsquelchRadio();
     void invoke("tts_stop").catch((err) => logIpcError("tts_stop", err));
-  };
+  }
 
-  const createStreamDoneWaiter = (): { promise: Promise<void>; finish: () => void } => {
-    let resolveWait: (() => void) | null = null;
-    const promise = new Promise<void>((resolve) => {
-      resolveWait = resolve;
-    });
-    const finish = () => {
-      if (!resolveWait) {
+  public async speak(text: string, sourceId?: string): Promise<void> {
+    const clean = text.trim();
+    if (clean === "") {
+      return;
+    }
+    if (sourceId !== undefined && sourceId !== "" && this.activeSpeakId === sourceId) {
+      this.stop();
+      return;
+    }
+    this.stop();
+    const gen = this.speakGeneration;
+    this.setActiveSpeakId(sourceId ?? "__global__");
+    this.squelchRadio();
+    try {
+      const ctx = await this.ensureAudioContext();
+      if (gen !== this.speakGeneration) {
         return;
       }
-      const fn = resolveWait;
-      resolveWait = null;
-      fn();
-    };
-    return { promise, finish };
-  };
+      await this.runStream(ctx, clean, gen);
+    } catch (err) {
+      if (gen === this.speakGeneration) {
+        this.setActiveSpeakId(null);
+        this.unsquelchRadio();
+        this.onSpeakError(err);
+      }
+    }
+  }
 
-  const waitForStreamDone = async (
+  private setActiveSpeakId(id: string | null): void {
+    this.activeSpeakId = id;
+    this.onSpeakIdChange(id);
+    emitToPanels({ type: "speak-state", id });
+  }
+
+  private async ensureAudioContext(): Promise<AudioContext> {
+    if (!this.audioCtx) {
+      this.audioCtx = new AudioContext();
+    }
+    if (this.audioCtx.state === "suspended") {
+      await this.audioCtx.resume();
+    }
+    return this.audioCtx;
+  }
+
+  private squelchRadio(): void {
+    if (!this.radioSquelchEnabled || this.squelchedByTts) {
+      return;
+    }
+    this.squelchedByTts = true;
+    emitToPanels({ type: "radio-squelch", squelched: true });
+  }
+
+  private unsquelchRadio(): void {
+    if (!this.squelchedByTts) {
+      return;
+    }
+    this.squelchedByTts = false;
+    emitToPanels({ type: "radio-squelch", squelched: false });
+  }
+
+  private async waitForStreamDone(
     doneReceived: Promise<void>,
     finishDoneWait: () => void,
-  ): Promise<void> => {
+  ): Promise<void> {
     let doneTimeoutId: number | null = null;
     try {
       await Promise.race([
@@ -165,201 +159,149 @@ async function bootstrap(): Promise<void> {
       if (doneTimeoutId !== null) {
         window.clearTimeout(doneTimeoutId);
       }
-      if (cancelPendingStreamWait === finishDoneWait) {
-        cancelPendingStreamWait = null;
+      if (this.cancelPendingStreamWait === finishDoneWait) {
+        this.cancelPendingStreamWait = null;
       }
     }
-  };
+  }
 
-  const shouldBufferChunk = (seq: number, durationSecs: number, streamStartMs: number): boolean => {
-    if (seq !== 0 || durationSecs <= 0.05) {
-      return false;
-    }
-    const renderSecs = (performance.now() - streamStartMs) / 1000;
-    return renderSecs / durationSecs >= 0.95;
-  };
+  private scheduleBuffer(
+    ctx: AudioContext,
+    gen: number,
+    audioBuffer: AudioBuffer,
+    isStreamFinished: () => boolean,
+  ): void {
+    const src = ctx.createBufferSource();
+    src.buffer = audioBuffer;
+    src.connect(ctx.destination);
+    const startAt = Math.max(ctx.currentTime + 0.015, this.nextStartTime);
+    this.nextStartTime = startAt + audioBuffer.duration;
+    this.activeSources.add(src);
+    src.onended = () => {
+      this.activeSources.delete(src);
+      if (gen === this.speakGeneration && isStreamFinished() && this.activeSources.size === 0) {
+        this.setActiveSpeakId(null);
+        this.unsquelchRadio();
+      }
+    };
+    src.start(startAt);
+  }
 
-  const updateSlowRenderMode = (
-    doneSnapshot: Extract<TtsStreamEvent, { event: "done" }> | null,
-  ): void => {
-    if (!doneSnapshot || doneSnapshot.cancelled || doneSnapshot.total_audio_secs <= 0.1) {
+  private async decodeAndRouteChunk(
+    ctx: AudioContext,
+    gen: number,
+    wavB64: string,
+    seq: number,
+    streamState: {
+      streamStartMs: number;
+      bufferingUntilDone: boolean;
+      deferredBuffers: AudioBuffer[];
+      isFinished: () => boolean;
+    },
+  ): Promise<void> {
+    if (gen !== this.speakGeneration) {
       return;
     }
-    const overallRtf = doneSnapshot.elapsed_ms / 1000 / doneSnapshot.total_audio_secs;
-    ttsSlowRenderMode = overallRtf >= 0.95;
-  };
-
-  const createBufferScheduler = (
-    ctx: AudioContext,
-    gen: number,
-    isStreamFinished: () => boolean,
-  ): ((audioBuffer: AudioBuffer) => void) => {
-    return (audioBuffer: AudioBuffer) => {
-      const src = ctx.createBufferSource();
-      src.buffer = audioBuffer;
-      src.connect(ctx.destination);
-      const startAt = Math.max(ctx.currentTime + 0.015, nextStartTime);
-      nextStartTime = startAt + audioBuffer.duration;
-      activeSources.add(src);
-      src.onended = () => {
-        activeSources.delete(src);
-        if (gen === speakGeneration && isStreamFinished() && activeSources.size === 0) {
-          setActiveSpeakId(null);
-          unsquelchRadioAfterSpeak();
-        }
-      };
-      src.start(startAt);
-    };
-  };
-
-  const finalizeStreamPlayback = (
-    ctx: AudioContext,
-    gen: number,
-    doneSnapshot: Extract<TtsStreamEvent, { event: "done" }> | null,
-    deferredBuffers: AudioBuffer[],
-    scheduleBuffer: (audioBuffer: AudioBuffer) => void,
-  ): void => {
-    updateSlowRenderMode(doneSnapshot);
-    if (gen === speakGeneration && deferredBuffers.length > 0 && doneSnapshot?.cancelled !== true) {
-      nextStartTime = ctx.currentTime + 0.015;
-      for (const buf of deferredBuffers) {
-        scheduleBuffer(buf);
+    const audioBuffer = await ctx.decodeAudioData(decodeBase64ToArrayBuffer(wavB64));
+    if (gen !== this.speakGeneration) {
+      return;
+    }
+    if (seq === 0 && audioBuffer.duration > 0.05) {
+      const renderSecs = (performance.now() - streamState.streamStartMs) / 1000;
+      if (renderSecs / audioBuffer.duration >= 0.95) {
+        streamState.bufferingUntilDone = true;
       }
     }
-  };
+    if (streamState.bufferingUntilDone) {
+      streamState.deferredBuffers.push(audioBuffer);
+    } else {
+      this.scheduleBuffer(ctx, gen, audioBuffer, streamState.isFinished);
+    }
+  }
 
-  const createTtsChunkDecoder = (options: {
-    ctx: AudioContext;
-    gen: number;
-    streamStartMs: number;
-    initialBuffering: boolean;
-    deferredBuffers: AudioBuffer[];
-    scheduleBuffer: (audioBuffer: AudioBuffer) => void;
-  }): ((wavB64: string, seq: number) => Promise<void>) => {
-    let bufferingUntilDone = options.initialBuffering;
-    return async (wavB64: string, seq: number): Promise<void> => {
-      if (options.gen !== speakGeneration) {
-        return;
-      }
-      const buf = decodeBase64ToArrayBuffer(wavB64);
-      const audioBuffer = await options.ctx.decodeAudioData(buf);
-      if (options.gen !== speakGeneration) {
-        return;
-      }
-      if (shouldBufferChunk(seq, audioBuffer.duration, options.streamStartMs)) {
-        bufferingUntilDone = true;
-      }
-      if (bufferingUntilDone) {
-        options.deferredBuffers.push(audioBuffer);
-      } else {
-        options.scheduleBuffer(audioBuffer);
-      }
-    };
-  };
-
-  const runTtsStream = async (ctx: AudioContext, clean: string, gen: number): Promise<void> => {
-    const { Channel } = await import("@tauri-apps/api/core");
+  private async runStream(ctx: AudioContext, clean: string, gen: number): Promise<void> {
     const onEvent = new Channel<TtsStreamEvent>();
     let decodeChain = Promise.resolve();
     let streamFinished = false;
-    const doneState: { event: Extract<TtsStreamEvent, { event: "done" }> | null } = { event: null };
-    const doneWaiter = createStreamDoneWaiter();
-    cancelPendingStreamWait = doneWaiter.finish;
-    const streamStartMs = performance.now();
-    const deferredBuffers: AudioBuffer[] = [];
+    let doneEvent: Extract<TtsStreamEvent, { event: "done" }> | null = null;
+    const streamState = {
+      streamStartMs: performance.now(),
+      bufferingUntilDone: this.slowRenderMode,
+      deferredBuffers: [] as AudioBuffer[],
+      isFinished: () => streamFinished,
+    };
 
-    const scheduleBuffer = createBufferScheduler(ctx, gen, () => streamFinished);
-    const decodeChunk = createTtsChunkDecoder({
-      ctx,
-      gen,
-      streamStartMs,
-      initialBuffering: ttsSlowRenderMode,
-      deferredBuffers,
-      scheduleBuffer,
+    let resolveWait: (() => void) | null = null;
+    const donePromise = new Promise<void>((resolve) => {
+      resolveWait = resolve;
     });
+    const finishWait = () => {
+      const fn = resolveWait;
+      resolveWait = null;
+      fn?.();
+    };
+    this.cancelPendingStreamWait = finishWait;
 
     onEvent.onmessage = (msg) => {
-      if (gen !== speakGeneration) {
+      if (gen !== this.speakGeneration) {
         return;
       }
       if (msg.event === "done") {
-        doneState.event = msg;
-        doneWaiter.finish();
+        doneEvent = msg;
+        finishWait();
         return;
       }
-      const wavB64 = msg.wav_base64;
-      const seq = msg.seq;
-      decodeChain = decodeChain.then(() => decodeChunk(wavB64, seq));
+      const { wav_base64: wavB64, seq } = msg;
+      decodeChain = decodeChain.then(() =>
+        this.decodeAndRouteChunk(ctx, gen, wavB64, seq, streamState),
+      );
     };
 
     await invoke("tts_speak_stream", { text: clean, onEvent });
-    if (gen === speakGeneration) {
-      await waitForStreamDone(doneWaiter.promise, doneWaiter.finish);
+    if (gen === this.speakGeneration) {
+      await this.waitForStreamDone(donePromise, finishWait);
     }
     await decodeChain;
-    finalizeStreamPlayback(ctx, gen, doneState.event, deferredBuffers, scheduleBuffer);
+
+    const finalDone = doneEvent as Extract<TtsStreamEvent, { event: "done" }> | null;
+    if (finalDone && !finalDone.cancelled && finalDone.total_audio_secs > 0.1) {
+      this.slowRenderMode = finalDone.elapsed_ms / 1000 / finalDone.total_audio_secs >= 0.95;
+    }
+    if (
+      gen === this.speakGeneration &&
+      streamState.deferredBuffers.length > 0 &&
+      finalDone?.cancelled !== true
+    ) {
+      this.nextStartTime = ctx.currentTime + 0.015;
+      for (const buf of streamState.deferredBuffers) {
+        this.scheduleBuffer(ctx, gen, buf, () => streamFinished);
+      }
+    }
+
     streamFinished = true;
-    if (gen === speakGeneration) {
-      if (activeSources.size === 0) {
-        setActiveSpeakId(null);
-        unsquelchRadioAfterSpeak();
+    if (gen === this.speakGeneration) {
+      if (this.activeSources.size === 0) {
+        this.setActiveSpeakId(null);
+        this.unsquelchRadio();
       }
       const refreshed = await invoke<TtsStatus>("get_tts_status");
       emitToPanels({ type: "tts-status", status: refreshed });
     }
-  };
+  }
+}
 
-  const speakText = async (text: string, sourceId?: string): Promise<void> => {
-    const clean = text.trim();
-    if (clean === "") {
-      return;
-    }
-    if (sourceId !== undefined && sourceId !== "" && activeSpeakId === sourceId) {
-      stopStreamingAudio();
-      return;
-    }
-    stopStreamingAudio();
-    const gen = speakGeneration;
-    setActiveSpeakId(sourceId ?? "__global__");
-    squelchRadioForSpeak();
-    try {
-      const ctx = await ensureAudioContext();
-      if (gen !== speakGeneration) {
-        return;
-      }
-      await runTtsStream(ctx, clean, gen);
-    } catch (err) {
-      if (gen === speakGeneration) {
-        setActiveSpeakId(null);
-        unsquelchRadioAfterSpeak();
-        bubble.showAlert("TTS Speak Failed", String(err));
-        reanchorBubble();
-      }
-    }
-  };
-
+function createMainHitSync(options: {
+  animator: SpriteAnimator;
+  bubbleEl: HTMLElement;
+  isHidden: () => boolean;
+  isDragging: () => boolean;
+}): () => void {
   let hitSyncRaf: number | null = null;
   let lastHitSignature = "";
   let wasDragging = false;
 
-  let bubbleResize: { dispose: () => void; isResizing: () => boolean } | null = null;
-
-  const collectMainHitRects = (): HitRect[] => {
-    const rects: HitRect[] = [animator.getBounds()];
-    if (!bubbleEl.classList.contains("hidden")) {
-      const r = bubbleEl.getBoundingClientRect();
-      rects.push({
-        x: r.left - 6,
-        y: r.top - 6,
-        width: r.width + 12,
-        height: r.height + 12,
-      });
-    }
-    return rects;
-  };
-
-  const flushHitRegions = () => {
-    if (mascotHidden) {
+  const flush = () => {
+    if (options.isHidden()) {
       if (lastHitSignature === "hidden") {
         return;
       }
@@ -370,14 +312,17 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
-    const anyDragging =
-      animator.isDragging() || bubble.isDragging() || (bubbleResize?.isResizing() ?? false);
+    const anyDragging = options.isDragging();
     if (anyDragging && wasDragging) {
       return;
     }
     wasDragging = anyDragging;
 
-    const rects = collectMainHitRects();
+    const rects: HitRect[] = [options.animator.getBounds()];
+    if (!options.bubbleEl.classList.contains("hidden")) {
+      const r = options.bubbleEl.getBoundingClientRect();
+      rects.push({ x: r.left - 6, y: r.top - 6, width: r.width + 12, height: r.height + 12 });
+    }
     const sig = `${anyDragging ? 1 : 0}|${rects
       .map(
         (r) =>
@@ -393,21 +338,287 @@ async function bootstrap(): Promise<void> {
     );
   };
 
-  const syncHitRegions = () => {
+  return () => {
     if (hitSyncRaf !== null) {
       return;
     }
     hitSyncRaf = requestAnimationFrame(() => {
       hitSyncRaf = null;
-      flushHitRegions();
+      flush();
     });
   };
+}
+
+function wireBubbleResize(
+  bubbleEl: HTMLElement,
+  bubble: DiffBubble,
+  syncHitRegions: () => void,
+): { dispose: () => void; isResizing: () => boolean } {
+  const getDynamicBounds = () => ({
+    minW: 260,
+    minH: 140,
+    maxW: Math.max(260, Math.floor(window.innerWidth * 0.9)),
+    maxH: Math.max(140, Math.floor(window.innerHeight * 0.85)),
+  });
+  return attachResizeHandles(bubbleEl, {
+    bounds: getDynamicBounds(),
+    getBounds: getDynamicBounds,
+    getRect: () => {
+      const r = bubbleEl.getBoundingClientRect();
+      const x = Number.parseFloat(bubbleEl.style.left);
+      const y = Number.parseFloat(bubbleEl.style.top);
+      return {
+        x: Number.isFinite(x) ? x : r.left,
+        y: Number.isFinite(y) ? y : r.top,
+        w: r.width,
+        h: r.height,
+      };
+    },
+    onResizeStart: syncHitRegions,
+    onResize: (nextRect: Rect) => {
+      bubbleEl.style.left = `${Math.round(nextRect.x)}px`;
+      bubbleEl.style.top = `${Math.round(nextRect.y)}px`;
+      bubbleEl.style.width = `${Math.round(nextRect.w)}px`;
+      bubbleEl.style.height = `${Math.round(nextRect.h)}px`;
+      syncHitRegions();
+    },
+    onResizeEnd: (finalRect: Rect) => {
+      const snapped = solveSnap(finalRect, []);
+      bubbleEl.style.left = `${Math.round(snapped.x)}px`;
+      bubbleEl.style.top = `${Math.round(snapped.y)}px`;
+      bubble.setPosition(snapped.x, snapped.y);
+      void invoke("save_panel_position", {
+        panelId: "bubble",
+        x: Math.round(snapped.x),
+        y: Math.round(snapped.y),
+      }).catch((err) => logIpcError("save_panel_position(bubble-resize)", err));
+      syncHitRegions();
+    },
+  });
+}
+
+async function loadInitialMainState(ctx: {
+  animator: SpriteAnimator;
+  bubble: DiffBubble;
+  ttsPlayer: TtsStreamPlayer;
+  themeController: ThemeColorController;
+  setSkinScales: (scales: Record<string, number>) => void;
+  setThemeColor: (tc: ThemeColorSettings) => void;
+  applyLoadedSkin: (skin: LoadedSkin, preservePos: boolean) => Promise<void>;
+  reanchorBubble: () => void;
+}): Promise<void> {
+  try {
+    const [
+      loadedScales,
+      skin,
+      savedPos,
+      savedPanels,
+      savedFps,
+      autoHideSecs,
+      radioCfg,
+      loadedThemeColor,
+    ] = await Promise.all([
+      invoke<Record<string, number>>("get_skin_scales"),
+      invoke<LoadedSkin>("get_active_skin"),
+      invoke<{ x: number; y: number } | null>("get_mascot_position"),
+      invoke<Record<string, { x: number; y: number }>>("get_panel_positions"),
+      invoke<Record<string, number>>("get_state_fps"),
+      invoke<number>("get_bubble_auto_hide"),
+      optionalIpc(invoke<RadioSettings>("get_radio_settings"), "get_radio_settings"),
+      invoke<ThemeColorSettings>("get_theme_color"),
+    ]);
+
+    ctx.setSkinScales(loadedScales);
+    await ctx.applyLoadedSkin(skin, false);
+
+    if (savedPos) {
+      ctx.animator.setOrigin(savedPos.x, savedPos.y);
+    } else {
+      ctx.animator.setBottomCenter(Math.round(window.innerWidth / 2), window.innerHeight - 16);
+    }
+    if (savedPanels.bubble) {
+      ctx.bubble.setPosition(savedPanels.bubble.x, savedPanels.bubble.y);
+    }
+    ctx.animator.setStateFps(savedFps);
+    ctx.bubble.setAutoHideSeconds(autoHideSecs);
+    if (radioCfg) {
+      ctx.ttsPlayer.setRadioSquelchEnabled(radioCfg.squelch_on_speak ?? true);
+    }
+    ctx.setThemeColor(loadedThemeColor);
+    ctx.themeController.apply(loadedThemeColor);
+    ctx.reanchorBubble();
+
+    const splashEl = document.getElementById("startup-splash");
+    if (splashEl) {
+      splashEl.classList.add("fade-out");
+      window.setTimeout(() => splashEl.remove(), 200);
+    }
+  } catch (err) {
+    document.getElementById("startup-splash")?.remove();
+    ctx.bubble.showAlert("Skin Load Failed", String(err), {
+      fatal: true,
+      onAcknowledge: () => fireAndLog(invoke("quit_app"), "quit_app"),
+    });
+    ctx.reanchorBubble();
+  }
+
+  try {
+    const startupAlert = await invoke<string | null>("get_startup_alert");
+    if (startupAlert !== null && startupAlert !== undefined && startupAlert !== "") {
+      ctx.bubble.showAlert("Startup Preflight Failed", startupAlert, {
+        fatal: true,
+        onAcknowledge: () => fireAndLog(invoke("quit_app"), "quit_app"),
+      });
+      ctx.reanchorBubble();
+    }
+  } catch (err) {
+    ctx.bubble.showAlert("Backend IPC Error", String(err), {
+      fatal: true,
+      onAcknowledge: () => fireAndLog(invoke("quit_app"), "quit_app"),
+    });
+    ctx.reanchorBubble();
+  }
+}
+
+async function subscribeMainEvents(ctx: {
+  bag: DisposableBag;
+  animator: SpriteAnimator;
+  bubble: DiffBubble;
+  ttsPlayer: TtsStreamPlayer;
+  themeController: ThemeColorController;
+  applyLoadedSkin: (skin: LoadedSkin, preservePos: boolean, scale?: number) => Promise<void>;
+  reanchorBubble: () => void;
+  toggleMascotHidden: () => void;
+}): Promise<void> {
+  const handlePanelsAction = async (act: PanelsAction): Promise<void> => {
+    switch (act.type) {
+      case "animator-state":
+        ctx.animator.setState(act.state, act.nextState);
+        break;
+      case "animator-demo":
+        ctx.animator.playDemo(act.state, act.loops);
+        break;
+      case "apply-skin":
+        await ctx.applyLoadedSkin(act.skin, act.preservePos, act.scale);
+        break;
+      case "skin-scale":
+        ctx.animator.setScale(act.scale);
+        break;
+      case "state-fps":
+        ctx.animator.setStateFps(act.map);
+        break;
+      case "bubble-auto-hide":
+        ctx.bubble.setAutoHideSeconds(act.seconds);
+        break;
+      case "quick-inspect":
+        ctx.bubble.showReport(act.report);
+        ctx.animator.setState("sniff", "smug");
+        ctx.reanchorBubble();
+        break;
+      case "speak-text":
+        await ctx.ttsPlayer.speak(act.text, act.sourceId);
+        break;
+      case "stop-speak":
+        ctx.ttsPlayer.stop();
+        break;
+      case "theme-color":
+        ctx.themeController.apply(act.themeColor);
+        break;
+      case "radio-squelch":
+        ctx.ttsPlayer.setRadioSquelchEnabled(act.enabled);
+        break;
+      case "bubble-alert":
+        ctx.bubble.showAlert(
+          act.title,
+          act.message,
+          act.level !== undefined ? { level: act.level } : undefined,
+        );
+        ctx.reanchorBubble();
+        break;
+      case "tts-auto-speak":
+      case "tts-status":
+        break;
+    }
+  };
+
+  ctx.bag.add(
+    await listen<PanelsAction>("gremlin://panels-action", (ev) => {
+      fireAndLog(handlePanelsAction(ev.payload), "panels-action");
+    }),
+  );
+  ctx.bag.add(
+    await listen<string>("gremlin://startup-alert", (ev) => {
+      ctx.bubble.showAlert("Startup Alert", ev.payload);
+      ctx.reanchorBubble();
+    }),
+  );
+  ctx.bag.add(
+    await listen<{ report: LexicalReport }>("gremlin://lexical-finding", (ev) => {
+      ctx.bubble.showReport(ev.payload.report);
+      ctx.animator.setState("sniff", "smug");
+      ctx.reanchorBubble();
+    }),
+  );
+  ctx.bag.add(
+    await listen<void>("gremlin://quick-accept", () => {
+      fireAndLog(
+        ctx.bubble.acceptCurrentFix().then((accepted) => {
+          if (accepted) {
+            ctx.reanchorBubble();
+          }
+        }),
+        "quick-accept",
+      );
+    }),
+  );
+  ctx.bag.add(
+    await listen<number>("gremlin://bubble-auto-hide-changed", (ev) => {
+      ctx.bubble.setAutoHideSeconds(ev.payload);
+    }),
+  );
+  ctx.bag.add(await listen<void>("gremlin://toggle-hide", () => ctx.toggleMascotHidden()));
+}
+
+async function bootstrap(): Promise<void> {
+  const canvas = document.getElementById("gremlin-canvas");
+  const bubbleEl = document.getElementById("diff-bubble");
+  if (!(canvas instanceof HTMLCanvasElement) || !bubbleEl) {
+    return;
+  }
+
+  const animator = new SpriteAnimator(canvas);
+  const overlayRoot = document.getElementById("overlay-root");
+  let mascotHidden = false;
+  let skinScales: Record<string, number> = {};
+  let themeStyleEl: HTMLStyleElement | null = null;
+  let bubbleResize: { dispose: () => void; isResizing: () => boolean } | null = null;
+
+  const themeController = new ThemeColorController({
+    shouldSkipTick: () => mascotHidden || bubbleEl.classList.contains("hidden"),
+  });
+  themeController.apply(createDefaultThemeColorSettings());
+
+  const syncHitRegions = createMainHitSync({
+    animator,
+    bubbleEl,
+    isHidden: () => mascotHidden,
+    isDragging: () =>
+      animator.isDragging() || bubble.isDragging() || (bubbleResize?.isResizing() ?? false),
+  });
 
   const reanchorBubble = () => {
     const [ox, oy] = animator.getOrigin();
     bubble.anchorTo(ox, oy, null);
     syncHitRegions();
   };
+
+  const ttsPlayer = new TtsStreamPlayer(
+    (id) => bubble.setActiveSpeakId(id),
+    (err) => {
+      bubble.showAlert("TTS Speak Failed", String(err));
+      reanchorBubble();
+    },
+  );
 
   const bubble = new DiffBubble(bubbleEl, {
     onAcceptFix: async (corrected) => {
@@ -431,15 +642,13 @@ async function bootstrap(): Promise<void> {
         throw err;
       }
     },
-    onSpeak: speakText,
+    onSpeak: (text, sourceId) => ttsPlayer.speak(text, sourceId),
     onDismiss: () => {
       bubble.hide();
       animator.setState("idle");
       syncHitRegions();
     },
-    onLayoutChange: () => {
-      syncHitRegions();
-    },
+    onLayoutChange: syncHitRegions,
     onPositionCommit: (x, y) => {
       void invoke("save_panel_position", {
         panelId: "bubble",
@@ -449,7 +658,6 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  let themeStyleEl: HTMLStyleElement | null = null;
   const applyLoadedSkin = async (
     skin: LoadedSkin,
     preservePos: boolean,
@@ -457,7 +665,6 @@ async function bootstrap(): Promise<void> {
   ) => {
     const prevAnchor = animator.getBottomCenter();
     bubble.setOffset(...skin.manifest.anchors.bubble_offset);
-
     if (skin.theme_css !== "") {
       if (!themeStyleEl) {
         themeStyleEl = document.createElement("style");
@@ -469,7 +676,6 @@ async function bootstrap(): Promise<void> {
       themeStyleEl.remove();
       themeStyleEl = null;
     }
-
     const scale = scaleOverride ?? skinScales[skin.manifest.id] ?? 1.0;
     skinScales[skin.manifest.id] = scale;
     canvas.style.visibility = "hidden";
@@ -489,14 +695,9 @@ async function bootstrap(): Promise<void> {
     ev.preventDefault();
     emitToPanels({ type: "mascot-toggle-chat" });
   });
-
   animator.setCallbacks(
-    () => {
-      syncHitRegions();
-    },
-    () => {
-      emitToPanels({ type: "mascot-toggle-chat" });
-    },
+    syncHitRegions,
+    () => emitToPanels({ type: "mascot-toggle-chat" }),
     (dragging: boolean) => {
       syncHitRegions();
       if (!dragging) {
@@ -513,238 +714,47 @@ async function bootstrap(): Promise<void> {
   const bag = new DisposableBag();
   bag.add(() => animator.dispose());
   bag.add(() => bubble.dispose());
-  const observer = new MutationObserver(() => syncHitRegions());
+  const observer = new MutationObserver(syncHitRegions);
   observer.observe(bubbleEl, { attributes: true, attributeFilter: ["class"] });
   bag.add(() => observer.disconnect());
-  const resizeObserver = new ResizeObserver(() => syncHitRegions());
+  const resizeObserver = new ResizeObserver(syncHitRegions);
   resizeObserver.observe(bubbleEl);
   bag.add(() => resizeObserver.disconnect());
   bag.add(() => themeController.dispose());
-  bag.listen(window, "resize", () => reanchorBubble());
+  bag.listen(window, "resize", reanchorBubble);
   window.addEventListener("beforeunload", () => bag.dispose(), { once: true });
 
-  const getDynamicBounds = () => ({
-    minW: 260,
-    minH: 140,
-    maxW: Math.max(260, Math.floor(window.innerWidth * 0.9)),
-    maxH: Math.max(140, Math.floor(window.innerHeight * 0.85)),
+  bubbleResize = wireBubbleResize(bubbleEl, bubble, syncHitRegions);
+  bag.add(() => bubbleResize?.dispose());
+
+  await loadInitialMainState({
+    animator,
+    bubble,
+    ttsPlayer,
+    themeController,
+    setSkinScales: (s) => {
+      skinScales = s;
+    },
+    setThemeColor: () => {},
+    applyLoadedSkin,
+    reanchorBubble,
   });
-  const attachedBubbleResize = attachResizeHandles(bubbleEl, {
-    bounds: getDynamicBounds(),
-    getBounds: getDynamicBounds,
-    getRect: () => {
-      const r = bubbleEl.getBoundingClientRect();
-      const x = Number.parseFloat(bubbleEl.style.left);
-      const y = Number.parseFloat(bubbleEl.style.top);
-      return {
-        x: Number.isFinite(x) ? x : r.left,
-        y: Number.isFinite(y) ? y : r.top,
-        w: r.width,
-        h: r.height,
-      };
-    },
-    onResizeStart: () => {
-      syncHitRegions();
-    },
-    onResize: (nextRect: Rect) => {
-      bubbleEl.style.left = `${Math.round(nextRect.x)}px`;
-      bubbleEl.style.top = `${Math.round(nextRect.y)}px`;
-      bubbleEl.style.width = `${Math.round(nextRect.w)}px`;
-      bubbleEl.style.height = `${Math.round(nextRect.h)}px`;
-      syncHitRegions();
-    },
-    onResizeEnd: (finalRect: Rect) => {
-      const snapped = solveSnap(finalRect, []);
-      bubbleEl.style.left = `${Math.round(snapped.x)}px`;
-      bubbleEl.style.top = `${Math.round(snapped.y)}px`;
-      bubble.setPosition(snapped.x, snapped.y);
-      void invoke("save_panel_position", {
-        panelId: "bubble",
-        x: Math.round(snapped.x),
-        y: Math.round(snapped.y),
-      }).catch((err) => logIpcError("save_panel_position(bubble-resize)", err));
-      syncHitRegions();
-    },
-  });
-  bubbleResize = attachedBubbleResize;
-  bag.add(() => attachedBubbleResize.dispose());
 
-  try {
-    const [
-      loadedScales,
-      skin,
-      savedPos,
-      savedPanels,
-      savedFps,
-      autoHideSecs,
-      radioCfg,
-      loadedThemeColor,
-    ] = await Promise.all([
-      invoke<Record<string, number>>("get_skin_scales"),
-      invoke<LoadedSkin>("get_active_skin"),
-      invoke<{ x: number; y: number } | null>("get_mascot_position"),
-      invoke<Record<string, { x: number; y: number }>>("get_panel_positions"),
-      invoke<Record<string, number>>("get_state_fps"),
-      invoke<number>("get_bubble_auto_hide"),
-      optionalIpc(invoke<RadioSettings>("get_radio_settings"), "get_radio_settings"),
-      invoke<ThemeColorSettings>("get_theme_color"),
-    ]);
-
-    skinScales = loadedScales;
-    await applyLoadedSkin(skin, false);
-
-    if (savedPos) {
-      animator.setOrigin(savedPos.x, savedPos.y);
-    } else {
-      animator.setBottomCenter(Math.round(window.innerWidth / 2), window.innerHeight - 16);
-    }
-
-    if (savedPanels.bubble) {
-      bubble.setPosition(savedPanels.bubble.x, savedPanels.bubble.y);
-    }
-
-    animator.setStateFps(savedFps);
-    bubble.setAutoHideSeconds(autoHideSecs);
-    if (radioCfg) {
-      radioSquelchEnabled = radioCfg.squelch_on_speak ?? true;
-    }
-    themeColor = loadedThemeColor;
-    themeController.apply(themeColor);
-
-    reanchorBubble();
-    const splashEl = document.getElementById("startup-splash");
-    if (splashEl) {
-      splashEl.classList.add("fade-out");
-      window.setTimeout(() => splashEl.remove(), 200);
-    }
-  } catch (err) {
-    document.getElementById("startup-splash")?.remove();
-    bubble.showAlert("Skin Load Failed", String(err), {
-      fatal: true,
-      onAcknowledge: () => fireAndLog(invoke("quit_app"), "quit_app"),
-    });
-    reanchorBubble();
-  }
-
-  try {
-    const startupAlert = await invoke<string | null>("get_startup_alert");
-    if (startupAlert !== null && startupAlert !== undefined && startupAlert !== "") {
-      bubble.showAlert("Startup Preflight Failed", startupAlert, {
-        fatal: true,
-        onAcknowledge: () => fireAndLog(invoke("quit_app"), "quit_app"),
-      });
-      reanchorBubble();
-    }
-  } catch (err) {
-    bubble.showAlert("Backend IPC Error", String(err), {
-      fatal: true,
-      onAcknowledge: () => fireAndLog(invoke("quit_app"), "quit_app"),
-    });
-    reanchorBubble();
-  }
-
-  const handlePanelsAction = async (act: PanelsAction): Promise<void> => {
-    switch (act.type) {
-      case "animator-state":
-        animator.setState(act.state, act.nextState);
-        break;
-      case "animator-demo":
-        animator.playDemo(act.state, act.loops);
-        break;
-      case "apply-skin":
-        await applyLoadedSkin(act.skin, act.preservePos, act.scale);
-        break;
-      case "skin-scale":
-        animator.setScale(act.scale);
-        break;
-      case "state-fps":
-        animator.setStateFps(act.map);
-        break;
-      case "bubble-auto-hide":
-        bubble.setAutoHideSeconds(act.seconds);
-        break;
-      case "quick-inspect":
-        bubble.showReport(act.report);
-        animator.setState("sniff", "smug");
-        reanchorBubble();
-        break;
-      case "speak-text":
-        await speakText(act.text, act.sourceId);
-        break;
-      case "stop-speak":
-        stopStreamingAudio();
-        break;
-      case "theme-color":
-        themeColor = act.themeColor;
-        themeController.apply(themeColor);
-        break;
-      case "radio-squelch":
-        radioSquelchEnabled = act.enabled;
-        break;
-      case "bubble-alert":
-        bubble.showAlert(
-          act.title,
-          act.message,
-          act.level !== undefined ? { level: act.level } : undefined,
-        );
-        reanchorBubble();
-        break;
-      case "tts-auto-speak":
-      case "tts-status":
-        break;
-    }
-  };
-
-  bag.add(
-    await listen<PanelsAction>("gremlin://panels-action", (ev) => {
-      fireAndLog(handlePanelsAction(ev.payload), "panels-action");
-    }),
-  );
-
-  bag.add(
-    await listen<string>("gremlin://startup-alert", (ev) => {
-      bubble.showAlert("Startup Alert", ev.payload);
-      reanchorBubble();
-    }),
-  );
-
-  bag.add(
-    await listen<{ report: LexicalReport }>("gremlin://lexical-finding", (ev) => {
-      bubble.showReport(ev.payload.report);
-      animator.setState("sniff", "smug");
-      reanchorBubble();
-    }),
-  );
-
-  bag.add(
-    await listen<void>("gremlin://quick-accept", () => {
-      fireAndLog(
-        bubble.acceptCurrentFix().then((accepted) => {
-          if (accepted) {
-            reanchorBubble();
-          }
-        }),
-        "quick-accept",
-      );
-    }),
-  );
-
-  bag.add(
-    await listen<number>("gremlin://bubble-auto-hide-changed", (ev) => {
-      bubble.setAutoHideSeconds(ev.payload);
-    }),
-  );
-
-  bag.add(
-    await listen<void>("gremlin://toggle-hide", () => {
+  await subscribeMainEvents({
+    bag,
+    animator,
+    bubble,
+    ttsPlayer,
+    themeController,
+    applyLoadedSkin,
+    reanchorBubble,
+    toggleMascotHidden: () => {
       mascotHidden = !mascotHidden;
       animator.setPaused(mascotHidden);
-      if (overlayRoot) {
-        overlayRoot.classList.toggle("hidden", mascotHidden);
-      }
+      overlayRoot?.classList.toggle("hidden", mascotHidden);
       syncHitRegions();
-    }),
-  );
+    },
+  });
 }
 
 fireAndLog(bootstrap(), "bootstrap");

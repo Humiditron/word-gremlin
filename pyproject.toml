@@ -25,9 +25,6 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/app_scripts/build_dict_db.py" = ["RUF001"] # IPA phonetic glyphs in CURATED_OVERRIDES
-"scripts/skin_tools/gimp_plugins/wg-alpha-level-clamp/wg-alpha-level-clamp.py" = ["FBT003", "PLR0917"] # GIMP 3 GI positional bools + callback signature
-"scripts/skin_tools/gimp_plugins/wg-autocrop-center-groups/wg-autocrop-center-groups.py" = ["E402", "FBT003", "PLR0917"] # gi.require_version + GI API
-"scripts/skin_tools/gimp_plugins/wg-export-layers-by-group/wg-export-layers-by-group.py" = ["E402", "FBT003", "PLR0917"] # gi.require_version + GI API
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -46,18 +43,10 @@ max-statements = 40
 python-version = "3.14"
 extra-paths = ["scripts/app_scripts", "scripts/skin_tools/scripts"]
 
-[[tool.ty.overrides]]
-include = [
-  "scripts/skin_tools/gimp_plugins/**/*.py",
-]
-
-[tool.ty.overrides.rules]
-import-not-found = "ignore"
-
 [tool.pyright]
 pythonVersion = "3.14"
 venvPath = "."
 venv = ".venv"
 include = ["scripts/app_scripts", "scripts/skin_tools/scripts", "tests/python"]
-exclude = ["scripts/skin_tools/gimp_plugins", "work", "target", "dist", "node_modules"]
+exclude = ["work", "target", "dist", "node_modules"]
 extraPaths = ["scripts/app_scripts", "scripts/skin_tools/scripts"]

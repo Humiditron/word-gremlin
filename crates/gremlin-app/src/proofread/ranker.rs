@@ -1,7 +1,7 @@
 /*
 ######################################################
 ||                                                  ||
-||  File:       decision.rs                         ||
+||  File:       ranker.rs                         ||
 ||  Abstract:   Tier 1.5 ONNX decision backends.    ||
 ||  Date:       12/24/2026                          ||
 ||  Author:     Humiditron and Gemini               ||
@@ -9,7 +9,7 @@
 ######################################################
 */
 
-//! Tier 1.5 ONNX decision-model backend (`distilbert-mlm-int8` and user-uploaded custom
+//! Tier 1.5 ONNX ranker-model backend (`distilbert-mlm-int8` and user-uploaded custom
 //! ONNX masked language models) with lazy loading, deterministic drop/unload (`0 B` retained
 //! when closed or disabled), and async post-Pass-1 `MIXED`-block tie-breaking and
 //! selection-pill reranking.
@@ -44,9 +44,9 @@ const MAX_RANKED_ALTERNATIVES: usize = 5;
 
 /// Recoverable errors returned by Tier 1.5 ONNX decision backends.
 #[derive(Debug, Error)]
-pub enum DecisionError {
+pub enum RankerError {
     /// Required ONNX model or tokenizer file does not exist on disk.
-    #[error("decision model file missing: {0}")]
+    #[error("ranker model file missing: {0}")]
     ModelMissing(String),
     /// Tokenizer file could not be loaded or parsed.
     #[error("failed to load tokenizer: {0}")]
@@ -66,16 +66,16 @@ pub enum DecisionError {
     /// Backend was invoked while no model was loaded.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "Returned by DecisionRuntime::decide")
+        expect(dead_code, reason = "Returned by RankerRuntime::decide")
     )]
     #[error("decision backend is not loaded")]
     NotLoaded,
 }
 
-/// Architecture family of a Tier 1.5 ONNX decision model.
+/// Architecture family of a Tier 1.5 ONNX ranker model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DecisionModelKind {
+pub enum RankerModelKind {
     /// Single-pass Fill-Mask MLM (`distilbert-mlm-int8`, exact 0% option-order flip).
     MaskedLm,
     /// User-imported custom ONNX Fill-Mask MLM bundle.
@@ -85,7 +85,7 @@ pub enum DecisionModelKind {
 /// Task mode controlling temperature calibration on supported backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DecisionKind {
+pub enum RankerKind {
     /// Discrete multi-option selection (e.g., prose vs code, pill reranking).
     Choice,
     /// Binary or abstention-calibrated decision.
@@ -95,16 +95,16 @@ pub enum DecisionKind {
 /// Action gate derived from calibrated confidence vs `automate_threshold`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DecisionAction {
+pub enum RankerAction {
     /// Confidence met or exceeded the threshold; safe to apply automatically.
     Automate,
     /// Confidence fell below threshold; keep deterministic Tier 1 result.
     Escalate,
 }
 
-/// Single candidate option submitted to a [`DecisionBackend`].
+/// Single candidate option submitted to a [`RankerBackend`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DecisionOption {
+pub struct RankerOption {
     /// Stable caller-defined identifier for this option.
     pub id: String,
     /// Short display label or replacement string.
@@ -113,32 +113,32 @@ pub struct DecisionOption {
     pub description: Option<String>,
 }
 
-/// Structured prompt submitted to a [`DecisionBackend`].
+/// Structured prompt submitted to a [`RankerBackend`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DecisionRequest {
+pub struct RankerRequest {
     /// Context text (paragraph excerpt or surrounding sentence window).
     pub state: String,
     /// Decision question (e.g., `"Is this block prose or code?"`).
     pub question: String,
     /// Candidate options to score (must contain at least 2 entries).
-    pub options: Vec<DecisionOption>,
+    pub options: Vec<RankerOption>,
     /// Calibration mode (`Choice` or `Noul`).
-    pub kind: DecisionKind,
-    /// Minimum calibrated probability required for [`DecisionAction::Automate`].
+    pub kind: RankerKind,
+    /// Minimum calibrated probability required for [`RankerAction::Automate`].
     pub automate_threshold: f32,
 }
 
-/// Calibrated probability distribution and gate action returned by [`DecisionBackend::decide`].
+/// Calibrated probability distribution and gate action returned by [`RankerBackend::decide`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DecisionResult {
-    /// Softmax probabilities aligned 1:1 with [`DecisionRequest::options`].
+pub struct RankerResult {
+    /// Softmax probabilities aligned 1:1 with [`RankerRequest::options`].
     pub scores: Vec<f32>,
-    /// Index of the highest-scoring option in [`DecisionRequest::options`].
+    /// Index of the highest-scoring option in [`RankerRequest::options`].
     pub best_index: usize,
     /// Calibrated probability of `best_index`.
     pub best_confidence: f32,
     /// Gate decision (`Automate` when `best_confidence >= automate_threshold`).
-    pub action: DecisionAction,
+    pub action: RankerAction,
     /// Wall-clock inference time in milliseconds.
     pub elapsed_ms: u64,
 }
@@ -160,13 +160,7 @@ pub struct SmartRankingConfig {
 
 impl Default for SmartRankingConfig {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            model_id: "distilbert-mlm-int8".to_string(),
-            automate_threshold: 0.85,
-            rank_code_vs_prose: true,
-            rank_selection_pills: true,
-        }
+        crate::config::default_smart_ranking_config()
     }
 }
 
@@ -191,21 +185,21 @@ pub struct SmartRankUpdate {
     pub confidence: Option<f32>,
 }
 
-/// Pluggable Tier 1.5 ONNX decision model contract.
-pub trait DecisionBackend: Send + Sync {
-    /// Returns the identifier of the loaded decision model.
+/// Pluggable Tier 1.5 ONNX ranker model contract.
+pub trait RankerBackend: Send + Sync {
+    /// Returns the identifier of the loaded ranker model.
     fn model_id(&self) -> &str;
 
     /// Scores `req.options` against `req.state` and `req.question`.
     ///
     /// # Returns
     ///
-    /// A [`DecisionResult`] with calibrated softmax probabilities and gate action.
+    /// A [`RankerResult`] with calibrated softmax probabilities and gate action.
     ///
     /// # Errors
     ///
-    /// Returns [`DecisionError`] if validation, tokenization, or ONNX inference fails.
-    fn decide(&self, req: &DecisionRequest) -> Result<DecisionResult, DecisionError>;
+    /// Returns [`RankerError`] if validation, tokenization, or ONNX inference fails.
+    fn decide(&self, req: &RankerRequest) -> Result<RankerResult, RankerError>;
 }
 
 /// Single-pass Fill-Mask MLM adapter (`distilbert-mlm-int8` and custom ONNX MLMs).
@@ -231,8 +225,8 @@ impl MaskedLmAdapter {
     ///
     /// # Errors
     ///
-    /// Returns [`DecisionError`] if `model.onnx` or `tokenizer.json` is missing or invalid.
-    pub fn load(model_id: &str, model_dir: &Path) -> Result<Self, DecisionError> {
+    /// Returns [`RankerError`] if `model.onnx` or `tokenizer.json` is missing or invalid.
+    pub fn load(model_id: &str, model_dir: &Path) -> Result<Self, RankerError> {
         let onnx_path = model_dir.join("model.onnx");
         let tok_path = model_dir.join("tokenizer.json");
         let session = build_onnx_session(&onnx_path)?;
@@ -254,18 +248,18 @@ impl MaskedLmAdapter {
     }
 }
 
-impl DecisionBackend for MaskedLmAdapter {
+impl RankerBackend for MaskedLmAdapter {
     fn model_id(&self) -> &str {
         &self.model_id
     }
 
-    fn decide(&self, req: &DecisionRequest) -> Result<DecisionResult, DecisionError> {
+    fn decide(&self, req: &RankerRequest) -> Result<RankerResult, RankerError> {
         validate_request(req)?;
         let t0 = Instant::now();
         let mut session = self
             .session
             .lock()
-            .map_err(|err| DecisionError::OnnxRuntime(format!("session lock poisoned: {err}")))?;
+            .map_err(|err| RankerError::OnnxRuntime(format!("session lock poisoned: {err}")))?;
 
         let mut log_probs_by_k: HashMap<usize, Vec<Vec<f32>>> = HashMap::new();
         let mut logits = Vec::with_capacity(req.options.len());
@@ -291,24 +285,24 @@ impl DecisionBackend for MaskedLmAdapter {
         }
 
         let temp = match req.kind {
-            DecisionKind::Choice => MLM_TEMP_CHOICE,
-            DecisionKind::Noul => MLM_TEMP_NOUL,
+            RankerKind::Choice => MLM_TEMP_CHOICE,
+            RankerKind::Noul => MLM_TEMP_NOUL,
         };
         finalize_decision(&logits, temp, req.automate_threshold, elapsed_ms(t0))
     }
 }
 
-/// Lazy-load and deterministic-drop runtime manager for the active [`DecisionBackend`].
+/// Lazy-load and deterministic-drop runtime manager for the active [`RankerBackend`].
 ///
-/// Allocates `0 B` of ONNX runtime memory until [`DecisionRuntime::load_from_dir`] is called,
+/// Allocates `0 B` of ONNX runtime memory until [`RankerRuntime::load_from_dir`] is called,
 /// and deterministically releases all sessions, tokenizers, and caches on
-/// [`DecisionRuntime::unload`].
+/// [`RankerRuntime::unload`].
 #[derive(Default)]
-pub struct DecisionRuntime {
-    backend: Option<Box<dyn DecisionBackend>>,
+pub struct RankerRuntime {
+    backend: Option<Box<dyn RankerBackend>>,
 }
 
-impl DecisionRuntime {
+impl RankerRuntime {
     /// Creates an unloaded runtime retaining `0 B` of ONNX memory.
     #[cfg_attr(
         not(test),
@@ -335,26 +329,26 @@ impl DecisionRuntime {
     /// Returns the identifier of the currently loaded model, if any.
     #[must_use]
     pub fn loaded_model_id(&self) -> Option<&str> {
-        self.backend.as_deref().map(DecisionBackend::model_id)
+        self.backend.as_deref().map(RankerBackend::model_id)
     }
 
     /// Loads `model_id` from `model_dir` if not already loaded, dropping any prior model first.
     ///
     /// # Errors
     ///
-    /// Returns [`DecisionError`] if the model bundle cannot be loaded.
+    /// Returns [`RankerError`] if the model bundle cannot be loaded.
     pub fn load_from_dir(
         &mut self,
         model_id: &str,
-        kind: DecisionModelKind,
+        kind: RankerModelKind,
         model_dir: &Path,
-    ) -> Result<(), DecisionError> {
+    ) -> Result<(), RankerError> {
         if self.loaded_model_id() == Some(model_id) {
             return Ok(());
         }
         self.unload();
-        let loaded: Box<dyn DecisionBackend> = match kind {
-            DecisionModelKind::MaskedLm | DecisionModelKind::CustomMaskedLm => {
+        let loaded: Box<dyn RankerBackend> = match kind {
+            RankerModelKind::MaskedLm | RankerModelKind::CustomMaskedLm => {
                 Box::new(MaskedLmAdapter::load(model_id, model_dir)?)
             }
         };
@@ -367,27 +361,27 @@ impl DecisionRuntime {
         self.backend = None;
     }
 
-    /// Executes [`DecisionBackend::decide`] on the currently loaded backend.
+    /// Executes [`RankerBackend::decide`] on the currently loaded backend.
     ///
     /// # Returns
     ///
-    /// A [`DecisionResult`] from the active backend.
+    /// A [`RankerResult`] from the active backend.
     ///
     /// # Errors
     ///
-    /// Returns [`DecisionError::NotLoaded`] if no backend is active, or propagates backend errors.
+    /// Returns [`RankerError::NotLoaded`] if no backend is active, or propagates backend errors.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "Direct single-decision helper on DecisionRuntime")
+        expect(dead_code, reason = "Direct single-decision helper on RankerRuntime")
     )]
-    pub fn decide(&self, req: &DecisionRequest) -> Result<DecisionResult, DecisionError> {
-        let backend = self.backend.as_deref().ok_or(DecisionError::NotLoaded)?;
+    pub fn decide(&self, req: &RankerRequest) -> Result<RankerResult, RankerError> {
+        let backend = self.backend.as_deref().ok_or(RankerError::NotLoaded)?;
         backend.decide(req)
     }
 
     /// Returns a shared reference to the loaded backend, if present.
     #[must_use]
-    pub fn backend(&self) -> Option<&dyn DecisionBackend> {
+    pub fn backend(&self) -> Option<&dyn RankerBackend> {
         self.backend.as_deref()
     }
 }
@@ -414,14 +408,14 @@ pub struct SmartRankContext<'a> {
 ///
 /// # Errors
 ///
-/// Propagates [`DecisionError`] if the backend returns an unrecoverable error.
+/// Propagates [`RankerError`] if the backend returns an unrecoverable error.
 pub fn apply_smart_ranking<F>(
     text: &str,
     report: &mut ProofreadReport,
-    backend: &dyn DecisionBackend,
+    backend: &dyn RankerBackend,
     ctx: &SmartRankContext<'_>,
     mut on_update: F,
-) -> Result<usize, DecisionError>
+) -> Result<usize, RankerError>
 where
     F: FnMut(SmartRankUpdate),
 {
@@ -503,12 +497,12 @@ fn tie_break_mixed_blocks<F>(
     text: &str,
     blocks: &mut [ParagraphBlock],
     mixed_indices: &[usize],
-    backend: &dyn DecisionBackend,
+    backend: &dyn RankerBackend,
     ctx: &SmartRankContext<'_>,
     total: usize,
     completed: &mut usize,
     on_update: &mut F,
-) -> Result<usize, DecisionError>
+) -> Result<usize, RankerError>
 where
     F: FnMut(SmartRankUpdate),
 {
@@ -523,7 +517,7 @@ where
         let res = backend.decide(&req)?;
         *completed += 1;
 
-        let resolved = if res.action == DecisionAction::Automate {
+        let resolved = if res.action == RankerAction::Automate {
             let new_kind = if res.best_index == 0 {
                 ParagraphKind::Prose
             } else {
@@ -558,12 +552,12 @@ fn rerank_spelling_pills<F>(
     text: &str,
     issues: &mut [ProofreadIssue],
     pill_indices: &[usize],
-    backend: &dyn DecisionBackend,
+    backend: &dyn RankerBackend,
     ctx: &SmartRankContext<'_>,
     total: usize,
     completed: &mut usize,
     on_update: &mut F,
-) -> Result<usize, DecisionError>
+) -> Result<usize, RankerError>
 where
     F: FnMut(SmartRankUpdate),
 {
@@ -631,6 +625,9 @@ fn apply_fused_tier_to_issue(
             (Some(fused.ordered_alternatives), true)
         }
         AuthorizationTier::Suggest => {
+            if let Some(best) = fused.ordered_alternatives.first() {
+                issue.suggestion.clone_from(best);
+            }
             if !fused.ordered_alternatives.is_empty() {
                 issue.alternatives.clone_from(&fused.ordered_alternatives);
             }
@@ -639,7 +636,12 @@ fn apply_fused_tier_to_issue(
                     "Suggested \"{best_label}\" over \"{runner_up}\" ({pct}%)"
                 ));
             }
-            (None, false)
+            let reranked = if fused.ordered_alternatives.is_empty() {
+                None
+            } else {
+                Some(fused.ordered_alternatives)
+            };
+            (reranked, false)
         }
         AuthorizationTier::Retain => {
             issue.rank_note = Some(format!("Retained \"{}\" ({pct}%)", issue.original));
@@ -657,9 +659,9 @@ struct EncodedMlmSequence {
 
 static ORT_ENV: Mutex<Option<ort::environment::Environment>> = Mutex::new(None);
 
-fn init_ort_env() -> Result<ort::environment::Environment, DecisionError> {
+fn init_ort_env() -> Result<ort::environment::Environment, RankerError> {
     let mut guard = ORT_ENV.lock().map_err(|_| {
-        DecisionError::OnnxRuntime("ONNX Runtime environment lock poisoned".to_string())
+        RankerError::OnnxRuntime("ONNX Runtime environment lock poisoned".to_string())
     })?;
     if let Some(existing) = guard.as_ref() {
         return Ok(existing.clone());
@@ -670,15 +672,15 @@ fn init_ort_env() -> Result<ort::environment::Environment, DecisionError> {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         if let Some(dll_path) = candidate {
             ort::init_from(&dll_path)
-                .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?
+                .map_err(|err| RankerError::OnnxRuntime(err.to_string()))?
                 .with_telemetry(false)
                 .build()
-                .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))
+                .map_err(|err| RankerError::OnnxRuntime(err.to_string()))
         } else {
             ort::init()
                 .with_telemetry(false)
                 .build()
-                .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))
+                .map_err(|err| RankerError::OnnxRuntime(err.to_string()))
         }
     }));
     let env = match res {
@@ -693,7 +695,7 @@ fn init_ort_env() -> Result<ort::environment::Environment, DecisionError> {
                         .map(|s| (*s).to_string())
                 })
                 .unwrap_or_else(|| "ONNX Runtime dynamic library failed to load".to_string());
-            return Err(DecisionError::OnnxRuntime(format!(
+            return Err(RankerError::OnnxRuntime(format!(
                 "onnxruntime.dll unavailable or incompatible (API >= 22 required): {msg}"
             )));
         }
@@ -706,38 +708,36 @@ fn default_intra_threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 4))
 }
 
-fn build_onnx_session(model_path: &Path) -> Result<Session, DecisionError> {
+fn build_onnx_session(model_path: &Path) -> Result<Session, RankerError> {
     if !model_path.is_file() {
-        return Err(DecisionError::ModelMissing(
-            model_path.display().to_string(),
-        ));
+        return Err(RankerError::ModelMissing(model_path.display().to_string()));
     }
     let env = init_ort_env()?;
     Session::builder(&env)
-        .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?
+        .map_err(|err| RankerError::OnnxRuntime(err.to_string()))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
-        .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?
+        .map_err(|err| RankerError::OnnxRuntime(err.to_string()))?
         .with_intra_threads(default_intra_threads())
-        .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?
+        .map_err(|err| RankerError::OnnxRuntime(err.to_string()))?
         .commit_from_file(model_path)
-        .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))
+        .map_err(|err| RankerError::OnnxRuntime(err.to_string()))
 }
 
-fn load_tokenizer(path: &Path) -> Result<Tokenizer, DecisionError> {
+fn load_tokenizer(path: &Path) -> Result<Tokenizer, RankerError> {
     if !path.is_file() {
-        return Err(DecisionError::ModelMissing(path.display().to_string()));
+        return Err(RankerError::ModelMissing(path.display().to_string()));
     }
-    Tokenizer::from_file(path).map_err(|err| DecisionError::TokenizerLoad(err.to_string()))
+    Tokenizer::from_file(path).map_err(|err| RankerError::TokenizerLoad(err.to_string()))
 }
 
-fn tokenize_candidate(tokenizer: &Tokenizer, label: &str) -> Result<Vec<u32>, DecisionError> {
+fn tokenize_candidate(tokenizer: &Tokenizer, label: &str) -> Result<Vec<u32>, RankerError> {
     let cleaned = label.trim().to_ascii_lowercase();
     if cleaned.is_empty() {
         return Ok(Vec::new());
     }
     let encoding = tokenizer
         .encode(cleaned.as_str(), false)
-        .map_err(|err| DecisionError::TokenizerEncode(err.to_string()))?;
+        .map_err(|err| RankerError::TokenizerEncode(err.to_string()))?;
     Ok(encoding.get_ids().to_vec())
 }
 
@@ -758,10 +758,10 @@ fn encode_mlm_truncated(
     text: &str,
     mask_token_id: u32,
     max_tokens: usize,
-) -> Result<EncodedMlmSequence, DecisionError> {
+) -> Result<EncodedMlmSequence, RankerError> {
     let encoding = tokenizer
         .encode(text, true)
-        .map_err(|err| DecisionError::TokenizerEncode(err.to_string()))?;
+        .map_err(|err| RankerError::TokenizerEncode(err.to_string()))?;
     let ids = encoding.get_ids();
     let mask = encoding.get_attention_mask();
     let seq_len = ids.len().min(max_tokens).max(1);
@@ -797,7 +797,7 @@ impl MaskedLmAdapter {
         session: &mut Session,
         masked_text: &str,
         expected_masks: usize,
-    ) -> Result<Vec<Vec<f32>>, DecisionError> {
+    ) -> Result<Vec<Vec<f32>>, RankerError> {
         let encoded = encode_mlm_truncated(
             &self.tokenizer,
             masked_text,
@@ -810,28 +810,28 @@ impl MaskedLmAdapter {
 
         let shape = [1usize, encoded.seq_len];
         let ids_tensor = Tensor::from_array((shape, encoded.input_ids))
-            .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?;
+            .map_err(|err| RankerError::OnnxRuntime(err.to_string()))?;
         let mask_tensor = Tensor::from_array((shape, encoded.attention_mask))
-            .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?;
+            .map_err(|err| RankerError::OnnxRuntime(err.to_string()))?;
 
         let outputs = session
             .run(ort::inputs![
                 "input_ids" => ids_tensor,
                 "attention_mask" => mask_tensor,
             ])
-            .map_err(|err| DecisionError::OnnxRuntime(err.to_string()))?;
+            .map_err(|err| RankerError::OnnxRuntime(err.to_string()))?;
 
         let (out_shape, raw) = outputs[0]
             .try_extract_tensor::<f32>()
-            .map_err(|err| DecisionError::InvalidOutput(err.to_string()))?;
+            .map_err(|err| RankerError::InvalidOutput(err.to_string()))?;
         let dims: &[i64] = out_shape;
         if dims.len() != 3 || dims[1] <= 0 || dims[2] <= 0 {
-            return Err(DecisionError::InvalidOutput(format!(
+            return Err(RankerError::InvalidOutput(format!(
                 "expected [1, seq_len, vocab_size] MLM logits, got shape {dims:?}"
             )));
         }
         let vocab_size = usize::try_from(dims[2]).map_err(|_| {
-            DecisionError::InvalidOutput(format!("invalid vocab_size dimension: {}", dims[2]))
+            RankerError::InvalidOutput(format!("invalid vocab_size dimension: {}", dims[2]))
         })?;
 
         let mut dists = Vec::with_capacity(expected_masks);
@@ -839,7 +839,7 @@ impl MaskedLmAdapter {
             let start = pos.saturating_mul(vocab_size);
             let end = start.saturating_add(vocab_size);
             let slice = raw.get(start..end).ok_or_else(|| {
-                DecisionError::InvalidOutput(format!(
+                RankerError::InvalidOutput(format!(
                     "mask position {pos} out of bounds for MLM output len {}",
                     raw.len()
                 ))
@@ -872,14 +872,14 @@ fn mean_subword_log_prob(pos_dists: &[Vec<f32>], subwords: &[u32]) -> f32 {
     total / (subwords.len() as f32)
 }
 
-fn validate_request(req: &DecisionRequest) -> Result<(), DecisionError> {
+fn validate_request(req: &RankerRequest) -> Result<(), RankerError> {
     if req.options.len() < 2 {
-        return Err(DecisionError::InvalidRequest(
+        return Err(RankerError::InvalidRequest(
             "at least 2 options are required".to_string(),
         ));
     }
     if !(0.0..=1.0).contains(&req.automate_threshold) {
-        return Err(DecisionError::InvalidRequest(format!(
+        return Err(RankerError::InvalidRequest(format!(
             "automate_threshold must be in [0.0, 1.0], got {}",
             req.automate_threshold
         )));
@@ -912,9 +912,9 @@ fn finalize_decision(
     temperature: f32,
     threshold: f32,
     elapsed: u64,
-) -> Result<DecisionResult, DecisionError> {
+) -> Result<RankerResult, RankerError> {
     if logits.is_empty() {
-        return Err(DecisionError::InvalidOutput(
+        return Err(RankerError::InvalidOutput(
             "no logits produced for decision options".to_string(),
         ));
     }
@@ -928,11 +928,11 @@ fn finalize_decision(
         }
     }
     let action = if best_confidence >= threshold {
-        DecisionAction::Automate
+        RankerAction::Automate
     } else {
-        DecisionAction::Escalate
+        RankerAction::Escalate
     };
-    Ok(DecisionResult {
+    Ok(RankerResult {
         scores,
         best_index,
         best_confidence,
@@ -941,19 +941,19 @@ fn finalize_decision(
     })
 }
 
-fn build_code_vs_prose_request(block_text: &str, threshold: f32) -> DecisionRequest {
+fn build_code_vs_prose_request(block_text: &str, threshold: f32) -> RankerRequest {
     let excerpt: String = block_text.trim().chars().take(320).collect();
-    DecisionRequest {
+    RankerRequest {
         state: format!("This snippet is {MASK_TOKEN}: {excerpt}"),
         question: "Should this paragraph be proofread as natural prose or skipped as source code?"
             .to_string(),
         options: vec![
-            DecisionOption {
+            RankerOption {
                 id: "prose".to_string(),
                 label: "prose".to_string(),
                 description: Some("Human-written sentences, notes, or documentation.".to_string()),
             },
-            DecisionOption {
+            RankerOption {
                 id: "code".to_string(),
                 label: "code".to_string(),
                 description: Some(
@@ -961,7 +961,7 @@ fn build_code_vs_prose_request(block_text: &str, threshold: f32) -> DecisionRequ
                 ),
             },
         ],
-        kind: DecisionKind::Choice,
+        kind: RankerKind::Choice,
         automate_threshold: threshold,
     }
 }
@@ -1016,7 +1016,7 @@ pub struct FusedDecision {
 #[must_use]
 pub fn fuse_candidate_scores(
     issue: &ProofreadIssue,
-    req: &DecisionRequest,
+    req: &RankerRequest,
     ai_scores: &[f32],
     params: &FusionParams,
 ) -> FusedDecision {
@@ -1108,7 +1108,7 @@ fn build_pill_rerank_request(
     issue: &ProofreadIssue,
     threshold: f32,
     glosses: Option<&HashMap<String, String>>,
-) -> DecisionRequest {
+) -> RankerRequest {
     let (sent_start, sent_end) = extract_sentence_span(text, issue.start_byte, issue.end_byte);
     let sentence = text.get(sent_start..sent_end).unwrap_or("").trim();
     let rel_start = issue.start_byte.saturating_sub(sent_start);
@@ -1128,7 +1128,7 @@ fn build_pill_rerank_request(
         format!("{sentence} {MASK_TOKEN}")
     };
 
-    let mut options: Vec<DecisionOption> = issue
+    let mut options: Vec<RankerOption> = issue
         .alternatives
         .iter()
         .take(MAX_RANKED_ALTERNATIVES)
@@ -1138,7 +1138,7 @@ fn build_pill_rerank_request(
                 .and_then(|map| map.get(&alt.to_ascii_lowercase()))
                 .filter(|g| !g.is_empty())
                 .cloned();
-            DecisionOption {
+            RankerOption {
                 id: format!("alt_{idx}"),
                 label: alt.clone(),
                 description,
@@ -1154,21 +1154,21 @@ fn build_pill_rerank_request(
             .and_then(|map| map.get(&issue.original.to_ascii_lowercase()))
             .filter(|g| !g.is_empty())
             .cloned();
-        options.push(DecisionOption {
+        options.push(RankerOption {
             id: KEEP_ORIGINAL_OPTION_ID.to_string(),
             label: issue.original.clone(),
             description: orig_desc,
         });
     }
 
-    DecisionRequest {
+    RankerRequest {
         state: masked_sentence,
         question: format!(
             "Select the best replacement for '{}' in this sentence, or keep the original word.",
             issue.original
         ),
         options,
-        kind: DecisionKind::Choice,
+        kind: RankerKind::Choice,
         automate_threshold: threshold,
     }
 }
@@ -1234,11 +1234,11 @@ mod tests {
     use super::*;
     use crate::proofread::segmenter::ParagraphBlock;
 
-    struct MockDecisionBackend {
+    struct MockRankerBackend {
         scores_by_label: HashMap<String, f32>,
     }
 
-    impl MockDecisionBackend {
+    impl MockRankerBackend {
         fn new(entries: &[(&str, f32)]) -> Self {
             let scores_by_label = entries
                 .iter()
@@ -1248,12 +1248,12 @@ mod tests {
         }
     }
 
-    impl DecisionBackend for MockDecisionBackend {
+    impl RankerBackend for MockRankerBackend {
         fn model_id(&self) -> &'static str {
             "mock-decision"
         }
 
-        fn decide(&self, req: &DecisionRequest) -> Result<DecisionResult, DecisionError> {
+        fn decide(&self, req: &RankerRequest) -> Result<RankerResult, RankerError> {
             validate_request(req)?;
             let logits: Vec<f32> = req
                 .options
@@ -1266,28 +1266,28 @@ mod tests {
 
     #[test]
     fn softmax_and_order_permutation_invariance() {
-        let backend = MockDecisionBackend::new(&[("enough", 3.0), ("enuf", 0.1), ("snuff", -0.5)]);
-        let req_a = DecisionRequest {
+        let backend = MockRankerBackend::new(&[("enough", 3.0), ("enuf", 0.1), ("snuff", -0.5)]);
+        let req_a = RankerRequest {
             state: "That is enuff for today.".to_string(),
             question: "Best replacement?".to_string(),
             options: vec![
-                DecisionOption {
+                RankerOption {
                     id: "0".to_string(),
                     label: "enough".to_string(),
                     description: None,
                 },
-                DecisionOption {
+                RankerOption {
                     id: "1".to_string(),
                     label: "enuf".to_string(),
                     description: None,
                 },
-                DecisionOption {
+                RankerOption {
                     id: "2".to_string(),
                     label: "snuff".to_string(),
                     description: None,
                 },
             ],
-            kind: DecisionKind::Choice,
+            kind: RankerKind::Choice,
             automate_threshold: 0.70,
         };
         let mut req_b = req_a.clone();
@@ -1296,7 +1296,7 @@ mod tests {
         let res_a = backend.decide(&req_a).expect("decide A");
         let res_b = backend.decide(&req_b).expect("decide B");
 
-        assert_eq!(res_a.action, DecisionAction::Automate);
+        assert_eq!(res_a.action, RankerAction::Automate);
         assert_eq!(req_a.options[res_a.best_index].label, "enough");
         assert_eq!(req_b.options[res_b.best_index].label, "enough");
         assert!((res_a.best_confidence - res_b.best_confidence).abs() < 1e-6);
@@ -1304,38 +1304,38 @@ mod tests {
 
     #[test]
     fn threshold_gates_automate_vs_escalate() {
-        let backend = MockDecisionBackend::new(&[("a", 0.4), ("b", 0.2)]);
-        let req = DecisionRequest {
+        let backend = MockRankerBackend::new(&[("a", 0.4), ("b", 0.2)]);
+        let req = RankerRequest {
             state: "ambiguous".to_string(),
             question: "choose".to_string(),
             options: vec![
-                DecisionOption {
+                RankerOption {
                     id: "0".to_string(),
                     label: "a".to_string(),
                     description: None,
                 },
-                DecisionOption {
+                RankerOption {
                     id: "1".to_string(),
                     label: "b".to_string(),
                     description: None,
                 },
             ],
-            kind: DecisionKind::Choice,
+            kind: RankerKind::Choice,
             automate_threshold: 0.75,
         };
         let res = backend.decide(&req).expect("decide");
-        assert_eq!(res.action, DecisionAction::Escalate);
+        assert_eq!(res.action, RankerAction::Escalate);
         assert!(res.best_confidence < 0.75);
     }
 
     #[test]
     fn runtime_lazy_load_and_drop_lifecycle() {
-        let mut runtime = DecisionRuntime::new();
+        let mut runtime = RankerRuntime::new();
         assert!(!runtime.is_loaded());
         assert!(runtime.loaded_model_id().is_none());
 
         let err = runtime.decide(&build_code_vs_prose_request("hello", 0.70));
-        assert!(matches!(err, Err(DecisionError::NotLoaded)));
+        assert!(matches!(err, Err(RankerError::NotLoaded)));
 
         runtime.unload();
         assert!(!runtime.is_loaded());
@@ -1385,7 +1385,7 @@ mod tests {
             prose_word_count: 5,
         };
 
-        let backend = MockDecisionBackend::new(&[
+        let backend = MockRankerBackend::new(&[
             ("prose", -1.5),
             ("code", 2.5),
             ("snuff", -1.0),
@@ -1468,7 +1468,7 @@ mod tests {
             prose_word_count: 6,
         };
         let backend =
-            MockDecisionBackend::new(&[("colleague", 3.5), ("collage", -1.0), ("colleage", -3.0)]);
+            MockRankerBackend::new(&[("colleague", 3.5), ("collage", -1.0), ("colleage", -3.0)]);
         let cfg = SmartRankingConfig {
             enabled: true,
             ..SmartRankingConfig::default()
@@ -1515,7 +1515,7 @@ mod tests {
             elapsed_ms: 1,
             prose_word_count: 5,
         };
-        let backend = MockDecisionBackend::new(&[("enough", 3.0), ("snuff", -1.0)]);
+        let backend = MockRankerBackend::new(&[("enough", 3.0), ("snuff", -1.0)]);
         let cfg = SmartRankingConfig {
             enabled: true,
             ..SmartRankingConfig::default()
@@ -1602,11 +1602,8 @@ mod tests {
             elapsed_ms: 1,
             prose_word_count: 5,
         };
-        let backend = MockDecisionBackend::new(&[
-            ("gremlincore", 3.5),
-            ("gremlin", -0.5),
-            ("gremlins", -1.5),
-        ]);
+        let backend =
+            MockRankerBackend::new(&[("gremlincore", 3.5), ("gremlin", -0.5), ("gremlins", -1.5)]);
         let cfg = SmartRankingConfig {
             enabled: true,
             ..SmartRankingConfig::default()

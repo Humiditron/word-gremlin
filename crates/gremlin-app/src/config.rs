@@ -26,6 +26,42 @@ use crate::proofread::SmartRankingConfig;
 /// Coalesce window for [`AppConfig::save_debounced`] background writes.
 pub const CONFIG_SAVE_DEBOUNCE_MS: u64 = 150;
 
+const EMBEDDED_DEFAULT_CONFIG_JSON: &str = include_str!("../../../config.default.json");
+
+fn embedded_default_json() -> &'static serde_json::Value {
+    static PARSED: OnceLock<serde_json::Value> = OnceLock::new();
+    PARSED.get_or_init(|| {
+        #[expect(
+            clippy::expect_used,
+            reason = "config.default.json is embedded at compile time and validated by unit tests"
+        )]
+        serde_json::from_str(EMBEDDED_DEFAULT_CONFIG_JSON)
+            .expect("embedded config.default.json must be valid JSON")
+    })
+}
+
+fn default_section<T: serde::de::DeserializeOwned>(pointer: &str) -> T {
+    #[expect(
+        clippy::expect_used,
+        reason = "config.default.json sections are embedded at compile time and validated by unit tests"
+    )]
+    let section = embedded_default_json()
+        .pointer(pointer)
+        .expect("embedded config.default.json must contain default section");
+    #[expect(
+        clippy::expect_used,
+        reason = "config.default.json sections are embedded at compile time and validated by unit tests"
+    )]
+    serde_json::from_value(section.clone())
+        .expect("embedded config.default.json default section must match schema")
+}
+
+/// Returns the canonical [`SmartRankingConfig`] default from `config.default.json`.
+#[must_use]
+pub fn default_smart_ranking_config() -> SmartRankingConfig {
+    default_section("/proofread/smart_ranking")
+}
+
 #[derive(Default)]
 struct PendingConfigWrite {
     snapshot: Option<AppConfig>,
@@ -326,32 +362,32 @@ pub struct MascotPosition {
     pub y: i32,
 }
 
-const fn default_theme_hue() -> HueDegrees {
-    HueDegrees::new(199)
+fn default_theme_hue() -> HueDegrees {
+    default_section("/theme_color/hue")
 }
 
-const fn default_theme_saturation() -> SaturationPercent {
-    SaturationPercent::new(78)
+fn default_theme_saturation() -> SaturationPercent {
+    default_section("/theme_color/saturation")
 }
 
-const fn default_theme_value() -> ValuePercent {
-    ValuePercent::new(90)
+fn default_theme_value() -> ValuePercent {
+    default_section("/theme_color/value")
 }
 
-const fn default_theme_cycle_seconds() -> CycleSeconds {
-    CycleSeconds::new(20)
+fn default_theme_cycle_seconds() -> CycleSeconds {
+    default_section("/theme_color/cycle_seconds")
 }
 
-const fn default_window_opacity() -> WindowOpacityPercent {
-    WindowOpacityPercent::new(85)
+fn default_window_opacity() -> WindowOpacityPercent {
+    default_section("/theme_color/window_opacity")
 }
 
-const fn default_glow_intensity() -> GlowIntensityPercent {
-    GlowIntensityPercent::new(100)
+fn default_glow_intensity() -> GlowIntensityPercent {
+    default_section("/theme_color/border_glow_intensity")
 }
 
-const fn default_sync_theme_glow() -> bool {
-    true
+fn default_sync_theme_glow() -> bool {
+    default_section("/theme_color/sync_theme_glow")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -390,23 +426,7 @@ pub struct ThemeColorConfig {
 
 impl Default for ThemeColorConfig {
     fn default() -> Self {
-        Self {
-            hue_cycle: false,
-            custom_enabled: false,
-            hue: default_theme_hue(),
-            saturation: default_theme_saturation(),
-            value: default_theme_value(),
-            cycle_seconds: default_theme_cycle_seconds(),
-            border_glow_enabled: false,
-            border_glow_custom: false,
-            sync_theme_glow: default_sync_theme_glow(),
-            border_glow_hue: default_theme_hue(),
-            border_glow_intensity: default_glow_intensity(),
-            border_glow_cycle: false,
-            border_glow_cycle_seconds: default_theme_cycle_seconds(),
-            transparency_enabled: false,
-            window_opacity: default_window_opacity(),
-        }
+        default_section("/theme_color")
     }
 }
 
@@ -417,51 +437,51 @@ pub struct ServerBackendConfig {
 }
 
 fn default_llm_provider() -> String {
-    "local".to_string()
+    default_section("/llm/provider")
 }
 
-const fn default_llm_temperature() -> f32 {
-    0.3
+fn default_llm_temperature() -> f32 {
+    default_section("/llm/temperature")
 }
 
-const fn default_llm_top_k() -> u32 {
-    40
+fn default_llm_top_k() -> u32 {
+    default_section("/llm/top_k")
 }
 
-const fn default_llm_top_p() -> f32 {
-    0.9
+fn default_llm_top_p() -> f32 {
+    default_section("/llm/top_p")
 }
 
-const fn default_llm_local_max_tokens() -> u32 {
-    2048
+fn default_llm_local_max_tokens() -> u32 {
+    default_section("/llm/max_tokens")
 }
 
-const fn default_llm_reasoning_budget() -> u32 {
-    384
+fn default_llm_reasoning_budget() -> u32 {
+    default_section("/llm/reasoning_budget")
 }
 
-const fn default_llm_thinking_enabled() -> bool {
-    false
+fn default_llm_thinking_enabled() -> bool {
+    default_section("/llm/thinking_enabled")
 }
 
 fn default_openai_base_url() -> String {
-    "https://generativelanguage.googleapis.com/v1beta/openai".to_string()
+    default_section("/llm/gemini/base_url")
 }
 
 fn default_openai_model() -> String {
-    "gemini-3.5-flash-lite".to_string()
+    default_section("/llm/gemini/model")
 }
 
 fn default_openai_api_key_env() -> String {
-    "GEMINI_API_KEY".to_string()
+    default_section("/llm/gemini/api_key_env")
 }
 
-const fn default_remote_max_tokens() -> u32 {
-    1024
+fn default_remote_max_tokens() -> u32 {
+    default_section("/llm/gemini/max_tokens")
 }
 
 fn default_accept_hotkey() -> String {
-    "CommandOrControl+Shift+A".to_string()
+    default_section("/accept_hotkey")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -488,52 +508,20 @@ pub struct OpenAiConfig {
 
 impl Default for OpenAiConfig {
     fn default() -> Self {
-        Self {
-            base_url: default_openai_base_url(),
-            model: default_openai_model(),
-            api_key_env: default_openai_api_key_env(),
-            api_key: String::new(),
-            temperature: 1.0,
-            top_k: 40,
-            top_p: 0.95,
-            max_tokens: default_remote_max_tokens(),
-            extra_headers: HashMap::new(),
-        }
+        default_section("/llm/gemini")
     }
 }
 
-/// Returns the default `OpenRouter` [`OpenAiConfig`] preset.
+/// Returns the default `OpenRouter` [`OpenAiConfig`] preset from `config.default.json`.
 #[must_use]
 pub fn default_openrouter_config() -> OpenAiConfig {
-    let mut extra_headers = HashMap::new();
-    extra_headers.insert("X-Title".to_string(), "Word Gremlin".to_string());
-    OpenAiConfig {
-        base_url: "https://openrouter.ai/api/v1".to_string(),
-        model: "openrouter/free".to_string(),
-        api_key_env: "OPENROUTER_API_KEY".to_string(),
-        api_key: String::new(),
-        temperature: 0.4,
-        top_k: 40,
-        top_p: 0.95,
-        max_tokens: 2048,
-        extra_headers,
-    }
+    default_section("/llm/openrouter")
 }
 
-/// Returns the default Agnes AI [`OpenAiConfig`] preset.
+/// Returns the default Agnes AI [`OpenAiConfig`] preset from `config.default.json`.
 #[must_use]
 pub fn default_agnes_config() -> OpenAiConfig {
-    OpenAiConfig {
-        base_url: "https://apihub.agnes-ai.com/v1".to_string(),
-        model: "agnes-3.0-flash".to_string(),
-        api_key_env: "AGNES_API_KEY".to_string(),
-        api_key: String::new(),
-        temperature: 0.3,
-        top_k: 40,
-        top_p: 0.9,
-        max_tokens: 2048,
-        extra_headers: HashMap::new(),
-    }
+    default_section("/llm/agnes")
 }
 
 impl OpenAiConfig {
@@ -719,19 +707,19 @@ impl McpConfig {
 }
 
 fn default_tts_model() -> String {
-    "english_18m_refl_2026-10".to_string()
+    default_section("/tts/model")
 }
 
 fn default_tts_quant() -> String {
-    "q8_0".to_string()
+    default_section("/tts/quant")
 }
 
 fn default_tts_lang() -> String {
-    "en".to_string()
+    default_section("/tts/lang")
 }
 
 fn default_tts_dsp_profile() -> String {
-    "post-gen-tts".to_string()
+    default_section("/tts/dsp_profile")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -770,23 +758,7 @@ pub struct TtsConfig {
 
 impl Default for TtsConfig {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            auto_speak: false,
-            expressive_enabled: true,
-            dsp_profile: default_tts_dsp_profile(),
-            model: default_tts_model(),
-            quant: default_tts_quant(),
-            quantize_mimi: false,
-            randomize_seed: false,
-            skin_voices: HashMap::new(),
-            lang: default_tts_lang(),
-            speed: None,
-            temperature: None,
-            sampler_decode_steps: None,
-            noise_clamp: None,
-            eos_threshold: None,
-        }
+        default_section("/tts")
     }
 }
 
@@ -815,7 +787,7 @@ const fn default_true() -> bool {
 }
 
 fn default_radio_provider() -> String {
-    "pandora".to_string()
+    default_section("/radio/provider")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -834,18 +806,12 @@ pub struct RadioConfig {
 
 impl Default for RadioConfig {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            provider: default_radio_provider(),
-            default_station: String::new(),
-            autostart: false,
-            squelch_on_speak: true,
-        }
+        default_section("/radio")
     }
 }
 
 fn default_weather_unit() -> String {
-    "fahrenheit".to_string()
+    default_section("/weather/unit")
 }
 
 /// Manual city-level weather configuration consumed by `gremlin-mcp-tools`.
@@ -863,33 +829,28 @@ pub struct WeatherConfig {
 
 impl Default for WeatherConfig {
     fn default() -> Self {
-        Self {
-            latitude: None,
-            longitude: None,
-            place_label: String::new(),
-            unit: default_weather_unit(),
-        }
+        default_section("/weather")
     }
 }
 
-const fn default_auto_escalate_chars() -> usize {
-    250
+fn default_auto_escalate_chars() -> usize {
+    default_section("/proofread/auto_escalate_chars")
 }
 
 fn default_proofread_hotkey() -> String {
-    "CommandOrControl+Shift+P".to_string()
+    default_section("/proofread/hotkey")
 }
 
-const fn default_prose_threshold() -> f32 {
-    0.60
+fn default_prose_threshold() -> f32 {
+    default_section("/proofread/prose_threshold")
 }
 
-const fn default_code_threshold() -> f32 {
-    0.35
+fn default_code_threshold() -> f32 {
+    default_section("/proofread/code_threshold")
 }
 
-const fn default_chunk_max_chars() -> usize {
-    1200
+fn default_chunk_max_chars() -> usize {
+    default_section("/proofread/chunk_max_chars")
 }
 
 /// Persistent configuration for the Proofread Review dialog and Tier 1.5 Smart Ranking.
@@ -929,18 +890,7 @@ pub struct ProofreadConfig {
 
 impl Default for ProofreadConfig {
     fn default() -> Self {
-        Self {
-            auto_escalate_chars: default_auto_escalate_chars(),
-            hotkey: default_proofread_hotkey(),
-            prose_threshold: default_prose_threshold(),
-            code_threshold: default_code_threshold(),
-            phonetic_enabled: true,
-            chunk_max_chars: default_chunk_max_chars(),
-            auto_paste_on_apply: false,
-            poll_wgb_on_startup: true,
-            recent_doc_dirs: Vec::new(),
-            smart_ranking: SmartRankingConfig::default(),
-        }
+        default_section("/proofread")
     }
 }
 
@@ -1320,29 +1270,6 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
-    /// Discovers standard runtime paths using [`resolve_repo_root`] and [`resolve_data_dir`].
-    #[expect(dead_code, reason = "Public DI helper for runtime path discovery")]
-    #[must_use]
-    pub fn discover() -> Self {
-        let repo_root = resolve_repo_root();
-        let data_dir = resolve_data_dir();
-        let mut skins_dirs = vec![
-            repo_root.join("skins"),
-            repo_root.join("assets").join("skins"),
-        ];
-        let user_skins = data_dir.join("skins");
-        if !skins_dirs.contains(&user_skins) {
-            skins_dirs.push(user_skins);
-        }
-        Self {
-            default_config: AppConfig::config_file_path(),
-            user_config: data_dir.join("config.user.json"),
-            repo_root,
-            data_dir,
-            skins_dirs,
-        }
-    }
-
     /// Constructs isolated paths rooted at `repo_root` (useful for tests and portable bundles).
     #[cfg_attr(
         not(test),
@@ -1539,6 +1466,60 @@ mod tests {
         assert_eq!(cfg.llm.host, "127.0.0.1");
         assert_eq!(cfg.llm.port.get(), 8088);
         assert!(cfg.llm.active_backend_config().is_ok());
+    }
+
+    #[test]
+    fn config_default_json_has_zero_drift_from_schema_defaults() {
+        let default_path = AppConfig::config_file_path();
+        let raw_default: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(&default_path).expect("config.default.json readable"),
+        )
+        .expect("config.default.json valid JSON");
+        let cfg = AppConfig::load(Some(&default_path)).expect("config.default.json should load");
+        let serialized = serde_json::to_value(&cfg).expect("AppConfig serializes");
+        assert_eq!(
+            diff_json_values(&raw_default, &serialized),
+            None,
+            "config.default.json must cover every AppConfig field with zero drift"
+        );
+
+        // Every section Default impl must match config.default.json verbatim.
+        assert_eq!(
+            serde_json::to_value(ThemeColorConfig::default()).expect("theme default"),
+            serde_json::to_value(&cfg.theme_color).expect("theme loaded"),
+        );
+        assert_eq!(
+            serde_json::to_value(TtsConfig::default()).expect("tts default"),
+            serde_json::to_value(&cfg.tts).expect("tts loaded"),
+        );
+        assert_eq!(
+            serde_json::to_value(RadioConfig::default()).expect("radio default"),
+            serde_json::to_value(&cfg.radio).expect("radio loaded"),
+        );
+        assert_eq!(
+            serde_json::to_value(WeatherConfig::default()).expect("weather default"),
+            serde_json::to_value(&cfg.weather).expect("weather loaded"),
+        );
+        assert_eq!(
+            serde_json::to_value(ProofreadConfig::default()).expect("proofread default"),
+            serde_json::to_value(&cfg.proofread).expect("proofread loaded"),
+        );
+        assert_eq!(
+            serde_json::to_value(SmartRankingConfig::default()).expect("smart_ranking default"),
+            serde_json::to_value(&cfg.proofread.smart_ranking).expect("smart_ranking loaded"),
+        );
+        assert_eq!(
+            serde_json::to_value(OpenAiConfig::default()).expect("gemini default"),
+            serde_json::to_value(&cfg.llm.gemini).expect("gemini loaded"),
+        );
+        assert_eq!(
+            serde_json::to_value(default_openrouter_config()).expect("openrouter default"),
+            serde_json::to_value(&cfg.llm.openrouter).expect("openrouter loaded"),
+        );
+        assert_eq!(
+            serde_json::to_value(default_agnes_config()).expect("agnes default"),
+            serde_json::to_value(&cfg.llm.agnes).expect("agnes loaded"),
+        );
     }
 
     #[test]

@@ -30,7 +30,7 @@ from typing import Any
 import cv2
 import numpy as np
 from _skin_common import atomic_write_bytes as _atomic_write_bytes
-from _skin_common import load_gemini_api_key
+from _skin_common import atomic_write_text, load_gemini_api_key
 
 MODEL_ID = "gemini-omni-1.2-flash"
 API_VERSION = "v1beta"
@@ -314,9 +314,9 @@ def _write_selected_frames(
 
 def _write_extract_stamp(out_dir: Path, indices: list[int]) -> None:
     stamp_path = out_dir / EXTRACTED_STAMP_NAME
-    stamp_path.write_text(
+    atomic_write_text(
+        stamp_path,
         json.dumps({"indices": [int(i) for i in indices]}, indent=2) + "\n",
-        encoding="utf-8",
     )
 
 

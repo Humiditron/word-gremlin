@@ -117,8 +117,6 @@ pub struct LoadedExpressiveVoice {
 pub struct SteeredResult {
     pub cond_vec: Vec<f32>,
     pub cond_frames: usize,
-    pub anchor_bucket: String,
-    pub anchor_id: String,
     pub primary_axis: String,
     pub mix_summary: String,
 }
@@ -127,14 +125,8 @@ pub struct SteeredResult {
 pub struct CachedPrompt<Q: BackendQ> {
     pub primed_state: TTSState<Q>,
     pub frames: usize,
-    #[expect(dead_code, reason = "Retained for prompt-cache diagnostics")]
-    pub anchor_bucket: String,
-    #[expect(dead_code, reason = "Retained for prompt-cache diagnostics")]
-    pub anchor_id: String,
     pub primary_axis: String,
     pub mix_summary: String,
-    #[expect(dead_code, reason = "Retained for prompt-cache diagnostics")]
-    pub is_mixed: bool,
 }
 
 /// In-RAM primed Flow LM KV-cache prompt cache with key-first lookup.
@@ -186,17 +178,13 @@ impl<Q: BackendQ<T = f32, B = xn::CpuDevice>> PromptCache<Q> {
         let mut primed_state =
             model.init_flow_lm_state(1, model.voice_prompt_len(steered.cond_frames))?;
         model.prompt_audio(&mut primed_state, &cond_tensor)?;
-        let is_mixed = mix.iter().filter(|e| e.percent > 0).count() > 1 && mix_gain > 0.0;
         self.entries.insert(
             key.clone(),
             CachedPrompt {
                 primed_state,
                 frames: steered.cond_frames,
-                anchor_bucket: steered.anchor_bucket,
-                anchor_id: steered.anchor_id,
                 primary_axis: steered.primary_axis,
                 mix_summary: steered.mix_summary,
-                is_mixed,
             },
         );
         Ok((&self.entries[&key], false))
@@ -420,8 +408,6 @@ impl LoadedExpressiveVoice {
             return Ok(SteeredResult {
                 cond_vec: base.emb.clone(),
                 cond_frames: base.frames,
-                anchor_bucket: base.meta.bucket.clone(),
-                anchor_id: base.meta.id.clone(),
                 primary_axis: "neutral".to_string(),
                 mix_summary: "neutral 50%".to_string(),
             });
@@ -439,8 +425,6 @@ impl LoadedExpressiveVoice {
             return Ok(SteeredResult {
                 cond_vec: primary.emb.clone(),
                 cond_frames: primary.frames,
-                anchor_bucket: primary.meta.bucket.clone(),
-                anchor_id: primary.meta.id.clone(),
                 primary_axis,
                 mix_summary: summary,
             });
@@ -504,8 +488,6 @@ impl LoadedExpressiveVoice {
         Ok(SteeredResult {
             cond_vec: steered,
             cond_frames: primary.frames,
-            anchor_bucket: primary.meta.bucket.clone(),
-            anchor_id: primary.meta.id.clone(),
             primary_axis,
             mix_summary: summary,
         })

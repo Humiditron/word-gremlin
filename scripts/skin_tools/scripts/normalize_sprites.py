@@ -515,6 +515,41 @@ def _scan_action_frames(
     return action_frames, expected_size
 
 
+def _load_tree_reference(
+    input_dir: Path,
+    action_frames: dict[str, list[Path]],
+    *,
+    frame_size: tuple[int, int],
+    ref_spec: tuple[str, int, Path | None],
+) -> tuple[np.ndarray, np.ndarray, str]:
+    ref_action, ref_frame_idx, ref_sheet_path = ref_spec
+    frame_w, frame_h = frame_size
+    if ref_sheet_path is not None:
+        ref_lab, ref_alpha, _ = load_image_lab(ref_sheet_path)
+        if ref_lab.shape[1] != frame_w or ref_lab.shape[0] != frame_h:
+            raise ValueError(
+                f"Reference image {ref_sheet_path} size "
+                f"{ref_lab.shape[1]}x{ref_lab.shape[0]} does not match "
+                f"frame size {frame_w}x{frame_h}."
+            )
+        return ref_lab, ref_alpha, ref_sheet_path.name
+
+    if ref_action not in action_frames:
+        raise ValueError(
+            f"Reference action '{ref_action}' not found in {input_dir}. "
+            f"Available: {', '.join(sorted(action_frames))}"
+        )
+    ref_list = action_frames[ref_action]
+    if not (0 <= ref_frame_idx < len(ref_list)):
+        raise IndexError(
+            f"Reference frame index {ref_frame_idx} out of range for "
+            f"'{ref_action}' (0..{len(ref_list) - 1})."
+        )
+    ref_path = ref_list[ref_frame_idx]
+    ref_lab, ref_alpha, _ = load_image_lab(ref_path)
+    return ref_lab, ref_alpha, f"{ref_action}/{ref_path.name}"
+
+
 def normalize_frame_tree(
     input_dir: Path,
     output_dir: Path,
@@ -535,32 +570,9 @@ def normalize_frame_tree(
     grid_cells = build_grid(
         frame_h, frame_w, grid_rows=cfg.grid_rows, grid_cols=cfg.grid_cols
     )
-
-    if ref_sheet_path is not None:
-        ref_lab, ref_alpha, _ = load_image_lab(ref_sheet_path)
-        if ref_lab.shape[1] != frame_w or ref_lab.shape[0] != frame_h:
-            raise ValueError(
-                f"Reference image {ref_sheet_path} size "
-                f"{ref_lab.shape[1]}x{ref_lab.shape[0]} does not match "
-                f"frame size {frame_w}x{frame_h}."
-            )
-        ref_label = ref_sheet_path.name
-    else:
-        if ref_action not in action_frames:
-            raise ValueError(
-                f"Reference action '{ref_action}' not found in {input_dir}. "
-                f"Available: {', '.join(sorted(action_frames))}"
-            )
-        ref_list = action_frames[ref_action]
-        if not (0 <= ref_frame_idx < len(ref_list)):
-            raise IndexError(
-                f"Reference frame index {ref_frame_idx} out of range for "
-                f"'{ref_action}' (0..{len(ref_list) - 1})."
-            )
-        ref_path = ref_list[ref_frame_idx]
-        ref_lab, ref_alpha, _ = load_image_lab(ref_path)
-        ref_label = f"{ref_action}/{ref_path.name}"
-
+    ref_lab, ref_alpha, ref_label = _load_tree_reference(
+        input_dir, action_frames, frame_size=(frame_w, frame_h), ref_spec=ref_spec
+    )
     ref_lab_meas = smooth_for_measurement(ref_lab, cfg.blur_sigma)
     ref_cell_medians = get_cell_medians(
         ref_lab_meas,
@@ -572,6 +584,12 @@ def normalize_frame_tree(
     if not ref_cell_medians and cfg.meter_mode == "grid":
         raise ValueError(f"No solid grid cells found in reference frame {ref_label}.")
 
+    ref_ctx = _ReferenceContext(
+        ref_lab_meas=ref_lab_meas,
+        ref_alpha=ref_alpha,
+        ref_cell_medians=ref_cell_medians,
+        grid_cells=grid_cells,
+    )
     print(f"Master reference: {ref_label} ({frame_w}x{frame_h})")
     for action_name, pngs in action_frames.items():
         for idx, frame_path in enumerate(pngs):
@@ -589,12 +607,6 @@ def normalize_frame_tree(
                     "reference frame (copied)"
                 )
                 continue
-            ref_ctx = _ReferenceContext(
-                ref_lab_meas=ref_lab_meas,
-                ref_alpha=ref_alpha,
-                ref_cell_medians=ref_cell_medians,
-                grid_cells=grid_cells,
-            )
             norm_lab, dbg_overlay, note = normalize_frame_against_ref(
                 frame_lab,
                 frame_alpha,

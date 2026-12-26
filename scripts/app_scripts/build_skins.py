@@ -353,7 +353,11 @@ def _read_extract_stamp(g_dir: Path) -> tuple[int, ...] | None:
         return None
     try:
         data = json.loads(stamp_path.read_text(encoding="utf-8-sig"))
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
+        print(
+            f"WARN: Corrupt extract stamp {stamp_path}; rebuilding cache ({exc})",
+            file=sys.stderr,
+        )
         return None
     raw = data.get("indices") if isinstance(data, dict) else None
     if not isinstance(raw, list):

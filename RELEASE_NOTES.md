@@ -13,11 +13,11 @@ For exhaustive technical changes, see [`CHANGELOG.md`](CHANGELOG.md#100---2026-1
 ## Improved
 
 - **Full-Stack Quality, Concurrency & Lifecycle Hardening:** Completed strict-plus TypeScript/Vite 8, Rust Edition 2024 (`PartFileGuard` RAII downloads, `JoinSet` async task supervision, explicit Clippy ratchets), and Python 3.14 / PowerShell (`_app_common.py`, `_skin_common.py`, Pydantic v2 manifest boundaries) audits with zero lint or type-check errors.
-- **Turnkey CI Asset & Release Automation:** `upload_ci_assets.ps1 -Pack -IfChanged` (with optional `-SyncDecisionModels`) now backs both `cut_release.ps1` and `.githooks/pre-push` as a single checksum-gated asset pipeline.
+- **Turnkey CI Asset & Release Automation:** `upload_ci_assets.ps1 -Pack -IfChanged` (with optional `-SyncRankerModels`) now backs both `cut_release.ps1` and `.githooks/pre-push` as a single checksum-gated asset pipeline.
 
 ## Upgrade Notes
 
-- **Static `assets-v1` Bundles:** CI releases now consume chunked archives (`lexical.zip`, `pocket_tts_bundle.zip`, `skins.zip`, optional `decision_models.zip`, and `assets.sha256`). See [CONTRIBUTING.md](CONTRIBUTING.md#from-scratch-asset-build--release-workflow) for the turnkey sync and release commands.
+- **Static `assets-v1` Bundles:** CI releases now consume chunked archives (`lexical.zip`, `pocket_tts_bundle.zip`, `skins.zip`, optional `ranker_models.zip`, and `assets.sha256`). See [CONTRIBUTING.md](CONTRIBUTING.md#from-scratch-asset-build--release-workflow) for the turnkey sync and release commands.
 - **Smart Ranking Default:** Stage 3 ONNX context ranking is strictly opt-in (`proofread.smart_ranking.enabled: false` by default) and retains zero memory when disabled.
 
 ## Supported Artifacts

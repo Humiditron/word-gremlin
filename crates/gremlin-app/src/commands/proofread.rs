@@ -27,16 +27,16 @@ use crate::config::{
 };
 use crate::lexical::LexicalReport;
 use crate::proofread::{
-    AuthorizationTier, BlockOverride, BytePatch, CancelToken, DecisionModelStatus, GraderConfig,
-    IssueOrigin, MAX_RECENT_DOC_DIRS, OrphanResolution, ParagraphBlock, ParagraphKind,
-    Pass2AnchoredIssue, ProofreadIssue, ProofreadReport, ProofreadSessionState, SmartRankContext,
+    AuthorizationTier, BlockOverride, BytePatch, CancelToken, GraderConfig, IssueOrigin,
+    MAX_RECENT_DOC_DIRS, OrphanResolution, ParagraphBlock, ParagraphKind, Pass2AnchoredIssue,
+    ProofreadIssue, ProofreadReport, ProofreadSessionState, RankerModelStatus, SmartRankContext,
     SmartRankingConfig, WgbOrphan, apply_patches_to_file, apply_smart_ranking,
-    build_pass2_user_prompt, cleanup_wgb_session, decision_models_root, download_decision_model,
+    build_pass2_user_prompt, cleanup_wgb_session, download_ranker_model,
     ensure_onnx_runtime_installed, evaluate_early_exit, filter_pass2_against_locked_pass1,
-    import_custom_decision_model, list_decision_models, model_dir_for, normalize_decision_model_id,
+    import_custom_ranker_model, list_ranker_models, model_dir_for, normalize_ranker_model_id,
     pack_chunks, parse_and_anchor_issues, parse_wgb_file, poll_orphans_on_startup,
-    resolve_model_kind, resolve_orphan, run_pass1, sha256_hex, stage_wgb_backup,
-    validate_onnx_bundle,
+    ranker_models_root, resolve_model_kind, resolve_orphan, run_pass1, sha256_hex,
+    stage_wgb_backup, validate_onnx_bundle,
 };
 
 const PASS2_SYSTEM_PROMPT: &str = "You are a strict copy-editor. Inspect ONLY the provided text \
@@ -194,7 +194,7 @@ pub fn proofread_get_settings(state: State<'_, AppState>) -> Result<ProofreadCon
         .lock()
         .map_err(|_| "Config lock poisoned".to_string())?;
     let mut out = cfg.proofread.clone();
-    out.smart_ranking.model_id = normalize_decision_model_id(&out.smart_ranking.model_id);
+    out.smart_ranking.model_id = normalize_ranker_model_id(&out.smart_ranking.model_id);
     Ok(out)
 }
 
@@ -208,7 +208,7 @@ pub fn proofread_save_settings(
     state: State<'_, AppState>,
     mut settings: ProofreadConfig,
 ) -> Result<ProofreadConfig, String> {
-    settings.smart_ranking.model_id = normalize_decision_model_id(&settings.smart_ranking.model_id);
+    settings.smart_ranking.model_id = normalize_ranker_model_id(&settings.smart_ranking.model_id);
     let should_unload = !settings.smart_ranking.enabled;
     let saved = {
         let mut cfg = state
@@ -220,7 +220,7 @@ pub fn proofread_save_settings(
         cfg.proofread.clone()
     };
     if should_unload && let Ok(mut session) = state.proofread.lock() {
-        session.decision_runtime.unload();
+        session.ranker_runtime.unload();
     }
     Ok(saved)
 }
@@ -285,24 +285,24 @@ pub async fn proofread_pass1(
     })
 }
 
-/// Lists all built-in and custom Tier 1.5 decision models with local installation status.
+/// Lists all built-in and custom Tier 1.5 ranker models with local installation status.
 ///
 /// # Errors
 ///
 /// Returns an error if the config mutex is poisoned.
 #[tauri::command]
-pub fn proofread_list_decision_models(
+pub fn proofread_list_ranker_models(
     state: State<'_, AppState>,
-) -> Result<Vec<DecisionModelStatus>, String> {
+) -> Result<Vec<RankerModelStatus>, String> {
     let active_id = {
         let cfg = state
             .config
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
-        normalize_decision_model_id(&cfg.proofread.smart_ranking.model_id)
+        normalize_ranker_model_id(&cfg.proofread.smart_ranking.model_id)
     };
-    let root = decision_models_root(&resolve_data_dir());
-    Ok(list_decision_models(&root, &active_id))
+    let root = ranker_models_root(&resolve_data_dir());
+    Ok(list_ranker_models(&root, &active_id))
 }
 
 /// Runs the post-Pass-1 Tier 1.5 Smart Ranking cascade off the UI thread, emitting
@@ -310,7 +310,7 @@ pub fn proofread_list_decision_models(
 ///
 /// # Errors
 ///
-/// Returns an error if the configured decision model is missing or ONNX inference fails.
+/// Returns an error if the configured ranker model is missing or ONNX inference fails.
 #[tauri::command]
 pub async fn proofread_smart_rank(
     app: AppHandle,
@@ -325,15 +325,15 @@ pub async fn proofread_smart_rank(
             .map_err(|_| "Config lock poisoned".to_string())?;
         cfg.proofread.smart_ranking.clone()
     };
-    sr_cfg.model_id = normalize_decision_model_id(&sr_cfg.model_id);
+    sr_cfg.model_id = normalize_ranker_model_id(&sr_cfg.model_id);
 
     if !sr_cfg.enabled {
         return Ok(report);
     }
 
     let kind = resolve_model_kind(&sr_cfg.model_id)
-        .ok_or_else(|| format!("Unknown decision model id: {}", sr_cfg.model_id))?;
-    let models_root = decision_models_root(&resolve_data_dir());
+        .ok_or_else(|| format!("Unknown ranker model id: {}", sr_cfg.model_id))?;
+    let models_root = ranker_models_root(&resolve_data_dir());
     let model_dir = model_dir_for(&models_root, &sr_cfg.model_id).map_err(|err| err.to_string())?;
     if resolve_onnx_runtime_dll_path().is_none() {
         let ort_dir = resolve_onnx_runtime_dir();
@@ -373,12 +373,12 @@ pub async fn proofread_smart_rank(
             .lock()
             .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
         session
-            .decision_runtime
+            .ranker_runtime
             .load_from_dir(&sr_cfg.model_id, kind, &model_dir)
             .map_err(|err| err.to_string())?;
 
-        let Some(backend) = session.decision_runtime.backend() else {
-            return Err("Decision runtime failed to initialize".to_string());
+        let Some(backend) = session.ranker_runtime.backend() else {
+            return Err("Ranker runtime failed to initialize".to_string());
         };
         let ctx = SmartRankContext {
             config: &sr_cfg,
@@ -403,20 +403,20 @@ pub async fn proofread_smart_rank(
 }
 
 /// Updates Tier 1.5 Smart Ranking settings, deterministically unloading ONNX memory when
-/// disabled, auto-fetching the ONNX Runtime and `decision_models.zip` bundle when enabled
-/// and not yet installed on disk, and eagerly loading the selected decision model.
+/// disabled, auto-fetching the ONNX Runtime and `ranker_models.zip` bundle when enabled
+/// and not yet installed on disk, and eagerly loading the selected ranker model.
 ///
 /// # Errors
 ///
 /// Returns an error if the config mutex is poisoned, auto-fetching fails, or loading the
-/// decision model fails.
+/// ranker model fails.
 #[tauri::command]
 pub async fn proofread_set_smart_ranking(
     app: AppHandle,
     state: State<'_, AppState>,
     mut config: SmartRankingConfig,
 ) -> Result<SmartRankingConfig, String> {
-    config.model_id = normalize_decision_model_id(&config.model_id);
+    config.model_id = normalize_ranker_model_id(&config.model_id);
     let (saved, must_unload) = {
         let mut cfg = state
             .config
@@ -431,15 +431,15 @@ pub async fn proofread_set_smart_ranking(
 
     if !saved.enabled {
         if let Ok(mut session) = state.proofread.lock() {
-            session.decision_runtime.unload();
+            session.ranker_runtime.unload();
         }
-        tracing::info!("Unloaded Tier 1.5 decision model (Smart Ranking disabled)");
+        tracing::info!("Unloaded Tier 1.5 ranker model (Smart Ranking disabled)");
         return Ok(saved);
     }
 
     let model_id = saved.model_id.clone();
     let kind = resolve_model_kind(&model_id);
-    let models_root = decision_models_root(&resolve_data_dir());
+    let models_root = ranker_models_root(&resolve_data_dir());
     let model_dir = model_dir_for(&models_root, &model_id).ok();
 
     let ort_ready = resolve_onnx_runtime_dll_path().is_some();
@@ -460,7 +460,7 @@ pub async fn proofread_set_smart_ranking(
         }
 
         if model_id != "custom" && !bundle_ready {
-            download_decision_model(&models_root, &model_id, &cancel, |progress| {
+            download_ranker_model(&models_root, &model_id, &cancel, |progress| {
                 let _ = app.emit("proofread:model-download-progress", progress);
             })
             .await
@@ -474,7 +474,7 @@ pub async fn proofread_set_smart_ranking(
             .lock()
             .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
         if must_unload {
-            session.decision_runtime.unload();
+            session.ranker_runtime.unload();
         }
         let (Some(kind), Some(dir)) = (kind, model_dir) else {
             return Ok(());
@@ -487,10 +487,10 @@ pub async fn proofread_set_smart_ranking(
             return Ok(());
         }
         session
-            .decision_runtime
+            .ranker_runtime
             .load_from_dir(&model_id, kind, &dir)
-            .map_err(|err| format!("Failed to load decision model '{model_id}': {err}"))?;
-        tracing::info!(%model_id, "Loaded Tier 1.5 decision model");
+            .map_err(|err| format!("Failed to load ranker model '{model_id}': {err}"))?;
+        tracing::info!(%model_id, "Loaded Tier 1.5 ranker model");
         Ok(())
     })
     .await
@@ -499,22 +499,22 @@ pub async fn proofread_set_smart_ranking(
     Ok(saved)
 }
 
-/// Validates and imports a local `.onnx` + `tokenizer.json` bundle into `models/decision/custom/`.
+/// Validates and imports a local `.onnx` + `tokenizer.json` bundle into `models/ranker/custom/`.
 ///
 /// # Errors
 ///
 /// Returns an error if either file is missing, invalid, or cannot be copied.
 #[tauri::command]
-pub async fn proofread_import_decision_model(
+pub async fn proofread_import_ranker_model(
     state: State<'_, AppState>,
     onnx_path: String,
     tokenizer_path: String,
-) -> Result<DecisionModelStatus, String> {
-    let models_root = decision_models_root(&resolve_data_dir());
+) -> Result<RankerModelStatus, String> {
+    let models_root = ranker_models_root(&resolve_data_dir());
     let models_root_worker = models_root.clone();
 
     tokio::task::spawn_blocking(move || {
-        import_custom_decision_model(
+        import_custom_ranker_model(
             &models_root_worker,
             &PathBuf::from(onnx_path),
             &PathBuf::from(tokenizer_path),
@@ -531,7 +531,7 @@ pub async fn proofread_import_decision_model(
             .map_err(|_| "Config lock poisoned".to_string())?;
         cfg.proofread.smart_ranking.model_id.clone()
     };
-    list_decision_models(&models_root, &active_id)
+    list_ranker_models(&models_root, &active_id)
         .into_iter()
         .find(|row| row.custom)
         .ok_or_else(|| "Custom model status unavailable after import".to_string())
@@ -542,6 +542,25 @@ pub async fn proofread_import_decision_model(
 ///
 /// # Errors
 ///
+fn emit_pass2_chunk(app: &AppHandle, event: Pass2ChunkEvent) {
+    if let Err(err) = app.emit("proofread:pass2-chunk", event) {
+        tracing::debug!(error = %err, "Failed emitting proofread:pass2-chunk event");
+    }
+}
+
+fn register_pass2_cancel(state: &AppState) -> Result<CancelToken, String> {
+    let cancel = CancelToken::new();
+    let mut session = state
+        .proofread
+        .lock()
+        .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+    if let Some(prev) = session.pass2_cancel.take() {
+        prev.cancel();
+    }
+    session.pass2_cancel = Some(cancel.clone());
+    Ok(cancel)
+}
+
 /// Returns an error if the LLM sidecar fails on a chunk.
 #[tauri::command]
 pub async fn proofread_pass2_start(
@@ -551,26 +570,13 @@ pub async fn proofread_pass2_start(
     blocks: Vec<ParagraphBlock>,
     pass1_issues: Vec<ProofreadIssue>,
 ) -> Result<Vec<Pass2AnchoredIssue>, String> {
-    let chunk_max_chars = {
-        let cfg = state
-            .config
-            .lock()
-            .map_err(|_| "Config lock poisoned".to_string())?;
-        cfg.proofread.chunk_max_chars
-    };
-
-    let cancel = CancelToken::new();
-    {
-        let mut session = state
-            .proofread
-            .lock()
-            .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
-        if let Some(prev) = session.pass2_cancel.take() {
-            prev.cancel();
-        }
-        session.pass2_cancel = Some(cancel.clone());
-    }
-
+    let chunk_max_chars = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .proofread
+        .chunk_max_chars;
+    let cancel = register_pass2_cancel(&state)?;
     let chunks = pack_chunks(&text, &blocks, chunk_max_chars);
     let total_chunks = chunks.len();
     // Only lock high-confidence AutoCorrect Pass 1 spans; ambiguous Suggest slates remain open
@@ -584,8 +590,8 @@ pub async fn proofread_pass2_start(
 
     for (idx, chunk) in chunks.iter().enumerate() {
         if cancel.is_cancelled() {
-            let _ = app.emit(
-                "proofread:pass2-chunk",
+            emit_pass2_chunk(
+                &app,
                 Pass2ChunkEvent {
                     chunk_index: idx,
                     total_chunks,
@@ -603,52 +609,47 @@ pub async fn proofread_pass2_start(
             .stateless_completion(&prompt, PASS2_SYSTEM_PROMPT)
             .await
             .map_err(|err| err.to_string())?;
-
-        let anchored = match parse_and_anchor_issues(&reply.content, chunk) {
-            Ok(items) => items,
-            Err(err) => {
-                tracing::warn!(
-                    chunk_index = idx,
+        let anchored = parse_and_anchor_issues(&reply.content, chunk).map_err(|err| {
+            tracing::warn!(
+                chunk_index = idx,
+                total_chunks,
+                error = %err,
+                raw_reply = %reply.content,
+                "Pass 2 LLM returned malformed JSON"
+            );
+            emit_pass2_chunk(
+                &app,
+                Pass2ChunkEvent {
+                    chunk_index: idx + 1,
                     total_chunks,
-                    error = %err,
-                    raw_reply = %reply.content,
-                    "Pass 2 LLM returned malformed JSON"
-                );
-                let _ = app.emit(
-                    "proofread:pass2-chunk",
-                    Pass2ChunkEvent {
-                        chunk_index: idx + 1,
-                        total_chunks,
-                        issues: Vec::new(),
-                        done: true,
-                        cancelled: false,
-                    },
-                );
-                return Err(format!(
-                    "Deep Pass chunk {}/{total_chunks} returned invalid JSON: {err}",
-                    idx + 1
-                ));
-            }
-        };
+                    issues: Vec::new(),
+                    done: true,
+                    cancelled: false,
+                },
+            );
+            format!(
+                "Deep Pass chunk {}/{total_chunks} returned invalid JSON: {err}",
+                idx + 1
+            )
+        })?;
         let merged = filter_pass2_against_locked_pass1(&locked_pass1_spans, anchored);
         all_issues.extend(merged.clone());
 
-        let is_last = idx + 1 == total_chunks;
-        let _ = app.emit(
-            "proofread:pass2-chunk",
+        emit_pass2_chunk(
+            &app,
             Pass2ChunkEvent {
                 chunk_index: idx + 1,
                 total_chunks,
                 issues: merged,
-                done: is_last,
+                done: idx + 1 == total_chunks,
                 cancelled: false,
             },
         );
     }
 
     if total_chunks == 0 {
-        let _ = app.emit(
-            "proofread:pass2-chunk",
+        emit_pass2_chunk(
+            &app,
             Pass2ChunkEvent {
                 chunk_index: 0,
                 total_chunks: 0,
@@ -789,7 +790,7 @@ pub fn proofread_close_session(state: State<'_, AppState>) -> Result<(), String>
             "Failed to clean up .wgb backup on session close"
         );
     }
-    session.decision_runtime.unload();
+    session.ranker_runtime.unload();
     Ok(())
 }
 
@@ -1017,7 +1018,7 @@ fn apply_hotfix_ranked_issues(report: &mut LexicalReport, ranked: &ProofreadRepo
 }
 
 /// Routes multi-word Hot-Fix clipboard reports through Stage 2 (`gate.rs`) and Stage 3–4
-/// Tier 1.5 ONNX + `short_gloss` fusion when any issue is ambiguous and a decision model
+/// Tier 1.5 ONNX + `short_gloss` fusion when any issue is ambiguous and a ranker model
 /// is installed locally. Routine single-edit typos fast-exit without invoking ONNX.
 pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) {
     if report.tier_used != 2 || report.issues.is_empty() {
@@ -1039,14 +1040,14 @@ pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) 
         Ok(cfg) => cfg.proofread.smart_ranking.clone(),
         Err(_) => return,
     };
-    sr_cfg.model_id = normalize_decision_model_id(&sr_cfg.model_id);
+    sr_cfg.model_id = normalize_ranker_model_id(&sr_cfg.model_id);
     if !sr_cfg.enabled || !sr_cfg.rank_selection_pills {
         return;
     }
     let Some(kind) = resolve_model_kind(&sr_cfg.model_id) else {
         return;
     };
-    let models_root = decision_models_root(&resolve_data_dir());
+    let models_root = ranker_models_root(&resolve_data_dir());
     let Ok(model_dir) = model_dir_for(&models_root, &sr_cfg.model_id) else {
         return;
     };
@@ -1077,13 +1078,13 @@ pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) 
         return;
     };
     if let Err(err) = session
-        .decision_runtime
+        .ranker_runtime
         .load_from_dir(&sr_cfg.model_id, kind, &model_dir)
     {
         tracing::debug!(error = %err, "Hot-fix Tier 1.5 skipped (model load failed)");
         return;
     }
-    let Some(backend) = session.decision_runtime.backend() else {
+    let Some(backend) = session.ranker_runtime.backend() else {
         return;
     };
     let cancel = CancelToken::new();
