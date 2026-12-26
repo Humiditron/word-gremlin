@@ -1,0 +1,47 @@
+==> Step 1: Generating 4-field seeds via Gemini 3.5 Flash-Lite Batch API (.env isolated)...
+Plan: model=gemini-3.5-flash-lite, calls=137, target_rows=6727, thinkingLevel=MINIMAL, poll=60s
+Est. Batch API footprint: ~41,100 in tok + ~269,080 out tok -> ~$0.343 USD
+==> Wrote 137 Batch envelopes (339,727 bytes) -> C:\Users\Humiditron\Documents\GitHub\word-gremlin\calib_model_data\batch_input.jsonl
+==> Uploading batch_input.jsonl via File API (mime_type='jsonl')...
+    Uploaded handle: files/efb09jraequf
+==> Submitting Batch API job on gemini-3.5-flash-lite (thinkingLevel=MINIMAL)...
+    Batch job name:  batches/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+    [poll #001 | 00m00s] state=JOB_STATE_RUNNING
+    [poll #002 | 01m00s] state=JOB_STATE_RUNNING
+    [poll #003 | 02m00s] state=JOB_STATE_RUNNING
+    [poll #004 | 03m00s] state=JOB_STATE_SUCCEEDED
+==> Downloading batch output: files/batch-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+==> Committed 6536 valid seeds -> C:\Users\Humiditron\Documents\GitHub\word-gremlin\calib_model_data\seeds_raw.jsonl | Rejected: 197 | Tiers: {'auto_correct': 3250, 'suggest': 1092, 'retain': 2194}
+    Quarantined rejects written -> C:\Users\Humiditron\Documents\GitHub\word-gremlin\calib_model_data\seeds_raw.rejects.jsonl
+==> Using ONNX Runtime DLL: C:\Users\Humiditron\Documents\GitHub\word-gremlin\calib_model_data\onnxruntime.dll
+==> Step 2: Running live Rust Stage 1/2 filter & export_calib_dataset...
+   Compiling word-gremlin v1.0.0 (C:\Users\Humiditron\Documents\GitHub\word-gremlin\crates\gremlin-app)
+    Finished `release` profile [optimized] target(s) in 2m 09s
+     Running `target\release\export_calib_dataset.exe --seeds C:\Users\Humiditron\Documents\GitHub\word-gremlin\calib_model_data\seeds_raw.jsonl --assets-dir C:\Users\Humiditron\Documents\GitHub\word-gremlin\assets --out-dir C:\Users\Humiditron\Documents\GitHub\word-gremlin\calib_model_data\shards --score-onnx C:\Users\Humiditron\Documents\GitHub\word-gremlin\assets\decision_models\distilbert-mlm-int8 --ort-dll C:\Users\Humiditron\Documents\GitHub\word-gremlin\calib_model_data\onnxruntime.dll`
+Wrote 689 records -> C:\Users\Humiditron\Documents\GitHub\word-gremlin\calib_model_data\shards\train_calib.jsonl
+Wrote 158 records -> C:\Users\Humiditron\Documents\GitHub\word-gremlin\calib_model_data\shards\val_calib.jsonl
+Wrote 171 records -> C:\Users\Humiditron\Documents\GitHub\word-gremlin\calib_model_data\shards\test_calib.jsonl
+Summary: seeds=6536 admitted=1018 quick_break_dropped=794 singleton_dropped=410 no_issue_match=4192 stage1_recall_miss=122
+  - identifier_or_acronym: 235
+  - edit_distance_too_wide: 79
+  - top_not_in_core_dict: 2
+  - margin_below_threshold: 303
+  - high_confusion_word: 156
+  - in_vocabulary_token: 240
+  - runner_up_high_confusion: 3
+==> Step 3: Fitting MLM_TEMP_CHOICE and FusionParams...
+Loaded scored records: train=689, val=158, test=171
+Temperature: old=1.000000 (NLL=0.8319, ECE=0.1005) -> fitted=1.544928 (NLL=0.7934, ECE=0.0841)
+Val  metrics: RawMLM=0.684, FusedTop1=0.835, AutoPrec=1.000, AutoCov=0.190, KeepFPR=0.0000
+Test metrics: RawMLM=0.667, FusedTop1=0.865, AutoPrec=1.000, AutoCov=0.281, KeepFPR=0.0000
+
+--- Paste into crates/gremlin-app/src/proofread/decision.rs ---
+const MLM_TEMP_CHOICE: f32 = 1.5449276;
+FusionParams {
+    alpha: 0.40,
+    beta: 1.00,
+    gamma_oov: 2.25,
+    gamma_in_vocab: 0.85,
+    tau_auto: 0.95,
+    tau_suggest: 0.35,
+}

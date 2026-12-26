@@ -733,15 +733,6 @@ pub(crate) fn signal_hittest_shutdown() {
 }
 
 #[tauri::command]
-fn set_overlay_always_on_top(app: tauri::AppHandle, always_on_top: bool) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        win.set_always_on_top(always_on_top)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
 fn log_frontend_error(level: String, context: String, message: String) {
     const MAX_LEN: usize = 2048;
     let ctx: String = context.chars().take(128).collect();
@@ -1138,7 +1129,6 @@ fn main() {
             commands::lexical::inspect_text,
             commands::lexical::accept_fix,
             commands::lexical::add_user_word,
-            commands::lexical::set_click_through,
             commands::lexical::update_hit_region,
             commands::lexical::update_panels_hit_region,
             commands::llm::chat_send,
@@ -1157,7 +1147,6 @@ fn main() {
             commands::tts::get_tts_status,
             commands::tts::save_tts_settings,
             commands::tts::tts_warmup,
-            commands::tts::tts_speak,
             commands::tts::tts_speak_stream,
             commands::tts::tts_stop,
             commands::bench::bench_run_tts,
@@ -1169,13 +1158,11 @@ fn main() {
             commands::radio::radio_control,
             commands::radio::save_radio_settings,
             commands::radio::get_external_badges,
-            commands::radio::badge_click,
             commands::radio::relaunch_radio_daemon,
             commands::radio::stop_radio_daemon,
             commands::weather::get_weather_settings,
             commands::weather::save_weather_settings,
             commands::weather::lookup_weather_location,
-            commands::proofread::open_proofread_window,
             commands::proofread::proofread_take_launch_payload,
             commands::proofread::proofread_get_settings,
             commands::proofread::proofread_save_settings,
@@ -1186,14 +1173,12 @@ fn main() {
             commands::proofread::proofread_pass2_start,
             commands::proofread::proofread_pass2_cancel,
             commands::proofread::proofread_apply_file,
-            commands::proofread::proofread_clear_clipboard,
             commands::proofread::proofread_close_session,
             commands::proofread::proofread_poll_wgb_recovery,
             commands::proofread::proofread_resolve_wgb_orphan,
             commands::proofread::proofread_pick_open_file,
             commands::proofread::proofread_read_file_path,
             commands::proofread::proofread_pick_save_file,
-            set_overlay_always_on_top,
             log_frontend_error,
             quit_app,
         ])

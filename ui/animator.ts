@@ -15,6 +15,30 @@ import type { GremlinState, LoadedSkin } from "./types";
 
 export type { GremlinState };
 
+/** Loads one sprite frame image and upgrades it to an ImageBitmap when supported. */
+async function decodeSkinFrame(
+  url: string,
+  stateName: string,
+  idx: number,
+): Promise<ImageBitmap | HTMLImageElement> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.crossOrigin = "anonymous";
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error(`Failed to decode frame ${idx} for ${stateName} (${url})`));
+    el.src = url;
+  });
+  if (typeof createImageBitmap !== "function") {
+    return img;
+  }
+  try {
+    return await createImageBitmap(img);
+  } catch {
+    // WebView2 may reject createImageBitmap on certain decoded textures; fall back to HTMLImageElement.
+    return img;
+  }
+}
+
 export class SpriteAnimator {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -122,33 +146,13 @@ export class SpriteAnimator {
     for (const [stateName, urls] of Object.entries(skin.frame_urls)) {
       const stateImages: (ImageBitmap | HTMLImageElement)[] = [];
       nextFrames.set(stateName, stateImages);
-      urls.forEach((url, idx) => {
+      for (const [idx, url] of urls.entries()) {
         loads.push(
-          new Promise<void>((resolve, reject) => {
-            const img = new Image();
-            img.crossOrigin = "anonymous";
-            img.onload = () => {
-              if (typeof createImageBitmap === "function") {
-                createImageBitmap(img)
-                  .then((bitmap) => {
-                    stateImages[idx] = bitmap;
-                    resolve();
-                  })
-                  .catch(() => {
-                    stateImages[idx] = img;
-                    resolve();
-                  });
-              } else {
-                stateImages[idx] = img;
-                resolve();
-              }
-            };
-            img.onerror = () =>
-              reject(new Error(`Failed to decode frame ${idx} for ${stateName} (${url})`));
-            img.src = url;
+          decodeSkinFrame(url, stateName, idx).then((frame) => {
+            stateImages[idx] = frame;
           }),
         );
-      });
+      }
     }
     await Promise.all(loads);
 

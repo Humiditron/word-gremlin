@@ -12,6 +12,7 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { Icons } from "../icons";
+import { logIpcError } from "../ipc_errors";
 import { DisposableBag, ScopedTimer } from "../lifecycle";
 import type { PanelWidget, WindowHostContext } from "../windowing/widget";
 import { setStatusWithSpinner } from "./ui_helpers";
@@ -122,10 +123,12 @@ export class BenchWidget implements PanelWidget {
     if (this.audioCtx) {
       const ctx = this.audioCtx;
       this.audioCtx = null;
-      try {
-        await ctx.close();
-      } catch {
-        // Ignore already-closed audio context.
+      if (ctx.state !== "closed") {
+        try {
+          await ctx.close();
+        } catch (err) {
+          logIpcError("bench.audioCtx.close", err);
+        }
       }
     }
     this.rootEl?.remove();
@@ -276,8 +279,8 @@ export class BenchWidget implements PanelWidget {
     setStatusWithSpinner(this.statusEl, "Stopping benchmark...", true);
     try {
       await invoke("tts_stop");
-    } catch {
-      // Ignore if no TTS stream is active.
+    } catch (err) {
+      logIpcError("tts_stop", err);
     }
   }
 

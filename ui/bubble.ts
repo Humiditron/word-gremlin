@@ -27,6 +27,37 @@ export interface BubbleHandlers {
   onPositionCommit?: (x: number, y: number) => void;
 }
 
+/** Builds a synthetic Tier 3 report for an LLM Smart Fix rewrite. */
+function buildSmartFixReport(
+  original: string,
+  fixed: string,
+  elapsedMicros: number,
+): LexicalReport {
+  const issues: LexicalIssue[] =
+    fixed === original
+      ? []
+      : [
+          {
+            start: 0,
+            end: Array.from(original).length,
+            original,
+            suggestion: fixed,
+            message: "LLM phonetic & grammar rewrite",
+            kind: "smart_fix",
+            alternatives: [fixed],
+          },
+        ];
+  return {
+    skipped_as_noise: false,
+    tier_used: 3,
+    elapsed_micros: elapsedMicros,
+    original,
+    corrected: fixed,
+    issues,
+    dict_entry: null,
+  };
+}
+
 export class DiffBubble {
   private el: HTMLElement;
   private handlers: BubbleHandlers;
@@ -851,31 +882,10 @@ export class DiffBubble {
       try {
         const fixed = await onSmartFix(original);
         const elapsedMicros = Math.round((performance.now() - t0) * 1000);
-        this.showReport({
-          skipped_as_noise: false,
-          tier_used: 3,
-          elapsed_micros: elapsedMicros,
-          original,
-          corrected: fixed,
-          issues:
-            fixed === original
-              ? []
-              : [
-                  {
-                    start: 0,
-                    end: Array.from(original).length,
-                    original,
-                    suggestion: fixed,
-                    message: "LLM phonetic & grammar rewrite",
-                    kind: "smart_fix",
-                    alternatives: [fixed],
-                  },
-                ],
-          dict_entry: null,
-        });
-        this.handlers.onLayoutChange?.();
+        this.showReport(buildSmartFixReport(original, fixed, elapsedMicros));
       } catch (err) {
         this.showAlert("Smart Fix Failed", String(err));
+      } finally {
         this.handlers.onLayoutChange?.();
       }
     };

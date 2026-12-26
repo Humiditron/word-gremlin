@@ -154,19 +154,6 @@ pub fn spawn_proofread_window(app: AppHandle, payload: Option<ProofreadLaunchPay
     });
 }
 
-/// Opens or focuses Proofread Studio inside the main workbench window with an optional launch payload.
-///
-/// # Errors
-///
-/// Returns an error if the workbench window cannot be focused.
-#[tauri::command]
-pub async fn open_proofread_window(
-    app: AppHandle,
-    payload: Option<ProofreadLaunchPayload>,
-) -> Result<(), String> {
-    open_proofread_window_internal(&app, payload)
-}
-
 /// Consumes any pending [`ProofreadLaunchPayload`] staged before the Proofread window mounted.
 ///
 /// # Errors
@@ -715,17 +702,6 @@ pub async fn proofread_apply_file(
         let _ = tokio::task::spawn_blocking(move || synthesize_ctrl_v(hwnd)).await;
     }
     Ok(text)
-}
-
-/// Clears the system clipboard while suppressing the clipboard watcher so Proofread Studio's
-/// Clear action never triggers a hot-fix popup.
-///
-/// # Errors
-///
-/// Returns an error if writing the empty string to the system clipboard fails.
-#[tauri::command]
-pub fn proofread_clear_clipboard(state: State<'_, AppState>) -> Result<(), String> {
-    state.clipboard.apply_fix("").map_err(|err| err.to_string())
 }
 
 /// Closes the active Proofread Review session: cancels Pass 2, cleans up any staged `.wgb`,

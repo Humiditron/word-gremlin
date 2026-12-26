@@ -216,18 +216,6 @@ pub async fn add_user_word(state: State<'_, AppState>, word: String) -> Result<(
     .map_err(|e| format!("Add user word task failed: {e}"))?
 }
 
-/// Toggles OS cursor click-through on the overlay `window`.
-///
-/// # Errors
-///
-/// Returns an error if Tauri fails to update `set_ignore_cursor_events` on the window.
-#[tauri::command]
-pub fn set_click_through(window: WebviewWindow, ignore: bool) -> Result<(), String> {
-    window
-        .set_ignore_cursor_events(ignore)
-        .map_err(|e| format!("Failed to toggle cursor click-through: {e}"))
-}
-
 /// Updates the interactive hit-test rectangles and drag state used by the overlay cursor loop.
 ///
 /// # Errors

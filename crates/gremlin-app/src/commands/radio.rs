@@ -370,40 +370,6 @@ pub fn get_external_badges() -> Vec<ExternalBadge> {
     read_active_badges(&badges_dir)
 }
 
-/// Handles clicks on header badges such as the radio mini-controller.
-///
-/// # Errors
-///
-/// Returns an error if the configuration mutex is poisoned or the daemon command fails.
-#[tauri::command]
-pub async fn badge_click(
-    state: State<'_, AppState>,
-    id: String,
-    action: Option<String>,
-) -> Result<(), String> {
-    if id.trim() == "radio" {
-        let cfg = state
-            .config
-            .lock()
-            .map_err(|_| "Config mutex poisoned".to_string())?
-            .clone();
-        tokio::task::spawn_blocking(move || {
-            let data_dir = resolve_data_dir();
-            if action.as_deref() == Some("skip") {
-                send_daemon_command(&data_dir, &DaemonCommand::Next)?;
-                return Ok(());
-            }
-            if send_daemon_command(&data_dir, &DaemonCommand::Toggle).is_ok() {
-                return Ok(());
-            }
-            spawn_radio_daemon_if_ready(&cfg)
-        })
-        .await
-        .map_err(|e| format!("Badge click task failed: {e}"))??;
-    }
-    Ok(())
-}
-
 /// Restarts the Pandora radio daemon and returns updated settings.
 ///
 /// # Errors

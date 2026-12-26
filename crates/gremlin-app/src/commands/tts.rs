@@ -458,32 +458,6 @@ pub async fn tts_warmup(state: State<'_, AppState>) -> Result<TtsStatus, String>
     .map_err(|e| e.to_string())
 }
 
-/// Synthesizes `text` using the active TTS engine and returns a base64-encoded WAV audio string.
-///
-/// # Errors
-///
-/// Returns an error if reading active skin/voice config fails, the blocking task panics, or synthesis/encoding fails.
-#[tauri::command]
-pub async fn tts_speak(state: State<'_, AppState>, text: String) -> Result<String, String> {
-    let (active_skin, skin_default_voice, voice_params, custom_voices, expressive_pack, tts_cfg) =
-        active_skin_voice_info(&state)?;
-    let supervisor = std::sync::Arc::clone(&state.tts);
-    tokio::task::spawn_blocking(move || {
-        supervisor.speak_wav_base64(
-            &text,
-            &tts_cfg,
-            &active_skin,
-            skin_default_voice.as_deref(),
-            voice_params.as_ref(),
-            &custom_voices,
-            expressive_pack.as_ref(),
-        )
-    })
-    .await
-    .map_err(|e| format!("TTS synthesis task failed: {e}"))?
-    .map_err(|e| e.to_string())
-}
-
 /// Signals any active Pocket TTS synthesis or streaming task to stop.
 ///
 /// # Errors

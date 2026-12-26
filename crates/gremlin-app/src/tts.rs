@@ -179,29 +179,6 @@ impl PocketBackend {
         }
     }
 
-    fn synthesize(
-        &mut self,
-        voice_key: &str,
-        voice_prompt: &VoicePrompt,
-        text: &str,
-        params: &GenerationParams,
-    ) -> Result<Vec<f32>, TtsError> {
-        let stop = AtomicBool::new(false);
-        let mut pcm = Vec::new();
-        self.synthesize_stream(
-            voice_key,
-            voice_prompt,
-            text,
-            params,
-            &stop,
-            &mut |chunk, _sr| {
-                pcm.extend_from_slice(chunk);
-                Ok(())
-            },
-        )?;
-        Ok(pcm)
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "Internal backend dispatch forwards voice, text, params, stop flag, and chunk callback"
@@ -589,132 +566,6 @@ impl TtsSupervisor {
         ))
     }
 
-    /// Synthesizes `text` to PCM audio, applies Audio FX DSP + speed stretching, and returns base64 WAV.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if TTS is disabled, `text` is empty, the mutex is poisoned,
-    /// loading or synthesis fails, or WAV encoding fails.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors active skin voice context without extra wrapper allocation"
-    )]
-    pub fn speak_wav_base64(
-        &self,
-        text: &str,
-        cfg: &TtsConfig,
-        active_skin: &str,
-        skin_default_voice: Option<&str>,
-        voice_params: Option<&SkinVoiceParams>,
-        custom_voices: &[(String, CustomVoiceSource)],
-        expressive_pack: Option<&ExpressiveVoicePackBytes>,
-    ) -> Result<String, TtsError> {
-        if !cfg.enabled {
-            return Err(TtsError::Disabled);
-        }
-        let clean = text.trim();
-        if clean.is_empty() {
-            return Err(TtsError::EmptyInput);
-        }
-
-        let master_profile = MasterProfile::from_name(&cfg.dsp_profile)
-            .map_err(|e| TtsError::Config(format!("{e:#}")))?;
-        let skin_fx = voice_params.and_then(SkinVoiceParams::skin_fx_config);
-        let utterance_turn = self.fx_utterance_counter.fetch_add(1, Ordering::Relaxed);
-        let speed = effective_speed(cfg, voice_params);
-
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| TtsError::LockPoisoned("TTS state lock poisoned".to_string()))?;
-
-        if let Some(pack) = expressive_pack {
-            ensure_expressive_loaded(&mut guard, pack, &cfg.quant, cfg.quantize_mimi)?;
-            let Some(LoadedBackend::Expressive(exp)) = guard.as_mut() else {
-                return Err(TtsError::Backend(
-                    "Expressive TTS engine failed to remain loaded".to_string(),
-                ));
-            };
-            let stop = AtomicBool::new(false);
-            let sr = SampleRateHz::new_clamped(24_000);
-            let mut pcm = Vec::new();
-            let mut collect_seg = |seg_pcm: Vec<f32>, pause_ms: usize| {
-                push_pcm_with_pause(&mut pcm, &seg_pcm, pause_ms, sr);
-                Ok(())
-            };
-            if cfg.expressive_enabled {
-                synth_expressive_into(
-                    exp,
-                    clean,
-                    master_profile,
-                    skin_fx,
-                    utterance_turn,
-                    cfg.temperature,
-                    cfg.randomize_seed,
-                    &stop,
-                    &mut collect_seg,
-                )?;
-            } else {
-                synth_expressive_neutral_into(
-                    exp,
-                    clean,
-                    master_profile,
-                    skin_fx,
-                    utterance_turn,
-                    cfg.temperature,
-                    cfg.randomize_seed,
-                    &stop,
-                    &mut collect_seg,
-                )?;
-            }
-            let stretched = apply_speed_stretch(&pcm, speed, sr)?;
-            let wav = encode_pcm_f32_to_wav(&stretched, sr)?;
-            return Ok(base64::engine::general_purpose::STANDARD.encode(wav));
-        }
-
-        let stripped = strip_emotion_tags(clean);
-        let normalized = normalize_tts_text(&stripped);
-        if normalized.is_empty() {
-            return Err(TtsError::EmptyInput);
-        }
-
-        let custom = discover_custom_voices(custom_voices);
-        ensure_loaded(&mut guard, cfg, voice_params)?;
-
-        let Some(LoadedBackend::Normal { backend, .. }) = guard.as_mut() else {
-            return Err(TtsError::Backend(
-                "TTS engine failed to remain loaded".to_string(),
-            ));
-        };
-
-        let (voice_key, voice_prompt) =
-            resolve_voice_prompt(cfg, active_skin, skin_default_voice, &custom);
-
-        let gen_params = generation_params_for(cfg, voice_params);
-        let t0 = std::time::Instant::now();
-        let raw_pcm = backend.synthesize(&voice_key, &voice_prompt, &normalized, &gen_params)?;
-        let sample_rate = backend.sample_rate();
-        let mastered = apply_post_synth_fx(
-            &raw_pcm,
-            sample_rate.get(),
-            master_profile,
-            skin_fx,
-            utterance_turn,
-        )
-        .map_err(|e| TtsError::Backend(format!("Audio FX DSP failed: {e:#}")))?;
-        let pcm = apply_speed_stretch(&mastered, speed, sample_rate)?;
-        let audio_secs = pcm.len() as f32 / sample_rate.get() as f32;
-        tracing::info!(
-            audio_secs = format_args!("{audio_secs:.2}"),
-            elapsed_ms = t0.elapsed().as_millis(),
-            voice = %voice_key,
-            dsp = %master_profile.as_str(),
-            "Synthesized TTS audio"
-        );
-        let wav = encode_pcm_f32_to_wav(&pcm, sample_rate)?;
-        Ok(base64::engine::general_purpose::STANDARD.encode(wav))
-    }
-
     /// Streams synthesized audio chunks for `text` to `on_event`.
     ///
     /// # Errors
@@ -1059,14 +910,6 @@ fn collect_global_safetensors_voices(
         if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
             merged.push((clean.to_string(), CustomVoiceSource::File(p)));
         }
-    }
-}
-
-fn push_pcm_with_pause(pcm: &mut Vec<f32>, seg_pcm: &[f32], pause_ms: usize, sr: SampleRateHz) {
-    pcm.extend_from_slice(seg_pcm);
-    if pause_ms > 0 {
-        let pad = (sr.get() as usize * pause_ms) / 1000;
-        pcm.extend(std::iter::repeat_n(0.0f32, pad));
     }
 }
 
@@ -1804,8 +1647,16 @@ mod tests {
     fn tts_disabled_fails_loudly() {
         let sup = TtsSupervisor::new();
         let cfg = TtsConfig::default();
+        let ctx = SpeakContext {
+            cfg: &cfg,
+            active_skin: "cybernetic",
+            skin_default_voice: None,
+            voice_params: None,
+            custom_voices: &[],
+            expressive_pack: None,
+        };
         let err = sup
-            .speak_wav_base64("Hello world", &cfg, "cybernetic", None, None, &[], None)
+            .speak_stream("Hello world", &ctx, |_| Ok(()))
             .expect_err("disabled TTS must fail loudly");
         assert!(err.to_string().contains("disabled"));
     }

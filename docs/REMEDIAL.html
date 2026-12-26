@@ -581,7 +581,7 @@ cargo build --workspace</code></pre>
       </ul>
 
       <h3>4.2 Two-Window Tauri v2 Shell &amp; IPC Hardening</h3>
-      <p>Word Gremlin uses two focused Tauri webviews coordinated by <code>ui/workbench/workbench_shell.ts</code> and <code>ui/windowing/</code>. Every frontend <code>invoke()</code> call is validated against Rust's <code>generate_handler![]</code> list by <code>npm run check:ipc</code> (<code>84</code> frontend targets verified against <code>90</code> Rust registered commands), all UI icons render as inline <strong>Font Awesome Free 7.x</strong> SVGs (<code>ui/icons.ts</code>, CC BY 4.0) alongside the custom shuffling-boxes loading spinner, and <code>tauri.conf.json</code> enforces <code>withGlobalTauri: false</code> with an explicit Content Security Policy.</p>
+      <p>Word Gremlin uses two focused Tauri webviews coordinated by <code>ui/workbench/workbench_shell.ts</code> and <code>ui/windowing/</code>. Every frontend <code>invoke()</code> call is validated against Rust's <code>generate_handler![]</code> list by <code>npm run check:ipc</code> (<code>84</code> frontend targets verified 1-to-1 against <code>84</code> Rust registered commands), all UI icons render as inline <strong>Font Awesome Free 7.x</strong> SVGs (<code>ui/icons.ts</code>, CC BY 4.0) alongside the custom shuffling-boxes loading spinner, and <code>tauri.conf.json</code> enforces <code>withGlobalTauri: false</code> with an explicit Content Security Policy.</p>
 
       <div class="figure">
         <svg class="diagram" viewBox="0 0 940 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two-Window Tauri v2 Shell and IPC Topology">
@@ -611,7 +611,7 @@ cargo build --workspace</code></pre>
           <!-- Center: Rust Daemon -->
           <rect x="372" y="38" width="248" height="192" rx="10" fill="#1c252e" stroke="#34d399" stroke-width="2" />
           <text x="496" y="65" text-anchor="middle" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">gremlin-app (Rust)</text>
-          <text x="496" y="88" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">commands/* (90 Handlers)</text>
+          <text x="496" y="88" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">commands/* (84 Handlers)</text>
           <text x="496" y="109" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">lexical + phonetic + proofread/*</text>
           <text x="496" y="130" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">skins (wgs://) + tts + part_file</text>
           <text x="496" y="151" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">sidecar/* + clipboard + badges</text>
@@ -635,7 +635,7 @@ cargo build --workspace</code></pre>
           <text x="801" y="202" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">.word-gremlin/ State</text>
           <text x="801" y="221" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">config, logs, models, .wgb</text>
         </svg>
-        <div class="figure-caption">Figure 2 — Two isolated Tauri v2 webviews communicate over 84 verified IPC calls with the Rust daemon (90 handlers) and its managed child processes.</div>
+        <div class="figure-caption">Figure 2 — Two isolated Tauri v2 webviews communicate over 84 verified 1-to-1 IPC calls with the Rust daemon (84 handlers) and its managed child processes.</div>
       </div>
 
       <h3>4.3 <code>.wgs</code> v1 Skins, On-Demand Pocket TTS &amp; Chunked <code>assets-v1</code></h3>
