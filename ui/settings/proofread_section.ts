@@ -198,7 +198,7 @@ export class ProofreadSection {
     this.statusEl = document.createElement("div");
     this.statusEl.className = "config-status-text";
     this.statusEl.textContent =
-      "Enabling Smart Ranking auto-downloads all bundled decision models and loads the selected model.";
+      "Enabling Smart Ranking auto-downloads SafeDecide 140M (INT8) if needed and loads it into memory.";
     const bar = makeProgressBar();
     this.progressTrackEl = bar.trackEl;
     this.progressFillEl = bar.fillEl;
@@ -281,7 +281,7 @@ export class ProofreadSection {
     } else {
       setStatusWithSpinner(
         this.statusEl,
-        `Downloading decision models & loading ${selected?.label ?? next.model_id}...`,
+        `Downloading & loading ${selected?.label ?? next.model_id}...`,
         true,
       );
       setProgressBar(this.progressTrackEl, this.progressFillEl, null);

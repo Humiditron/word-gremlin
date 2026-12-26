@@ -53,9 +53,9 @@ REQUIRED_TTS_FILES = (
 )
 EXCLUDED_TTS_NAMES = frozenset({"model.safetensors", GGUF_HASH_MANIFEST})
 DECISION_MODELS_DIR_NAME = "decision_models"
-DECISION_MODEL_IDS = ("safedecide-140m", "decima-small", "bekko-17m", "bekko-68m")
+DECISION_MODEL_IDS = ("safedecide-140m",)
 DECISION_BUNDLE_ALLOWED_NAMES = frozenset(
-    {"model.onnx", "encoder.onnx", "scorer.onnx", "tokenizer.json", "config.json"}
+    {"model.onnx", "tokenizer.json", "config.json"}
 )
 MIN_ONNX_FILE_BYTES = 64
 LEXICAL_CHUNK_ZIP = "lexical.zip"
@@ -377,7 +377,7 @@ def pack_decision_model_zip(model_dir: Path, dst_zip: Path) -> Path:
     """Pack a validated Tier 1.5 ONNX decision model directory into a flat ZIP archive.
 
     Args:
-        model_dir: Directory containing ``model.onnx`` (or ``encoder.onnx``) and ``tokenizer.json``.
+        model_dir: Directory containing ``model.onnx`` and ``tokenizer.json``.
         dst_zip: Output ZIP path to write atomically.
 
     Returns:
@@ -387,14 +387,10 @@ def pack_decision_model_zip(model_dir: Path, dst_zip: Path) -> Path:
         FileNotFoundError: If required ONNX or tokenizer files are missing.
         ValueError: If the ONNX payload is truncated or HTML-corrupted.
     """
-    primary_onnx = (
-        model_dir / "model.onnx"
-        if (model_dir / "model.onnx").is_file()
-        else model_dir / "encoder.onnx"
-    )
+    primary_onnx = model_dir / "model.onnx"
     if not primary_onnx.is_file():
         raise FileNotFoundError(
-            f"Missing model.onnx or encoder.onnx in decision model directory: {model_dir}"
+            f"Missing model.onnx in decision model directory: {model_dir}"
         )
     _validate_onnx_payload(primary_onnx)
     if not (model_dir / "tokenizer.json").is_file():

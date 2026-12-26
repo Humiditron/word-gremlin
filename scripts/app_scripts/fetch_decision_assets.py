@@ -45,91 +45,6 @@ REPO_MODEL_SPECS: tuple[RepoModelSpec, ...] = (
         tokenizer_candidates=("tokenizer.json", "onnx/tokenizer.json"),
         config_candidates=("config.json", "onnx/config.json"),
     ),
-    RepoModelSpec(
-        model_id="decima-small",
-        folder_names=("decima-small",),
-        onnx_mappings=(
-            (
-                "encoder.onnx",
-                (
-                    "encoder.onnx",
-                    "onnx/int8/encoder.onnx",
-                    "onnx/encoder.onnx",
-                ),
-            ),
-            (
-                "scorer.onnx",
-                (
-                    "scorer.onnx",
-                    "onnx/int8/scorer.onnx",
-                    "onnx/scorer.onnx",
-                ),
-            ),
-        ),
-        tokenizer_candidates=(
-            "tokenizer.json",
-            "onnx/int8/tokenizer/tokenizer.json",
-            "onnx/int8/tokenizer.json",
-            "onnx/fp32/tokenizer/tokenizer.json",
-            "pytorch/encoder/tokenizer.json",
-        ),
-        config_candidates=(
-            "config.json",
-            "onnx/int8/config.json",
-            "pytorch/encoder/config.json",
-        ),
-    ),
-    RepoModelSpec(
-        model_id="bekko-17m",
-        folder_names=("bekko-17m", "bekko-system-one-v0-17m"),
-        onnx_mappings=(
-            (
-                "model.onnx",
-                (
-                    "model.onnx",
-                    "onnx_browser/model.onnx",
-                    "onnx/model_quantized.onnx",
-                    "onnx/model.onnx",
-                ),
-            ),
-        ),
-        tokenizer_candidates=(
-            "tokenizer.json",
-            "onnx_browser/tokenizer.json",
-            "onnx/tokenizer.json",
-        ),
-        config_candidates=(
-            "config.json",
-            "onnx_browser/config.json",
-            "onnx/config.json",
-        ),
-    ),
-    RepoModelSpec(
-        model_id="bekko-68m",
-        folder_names=("bekko-68m", "bekko-system-one-v0-68m"),
-        onnx_mappings=(
-            (
-                "model.onnx",
-                (
-                    "model.onnx",
-                    "onnx_browser/model.onnx",
-                    "onnx/model_quantized.onnx",
-                    "onnx/model.onnx",
-                    "model_quantized.onnx",
-                ),
-            ),
-        ),
-        tokenizer_candidates=(
-            "tokenizer.json",
-            "onnx_browser/tokenizer.json",
-            "onnx/tokenizer.json",
-        ),
-        config_candidates=(
-            "config.json",
-            "onnx_browser/config.json",
-            "onnx/config.json",
-        ),
-    ),
 )
 
 
@@ -172,8 +87,8 @@ def _sync_single_model(src_root: Path, dst_root: Path, spec: RepoModelSpec) -> b
 def sync_decision_models(src_root: Path, dst_root: Path) -> list[str]:
     """Copy and normalize local decision model repos from ``src_root`` into ``dst_root``.
 
-    Supports both normalized ``<model_id>/`` folders and raw Hugging Face clone layouts
-    (e.g. ``safedecide-140m/onnx/``, ``decima-small/onnx/int8/``, ``bekko-system-one-v0-17m/onnx_browser/``).
+    Supports both normalized ``safedecide-140m/`` folders and raw Hugging Face clone layouts
+    (e.g. ``safedecide-140m/onnx/``).
 
     Args:
         src_root: Parent directory containing model repo subdirectories.

@@ -1445,7 +1445,7 @@ export class ProofreadWidget implements PanelWidget {
 
   private renderSmartRankBadge(): void {
     const enabled = Boolean(this.config?.smart_ranking.enabled);
-    const modelId = this.config?.smart_ranking.model_id ?? "decima-small";
+    const modelId = this.config?.smart_ranking.model_id ?? "safedecide-140m";
     this.smartBadgeEl.innerHTML = "";
     this.smartBadgeEl.setAttribute("aria-pressed", String(enabled));
     this.smartBadgeEl.disabled = this.smartTogglePending || this.smartRankingRunning;

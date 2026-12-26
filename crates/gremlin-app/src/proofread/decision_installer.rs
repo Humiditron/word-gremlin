@@ -33,9 +33,11 @@ use crate::part_file::PartFileGuard;
 use crate::proofread::decision::DecisionModelKind;
 use crate::proofread::pass2::CancelToken;
 
+/// Default and sole built-in Tier 1.5 Smart Ranker model identifier.
+pub const DEFAULT_DECISION_MODEL_ID: &str = "safedecide-140m";
 /// Reserved model ID for user-imported local ONNX bundles.
 pub const CUSTOM_MODEL_ID: &str = "custom";
-/// Zero-compression chunk archive containing all `decision-*.zip` bundles on `assets-v1`.
+/// Zero-compression chunk archive containing the `decision-safedecide-140m.zip` bundle on `assets-v1`.
 pub const DECISION_MODELS_BUNDLE_ASSET: &str = "decision_models.zip";
 const DEFAULT_DECISION_RELEASE_HOST: &str = "github.com";
 const DEFAULT_DECISION_RELEASE_REPO: &str = "Humiditron/word-gremlin";
@@ -49,13 +51,7 @@ const ORT_REQUIRED_DLL: &str = "onnxruntime.dll";
 const ORT_DLL_NAMES: &[&str] = &[ORT_REQUIRED_DLL, "onnxruntime_providers_shared.dll"];
 const MIN_ONNX_FILE_BYTES: u64 = 64;
 const PROGRESS_THROTTLE_MS: u64 = 100;
-const ALLOWED_BUNDLE_ENTRIES: &[&str] = &[
-    "model.onnx",
-    "encoder.onnx",
-    "scorer.onnx",
-    "tokenizer.json",
-    "config.json",
-];
+const ALLOWED_BUNDLE_ENTRIES: &[&str] = &["model.onnx", "tokenizer.json", "config.json"];
 
 /// Recoverable errors during decision-model download, verification, or local import.
 #[derive(Debug, Error)]
@@ -135,36 +131,13 @@ pub struct DecisionDownloadProgress {
 }
 
 /// Built-in catalog of downloadable Tier 1.5 ONNX decision models.
-pub const DECISION_MODEL_CATALOG: &[DecisionModelSpec] = &[
-    DecisionModelSpec {
-        id: "safedecide-140m",
-        label: "SafeDecide 140M (INT8, Default)",
-        kind: DecisionModelKind::CrossEncoder,
-        size_hint: "142 MB",
-        default_automate_threshold: 0.70,
-    },
-    DecisionModelSpec {
-        id: "decima-small",
-        label: "Decima Small (INT8, Late-Interaction)",
-        kind: DecisionModelKind::LateInteraction,
-        size_hint: "144 MB",
-        default_automate_threshold: 0.70,
-    },
-    DecisionModelSpec {
-        id: "bekko-17m",
-        label: "Bekko 17M (Ultra-Light)",
-        kind: DecisionModelKind::SharedPrefix,
-        size_hint: "29 MB",
-        default_automate_threshold: 0.70,
-    },
-    DecisionModelSpec {
-        id: "bekko-68m",
-        label: "Bekko 68M (Shared-Prefix)",
-        kind: DecisionModelKind::SharedPrefix,
-        size_hint: "196 MB",
-        default_automate_threshold: 0.70,
-    },
-];
+pub const DECISION_MODEL_CATALOG: &[DecisionModelSpec] = &[DecisionModelSpec {
+    id: DEFAULT_DECISION_MODEL_ID,
+    label: "SafeDecide 140M (INT8)",
+    kind: DecisionModelKind::CrossEncoder,
+    size_hint: "142 MB",
+    default_automate_threshold: 0.70,
+}];
 
 /// Returns the root directory for decision-model assets (`<data_dir>/models/decision`).
 #[must_use]
@@ -178,6 +151,16 @@ pub fn find_catalog_model(model_id: &str) -> Option<&'static DecisionModelSpec> 
     DECISION_MODEL_CATALOG
         .iter()
         .find(|spec| spec.id == model_id)
+}
+
+/// Normalizes any retired or unknown non-custom model ID back to [`DEFAULT_DECISION_MODEL_ID`].
+#[must_use]
+pub fn normalize_decision_model_id(model_id: &str) -> String {
+    if model_id == CUSTOM_MODEL_ID || find_catalog_model(model_id).is_some() {
+        model_id.to_string()
+    } else {
+        DEFAULT_DECISION_MODEL_ID.to_string()
+    }
 }
 
 /// Resolves the [`DecisionModelKind`] for a cataloged or custom `model_id`.
@@ -209,8 +192,8 @@ pub fn model_dir_for(models_root: &Path, model_id: &str) -> Result<PathBuf, Deci
     Ok(models_root.join(model_id))
 }
 
-/// Validates that `dir` contains a non-empty ONNX model file (`model.onnx` or `encoder.onnx`)
-/// and a parseable Hugging Face `tokenizer.json`.
+/// Validates that `dir` contains a non-empty `model.onnx` file and a parseable
+/// Hugging Face `tokenizer.json`.
 ///
 /// # Errors
 ///
@@ -218,19 +201,14 @@ pub fn model_dir_for(models_root: &Path, model_id: &str) -> Result<PathBuf, Deci
 /// truncated, HTML-corrupted, or unparseable.
 pub fn validate_onnx_bundle(dir: &Path) -> Result<(), DecisionInstallError> {
     let model_onnx = dir.join("model.onnx");
-    let encoder_onnx = dir.join("encoder.onnx");
-    let primary_onnx = if model_onnx.is_file() {
-        model_onnx
-    } else if encoder_onnx.is_file() {
-        encoder_onnx
-    } else {
+    if !model_onnx.is_file() {
         return Err(DecisionInstallError::InvalidBundle(format!(
-            "missing model.onnx or encoder.onnx in {}",
+            "missing model.onnx in {}",
             dir.display()
         )));
-    };
+    }
 
-    validate_onnx_file(&primary_onnx)?;
+    validate_onnx_file(&model_onnx)?;
 
     let tokenizer_path = dir.join("tokenizer.json");
     if !tokenizer_path.is_file() {

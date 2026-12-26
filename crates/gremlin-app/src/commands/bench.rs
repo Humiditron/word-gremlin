@@ -33,7 +33,7 @@ use crate::proofread::decision::{
 };
 use crate::proofread::{
     CancelToken, ProofreadSessionState, decision_models_root, ensure_onnx_runtime_installed,
-    model_dir_for, resolve_model_kind,
+    model_dir_for, normalize_decision_model_id, resolve_model_kind,
 };
 use crate::sidecar::{ChatReply, LlmReplyMetrics};
 use crate::skins::{ExpressiveVoicePackBytes, SkinVoiceParams};
@@ -1269,7 +1269,7 @@ pub async fn bench_run_ranker(
         ],
     );
 
-    let model_id = sr_cfg.model_id.clone();
+    let model_id = normalize_decision_model_id(&sr_cfg.model_id);
     let kind = resolve_model_kind(&model_id)
         .ok_or_else(|| format!("Unknown decision model id: {model_id}"))?;
     let models_root = decision_models_root(&resolve_data_dir());

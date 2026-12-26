@@ -103,8 +103,8 @@ The Proofread Review Dialog is a dedicated, resizable Word Gremlin window built 
 | 3.5. TIER 1.5 SMART RANKING   |                              |
 |  - Lazy-loaded ONNX (ort)     |                              |
 |  - Trait: DecisionBackend     |                              |
-|    * safedecide-140m (default)|                              |
-|    * decima-small / bekko     |                              |
+|    * safedecide-140m (built-in)|                             |
+|    * custom (.onnx import)    |                              |
 |  - Tie-breaks MIXED blocks &  |                              |
 |    reranks selection pills    |                              |
 +---------------+---------------+                              |
@@ -193,14 +193,12 @@ The dialog supports three session source types (`FileSession`, `ClipboardSession
 - **Unified Swappable Trait (`DecisionBackend`):** All supported System One decision models execute in-process via Rust ONNX Runtime (`ort`) with zero Python runtime behind a single polymorphic interface (analogous to a C++ pure-virtual base class):
   - Input: `DecisionRequest { state: &str, question: &str, options: &[&str], alpha_threshold: f32 }`
   - Output: `DecisionResult { chosen_index: usize, probabilities: Vec<f32>, action: Automate | Escalate, elapsed_ms: f32 }`
-- **Supported Model Adapters (Hot-Swappable via `proofread.smart_ranking.model`):**
+- **Supported Model Adapter (`proofread.smart_ranking.model_id`):**
 
 | Config Key | Upstream Model (License) | ONNX Size | CPU Latency (1-core) | Adapter Shape & Flip Rate |
 | :--- | :--- | :--- | :--- | :--- |
-| `safedecide-140m` *(default)* | `yotambr/safedecide-140m` (Apache-2.0) | `141.6 MB` (`int8`) | `62.7 ms` p50 | `CrossEncoderAdapter` — scores each `(state, q, opt)` triple; exact `0%` option-order flip; native `automate`/`escalate` gate |
-| `decima-small` | `amyrmahdy/decima-small` (Apache-2.0) | `~125 MB` (`int8`) | `16–20 ms` (4 opts) | `LateInteractionAdapter` — encodes state once + cached option encodings; exact `0%` flip; `512`-token state cap |
-| `bekko-17m` | `hotchpotch/bekko-system-one-v0-17m` | `29 MB` (row-INT8) | `< 15 ms` | `SharedPrefixAdapter` — encodes shared prefix once per microbatch; lowest RAM footprint |
-| `bekko-68m` | `hotchpotch/bekko-system-one-v0-68m` | `196 MB` (row-INT8) | `~35 ms` | `SharedPrefixAdapter` — higher capacity English shared-prefix variant |
+| `safedecide-140m` *(built-in)* | `yotambr/safedecide-140m` (Apache-2.0) | `141.6 MB` (`int8`) | `62.7 ms` p50 | `CrossEncoderAdapter` — scores each `(state, q, opt)` triple; exact `0%` option-order flip; native `automate`/`escalate` gate |
+| `custom` *(optional local)* | User-imported `.onnx` + `tokenizer.json` | User-provided | Model-dependent | `CrossEncoderAdapter` — single-file sequence cross-encoder bundle |
 
 - **Two Smart-Ranking Tasks (Async Post-Pass-1 Cascade):**
   1. **Ambiguous Code-vs-Prose Tie-Breaking:** Runs **only** on `MIXED` paragraphs (`T_code < P_prose < T_prose`, typically `0–5` blocks per document) with `options = ["natural-language prose", "source code or technical markup"]`. If `action == Automate`, promotes the block to `PROSE` or `CODE`; if `action == Escalate`, leaves it `MIXED` with token-level masking.
@@ -697,7 +695,7 @@ class WgbSessionManager:
 | Invoke | `open_proofread_window` | `{ source: "clipboard" \| "file" \| "paste", text?: string, path?: string } -> Result<(), String>` |
 | Invoke | `proofread_pass1` | `{ text: string, block_overrides?: Record<number, "prose" \| "code"> } -> Result<ProofreadReport, String>` |
 | Invoke | `proofread_smart_rank` | `{ session_id: string, blocks: ParagraphBlock[], issues: ProofreadIssue[] } -> Result<(), String>` |
-| Invoke | `proofread_set_smart_ranking` | `{ enabled: boolean, model?: "safedecide-140m" \| "decima-small" \| "bekko-17m" \| "bekko-68m" } -> Result<(), String>` |
+| Invoke | `proofread_set_smart_ranking` | `{ enabled: boolean, model_id?: "safedecide-140m" \| "custom" } -> Result<SmartRankingConfig, String>` |
 | Invoke | `proofread_pass2_start` | `{ session_id: string, text: string, block_overrides?: Record<number, "prose" \| "code"> } -> Result<u32, String>` |
 | Invoke | `proofread_pass2_cancel` | `{ session_id: string } -> Result<(), String>` |
 | Invoke | `proofread_apply_file` | `{ session_id: string, path: string, content: string } -> Result<ApplySummary, String>` |

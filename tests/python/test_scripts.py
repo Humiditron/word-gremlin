@@ -248,20 +248,13 @@ def test_fetch_decision_assets_syncs_models(tmp_path: Path) -> None:
     )
 
     synced = fetch_mod.sync_decision_models(repos_root, decision_dir)
-    assert synced == ["safedecide-140m", "decima-small", "bekko-17m"]
+    assert synced == ["safedecide-140m"]
     assert sorted(p.name for p in (decision_dir / "safedecide-140m").iterdir()) == [
         "model.onnx",
         "tokenizer.json",
     ]
-    assert sorted(p.name for p in (decision_dir / "decima-small").iterdir()) == [
-        "encoder.onnx",
-        "scorer.onnx",
-        "tokenizer.json",
-    ]
-    assert sorted(p.name for p in (decision_dir / "bekko-17m").iterdir()) == [
-        "model.onnx",
-        "tokenizer.json",
-    ]
+    assert not (decision_dir / "decima-small").exists()
+    assert not (decision_dir / "bekko-17m").exists()
 
 
 def test_normalize_sprites_paired_affine_bimodal_invariance() -> None:

@@ -37,7 +37,7 @@ pub use self::decision::{
 pub use self::decision_installer::{
     DecisionModelStatus, decision_models_root, download_decision_model,
     ensure_onnx_runtime_installed, import_custom_decision_model, list_decision_models,
-    model_dir_for, resolve_model_kind, validate_onnx_bundle,
+    model_dir_for, normalize_decision_model_id, resolve_model_kind, validate_onnx_bundle,
 };
 pub use self::gate::evaluate_early_exit;
 pub use self::pass2::{

@@ -119,7 +119,7 @@ Default settings live in the immutable [`config.default.json`](../config.default
 | `proofread.poll_wgb_on_startup` | `bool` | `true` | Scans `.word-gremlin/active_wgb_sessions.json` and `recent_doc_dirs` on startup for orphaned `.wgb` crash backups. |
 | `proofread.recent_doc_dirs` | `string[]` | `[]` | Recently opened document parent directories (capped at `16`) scanned during startup `.wgb` recovery polling. |
 | `proofread.smart_ranking.enabled` | `bool` | `false` | Master toggle for optional Tier 1.5 local ONNX decision reranking (lazy-loaded under `.word-gremlin/models/decision/`). |
-| `proofread.smart_ranking.model_id` | `string` | `"safedecide-140m"` | Active Tier 1.5 decision model (`"safedecide-140m"`, `"decima-small"`, `"bekko-17m"`, `"bekko-68m"`). |
+| `proofread.smart_ranking.model_id` | `string` | `"safedecide-140m"` | Active Tier 1.5 decision model (`"safedecide-140m"` or user-imported `"custom"`). |
 | `proofread.smart_ranking.automate_threshold` | `number` | `0.70` | Confidence threshold for automated Tier 1.5 tie-breaking decisions. |
 | `proofread.smart_ranking.rank_code_vs_prose` | `bool` | `true` | Uses Tier 1.5 to disambiguate `MIXED` prose-vs-code paragraphs. |
 | `proofread.smart_ranking.rank_selection_pills` | `bool` | `true` | Uses Tier 1.5 to rerank ambiguous spelling/grammar suggestion chips. |

@@ -16,3 +16,10 @@
 # Asset Directories and Files
 /assets/*
 !/assets/splash.png
+
+# Local API Keys (per-working-dir .env isolation)
+.env
+
+# Calibration Generated Data
+/calib_model_data/shards/
+/calib_model_data/*.jsonl

@@ -33,9 +33,10 @@ use crate::proofread::{
     SmartRankingConfig, WgbOrphan, apply_patches_to_file, apply_smart_ranking,
     build_pass2_user_prompt, cleanup_wgb_session, decision_models_root, download_decision_model,
     ensure_onnx_runtime_installed, evaluate_early_exit, filter_pass2_against_locked_pass1,
-    import_custom_decision_model, list_decision_models, model_dir_for, pack_chunks,
-    parse_and_anchor_issues, parse_wgb_file, poll_orphans_on_startup, resolve_model_kind,
-    resolve_orphan, run_pass1, sha256_hex, stage_wgb_backup, validate_onnx_bundle,
+    import_custom_decision_model, list_decision_models, model_dir_for, normalize_decision_model_id,
+    pack_chunks, parse_and_anchor_issues, parse_wgb_file, poll_orphans_on_startup,
+    resolve_model_kind, resolve_orphan, run_pass1, sha256_hex, stage_wgb_backup,
+    validate_onnx_bundle,
 };
 
 const PASS2_SYSTEM_PROMPT: &str = "You are a strict copy-editor. Inspect ONLY the provided text \
@@ -192,7 +193,9 @@ pub fn proofread_get_settings(state: State<'_, AppState>) -> Result<ProofreadCon
         .config
         .lock()
         .map_err(|_| "Config lock poisoned".to_string())?;
-    Ok(cfg.proofread.clone())
+    let mut out = cfg.proofread.clone();
+    out.smart_ranking.model_id = normalize_decision_model_id(&out.smart_ranking.model_id);
+    Ok(out)
 }
 
 /// Updates and persists [`ProofreadConfig`], unloading the ONNX runtime if Smart Ranking is turned off.
@@ -203,8 +206,9 @@ pub fn proofread_get_settings(state: State<'_, AppState>) -> Result<ProofreadCon
 #[tauri::command]
 pub fn proofread_save_settings(
     state: State<'_, AppState>,
-    settings: ProofreadConfig,
+    mut settings: ProofreadConfig,
 ) -> Result<ProofreadConfig, String> {
+    settings.smart_ranking.model_id = normalize_decision_model_id(&settings.smart_ranking.model_id);
     let should_unload = !settings.smart_ranking.enabled;
     let saved = {
         let mut cfg = state
@@ -295,7 +299,7 @@ pub fn proofread_list_decision_models(
             .config
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
-        cfg.proofread.smart_ranking.model_id.clone()
+        normalize_decision_model_id(&cfg.proofread.smart_ranking.model_id)
     };
     let root = decision_models_root(&resolve_data_dir());
     Ok(list_decision_models(&root, &active_id))
@@ -314,13 +318,14 @@ pub async fn proofread_smart_rank(
     text: String,
     mut report: ProofreadReport,
 ) -> Result<ProofreadReport, String> {
-    let sr_cfg = {
+    let mut sr_cfg = {
         let cfg = state
             .config
             .lock()
             .map_err(|_| "Config lock poisoned".to_string())?;
         cfg.proofread.smart_ranking.clone()
     };
+    sr_cfg.model_id = normalize_decision_model_id(&sr_cfg.model_id);
 
     if !sr_cfg.enabled {
         return Ok(report);
@@ -409,8 +414,9 @@ pub async fn proofread_smart_rank(
 pub async fn proofread_set_smart_ranking(
     app: AppHandle,
     state: State<'_, AppState>,
-    config: SmartRankingConfig,
+    mut config: SmartRankingConfig,
 ) -> Result<SmartRankingConfig, String> {
+    config.model_id = normalize_decision_model_id(&config.model_id);
     let (saved, must_unload) = {
         let mut cfg = state
             .config
@@ -1029,10 +1035,11 @@ pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) 
         return;
     }
 
-    let sr_cfg = match state.config.lock() {
+    let mut sr_cfg = match state.config.lock() {
         Ok(cfg) => cfg.proofread.smart_ranking.clone(),
         Err(_) => return,
     };
+    sr_cfg.model_id = normalize_decision_model_id(&sr_cfg.model_id);
     if !sr_cfg.enabled || !sr_cfg.rank_selection_pills {
         return;
     }
