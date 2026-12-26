@@ -1582,6 +1582,11 @@ input[type="range"]:hover::-webkit-slider-thumb {
   cursor: pointer;
 }
 
+.mcp-tool-row.disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .mcp-tool-name {
   font-weight: 700;
   color: var(--gremlin-fg);

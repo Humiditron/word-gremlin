@@ -255,40 +255,59 @@ export class McpSection {
     }
 
     for (const tool of srv.tools) {
-      const label = document.createElement("label");
-      label.className = "mcp-tool-row";
-      label.title = tool.description !== "" ? tool.description : tool.name;
-
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.checked = tool.enabled;
-      cb.disabled = !srv.enabled || (tool.requires_web && !this.allowWebInput.checked);
-      cb.onchange = () => {
-        tool.enabled = cb.checked;
-        void this.persistOverviewChanges();
-      };
-
-      const nameSpan = document.createElement("span");
-      nameSpan.className = "mcp-tool-name";
-      if (tool.requires_web) {
-        nameSpan.style.display = "inline-flex";
-        nameSpan.style.alignItems = "center";
-        nameSpan.style.gap = "4px";
-        nameSpan.appendChild(document.createTextNode(tool.name));
-        nameSpan.appendChild(Icons.globe(10));
-      } else {
-        nameSpan.textContent = tool.name;
-      }
-
-      const descSpan = document.createElement("span");
-      descSpan.className = "mcp-tool-desc";
-      descSpan.textContent = tool.description;
-
-      label.appendChild(cb);
-      label.appendChild(nameSpan);
-      label.appendChild(descSpan);
-      container.appendChild(label);
+      container.appendChild(this.renderToolRow(srv, tool));
     }
+  }
+
+  private renderToolRow(
+    srv: McpServerInfo,
+    tool: McpServerInfo["tools"][number],
+  ): HTMLLabelElement {
+    const webBlocked = tool.requires_web && !this.allowWebInput.checked;
+    const weatherBlocked =
+      tool.requires_weather === true && this.overview?.weather_configured !== true;
+    const isDisabled = !srv.enabled || webBlocked || weatherBlocked;
+
+    const label = document.createElement("label");
+    label.className = isDisabled ? "mcp-tool-row disabled" : "mcp-tool-row";
+    const baseTitle = tool.description !== "" ? tool.description : tool.name;
+    if (weatherBlocked) {
+      label.title = `${baseTitle} (Configure a location in Weather to unlock)`;
+    } else if (webBlocked) {
+      label.title = `${baseTitle} (Enable Allow Web Lookup to unlock)`;
+    } else {
+      label.title = baseTitle;
+    }
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = tool.enabled;
+    cb.disabled = isDisabled;
+    cb.onchange = () => {
+      tool.enabled = cb.checked;
+      void this.persistOverviewChanges();
+    };
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "mcp-tool-name";
+    if (tool.requires_web) {
+      nameSpan.style.display = "inline-flex";
+      nameSpan.style.alignItems = "center";
+      nameSpan.style.gap = "4px";
+      nameSpan.appendChild(document.createTextNode(tool.name));
+      nameSpan.appendChild(Icons.globe(10));
+    } else {
+      nameSpan.textContent = tool.name;
+    }
+
+    const descSpan = document.createElement("span");
+    descSpan.className = "mcp-tool-desc";
+    descSpan.textContent = tool.description;
+
+    label.appendChild(cb);
+    label.appendChild(nameSpan);
+    label.appendChild(descSpan);
+    return label;
   }
 
   private collectDisabledMcpTargets(overview: McpOverview): {

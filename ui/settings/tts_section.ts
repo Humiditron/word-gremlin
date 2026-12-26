@@ -117,6 +117,13 @@ export class TtsSection {
     this.ttsEnabledInput = makeToggle(ttsSec, "Enable Local TTS (Pocket TTS)", () =>
       this.persistTtsSettings(),
     );
+    this.ttsStatusEl = document.createElement("div");
+    this.ttsStatusEl.className = "config-status-text";
+    this.ttsStatusEl.textContent = "Not loaded • english_18m_refl_2026-10";
+    const ttsBar = makeProgressBar();
+    this.ttsProgressTrackEl = ttsBar.trackEl;
+    this.ttsProgressFillEl = ttsBar.fillEl;
+    ttsSec.append(this.ttsStatusEl, this.ttsProgressTrackEl);
     this.ttsAutoSpeakInput = makeToggle(ttsSec, "Auto-speak chat replies", () =>
       this.persistTtsSettings(),
     );
@@ -320,14 +327,6 @@ export class TtsSection {
     };
     ttsBtnRow.appendChild(this.ttsResetBtnEl);
     ttsSec.appendChild(ttsBtnRow);
-
-    this.ttsStatusEl = document.createElement("div");
-    this.ttsStatusEl.className = "config-status-text";
-    this.ttsStatusEl.textContent = "Not loaded • english_18m_refl_2026-10";
-    const ttsBar = makeProgressBar();
-    this.ttsProgressTrackEl = ttsBar.trackEl;
-    this.ttsProgressFillEl = ttsBar.fillEl;
-    ttsSec.append(this.ttsStatusEl, this.ttsProgressTrackEl);
   }
 
   public setTtsLoading(loading: boolean, message?: string): void {

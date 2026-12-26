@@ -554,13 +554,20 @@ function createConfigDrawerHandlers(ctx: {
     },
     onRelaunchRadio: async () => invoke<RadioSettings>("relaunch_radio_daemon"),
     onStopRadio: async () => invoke<RadioSettings>("stop_radio_daemon"),
-    onSaveWeatherSettings: async (latitude, longitude, placeLabel, unit) =>
-      invoke<WeatherSettings>("save_weather_settings", {
+    onSaveWeatherSettings: async (latitude, longitude, placeLabel, unit) => {
+      const updated = await invoke<WeatherSettings>("save_weather_settings", {
         latitude,
         longitude,
         placeLabel,
         unit,
-      }),
+      });
+      try {
+        getConfigDrawer().setMcpOverview(await invoke<McpOverview>("get_mcp_overview"));
+      } catch (err) {
+        logIpcError("get_mcp_overview(after-weather-save)", err);
+      }
+      return updated;
+    },
     onLookupWeatherLocation: async (query) =>
       invoke<GeocodeCandidate[]>("lookup_weather_location", { query }),
     onShowLogs: showMcpToolCallLogs,

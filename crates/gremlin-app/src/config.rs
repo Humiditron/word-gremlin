@@ -677,6 +677,16 @@ impl McpConfig {
             .any(|s| s.eq_ignore_ascii_case(server_name))
     }
 
+    /// Returns whether `tool_name` is opted-in (not listed in `disabled_tools`),
+    /// independent of global MCP, `allow_web`, or Weather configuration gates.
+    #[must_use]
+    pub fn is_tool_opted_in(&self, tool_name: &str) -> bool {
+        !self.disabled_tools.iter().any(|t| {
+            let bare = t.rsplit_once("::").map_or(t.as_str(), |(_, name)| name);
+            t.eq_ignore_ascii_case(tool_name) || bare.eq_ignore_ascii_case(tool_name)
+        })
+    }
+
     /// Returns whether `tool_name` is enabled under global MCP, `allow_web`, and per-tool settings.
     #[must_use]
     pub fn is_tool_enabled(&self, tool_name: &str) -> bool {
@@ -695,10 +705,7 @@ impl McpConfig {
         {
             return false;
         }
-        !self.disabled_tools.iter().any(|t| {
-            let bare = t.rsplit_once("::").map_or(t.as_str(), |(_, name)| name);
-            t.eq_ignore_ascii_case(tool_name) || bare.eq_ignore_ascii_case(tool_name)
-        })
+        self.is_tool_opted_in(tool_name)
     }
 }
 

@@ -182,6 +182,7 @@ export interface McpToolInfo {
   description: string;
   enabled: boolean;
   requires_web: boolean;
+  requires_weather?: boolean;
 }
 
 export interface McpServerInfo {
@@ -197,6 +198,7 @@ export interface McpServerInfo {
 export interface McpOverview {
   enabled: boolean;
   allow_web: boolean;
+  weather_configured?: boolean;
   builtin_servers: McpServerInfo[];
   user_servers: McpServerInfo[];
 }

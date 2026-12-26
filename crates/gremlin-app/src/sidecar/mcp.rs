@@ -32,6 +32,8 @@ pub struct McpToolInfo {
     pub description: String,
     pub enabled: bool,
     pub requires_web: bool,
+    #[serde(default)]
+    pub requires_weather: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +51,8 @@ pub struct McpServerInfo {
 pub struct McpOverview {
     pub enabled: bool,
     pub allow_web: bool,
+    #[serde(default)]
+    pub weather_configured: bool,
     pub builtin_servers: Vec<McpServerInfo>,
     pub user_servers: Vec<McpServerInfo>,
 }
@@ -514,20 +518,21 @@ fn patch_mcp_server_entry(
 fn map_mcp_tool_info(t: Value, mcp_cfg: &McpConfig) -> Option<McpToolInfo> {
     let tname = t["name"].as_str()?.to_string();
     let desc = t["description"].as_str().unwrap_or("").to_string();
-    let requires_web = matches!(
+    let requires_weather = matches!(
         tname.as_str(),
-        "web_dict_lookup"
-            | "wiki_lookup"
-            | "geocode_place"
-            | "get_current_weather"
-            | "get_forecast"
+        "geocode_place" | "get_current_weather" | "get_forecast"
     );
-    let enabled = mcp_cfg.is_tool_enabled(&tname);
+    let requires_web =
+        requires_weather || matches!(tname.as_str(), "web_dict_lookup" | "wiki_lookup");
+    // Reflect explicit per-tool opt-in (default true) so grayed-out web/weather tools
+    // stay checked and unlock automatically once Allow Web / Weather location are enabled.
+    let enabled = mcp_cfg.is_tool_opted_in(&tname);
     Some(McpToolInfo {
         name: tname,
         description: desc,
         enabled,
         requires_web,
+        requires_weather,
     })
 }
 
@@ -666,6 +671,7 @@ impl SidecarSupervisor {
         let allow_web = self.is_allow_web();
         let mcp_cfg = cfg.mcp.clone();
         let radio_enabled = cfg.radio.enabled;
+        let weather_configured = cfg.weather.latitude.is_some() && cfg.weather.longitude.is_some();
         let pool = Arc::clone(&self.mcp_pool);
 
         tokio::task::spawn_blocking(move || {
@@ -688,6 +694,7 @@ impl SidecarSupervisor {
             Ok(McpOverview {
                 enabled: mcp_cfg.enabled,
                 allow_web,
+                weather_configured,
                 builtin_servers,
                 user_servers,
             })
