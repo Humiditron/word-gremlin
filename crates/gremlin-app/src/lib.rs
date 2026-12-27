@@ -19,4 +19,5 @@ pub mod lexical;
 pub mod part_file;
 pub mod phonetic;
 pub mod proofread;
+#[cfg(windows)]
 pub mod win32_ffi;
