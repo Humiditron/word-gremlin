@@ -18,6 +18,8 @@ export type IssueOrigin = "tier1" | "smart_ranked" | "pass2_llm";
 export type AuthorizationTier = "auto_correct" | "suggest" | "retain";
 export type OrphanResolution = "restore_original" | "keep_live_and_resume" | "discard_backup";
 export type RankerModelKind = "masked_lm" | "custom_masked_lm";
+export type SkipReason =
+  "empty" | "exceeds_byte_limit" | "code_or_url" | "high_symbol_density" | "code_block";
 
 export interface TextSpan {
   start_byte: number;
@@ -32,6 +34,7 @@ export interface ParagraphBlock {
   kind: ParagraphKind;
   manual_override: BlockOverride | null;
   masked_spans: TextSpan[];
+  skip_reason?: SkipReason | null;
 }
 
 export interface ProofreadIssue {
@@ -55,6 +58,8 @@ export interface ProofreadReport {
   issues: ProofreadIssue[];
   elapsed_ms: number;
   prose_word_count: number;
+  skipped_block_count?: number;
+  confusable_probes_truncated?: boolean;
 }
 
 export interface ProofreadPass1Response {

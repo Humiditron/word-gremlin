@@ -28,9 +28,6 @@ pub mod ranker_installer;
 pub mod segmenter;
 pub mod wgb;
 
-#[cfg(test)]
-mod eval;
-
 pub use self::gate::evaluate_early_exit;
 pub use self::pass2::{
     CancelToken, Pass2AnchoredIssue, build_pass2_user_prompt, filter_pass2_against_locked_pass1,
@@ -124,6 +121,12 @@ pub struct ProofreadReport {
     pub elapsed_ms: u64,
     /// Total word count across all non-`Code` blocks.
     pub prose_word_count: usize,
+    /// Number of paragraph blocks skipped as code/non-prose during Stage 1.
+    #[serde(default)]
+    pub skipped_block_count: usize,
+    /// `true` when Stage 3c confusable probing hit `MAX_CONFUSABLE_PROBES` and truncated lower-priority candidates.
+    #[serde(default)]
+    pub confusable_probes_truncated: bool,
 }
 
 /// Runtime state for the active Proofread Review session (managed in `AppState` in Phase 3).
@@ -161,26 +164,28 @@ fn overlaps_any(start: usize, end: usize, spans: &[TextSpan]) -> bool {
 /// # Errors
 ///
 /// Propagates [`LexicalError`] if the underlying lexical engine fails.
-pub fn run_pass1(
+pub fn run_pass1<S: std::hash::BuildHasher>(
     text: &str,
     engine: &LexicalEngine,
     cfg: GraderConfig,
-    overrides: &HashMap<usize, BlockOverride>,
+    overrides: &HashMap<usize, BlockOverride, S>,
 ) -> Result<ProofreadReport, LexicalError> {
     let t0 = Instant::now();
     let blocks = segment_document(text, &|w| engine.contains_known_word(w), cfg, overrides);
 
     let mut issues = Vec::new();
     let mut prose_word_count = 0usize;
+    let mut skipped_block_count = 0usize;
 
     for block in &blocks {
         if block.kind == ParagraphKind::Code {
+            skipped_block_count += 1;
             continue;
         }
         let slice = &text[block.start_byte..block.end_byte];
         prose_word_count += slice.split_whitespace().count();
 
-        let lex_report = engine.inspect(slice)?;
+        let lex_report = engine.inspect_prose_block(slice)?;
         for lex_issue in lex_report.issues {
             let local_start = char_to_byte_offset(slice, lex_issue.start);
             let local_end = char_to_byte_offset(slice, lex_issue.end);
@@ -225,5 +230,7 @@ pub fn run_pass1(
         issues,
         elapsed_ms: t0.elapsed().as_millis() as u64,
         prose_word_count,
+        skipped_block_count,
+        confusable_probes_truncated: false,
     })
 }

@@ -55,10 +55,12 @@ const HIGH_CONFUSION_WORDS: &[&str] = &[
     "discrete",
     "effect",
     "elicit",
+    "ensure",
     "except",
     "hear",
     "here",
     "illicit",
+    "insure",
     "it's",
     "its",
     "knew",
@@ -210,6 +212,13 @@ pub fn evaluate_early_exit(
             fast_exit: false,
             margin: 0.0,
             reason: "top_not_in_core_dict",
+        };
+    }
+    if w1.from_split_merge {
+        return EarlyExitDecision {
+            fast_exit: false,
+            margin: 0.0,
+            reason: "split_merge_requires_context",
         };
     }
 

@@ -20,6 +20,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::lexical::SkipReason;
+
 /// Classification assigned to a paragraph block by the prose-vs-code grader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -68,6 +70,9 @@ pub struct ParagraphBlock {
     pub manual_override: Option<BlockOverride>,
     /// Block-relative UTF-8 byte spans masked as inline code inside `Mixed` blocks.
     pub masked_spans: Vec<TextSpan>,
+    /// Explicit reason when this block was skipped by Stage 1 inspection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<SkipReason>,
 }
 
 /// Hysteresis thresholds for the format-agnostic prose-vs-code confidence grader.
@@ -167,7 +172,56 @@ fn match_br_sep(bytes: &[u8], pos: usize) -> Option<usize> {
     matched_any.then_some(i)
 }
 
-/// Split `text` into non-empty paragraph spans delimited strictly by blank lines or `<br>` tags.
+fn line_end_offset(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+fn detect_fence_opener(line: &str) -> Option<(u8, usize)> {
+    let trimmed_end = line.trim_end_matches('\r');
+    let leading_spaces = trimmed_end.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 {
+        return None;
+    }
+    let rest = &trimmed_end.as_bytes()[leading_spaces..];
+    let first = *rest.first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let fence_len = rest.iter().take_while(|&&b| b == first).count();
+    if fence_len < 3 {
+        return None;
+    }
+    // CommonMark: backtick fence info strings cannot contain backticks.
+    if first == b'`' && rest[fence_len..].contains(&b'`') {
+        return None;
+    }
+    Some((first, fence_len))
+}
+
+fn is_fence_closer(line: &str, fence_char: u8, fence_len: usize) -> bool {
+    let trimmed_end = line.trim_end_matches('\r');
+    let leading_spaces = trimmed_end.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 {
+        return false;
+    }
+    let rest = &trimmed_end.as_bytes()[leading_spaces..];
+    let run = rest.iter().take_while(|&&b| b == fence_char).count();
+    run >= fence_len && rest[run..].iter().all(|&b| matches!(b, b' ' | b'\t'))
+}
+
+fn is_fenced_code_block(slice: &str) -> bool {
+    slice
+        .lines()
+        .next()
+        .is_some_and(|line| detect_fence_opener(line).is_some())
+}
+
+/// Split `text` into non-empty paragraph spans delimited by blank lines, `<br>` tags,
+/// or atomic Markdown code fences (`` ``` `` / `~~~`, including unclosed fences to EOF).
 ///
 /// # Returns
 ///
@@ -179,8 +233,35 @@ pub fn split_paragraphs(text: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut block_start = 0usize;
     let mut i = 0usize;
+    let mut at_line_start = true;
+    let mut active_fence: Option<(u8, usize)> = None;
 
     while i < len {
+        if let Some((fch, flen)) = active_fence {
+            let eol = line_end_offset(bytes, i);
+            let next_line = (eol + 1).min(len);
+            if is_fence_closer(&text[i..eol], fch, flen) {
+                push_trimmed_span(text, block_start, eol, &mut spans);
+                block_start = next_line;
+                active_fence = None;
+            }
+            i = next_line;
+            at_line_start = true;
+            continue;
+        }
+
+        if at_line_start {
+            let eol = line_end_offset(bytes, i);
+            if let Some(fence) = detect_fence_opener(&text[i..eol]) {
+                push_trimmed_span(text, block_start, i, &mut spans);
+                block_start = i;
+                active_fence = Some(fence);
+                i = (eol + 1).min(len);
+                at_line_start = true;
+                continue;
+            }
+        }
+
         let sep_end = match bytes[i] {
             b'\r' | b'\n' => match_blank_line_sep(bytes, i),
             b'<' => match_br_sep(bytes, i),
@@ -190,7 +271,9 @@ pub fn split_paragraphs(text: &str) -> Vec<(usize, usize)> {
             push_trimmed_span(text, block_start, i, &mut spans);
             block_start = next_start;
             i = next_start;
+            at_line_start = next_start == 0 || bytes[next_start - 1] == b'\n';
         } else {
+            at_line_start = bytes[i] == b'\n';
             i += 1;
         }
     }
@@ -238,6 +321,7 @@ fn is_code_identifier_token(tok: &str) -> bool {
     if tok.starts_with("http://")
         || tok.starts_with("https://")
         || tok.starts_with("0x")
+        || (tok.starts_with("--") && tok.len() >= 3 && tok.as_bytes()[2].is_ascii_alphabetic())
         || tok.contains("::")
         || tok.contains("->")
         || tok.contains("=>")
@@ -251,6 +335,16 @@ fn is_code_identifier_token(tok: &str) -> bool {
         return false;
     }
     if trimmed.contains('_') && trimmed.chars().any(char::is_alphabetic) {
+        return true;
+    }
+    // Technical tokens mixing letters and digits (e.g., `aarch64`, `worker01`, `sha256`).
+    if trimmed.chars().any(|c| c.is_ascii_alphabetic())
+        && trimmed.chars().any(|c| c.is_ascii_digit())
+        && !trimmed.ends_with("th")
+        && !trimmed.ends_with("st")
+        && !trimmed.ends_with("nd")
+        && !trimmed.ends_with("rd")
+    {
         return true;
     }
     trimmed.chars().skip(1).any(|c| c.is_ascii_uppercase())
@@ -402,6 +496,9 @@ pub fn grade_block(
     is_known_word: &dyn Fn(&str) -> bool,
     cfg: GraderConfig,
 ) -> (f32, ParagraphKind, Vec<TextSpan>) {
+    if is_fenced_code_block(slice) {
+        return (0.0, ParagraphKind::Code, Vec::new());
+    }
     let score = compute_prose_features(slice, is_known_word);
     if score <= cfg.code_threshold {
         return (score, ParagraphKind::Code, Vec::new());
@@ -421,11 +518,11 @@ pub fn grade_block(
 ///
 /// Ordered [`ParagraphBlock`] entries covering every non-empty paragraph in `text`.
 #[must_use]
-pub fn segment_document(
+pub fn segment_document<S: std::hash::BuildHasher>(
     text: &str,
     is_known_word: &dyn Fn(&str) -> bool,
     cfg: GraderConfig,
-    overrides: &HashMap<usize, BlockOverride>,
+    overrides: &HashMap<usize, BlockOverride, S>,
 ) -> Vec<ParagraphBlock> {
     let spans = split_paragraphs(text);
     let mut blocks = Vec::with_capacity(spans.len());
@@ -447,6 +544,7 @@ pub fn segment_document(
             }
             None => base_kind,
         };
+        let skip_reason = (kind == ParagraphKind::Code).then_some(SkipReason::CodeBlock);
         blocks.push(ParagraphBlock {
             id,
             start_byte,
@@ -455,6 +553,7 @@ pub fn segment_document(
             kind,
             manual_override,
             masked_spans,
+            skip_reason,
         });
     }
     blocks
@@ -549,5 +648,46 @@ mod tests {
         let text = "The quick brown fox `jumps over the lazy dog and `foo_bar` plus ```";
         let blocks = segment_document(text, &mock_dict, GraderConfig::default(), &HashMap::new());
         assert_eq!(blocks.len(), 1);
+    }
+
+    #[test]
+    fn fenced_code_blocks_preserve_blank_lines_and_mark_skip_reason() {
+        let doc = concat!(
+            "The quick brown fox jumps over the lazy dog.\n\n",
+            "```rust\nfn main() {\n\n    println!(\"hello\");\n}\n```\n\n",
+            "~~~python\ndef greet():\n\n    return \"hi\"\n~~~\n\n",
+            "Second example paragraph for review."
+        );
+        let blocks = segment_document(doc, &mock_dict, GraderConfig::default(), &HashMap::new());
+        assert_eq!(blocks.len(), 4, "blocks={blocks:?}");
+        assert_eq!(blocks[0].kind, ParagraphKind::Prose);
+        assert_eq!(blocks[0].skip_reason, None);
+
+        assert_eq!(blocks[1].kind, ParagraphKind::Code);
+        assert_eq!(blocks[1].skip_reason, Some(SkipReason::CodeBlock));
+        assert!(doc[blocks[1].start_byte..blocks[1].end_byte].contains("println!"));
+
+        assert_eq!(blocks[2].kind, ParagraphKind::Code);
+        assert_eq!(blocks[2].skip_reason, Some(SkipReason::CodeBlock));
+        assert!(doc[blocks[2].start_byte..blocks[2].end_byte].contains("def greet():"));
+
+        assert_eq!(blocks[3].kind, ParagraphKind::Prose);
+        assert_eq!(blocks[3].skip_reason, None);
+    }
+
+    #[test]
+    fn unclosed_fences_terminate_safely_at_eof_as_code_blocks() {
+        for fence in ["```rust", "~~~bash"] {
+            let doc = format!(
+                "The quick brown fox jumps over the lazy dog.\n\n{fence}\nlet x = 1;\n\nlet y = 2;"
+            );
+            let blocks =
+                segment_document(&doc, &mock_dict, GraderConfig::default(), &HashMap::new());
+            assert_eq!(blocks.len(), 2, "fence={fence}, blocks={blocks:?}");
+            assert_eq!(blocks[0].kind, ParagraphKind::Prose);
+            assert_eq!(blocks[1].kind, ParagraphKind::Code);
+            assert_eq!(blocks[1].skip_reason, Some(SkipReason::CodeBlock));
+            assert_eq!(blocks[1].end_byte, doc.len());
+        }
     }
 }

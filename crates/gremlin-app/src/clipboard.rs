@@ -350,7 +350,7 @@ impl ClipboardSentinel {
             text.as_str()
         };
         let report = engine.inspect(inspect_text)?;
-        if report.skipped_as_noise {
+        if report.skipped_as_noise && action != CopyAction::DoubleCopy {
             return Ok(None);
         }
 

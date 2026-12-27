@@ -420,6 +420,21 @@ export class DiffBubble {
     preview.appendChild(snippet);
   }
 
+  private renderSkippedReport(preview: HTMLElement, reason: string): void {
+    const labelMap: Record<string, string> = {
+      empty: "Skipped: clipboard text is empty.",
+      exceeds_byte_limit:
+        "Skipped: clip exceeds 2,000-byte Hot-Fix limit (open in Proofread Studio).",
+      code_or_url: "Skipped: detected code syntax, path, or URL.",
+      high_symbol_density: "Skipped: high symbol density (likely code or structured data).",
+      code_block: "Skipped: classified as source code block.",
+    };
+    const msg = document.createElement("div");
+    msg.className = "diff-issue-msg";
+    msg.textContent = labelMap[reason] ?? `Skipped (${reason}).`;
+    preview.appendChild(msg);
+  }
+
   private createAddDictButton(word: string, onAdded: () => void): HTMLButtonElement {
     const addBtn = document.createElement("button");
     addBtn.type = "button";
@@ -697,7 +712,11 @@ export class DiffBubble {
         return;
       }
       if (sortedIssues.length === 0) {
-        this.renderCleanReport(preview, report.original);
+        if (report.skip_reason != null) {
+          this.renderSkippedReport(preview, report.skip_reason);
+        } else {
+          this.renderCleanReport(preview, report.original);
+        }
         altBarWrap.classList.add("hidden");
         return;
       }

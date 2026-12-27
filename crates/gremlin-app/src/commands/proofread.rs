@@ -964,10 +964,13 @@ fn build_hotfix_proofread_report(report: &LexicalReport) -> ProofreadReport {
             kind: ParagraphKind::Prose,
             manual_override: None,
             masked_spans: Vec::new(),
+            skip_reason: None,
         }],
         issues,
         elapsed_ms: 0,
         prose_word_count: report.original.split_whitespace().count(),
+        skipped_block_count: 0,
+        confusable_probes_truncated: false,
     }
 }
 

@@ -178,13 +178,6 @@ struct ActiveWgbEntry {
 }
 
 /// RAII guard that removes a staged `.wgb` backup when dropped.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "RAII cleanup guard for scoped .wgb sessions and tests"
-    )
-)]
 #[must_use = "dropping WgbSessionGuard immediately deletes the staged .wgb backup"]
 pub struct WgbSessionGuard {
     wgb_path: PathBuf,
@@ -193,13 +186,6 @@ pub struct WgbSessionGuard {
 
 impl WgbSessionGuard {
     /// Create a guard bound to `wgb_path` and `registry_path`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "RAII cleanup guard constructor for scoped .wgb sessions"
-        )
-    )]
     pub const fn new(wgb_path: PathBuf, registry_path: PathBuf) -> Self {
         Self {
             wgb_path,

@@ -31,18 +31,15 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+use word_gremlin::{config, lexical, part_file, proofread};
+
 mod badges;
 mod clipboard;
 mod commands;
-mod config;
 mod expressive_tts;
 mod job_object;
-mod lexical;
 mod logging;
-mod part_file;
-mod phonetic;
 mod pocket_tts;
-mod proofread;
 mod sidecar;
 mod skins;
 mod tts;

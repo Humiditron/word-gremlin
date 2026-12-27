@@ -768,6 +768,7 @@ impl Default for TtsConfig {
 impl TtsConfig {
     /// Precedence: per-skin user override (`skin_voices[active_skin]`) ->
     /// skin manifest default (`persona.voice`) -> model default (`""`).
+    #[must_use]
     pub fn resolve_voice(&self, active_skin: &str, skin_default_voice: Option<&str>) -> String {
         if let Some(override_v) = self.skin_voices.get(active_skin) {
             let trimmed = override_v.trim();
@@ -906,13 +907,6 @@ impl Default for ProofreadConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Deserialized from config.user.json metadata and verified in unit tests."
-        )
-    )]
     #[serde(default, skip_serializing)]
     pub saved_at: Option<String>,
     pub active_skin: String,
@@ -1266,10 +1260,6 @@ impl AppConfig {
 ///
 /// Injectable into [`AppConfig::load_from_paths`] and [`AppConfig::save_to_paths`] for
 /// deterministic testing without relying on global environment variables or repository CWD.
-#[expect(
-    dead_code,
-    reason = "Injectable AppPaths DI surface for isolated config tests"
-)]
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     pub repo_root: PathBuf,
@@ -1281,13 +1271,6 @@ pub struct AppPaths {
 
 impl AppPaths {
     /// Constructs isolated paths rooted at `repo_root` (useful for tests and portable bundles).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Injectable AppPaths constructor for isolated tests"
-        )
-    )]
     #[must_use]
     pub fn from_root(repo_root: PathBuf) -> Self {
         let data_dir = repo_root.join(".word-gremlin");
@@ -1311,13 +1294,6 @@ impl AppConfig {
     /// # Errors
     ///
     /// Returns [`ConfigError`] if reading or parsing `paths.default_config` or `paths.user_config` fails.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Injectable AppConfig loader for isolated AppPaths tests"
-        )
-    )]
     pub fn load_from_paths(paths: &AppPaths) -> Result<Self, ConfigError> {
         Self::load_with_user_overlay(&paths.default_config, &paths.user_config)
     }
@@ -1327,13 +1303,6 @@ impl AppConfig {
     /// # Errors
     ///
     /// Returns [`ConfigError`] if diffing or writing `paths.user_config` fails.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Injectable AppConfig saver for isolated AppPaths tests"
-        )
-    )]
     pub fn save_to_paths(&self, paths: &AppPaths) -> Result<(), ConfigError> {
         self.save_to_user_path(&paths.default_config, &paths.user_config)
     }

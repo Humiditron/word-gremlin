@@ -226,8 +226,12 @@ export interface ModelDownloadProgress {
   done: boolean;
 }
 
+export type SkipReason =
+  "empty" | "exceeds_byte_limit" | "code_or_url" | "high_symbol_density" | "code_block";
+
 export interface LexicalReport {
   skipped_as_noise: boolean;
+  skip_reason?: SkipReason | null;
   tier_used: number;
   elapsed_micros: number;
   original: string;

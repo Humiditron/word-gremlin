@@ -197,9 +197,28 @@ pub struct LexicalIssue {
     pub candidate_features: Vec<CandidateFeatures>,
 }
 
+/// Explicit reason why a text clip or paragraph block was bypassed by deterministic inspection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    /// Input text was empty or whitespace-only.
+    Empty,
+    /// Single-clip Hot-Fix input exceeded the 2,000-byte fast-path ceiling.
+    ExceedsByteLimit,
+    /// Detected URL, filesystem path, JSON container, or source-code syntax marker.
+    CodeOrUrl,
+    /// Symbol ratio exceeded the prose ceiling (> 15%).
+    HighSymbolDensity,
+    /// Paragraph classified as source code by Stage 0 segmentation or manual override.
+    CodeBlock,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LexicalReport {
     pub skipped_as_noise: bool,
+    /// Typed reason when `skipped_as_noise` is `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<SkipReason>,
     pub tier_used: u8,
     pub elapsed_micros: u128,
     pub original: String,
@@ -225,6 +244,10 @@ pub struct LexicalEngine {
 
 /// Stream-decompress `zst_path` (`dict.db.zst`) into a temporary file, atomically rename to
 /// `db_path` (`dict.db`), and remove `zst_path` so first-boot unpacking is crash-safe.
+///
+/// # Errors
+///
+/// Returns [`LexicalError::Io`] if directory creation, decompression, flushing, or atomic rename fails.
 pub fn inflate_dict_db_zst(zst_path: &Path, db_path: &Path) -> Result<(), LexicalError> {
     let parent = db_path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|source| LexicalError::Io {
@@ -288,6 +311,10 @@ impl LexicalEngine {
     /// Initialize deterministic Tier 1 (memory-mapped FST + SQLite) and Tier 2 (Harper) engines.
     /// If `dict.db` is absent but `dict.db.zst` exists, inflates `dict.db` in a background thread
     /// while `lexicon.fst` serves spellchecking immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LexicalError`] if `fst_path` is missing/malformed or opening the memory-mapped indexes or SQLite database fails.
     pub fn new(db_path: PathBuf, fst_path: &Path) -> Result<Self, LexicalError> {
         if !fst_path.is_file() {
             return Err(LexicalError::Other(format!(
@@ -416,10 +443,15 @@ impl LexicalEngine {
     }
 
     /// Filter out URLs, file paths, JSON, and source code snippets so clipboard noise is ignored.
-    pub fn is_noise_or_code(text: &str) -> bool {
+    /// Classify why a single-clip Hot-Fix input should be bypassed as non-prose, if at all.
+    #[must_use]
+    pub fn classify_skip_reason(text: &str) -> Option<SkipReason> {
         let trimmed = text.trim();
-        if trimmed.is_empty() || trimmed.len() > 2000 {
-            return true;
+        if trimmed.is_empty() {
+            return Some(SkipReason::Empty);
+        }
+        if trimmed.len() > 2000 {
+            return Some(SkipReason::ExceedsByteLimit);
         }
         let lower = trimmed.to_ascii_lowercase();
         if lower.starts_with("http://")
@@ -431,13 +463,13 @@ impl LexicalEngine {
                 && trimmed.as_bytes()[1] == b':'
                 && trimmed.as_bytes()[2] == b'\\')
         {
-            return true;
+            return Some(SkipReason::CodeOrUrl);
         }
 
         if (trimmed.starts_with('{') && trimmed.ends_with('}'))
             || (trimmed.starts_with('[') && trimmed.ends_with(']'))
         {
-            return true;
+            return Some(SkipReason::CodeOrUrl);
         }
 
         let code_markers = [
@@ -459,7 +491,7 @@ impl LexicalEngine {
             "</",
         ];
         if code_markers.iter().any(|m| trimmed.contains(m)) {
-            return true;
+            return Some(SkipReason::CodeOrUrl);
         }
 
         let total_chars = trimmed.chars().count();
@@ -472,10 +504,17 @@ impl LexicalEngine {
                 )
             })
             .count();
-        total_chars > 0 && (symbol_chars * 100 / total_chars) > 15
+        if total_chars > 0 && (symbol_chars * 100 / total_chars) > 15 {
+            return Some(SkipReason::HighSymbolDensity);
+        }
+        None
     }
 
     /// Deterministic SQLite dictionary lookup (`entries` + `lexicon` lemma redirect + `user_dictionary`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LexicalError::Sqlite`] or [`LexicalError::LockPoisoned`] if querying the SQLite connection fails.
     pub fn lookup_word(&self, word: &str) -> Result<Option<DictEntry>, LexicalError> {
         let clean = word.trim().to_ascii_lowercase();
         if clean.is_empty() {
@@ -639,6 +678,10 @@ impl LexicalEngine {
     }
 
     /// Check whether `word` exists in the user's custom `user_dictionary` cache.
+    ///
+    /// # Errors
+    ///
+    /// Currently infallible; returns [`LexicalError`] only for API symmetry with persistent dictionary queries.
     pub fn is_user_word(&self, word: &str) -> Result<bool, LexicalError> {
         let clean = word.trim().to_ascii_lowercase();
         Ok(!clean.is_empty() && self.user_words.contains(&clean))
@@ -647,7 +690,7 @@ impl LexicalEngine {
     /// Check whether `word` is a known valid dictionary or user word (used by the
     /// format-agnostic prose-vs-code confidence grader).
     #[must_use]
-    pub(crate) fn contains_known_word(&self, word: &str) -> bool {
+    pub fn contains_known_word(&self, word: &str) -> bool {
         let clean = word.trim().to_ascii_lowercase();
         if clean.is_empty() {
             return false;
@@ -665,6 +708,10 @@ impl LexicalEngine {
     }
 
     /// Add a custom word to `user_dictionary` in SQLite and refresh Harper's dictionary.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LexicalError`] if `word` fails validation, SQLite writes fail, `dict.db` is still unpacking, or the linter lock is poisoned.
     pub fn add_user_word(
         &mut self,
         word: &str,
@@ -729,6 +776,10 @@ impl LexicalEngine {
     ///
     /// Preserves leading and trailing whitespace on `original`, `corrected`, and issue offsets so
     /// auto-pasting a fix after double-click word selection does not drop surrounding spaces.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LexicalError`] if FST traversal, SQLite lookup, or Harper linter locking fails.
     pub fn inspect(&self, text: &str) -> Result<LexicalReport, LexicalError> {
         let start = Instant::now();
         let trimmed = text.trim();
@@ -743,9 +794,10 @@ impl LexicalEngine {
             )
         };
 
-        if Self::is_noise_or_code(trimmed) {
+        if let Some(reason) = Self::classify_skip_reason(trimmed) {
             return Ok(LexicalReport {
                 skipped_as_noise: true,
+                skip_reason: Some(reason),
                 tier_used: 0,
                 elapsed_micros: start.elapsed().as_micros(),
                 original: text.to_string(),
@@ -756,6 +808,48 @@ impl LexicalEngine {
             });
         }
 
+        self.inspect_trimmed_with_padding(trimmed, leading, trailing, start)
+    }
+
+    /// Inspect a pre-classified prose or mixed paragraph block from Proofread Studio.
+    ///
+    /// Bypasses single-clip [`Self::classify_skip_reason`] (such as the 2,000-byte clipboard
+    /// ceiling and raw `::` substring rejection) because Stage 0 segmentation has already
+    /// classified the block and computed inline `masked_spans`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LexicalError`] if FST traversal, SQLite lookup, or Harper linter locking fails.
+    pub fn inspect_prose_block(&self, text: &str) -> Result<LexicalReport, LexicalError> {
+        let start = Instant::now();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(LexicalReport {
+                skipped_as_noise: true,
+                skip_reason: Some(SkipReason::Empty),
+                tier_used: 0,
+                elapsed_micros: start.elapsed().as_micros(),
+                original: text.to_string(),
+                corrected: text.to_string(),
+                issues: Vec::new(),
+                dict_entry: None,
+                smart_ranked: false,
+            });
+        }
+        let lead_end = text.len().saturating_sub(text.trim_start().len());
+        let trail_start = text.trim_end().len();
+        let leading = text.get(..lead_end).unwrap_or("");
+        let trailing = text.get(trail_start..).unwrap_or("");
+        self.inspect_trimmed_with_padding(trimmed, leading, trailing, start)
+    }
+
+    fn inspect_trimmed_with_padding(
+        &self,
+        trimmed: &str,
+        leading: &str,
+        trailing: &str,
+        start: Instant,
+    ) -> Result<LexicalReport, LexicalError> {
         let is_single_word = !trimmed.contains(char::is_whitespace)
             && trimmed
                 .chars()
@@ -792,6 +886,7 @@ impl LexicalEngine {
             let dict_entry = self.lookup_word(&lower)?;
             return Ok(LexicalReport {
                 skipped_as_noise: false,
+                skip_reason: None,
                 tier_used: 1,
                 elapsed_micros: start.elapsed().as_micros(),
                 original: word.to_string(),
@@ -827,6 +922,7 @@ impl LexicalEngine {
             };
             return Ok(LexicalReport {
                 skipped_as_noise: false,
+                skip_reason: None,
                 tier_used: 1,
                 elapsed_micros: start.elapsed().as_micros(),
                 original: word.to_string(),
@@ -839,6 +935,7 @@ impl LexicalEngine {
 
         Ok(LexicalReport {
             skipped_as_noise: false,
+            skip_reason: None,
             tier_used: 1,
             elapsed_micros: start.elapsed().as_micros(),
             original: word.to_string(),
@@ -884,6 +981,7 @@ impl LexicalEngine {
 
         Ok(LexicalReport {
             skipped_as_noise: false,
+            skip_reason: None,
             tier_used: 2,
             elapsed_micros: start.elapsed().as_micros(),
             original: text.to_string(),
@@ -927,29 +1025,38 @@ impl LexicalEngine {
             || (matches!(lint.lint_kind, LintKind::Spelling) && is_sentence_start);
 
         let is_case_only_fix = replacement.eq_ignore_ascii_case(&orig) && replacement != orig;
-        let candidate_features =
-            if matches!(lint.lint_kind, LintKind::Spelling) && !is_case_only_fix {
-                self.refine_spelling_replacement(
-                    lint,
-                    &orig,
-                    is_cap,
-                    doc_word_counts,
-                    &mut replacement,
-                    &mut alternatives,
-                )
-            } else {
-                Vec::new()
-            };
+        let is_spelling = matches!(lint.lint_kind, LintKind::Spelling);
+        let is_oov = is_spelling && self.is_oov_token(&orig);
+        let mut candidate_features = if is_spelling && !is_case_only_fix {
+            self.refine_spelling_replacement(
+                lint,
+                &orig,
+                is_cap,
+                doc_word_counts,
+                &mut replacement,
+                &mut alternatives,
+            )
+        } else {
+            Vec::new()
+        };
+
+        if is_spelling && !is_case_only_fix {
+            if is_oov && is_mid_sentence_titlecase(chars, span.start, &orig) {
+                candidate_features.retain(|feat| feat.edit_distance <= 1);
+            }
+            if candidate_features.is_empty() {
+                return None;
+            }
+            replacement.clone_from(&candidate_features[0].word);
+            alternatives = candidate_features.iter().map(|f| f.word.clone()).collect();
+        }
 
         if replacement == orig {
             return None;
         }
-        if matches!(lint.lint_kind, LintKind::Spelling) && self.is_user_word(&orig).unwrap_or(false)
-        {
+        if is_spelling && self.is_user_word(&orig).unwrap_or(false) {
             return None;
         }
-
-        let is_oov = matches!(lint.lint_kind, LintKind::Spelling) && self.is_oov_token(&orig);
 
         Some((
             LexicalIssue {
@@ -1016,6 +1123,7 @@ impl LexicalEngine {
             };
             return Ok(Some(LexicalReport {
                 skipped_as_noise: false,
+                skip_reason: None,
                 tier_used: 1,
                 elapsed_micros: start.elapsed().as_micros(),
                 original: word.to_string(),
@@ -1033,6 +1141,7 @@ impl LexicalEngine {
         let dict_entry = self.lookup_word(lower)?;
         Ok(Some(LexicalReport {
             skipped_as_noise: false,
+            skip_reason: None,
             tier_used: 1,
             elapsed_micros: start.elapsed().as_micros(),
             original: word.to_string(),
@@ -1238,6 +1347,14 @@ impl LexicalEngine {
     }
 
     fn insert_split_candidates(&self, lower: &str, pool: &mut HashMap<String, PoolEntry>) {
+        const TWO_LETTER_CLOSED_CLASS: &[&str] = &[
+            "am", "an", "as", "at", "be", "by", "do", "go", "he", "if", "in", "is", "it", "me",
+            "my", "no", "of", "on", "or", "so", "to", "up", "us", "we",
+        ];
+        const THREE_LETTER_SUFFIX_FRAGMENTS: &[&str] = &[
+            "ary", "ble", "dom", "ers", "ess", "est", "ful", "ing", "ise", "ish", "ism", "ist",
+            "ity", "ive", "ize", "ory", "ous",
+        ];
         if lower.len() < 4 || !lower.is_ascii() || lower.contains(' ') {
             return;
         }
@@ -1245,6 +1362,14 @@ impl LexicalEngine {
             let left = &lower[..split_idx];
             let right = &lower[split_idx..];
             if (left.len() == 1 && !matches!(left, "a" | "i")) || right.len() == 1 {
+                continue;
+            }
+            if (left.len() == 2 && !TWO_LETTER_CLOSED_CLASS.contains(&left))
+                || (right.len() == 2 && !TWO_LETTER_CLOSED_CLASS.contains(&right))
+            {
+                continue;
+            }
+            if right.len() == 3 && THREE_LETTER_SUFFIX_FRAGMENTS.contains(&right) {
                 continue;
             }
             let left_core = self.harper_dict.contains_word_str(left);
@@ -1524,9 +1649,11 @@ impl LexicalEngine {
         let top_words: Vec<String> = pre_ranked.iter().map(|c| c.word.clone()).collect();
         let ipa_map = self.lookup_lexicon_ipa_batch(&top_words);
 
+        let orig_len = lower.chars().count();
         let mut scored: Vec<CandidateFeatures> = pre_ranked
             .into_iter()
             .map(|item| score_spelling_candidate(item, &lower, &ipa_map))
+            .filter(|feat| !exceeds_relative_edit_cap(orig_len, feat))
             .collect();
 
         // Higher stat_score is better
@@ -1544,6 +1671,56 @@ impl LexicalEngine {
             })
             .collect()
     }
+}
+
+/// Returns `true` when `orig` is a `TitleCase` token (uppercase initial, lowercase rest)
+/// appearing mid-sentence rather than at the start of a sentence or paragraph.
+fn is_mid_sentence_titlecase(chars: &[char], span_start: usize, orig: &str) -> bool {
+    let mut orig_chars = orig.chars();
+    let Some(first) = orig_chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_uppercase() {
+        return false;
+    }
+    let mut rest_count = 0usize;
+    for ch in orig_chars {
+        if !ch.is_ascii_lowercase() {
+            return false;
+        }
+        rest_count += 1;
+    }
+    if rest_count == 0 {
+        return false;
+    }
+    let mut idx = span_start;
+    while idx > 0 {
+        idx -= 1;
+        let ch = chars[idx];
+        if ch.is_whitespace() || matches!(ch, '"' | '\'' | '\u{201C}' | '\u{2018}' | '(' | '[') {
+            continue;
+        }
+        return !matches!(ch, '.' | '!' | '?' | ':' | ';' | '\n' | '\r');
+    }
+    false
+}
+
+/// Rejects distant (`ed >= 3`) non-phonetic rewrites on short/medium OOV tokens
+/// (e.g. `kubeadm -> cubed`, `zstdmt -> student`) while preserving core-dictionary
+/// exact phonetic matches (`phonetic_distance == 0`, e.g. `fonetik -> phonetic`)
+/// and long hooked-on-phonics words (`orig_len > 8`, `phonetic_distance <= 1`).
+fn exceeds_relative_edit_cap(orig_len: usize, feat: &CandidateFeatures) -> bool {
+    if feat.edit_distance < 3 {
+        return false;
+    }
+    if feat.in_core_dict
+        && (feat.phonetic_distance == 0 || (orig_len > 8 && feat.phonetic_distance <= 1))
+    {
+        return false;
+    }
+    let cand_len = feat.word.chars().count();
+    let denom = orig_len.max(cand_len).max(1) as f64;
+    orig_len <= 8 || ((feat.edit_distance as f64) / denom) > 0.35
 }
 
 fn format_senses_text(senses: &[DictSense]) -> String {
@@ -2193,10 +2370,26 @@ mod tests {
 
     #[test]
     fn noise_and_code_filter_rejects_code_and_urls() {
-        assert!(LexicalEngine::is_noise_or_code("https://example.com/foo"));
-        assert!(LexicalEngine::is_noise_or_code("C:\\Users\\Matt\\file.rs"));
-        assert!(LexicalEngine::is_noise_or_code(r#"{"key": "value"}"#));
-        assert!(!LexicalEngine::is_noise_or_code("I recieve teh message."));
+        assert_eq!(
+            LexicalEngine::classify_skip_reason("https://example.com/foo"),
+            Some(SkipReason::CodeOrUrl)
+        );
+        assert_eq!(
+            LexicalEngine::classify_skip_reason("C:\\Users\\Matt\\file.rs"),
+            Some(SkipReason::CodeOrUrl)
+        );
+        assert_eq!(
+            LexicalEngine::classify_skip_reason(r#"{"key": "value"}"#),
+            Some(SkipReason::CodeOrUrl)
+        );
+        assert_eq!(
+            LexicalEngine::classify_skip_reason("foo = bar + baz; x = [1, 2];"),
+            Some(SkipReason::HighSymbolDensity)
+        );
+        assert_eq!(
+            LexicalEngine::classify_skip_reason("I recieve teh message."),
+            None
+        );
     }
 
     #[test]
@@ -2471,6 +2664,27 @@ mod tests {
                 .iter()
                 .any(|f| f.word == "a lot" && f.from_split_merge),
             "Expected from_split_merge provenance on 'a lot'"
+        );
+
+        // Verify suffix fragments ("ed", "ing", "ers") never leak into split-merge candidates
+        // while valid closed-class 2-letter splits like "i am" remain eligible.
+        let mut pool = HashMap::new();
+        engine.insert_split_candidates("occured", &mut pool);
+        assert!(
+            !pool.contains_key("occur ed"),
+            "Suffix fragment 'ed' must not produce split candidate: {pool:?}"
+        );
+        pool.clear();
+        engine.insert_split_candidates("runing", &mut pool);
+        assert!(
+            !pool.contains_key("run ing"),
+            "3-letter suffix fragment 'ing' must not produce split candidate: {pool:?}"
+        );
+        pool.clear();
+        engine.insert_split_candidates("amhere", &mut pool);
+        assert!(
+            pool.contains_key("am here"),
+            "Closed-class 2-letter 'am' must remain eligible for split-merge: {pool:?}"
         );
     }
 

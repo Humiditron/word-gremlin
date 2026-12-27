@@ -66,10 +66,6 @@ pub enum RankerError {
     #[error("invalid model output: {0}")]
     InvalidOutput(String),
     /// Backend was invoked while no model was loaded.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Returned by RankerRuntime::decide")
-    )]
     #[error("decision backend is not loaded")]
     NotLoaded,
 }
@@ -84,12 +80,14 @@ pub enum RankerModelKind {
     CustomMaskedLm,
 }
 
-/// Task mode controlling temperature calibration on supported backends.
+/// Task mode controlling temperature calibration and multi-subword PLL normalization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RankerKind {
-    /// Discrete multi-option selection (e.g., prose vs code, pill reranking).
+    /// Discrete multi-option selection (Stage 3b spelling pills, prose vs code; `pll_alpha = 0.00`).
     Choice,
+    /// Contextual confusable-word probe (Stage 3c homophones/contractions; `pll_alpha = 0.65`).
+    Confusable,
     /// Binary or abstention-calibrated decision.
     Noul,
 }
@@ -216,6 +214,9 @@ pub trait RankerBackend: Send + Sync {
 /// Evaluates `req.state` containing `[MASK]` in a single forward pass for all
 /// single-subword candidates (`O(1)` vocabulary lookup), and caches one pass per
 /// distinct subword length `k` for multi-subword candidates (mean log-probability).
+const PLL_ALPHA_STAGE3B: f32 = 0.00;
+const PLL_ALPHA_STAGE3C: f32 = 0.65;
+
 pub struct MaskedLmAdapter {
     model_id: String,
     session: Mutex<Session>,
@@ -270,7 +271,11 @@ impl RankerBackend for MaskedLmAdapter {
             .lock()
             .map_err(|err| RankerError::OnnxRuntime(format!("session lock poisoned: {err}")))?;
 
-        let mut log_probs_by_k: HashMap<usize, Vec<Vec<f32>>> = HashMap::new();
+        let pll_alpha = match req.kind {
+            RankerKind::Confusable => PLL_ALPHA_STAGE3C,
+            RankerKind::Choice | RankerKind::Noul => PLL_ALPHA_STAGE3B,
+        };
+        let mut single_mask_dist: Option<Vec<f32>> = None;
         let mut logits = Vec::with_capacity(req.options.len());
 
         for option in &req.options {
@@ -280,21 +285,22 @@ impl RankerBackend for MaskedLmAdapter {
                 logits.push(OOV_FALLBACK_LOG_PROB);
                 continue;
             }
-            if let std::collections::hash_map::Entry::Vacant(entry) = log_probs_by_k.entry(k) {
-                let masked_text = expand_mask_slots(&req.state, k);
-                let dist = self.score_masked_positions(&mut session, &masked_text, k)?;
-                entry.insert(dist);
+            if k != 1 {
+                logits.push(self.score_pll_l2r(&mut session, &req.state, &subwords, pll_alpha)?);
+                continue;
             }
-            let score = log_probs_by_k
-                .get(&k)
-                .map_or(OOV_FALLBACK_LOG_PROB, |pos_dists| {
-                    mean_subword_log_prob(pos_dists, &subwords)
-                });
+            if single_mask_dist.is_none() {
+                single_mask_dist = Some(self.score_single_mask_position(&mut session, &req.state)?);
+            }
+            let score = single_mask_dist
+                .as_deref()
+                .and_then(|dist| dist.get(subwords[0] as usize).copied())
+                .unwrap_or(OOV_FALLBACK_LOG_PROB);
             logits.push(score);
         }
 
         let temp = match req.kind {
-            RankerKind::Choice => MLM_TEMP_CHOICE,
+            RankerKind::Choice | RankerKind::Confusable => MLM_TEMP_CHOICE,
             RankerKind::Noul => MLM_TEMP_NOUL,
         };
         finalize_decision(&logits, temp, req.automate_threshold, elapsed_ms(t0))
@@ -313,23 +319,12 @@ pub struct RankerRuntime {
 
 impl RankerRuntime {
     /// Creates an unloaded runtime retaining `0 B` of ONNX memory.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Explicit runtime constructor alongside Default")
-    )]
     #[must_use]
     pub fn new() -> Self {
         Self { backend: None }
     }
 
     /// Returns `true` when a decision backend is currently loaded in memory.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Runtime status accessor for diagnostics and tests"
-        )
-    )]
     #[must_use]
     pub fn is_loaded(&self) -> bool {
         self.backend.is_some()
@@ -379,10 +374,6 @@ impl RankerRuntime {
     /// # Errors
     ///
     /// Returns [`RankerError::NotLoaded`] if no backend is active, or propagates backend errors.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Direct single-decision helper on RankerRuntime")
-    )]
     pub fn decide(&self, req: &RankerRequest) -> Result<RankerResult, RankerError> {
         let backend = self.backend.as_deref().ok_or(RankerError::NotLoaded)?;
         backend.decide(req)
@@ -461,13 +452,14 @@ where
         Vec::new()
     };
 
-    let confusable_probes = if ctx.config.rank_selection_pills
+    let (confusable_probes, probes_truncated) = if ctx.config.rank_selection_pills
         && let Some(lookup) = ctx.confusables
     {
         collect_confusable_probes(text, &report.blocks, &report.issues, lookup)
     } else {
-        Vec::new()
+        (Vec::new(), false)
     };
+    report.confusable_probes_truncated = probes_truncated;
 
     let total = mixed_indices.len() + pill_indices.len() + confusable_probes.len();
     if total == 0 {
@@ -836,21 +828,20 @@ fn encode_mlm_truncated(
 }
 
 impl MaskedLmAdapter {
-    fn score_masked_positions(
+    fn score_single_mask_position(
         &self,
         session: &mut Session,
         masked_text: &str,
-        expected_masks: usize,
-    ) -> Result<Vec<Vec<f32>>, RankerError> {
+    ) -> Result<Vec<f32>, RankerError> {
         let encoded = encode_mlm_truncated(
             &self.tokenizer,
             masked_text,
             self.mask_token_id,
             self.max_tokens,
         )?;
-        if encoded.mask_positions.len() < expected_masks {
+        let Some(&pos) = encoded.mask_positions.first() else {
             return Ok(Vec::new());
-        }
+        };
 
         let shape = [1usize, encoded.seq_len];
         let ids_tensor = Tensor::from_array((shape, encoded.input_ids))
@@ -877,20 +868,104 @@ impl MaskedLmAdapter {
         let vocab_size = usize::try_from(dims[2]).map_err(|_| {
             RankerError::InvalidOutput(format!("invalid vocab_size dimension: {}", dims[2]))
         })?;
+        let start = pos.saturating_mul(vocab_size);
+        let end = start.saturating_add(vocab_size);
+        let slice = raw.get(start..end).ok_or_else(|| {
+            RankerError::InvalidOutput(format!(
+                "mask position {pos} out of bounds for MLM output len {}",
+                raw.len()
+            ))
+        })?;
+        Ok(log_softmax_slice(slice))
+    }
 
-        let mut dists = Vec::with_capacity(expected_masks);
-        for &pos in encoded.mask_positions.iter().take(expected_masks) {
-            let start = pos.saturating_mul(vocab_size);
+    /// Left-to-right chain-rule pseudo-log-likelihood (`PLL-word-l2r`) for multi-subword
+    /// candidates `[t_1, ..., t_k]`, batched into a single `[k, seq_len]` ONNX forward pass.
+    ///
+    /// Row `i` exposes `t_1 .. t_{i-1}` and keeps `t_i .. t_k` masked so the summed step
+    /// log-probabilities sit on the same joint log-probability scale as `k = 1` tokens.
+    fn score_pll_l2r(
+        &self,
+        session: &mut Session,
+        state: &str,
+        subwords: &[u32],
+        length_alpha: f32,
+    ) -> Result<f32, RankerError> {
+        let k = subwords.len();
+        if k == 0 {
+            return Ok(OOV_FALLBACK_LOG_PROB);
+        }
+        let masked_text = expand_mask_slots(state, k);
+        let encoded = encode_mlm_truncated(
+            &self.tokenizer,
+            &masked_text,
+            self.mask_token_id,
+            self.max_tokens,
+        )?;
+        if encoded.mask_positions.len() < k {
+            return Ok(OOV_FALLBACK_LOG_PROB);
+        }
+
+        let seq_len = encoded.seq_len;
+        let mut batch_ids = Vec::with_capacity(k * seq_len);
+        let mut batch_mask = Vec::with_capacity(k * seq_len);
+        for step in 0..k {
+            let row_start = batch_ids.len();
+            batch_ids.extend_from_slice(&encoded.input_ids);
+            batch_mask.extend_from_slice(&encoded.attention_mask);
+            for prev in 0..step {
+                let pos = encoded.mask_positions[prev];
+                batch_ids[row_start + pos] = i64::from(subwords[prev]);
+            }
+        }
+
+        let shape = [k, seq_len];
+        let ids_tensor = Tensor::from_array((shape, batch_ids))
+            .map_err(|err| RankerError::OnnxRuntime(err.to_string()))?;
+        let mask_tensor = Tensor::from_array((shape, batch_mask))
+            .map_err(|err| RankerError::OnnxRuntime(err.to_string()))?;
+
+        let outputs = session
+            .run(ort::inputs![
+                "input_ids" => ids_tensor,
+                "attention_mask" => mask_tensor,
+            ])
+            .map_err(|err| RankerError::OnnxRuntime(err.to_string()))?;
+
+        let (out_shape, raw) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|err| RankerError::InvalidOutput(err.to_string()))?;
+        let dims: &[i64] = out_shape;
+        if dims.len() != 3 || dims[0] != k as i64 || dims[1] <= 0 || dims[2] <= 0 {
+            return Err(RankerError::InvalidOutput(format!(
+                "expected [{k}, seq_len, vocab_size] MLM logits, got shape {dims:?}"
+            )));
+        }
+        let out_seq_len = usize::try_from(dims[1]).map_err(|_| {
+            RankerError::InvalidOutput(format!("invalid seq_len dimension: {}", dims[1]))
+        })?;
+        let vocab_size = usize::try_from(dims[2]).map_err(|_| {
+            RankerError::InvalidOutput(format!("invalid vocab_size dimension: {}", dims[2]))
+        })?;
+        let row_stride = out_seq_len.saturating_mul(vocab_size);
+
+        let mut joint_log_prob = 0.0f32;
+        for (step, &tok_id) in subwords.iter().enumerate() {
+            let pos = encoded.mask_positions[step];
+            let start = step
+                .saturating_mul(row_stride)
+                .saturating_add(pos.saturating_mul(vocab_size));
             let end = start.saturating_add(vocab_size);
             let slice = raw.get(start..end).ok_or_else(|| {
                 RankerError::InvalidOutput(format!(
-                    "mask position {pos} out of bounds for MLM output len {}",
+                    "PLL step {step} pos {pos} out of bounds for MLM output len {}",
                     raw.len()
                 ))
             })?;
-            dists.push(log_softmax_slice(slice));
+            joint_log_prob += log_softmax_at(slice, tok_id as usize);
         }
-        Ok(dists)
+        let norm = (k as f32).powf(length_alpha);
+        Ok(joint_log_prob / norm)
     }
 }
 
@@ -901,19 +976,14 @@ fn log_softmax_slice(logits: &[f32]) -> Vec<f32> {
     logits.iter().map(|&x| x - log_z).collect()
 }
 
-fn mean_subword_log_prob(pos_dists: &[Vec<f32>], subwords: &[u32]) -> f32 {
-    if pos_dists.len() < subwords.len() || subwords.is_empty() {
+fn log_softmax_at(logits: &[f32], target_idx: usize) -> f32 {
+    let Some(&target_val) = logits.get(target_idx) else {
         return OOV_FALLBACK_LOG_PROB;
-    }
-    let mut total = 0.0f32;
-    for (dist, &tok_id) in pos_dists.iter().zip(subwords.iter()) {
-        let lp = dist
-            .get(tok_id as usize)
-            .copied()
-            .unwrap_or(OOV_FALLBACK_LOG_PROB);
-        total += lp;
-    }
-    total / (subwords.len() as f32)
+    };
+    let max_val = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let sum_exp: f64 = logits.iter().map(|&x| f64::from(x - max_val).exp()).sum();
+    let log_z = max_val + (sum_exp.max(1e-30).ln() as f32);
+    target_val - log_z
 }
 
 fn validate_request(req: &RankerRequest) -> Result<(), RankerError> {
@@ -1034,8 +1104,8 @@ impl Default for FusionParams {
         Self {
             alpha: 0.40,
             beta: 1.0,
-            gamma_oov: 2.25,
-            gamma_in_vocab: 0.85,
+            gamma_oov: 0.80,
+            gamma_in_vocab: 1.00,
             tau_auto: 0.85,
             tau_suggest: 0.35,
         }
@@ -1290,7 +1360,7 @@ fn extract_sentence_span(text: &str, start_byte: usize, end_byte: usize) -> (usi
     (sent_start, sent_end)
 }
 
-const INFLECTION_MISMATCH_PENALTY: f64 = 2.4;
+const INFLECTION_MISMATCH_PENALTY: f64 = 3.0;
 const GAMMA_CONFUSABLE: f64 = 1.65;
 const MAX_CONFUSABLE_PROBES: usize = 32;
 
@@ -1320,6 +1390,7 @@ fn inflection_suffix(word: &str) -> Option<&'static str> {
     None
 }
 
+#[derive(Debug)]
 struct ConfusableProbe {
     block_id: usize,
     start_byte: usize,
@@ -1345,8 +1416,8 @@ fn collect_confusable_probes(
     blocks: &[ParagraphBlock],
     existing_issues: &[ProofreadIssue],
     lookup: &dyn Fn(&str) -> Vec<String>,
-) -> Vec<ConfusableProbe> {
-    let mut probes = Vec::new();
+) -> (Vec<ConfusableProbe>, bool) {
+    let mut candidates: Vec<(u8, ConfusableProbe)> = Vec::new();
     for block in blocks {
         if block.kind == ParagraphKind::Code {
             continue;
@@ -1355,7 +1426,7 @@ fn collect_confusable_probes(
             continue;
         };
         let mut idx = 0usize;
-        while idx < slice.len() && probes.len() < MAX_CONFUSABLE_PROBES {
+        while idx < slice.len() {
             let Some(ch) = slice[idx..].chars().next() else {
                 break;
             };
@@ -1395,20 +1466,45 @@ fn collect_confusable_probes(
             if raw_alts.is_empty() {
                 continue;
             }
+            let is_high_priority = crate::proofread::gate::is_high_confusion_word(&normalized)
+                || raw_alts
+                    .iter()
+                    .any(|alt| crate::proofread::gate::is_high_confusion_word(alt));
+            let priority = u8::from(!is_high_priority);
             let alternatives: Vec<String> = raw_alts
                 .into_iter()
                 .map(|alt| preserve_query_casing(trimmed_tok, &alt))
                 .collect();
-            probes.push(ConfusableProbe {
-                block_id: block.id,
-                start_byte: abs_start,
-                end_byte: abs_end,
-                original: trimmed_tok.to_string(),
-                alternatives,
-            });
+            candidates.push((
+                priority,
+                ConfusableProbe {
+                    block_id: block.id,
+                    start_byte: abs_start,
+                    end_byte: abs_end,
+                    original: trimmed_tok.to_string(),
+                    alternatives,
+                },
+            ));
         }
     }
-    probes
+    let truncated = candidates.len() > MAX_CONFUSABLE_PROBES;
+    candidates.sort_by_key(|(prio, probe)| (*prio, probe.start_byte));
+    candidates.truncate(MAX_CONFUSABLE_PROBES);
+    candidates.sort_by_key(|(_, probe)| probe.start_byte);
+    (
+        candidates.into_iter().map(|(_, probe)| probe).collect(),
+        truncated,
+    )
+}
+
+const CONFUSABLE_SUGGEST_FLOOR: f32 = 0.50;
+
+fn classify_confusable_tier(best_prob: f32, tau_auto: f32) -> (AuthorizationTier, &'static str) {
+    if best_prob >= tau_auto {
+        (AuthorizationTier::AutoCorrect, "Auto-picked")
+    } else {
+        (AuthorizationTier::Suggest, "Suggested")
+    }
 }
 
 #[expect(
@@ -1449,12 +1545,13 @@ where
             auth_tier: AuthorizationTier::Suggest,
             candidate_features: Vec::new(),
         };
-        let req = build_pill_rerank_request(
+        let mut req = build_pill_rerank_request(
             text,
             &temp_issue,
             ctx.config.automate_threshold,
             ctx.glosses,
         );
+        req.kind = RankerKind::Confusable;
         let res = backend.decide(&req)?;
         *completed += 1;
 
@@ -1484,7 +1581,7 @@ where
             .is_some_and(|opt| opt.id == KEEP_ORIGINAL_OPTION_ID);
 
         let mut reranked_out = None;
-        if !keep_won && best_prob >= tau_auto {
+        if !keep_won && best_prob >= CONFUSABLE_SUGGEST_FLOOR {
             let mut alt_pairs: Vec<(usize, f32)> = req
                 .options
                 .iter()
@@ -1500,6 +1597,7 @@ where
             if let Some(best_word) = ordered_alts.first().cloned() {
                 let pct = (best_prob * 100.0).round() as u32;
                 let orig = &probe.original;
+                let (auth_tier, verb) = classify_confusable_tier(best_prob, tau_auto);
                 found.push(ProofreadIssue {
                     id: 0,
                     block_id: probe.block_id,
@@ -1513,11 +1611,9 @@ where
                         "Contextual homophone: did you mean '{best_word}' instead of '{orig}'?"
                     ),
                     origin: IssueOrigin::SmartRanked,
-                    rank_note: Some(format!(
-                        "Auto-picked \"{best_word}\" over \"{orig}\" ({pct}%)"
-                    )),
+                    rank_note: Some(format!("{verb} \"{best_word}\" over \"{orig}\" ({pct}%)")),
                     fast_resolved: false,
-                    auth_tier: AuthorizationTier::AutoCorrect,
+                    auth_tier,
                     candidate_features: Vec::new(),
                 });
                 reranked_out = Some(ordered_alts);
@@ -1667,6 +1763,7 @@ mod tests {
                     prose_score: 0.45,
                     manual_override: None,
                     masked_spans: Vec::new(),
+                    skip_reason: None,
                 },
                 ParagraphBlock {
                     id: 1,
@@ -1676,6 +1773,7 @@ mod tests {
                     prose_score: 0.95,
                     manual_override: None,
                     masked_spans: Vec::new(),
+                    skip_reason: None,
                 },
             ],
             issues: vec![ProofreadIssue {
@@ -1696,6 +1794,8 @@ mod tests {
             }],
             elapsed_ms: 2,
             prose_word_count: 5,
+            skipped_block_count: 0,
+            confusable_probes_truncated: false,
         };
 
         let backend = MockRankerBackend::new(&[
@@ -1707,6 +1807,7 @@ mod tests {
         ]);
         let cfg = SmartRankingConfig {
             enabled: true,
+            rank_code_vs_prose: true,
             ..SmartRankingConfig::default()
         };
         let cancel = CancelToken::new();
@@ -1780,6 +1881,8 @@ mod tests {
             ],
             elapsed_ms: 1,
             prose_word_count: 6,
+            skipped_block_count: 0,
+            confusable_probes_truncated: false,
         };
         let backend =
             MockRankerBackend::new(&[("colleague", 3.5), ("collage", -1.0), ("colleage", -3.0)]);
@@ -1829,6 +1932,8 @@ mod tests {
             }],
             elapsed_ms: 1,
             prose_word_count: 5,
+            skipped_block_count: 0,
+            confusable_probes_truncated: false,
         };
         let backend = MockRankerBackend::new(&[("enough", 3.0), ("snuff", -1.0)]);
         let cfg = SmartRankingConfig {
@@ -1917,6 +2022,8 @@ mod tests {
             }],
             elapsed_ms: 1,
             prose_word_count: 5,
+            skipped_block_count: 0,
+            confusable_probes_truncated: false,
         };
         let backend =
             MockRankerBackend::new(&[("gremlincore", 3.5), ("gremlin", -0.5), ("gremlins", -1.5)]);
@@ -1971,19 +2078,18 @@ mod tests {
     }
 
     #[test]
-    fn inflection_guard_keeps_occurred_over_occurs_on_oov_ed_typo() {
-        let text =
-            "If an unexpected electrical short occured during testing, disconnect the cable.";
-        let start = text.find("occured").expect("offset");
-        let end = start + "occured".len();
+    fn inflection_guard_keeps_referred_over_refers_on_oov_ed_typo() {
+        let text = "The committee refered the zoning proposal to counsel for review.";
+        let start = text.find("refered").expect("offset");
+        let end = start + "refered".len();
         let issue = ProofreadIssue {
             id: 0,
             block_id: 0,
             start_byte: start,
             end_byte: end,
-            original: "occured".to_string(),
-            suggestion: "occurred".to_string(),
-            alternatives: vec!["occurred".to_string(), "occurs".to_string()],
+            original: "refered".to_string(),
+            suggestion: "referred".to_string(),
+            alternatives: vec!["referred".to_string(), "refers".to_string()],
             category: "spelling".to_string(),
             message: "Possible typo".to_string(),
             origin: IssueOrigin::Tier1,
@@ -1992,7 +2098,7 @@ mod tests {
             auth_tier: AuthorizationTier::Suggest,
             candidate_features: vec![
                 crate::lexical::CandidateFeatures {
-                    word: "occurred".to_string(),
+                    word: "referred".to_string(),
                     stat_score: -0.4,
                     edit_distance: 1,
                     phonetic_distance: 0,
@@ -2007,7 +2113,7 @@ mod tests {
                     doc_occurrences: 0,
                 },
                 crate::lexical::CandidateFeatures {
-                    word: "occurs".to_string(),
+                    word: "refers".to_string(),
                     stat_score: -1.4,
                     edit_distance: 2,
                     phonetic_distance: 1,
@@ -2024,19 +2130,19 @@ mod tests {
             ],
         };
         let req = build_pill_rerank_request(text, &issue, 0.85, None);
-        // Simulate MLM strongly favoring present-tense "occurs" (85%) over past-tense "occurred" (14%).
+        // Simulate MLM strongly favoring present-tense "refers" (85%) over past-tense "referred" (14%).
         let ai_probs = vec![0.14, 0.85, 0.01];
         let fused = fuse_candidate_scores(&issue, &req, &ai_probs, &FusionParams::default());
         assert_eq!(
             fused.ordered_alternatives.first().map(String::as_str),
-            Some("occurred"),
-            "Inflection guard must keep past-tense 'occurred' over 'occurs': {fused:?}"
+            Some("referred"),
+            "Inflection guard must keep past-tense 'referred' over 'refers': {fused:?}"
         );
     }
 
     #[test]
     fn confusable_probe_flags_contextual_homophones_and_preserves_valid_usage() {
-        let text = "The new plaza would compliment the brick facades, and attendees must submit they're feedback.";
+        let text = "The oak trim will compliment the cedar panels, and builders must submit they're invoices.";
         let mut report = ProofreadReport {
             blocks: vec![ParagraphBlock {
                 id: 0,
@@ -2046,10 +2152,13 @@ mod tests {
                 kind: ParagraphKind::Prose,
                 manual_override: None,
                 masked_spans: Vec::new(),
+                skip_reason: None,
             }],
             issues: Vec::new(),
             elapsed_ms: 1,
             prose_word_count: 15,
+            skipped_block_count: 0,
+            confusable_probes_truncated: false,
         };
         let backend = MockRankerBackend::new(&[
             ("complement", 6.0),
@@ -2087,5 +2196,119 @@ mod tests {
         assert_eq!(report.issues[1].original, "they're");
         assert_eq!(report.issues[1].suggestion, "their");
         assert_eq!(report.issues[1].origin, IssueOrigin::SmartRanked);
+    }
+
+    #[test]
+    fn extract_sentence_span_handles_multibyte_utf8_straddling_480_byte_limit() {
+        // Each em-dash '—' is 3 UTF-8 bytes; repeat enough so clamping at
+        // MAX_SENTENCE_SIDE_BYTES (480) lands inside a multi-byte char on both sides.
+        let left_pad = format!("{}a", "—".repeat(170));
+        let target = "occured";
+        let right_pad = format!("b{}", "“café”—".repeat(80));
+        let doc = format!("{left_pad} {target} {right_pad}");
+        let start = doc.find(target).expect("target start");
+        let end = start + target.len();
+
+        assert!(start > MAX_SENTENCE_SIDE_BYTES);
+        assert!(doc.len() - end > MAX_SENTENCE_SIDE_BYTES);
+        // Verify the raw +/- 480 byte offsets actually land mid-character.
+        assert!(!doc.is_char_boundary(start - MAX_SENTENCE_SIDE_BYTES));
+        assert!(!doc.is_char_boundary(end + MAX_SENTENCE_SIDE_BYTES));
+
+        let (sent_start, sent_end) = extract_sentence_span(&doc, start, end);
+        assert!(doc.is_char_boundary(sent_start));
+        assert!(doc.is_char_boundary(sent_end));
+        assert!(sent_start <= start && end <= sent_end);
+        let slice = &doc[sent_start..sent_end];
+        assert!(slice.contains(target));
+    }
+
+    #[test]
+    fn confusable_probe_scans_unicode_curly_apostrophe_as_single_token() {
+        let text =
+            "The museum restored it\u{2019}s dome, and visitors shared they\u{2019}re photos.";
+        let blocks = vec![ParagraphBlock {
+            id: 0,
+            start_byte: 0,
+            end_byte: text.len(),
+            prose_score: 0.95,
+            kind: ParagraphKind::Prose,
+            manual_override: None,
+            masked_spans: Vec::new(),
+            skip_reason: None,
+        }];
+        let queried = std::cell::RefCell::new(Vec::new());
+        let lookup = |normalized: &str| -> Vec<String> {
+            if normalized.contains('\'') {
+                queried.borrow_mut().push(normalized.to_string());
+            }
+            match normalized {
+                "it's" => vec!["its".to_string()],
+                "they're" => vec!["their".to_string(), "there".to_string()],
+                _ => Vec::new(),
+            }
+        };
+        let (probes, truncated) = collect_confusable_probes(text, &blocks, &[], &lookup);
+        assert!(!truncated);
+        assert_eq!(probes.len(), 2, "probes={probes:?}");
+        assert_eq!(probes[0].original, "it\u{2019}s");
+        assert_eq!(
+            &text[probes[0].start_byte..probes[0].end_byte],
+            "it\u{2019}s"
+        );
+        assert_eq!(probes[0].alternatives, vec!["its"]);
+        assert_eq!(probes[1].original, "they\u{2019}re");
+        assert_eq!(
+            &text[probes[1].start_byte..probes[1].end_byte],
+            "they\u{2019}re"
+        );
+        assert_eq!(probes[1].alternatives, vec!["their", "there"]);
+        assert_eq!(*queried.borrow(), vec!["it's", "they're"]);
+    }
+
+    #[test]
+    fn confusable_probe_sets_truncated_flag_when_candidates_exceed_cap() {
+        let text = vec!["principal"; MAX_CONFUSABLE_PROBES + 5].join(" ");
+        let mut report = ProofreadReport {
+            blocks: vec![ParagraphBlock {
+                id: 0,
+                start_byte: 0,
+                end_byte: text.len(),
+                prose_score: 0.95,
+                kind: ParagraphKind::Prose,
+                manual_override: None,
+                masked_spans: Vec::new(),
+                skip_reason: None,
+            }],
+            issues: Vec::new(),
+            elapsed_ms: 1,
+            prose_word_count: MAX_CONFUSABLE_PROBES + 5,
+            skipped_block_count: 0,
+            confusable_probes_truncated: false,
+        };
+        let backend = MockRankerBackend::new(&[("principal", 3.0), ("principle", -2.0)]);
+        let cfg = SmartRankingConfig {
+            enabled: true,
+            ..SmartRankingConfig::default()
+        };
+        let cancel = CancelToken::new();
+        let lookup = |w: &str| {
+            if w == "principal" {
+                vec!["principle".to_string()]
+            } else {
+                Vec::new()
+            }
+        };
+        let ctx = SmartRankContext {
+            config: &cfg,
+            cancel: &cancel,
+            glosses: None,
+            confusables: Some(&lookup),
+        };
+        let _ = apply_smart_ranking(&text, &mut report, &backend, &ctx, |_| {}).expect("rank");
+        assert!(
+            report.confusable_probes_truncated,
+            "Expected confusable_probes_truncated=true when candidates exceed MAX_CONFUSABLE_PROBES"
+        );
     }
 }

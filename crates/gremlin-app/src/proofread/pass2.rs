@@ -378,13 +378,6 @@ pub fn filter_pass2_against_locked_pass1(
 }
 
 /// Alias for [`filter_pass2_against_locked_pass1`] retained for direct span-exclusion callers.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Public span-exclusion alias covered by unit tests"
-    )
-)]
 #[must_use]
 pub fn deduplicate_pass2_against_pass1(
     pass1_spans: &[(usize, usize)],
@@ -410,6 +403,8 @@ mod tests {
             kind,
             manual_override: None,
             masked_spans: Vec::new(),
+            skip_reason: (kind == ParagraphKind::Code)
+                .then_some(crate::lexical::SkipReason::CodeBlock),
         }
     }
 
