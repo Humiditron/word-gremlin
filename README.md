@@ -147,6 +147,10 @@ Word Gremlin stands on the shoulders of an extraordinary open-source ecosystemâ€
 * **AI, Skin Art & Build Tooling:** Thank you to **Google & Google DeepMind** (Gemini & Antigravity), **Agnes AI** (`Agnes 2.5 Flash`), [`ffmpeg`](https://ffmpeg.org/), [Pillow](https://github.com/python-pillow/Pillow), [NumPy](https://github.com/numpy/numpy), [OpenCV](https://github.com/opencv/opencv), [scikit-image](https://github.com/scikit-image/scikit-image), [Pydantic](https://github.com/pydantic/pydantic), and [Ruff](https://github.com/astral-sh/ruff).
 * **Full License & Dependency Notices:** See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
+<p align="center">
+  <img src="docs/assets/higher_intelligence.jpg" width="420" alt="The search for higher intelligence.">
+</p>
+
 ## Contributors
 - **Humiditron**
 - **Antigravity (Google DeepMind)**
