@@ -26,7 +26,8 @@ use crate::clipboard::synthesize_ctrl_v;
 use crate::config::{
     ProofreadConfig, resolve_data_dir, resolve_onnx_runtime_dir, resolve_onnx_runtime_dll_path,
 };
-use crate::lexical::{LexicalIssue, LexicalReport};
+use crate::lexical::{LexicalEngine, LexicalIssue, LexicalReport};
+use crate::proofread::ranker::{RankerModelKind, SmartRankUpdate};
 use crate::proofread::{
     AuthorizationTier, BlockOverride, BytePatch, CancelToken, GraderConfig, IssueOrigin,
     MAX_RECENT_DOC_DIRS, OrphanResolution, ParagraphBlock, ParagraphKind, Pass2AnchoredIssue,
@@ -39,6 +40,7 @@ use crate::proofread::{
     resolve_model_kind, resolve_orphan, run_pass1, sha256_hex, stage_wgb_backup,
     validate_onnx_bundle,
 };
+use crate::sync_app_shortcuts;
 
 const PASS2_SYSTEM_PROMPT: &str = "You are a strict copy-editor. Inspect ONLY the provided text \
 and return a JSON array of objects with keys: original (exact verbatim substring from the text), \
@@ -220,7 +222,7 @@ pub fn proofread_save_settings(
         session.ranker_runtime.unload();
     }
     if shortcut_changed {
-        crate::sync_app_shortcuts(&app);
+        sync_app_shortcuts(&app);
     }
     let _ = app.emit("proofread:enabled-changed", saved.enabled);
     Ok(saved)
@@ -306,6 +308,60 @@ pub fn proofread_list_ranker_models(
     Ok(list_ranker_models(&root, &active_id))
 }
 
+struct SmartRankRun<'a> {
+    proofread: &'a std::sync::Mutex<ProofreadSessionState>,
+    lexical: &'a std::sync::Mutex<LexicalEngine>,
+    sr_cfg: &'a SmartRankingConfig,
+    kind: RankerModelKind,
+    model_dir: &'a Path,
+}
+
+/// Runs Stage 3–4 Ettin-68M GEC against `text` using the shared lexical engine for
+/// `$SPELL` FST delegation and `$INFLECT_*` lexicon checks.
+fn run_smart_ranking_with_lexical<F>(
+    run: &SmartRankRun<'_>,
+    text: &str,
+    report: &mut ProofreadReport,
+    on_update: F,
+) -> Result<usize, String>
+where
+    F: FnMut(SmartRankUpdate),
+{
+    let mut session = run
+        .proofread
+        .lock()
+        .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
+    session
+        .ranker_runtime
+        .load_from_dir(&run.sr_cfg.model_id, run.kind, run.model_dir)
+        .map_err(|err| err.to_string())?;
+    let Some(backend) = session.ranker_runtime.backend() else {
+        return Err("Ranker runtime failed to initialize".to_string());
+    };
+    let cancel = CancelToken::new();
+    let spell_lookup = |word: &str| -> Vec<String> {
+        run.lexical
+            .lock()
+            .ok()
+            .and_then(|eng| eng.inspect_prose_block(word).ok())
+            .and_then(|rep| rep.issues.into_iter().next())
+            .map(|iss| iss.alternatives)
+            .unwrap_or_default()
+    };
+    let known_lookup = |word: &str| -> bool {
+        run.lexical
+            .lock()
+            .is_ok_and(|eng| eng.contains_known_word(word))
+    };
+    let ctx = SmartRankContext {
+        config: run.sr_cfg,
+        cancel: &cancel,
+        spell_candidates: Some(&spell_lookup),
+        is_known_word: Some(&known_lookup),
+    };
+    apply_smart_ranking(text, report, backend, &ctx, on_update).map_err(|err| err.to_string())
+}
+
 /// Runs the post-Pass-1 Tier 1.5 Smart Ranking cascade off the UI thread, emitting
 /// `proofread:smart-rank-update` progress events.
 ///
@@ -319,15 +375,14 @@ pub async fn proofread_smart_rank(
     text: String,
     mut report: ProofreadReport,
 ) -> Result<ProofreadReport, String> {
-    let mut sr_cfg = {
-        let cfg = state
-            .config
-            .lock()
-            .map_err(|_| "Config lock poisoned".to_string())?;
-        cfg.proofread.smart_ranking.clone()
-    };
+    let mut sr_cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Config lock poisoned".to_string())?
+        .proofread
+        .smart_ranking
+        .clone();
     sr_cfg.model_id = normalize_ranker_model_id(&sr_cfg.model_id);
-
     if !sr_cfg.enabled {
         return Ok(report);
     }
@@ -345,71 +400,27 @@ pub async fn proofread_smart_rank(
         .await
         .map_err(|err| err.to_string())?;
     }
+
     let proofread = Arc::clone(&state.proofread);
     let lexical = Arc::clone(&state.lexical);
-
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
-        let cancel = CancelToken::new();
-        let gloss_words: Vec<String> = report
-            .issues
-            .iter()
-            .filter(|issue| issue.alternatives.len() > 1 && !issue.fast_resolved)
-            .flat_map(|issue| {
-                issue
-                    .alternatives
-                    .iter()
-                    .take(5)
-                    .cloned()
-                    .chain(std::iter::once(issue.original.clone()))
-            })
-            .collect();
-        let (glosses, confusables_fst) = lexical
-            .lock()
-            .ok()
-            .map(|eng| {
-                (
-                    eng.lookup_short_gloss_batch(&gloss_words),
-                    eng.confusables_fst(),
-                )
-            })
-            .unwrap_or_default();
-
-        let mut session = proofread
-            .lock()
-            .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
-        session
-            .ranker_runtime
-            .load_from_dir(&sr_cfg.model_id, kind, &model_dir)
-            .map_err(|err| err.to_string())?;
-
-        let Some(backend) = session.ranker_runtime.backend() else {
-            return Err("Ranker runtime failed to initialize".to_string());
+        let run = SmartRankRun {
+            proofread: &proofread,
+            lexical: &lexical,
+            sr_cfg: &sr_cfg,
+            kind,
+            model_dir: &model_dir,
         };
-        let confusable_lookup = |word: &str| -> Vec<String> {
-            confusables_fst
-                .as_deref()
-                .map(|fst| crate::lexical::lookup_confusable_partners(fst, word))
-                .unwrap_or_default()
-        };
-        let ctx = SmartRankContext {
-            config: &sr_cfg,
-            cancel: &cancel,
-            glosses: Some(&glosses),
-            confusables: confusables_fst
-                .as_ref()
-                .map(|_| &confusable_lookup as &dyn Fn(&str) -> Vec<String>),
-        };
-        let applied = apply_smart_ranking(&text, &mut report, backend, &ctx, |update| {
+        let applied = run_smart_ranking_with_lexical(&run, &text, &mut report, |update| {
             let _ = app.emit("proofread:smart-rank-update", update);
-        })
-        .map_err(|err| err.to_string())?;
+        })?;
         tracing::info!(
             model_id = %sr_cfg.model_id,
             applied,
             issues = report.issues.len(),
             elapsed_ms = started.elapsed().as_millis(),
-            "Tier 1.5 Smart Ranking pass complete"
+            "Tier 1.5 Ettin GEC pass complete"
         );
         Ok(report)
     })
@@ -458,9 +469,14 @@ pub async fn proofread_set_smart_ranking(
     let model_dir = model_dir_for(&models_root, &model_id).ok();
 
     let ort_ready = resolve_onnx_runtime_dll_path().is_some();
-    let bundle_ready = model_dir
-        .as_ref()
-        .is_some_and(|dir| validate_onnx_bundle(dir).is_ok());
+    let bundle_check_dir = model_dir.clone();
+    let bundle_ready = tokio::task::spawn_blocking(move || {
+        bundle_check_dir
+            .as_deref()
+            .is_some_and(|dir| validate_onnx_bundle(dir).is_ok())
+    })
+    .await
+    .unwrap_or(false);
 
     if !ort_ready || (model_id != "custom" && !bundle_ready) {
         let ort_dir = resolve_onnx_runtime_dir();
@@ -1021,8 +1037,7 @@ fn apply_hotfix_ranked_issues(report: &mut LexicalReport, ranked: &ProofreadRepo
 }
 
 /// Routes multi-word Hot-Fix clipboard reports through Stage 2 (`gate.rs`) and Stage 3–4
-/// Tier 1.5 ONNX + `short_gloss` fusion (including contextual homophone probing) when
-/// Smart Ranking and Hot-Fix Stage 1.5 are enabled and a ranker model is installed locally.
+/// Tier 1.5 Ettin-68M GEC when Smart Ranking and Hot-Fix Stage 1.5 are enabled and installed.
 pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) {
     if report.tier_used != 2 {
         return;
@@ -1030,12 +1045,14 @@ pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) 
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    let mut sr_cfg = match state.config.lock() {
-        Ok(cfg) => cfg.proofread.smart_ranking.clone(),
-        Err(_) => return,
+    let Ok(cfg_guard) = state.config.lock() else {
+        return;
     };
+    let mut sr_cfg = cfg_guard.proofread.smart_ranking.clone();
+    drop(cfg_guard);
+
     sr_cfg.model_id = normalize_ranker_model_id(&sr_cfg.model_id);
-    if !sr_cfg.enabled || !sr_cfg.rank_hotfix || !sr_cfg.rank_selection_pills {
+    if !sr_cfg.enabled || !sr_cfg.rank_hotfix {
         return;
     }
     let Some(kind) = resolve_model_kind(&sr_cfg.model_id) else {
@@ -1050,71 +1067,25 @@ pub(crate) fn rerank_hotfix_report(app: &AppHandle, report: &mut LexicalReport) 
     }
 
     let mut pr_report = build_hotfix_proofread_report(report);
-    let gloss_words: Vec<String> = pr_report
-        .issues
-        .iter()
-        .filter(|i| !i.fast_resolved && i.alternatives.len() > 1)
-        .flat_map(|i| {
-            i.alternatives
-                .iter()
-                .take(5)
-                .cloned()
-                .chain(std::iter::once(i.original.clone()))
-        })
-        .collect();
-    let (glosses, confusables_fst) = state
-        .lexical
-        .lock()
-        .ok()
-        .map(|eng| {
-            (
-                eng.lookup_short_gloss_batch(&gloss_words),
-                eng.confusables_fst(),
-            )
-        })
-        .unwrap_or_default();
-
-    let Ok(mut session) = state.proofread.lock() else {
-        return;
+    let run = SmartRankRun {
+        proofread: &state.proofread,
+        lexical: &state.lexical,
+        sr_cfg: &sr_cfg,
+        kind,
+        model_dir: &model_dir,
     };
-    if let Err(err) = session
-        .ranker_runtime
-        .load_from_dir(&sr_cfg.model_id, kind, &model_dir)
-    {
-        tracing::debug!(error = %err, "Hot-fix Tier 1.5 skipped (model load failed)");
-        return;
-    }
-    let Some(backend) = session.ranker_runtime.backend() else {
-        return;
-    };
-    let cancel = CancelToken::new();
-    let confusable_lookup = |word: &str| -> Vec<String> {
-        confusables_fst
-            .as_deref()
-            .map(|fst| crate::lexical::lookup_confusable_partners(fst, word))
-            .unwrap_or_default()
-    };
-    let ctx = SmartRankContext {
-        config: &sr_cfg,
-        cancel: &cancel,
-        glosses: Some(&glosses),
-        confusables: confusables_fst
-            .as_ref()
-            .map(|_| &confusable_lookup as &dyn Fn(&str) -> Vec<String>),
-    };
-    let Ok(applied) = apply_smart_ranking(&report.original, &mut pr_report, backend, &ctx, |_| {})
-    else {
-        return;
-    };
-    if applied > 0 || pr_report.issues.len() != report.issues.len() {
-        apply_hotfix_ranked_issues(report, &pr_report);
+    match run_smart_ranking_with_lexical(&run, &report.original, &mut pr_report, |_| {}) {
+        Ok(applied) if applied > 0 || pr_report.issues.len() != report.issues.len() => {
+            apply_hotfix_ranked_issues(report, &pr_report);
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::debug!(error = %err, "Hot-fix Tier 1.5 skipped");
+        }
     }
 }
 
-/// On-demand Stage 1.5 ONNX Smart Ranking for the Hot-Fix floating bubble.
-///
-/// Reranks ambiguous candidates and probes contextual homophones on multi-word Hot-Fix clips
-/// without invoking the full Pass 2 / Smart Fix LLM.
+/// On-demand Stage 1.5 Ettin-68M GEC pass for the Hot-Fix floating bubble.
 #[tauri::command]
 pub async fn hotfix_smart_rank(
     state: State<'_, AppState>,
@@ -1135,7 +1106,6 @@ pub async fn hotfix_smart_rank(
         .clone();
     sr_cfg.model_id = normalize_ranker_model_id(&sr_cfg.model_id);
     sr_cfg.enabled = true;
-    sr_cfg.rank_selection_pills = true;
 
     let kind = resolve_model_kind(&sr_cfg.model_id)
         .ok_or_else(|| format!("Unknown ranker model '{}'", sr_cfg.model_id))?;
@@ -1150,60 +1120,17 @@ pub async fn hotfix_smart_rank(
 
     let proofread = Arc::clone(&state.proofread);
     let lexical = Arc::clone(&state.lexical);
-
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
         let mut pr_report = build_hotfix_proofread_report(&report);
-        let gloss_words: Vec<String> = pr_report
-            .issues
-            .iter()
-            .filter(|i| !i.fast_resolved && i.alternatives.len() > 1)
-            .flat_map(|i| {
-                i.alternatives
-                    .iter()
-                    .take(5)
-                    .cloned()
-                    .chain(std::iter::once(i.original.clone()))
-            })
-            .collect();
-        let (glosses, confusables_fst) = lexical
-            .lock()
-            .ok()
-            .map(|eng| {
-                (
-                    eng.lookup_short_gloss_batch(&gloss_words),
-                    eng.confusables_fst(),
-                )
-            })
-            .unwrap_or_default();
-
-        let mut session = proofread
-            .lock()
-            .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
-        session
-            .ranker_runtime
-            .load_from_dir(&sr_cfg.model_id, kind, &model_dir)
-            .map_err(|err| err.to_string())?;
-        let Some(backend) = session.ranker_runtime.backend() else {
-            return Err("Ranker runtime failed to initialize".to_string());
+        let run = SmartRankRun {
+            proofread: &proofread,
+            lexical: &lexical,
+            sr_cfg: &sr_cfg,
+            kind,
+            model_dir: &model_dir,
         };
-        let cancel = CancelToken::new();
-        let confusable_lookup = |word: &str| -> Vec<String> {
-            confusables_fst
-                .as_deref()
-                .map(|fst| crate::lexical::lookup_confusable_partners(fst, word))
-                .unwrap_or_default()
-        };
-        let ctx = SmartRankContext {
-            config: &sr_cfg,
-            cancel: &cancel,
-            glosses: Some(&glosses),
-            confusables: confusables_fst
-                .as_ref()
-                .map(|_| &confusable_lookup as &dyn Fn(&str) -> Vec<String>),
-        };
-        apply_smart_ranking(&report.original, &mut pr_report, backend, &ctx, |_| {})
-            .map_err(|err| err.to_string())?;
+        run_smart_ranking_with_lexical(&run, &report.original, &mut pr_report, |_| {})?;
         apply_hotfix_ranked_issues(&mut report, &pr_report);
         report.elapsed_micros = started.elapsed().as_micros();
         Ok(report)

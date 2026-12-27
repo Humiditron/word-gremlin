@@ -17,4 +17,5 @@
 #![deny(clippy::indexing_slicing)]
 
 pub mod creds;
+pub mod gec;
 pub mod radio;

@@ -905,7 +905,7 @@ export class DiffBubble {
     rankBtn.style.gap = "4px";
     rankBtn.appendChild(Icons.sparkles(11));
     rankBtn.appendChild(document.createTextNode("Smart Rank"));
-    rankBtn.title = "Run Stage 1.5 ONNX Smart Ranking & homophone check (fast, local)";
+    rankBtn.title = "Run Stage 1.5 Ettin-68M GEC grammar & spelling pass (fast, local)";
     rankBtn.onclick = async () => {
       rankBtn.disabled = true;
       rankBtn.innerHTML = "";

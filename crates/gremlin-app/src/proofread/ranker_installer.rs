@@ -35,8 +35,8 @@ use crate::proofread::pass2::CancelToken;
 use crate::proofread::ranker::RankerModelKind;
 
 /// Default and sole built-in Tier 1.5 Smart Ranker model identifier.
-pub const DEFAULT_DECISION_MODEL_ID: &str = "distilbert-mlm-int8";
-/// Zero-compression chunk archive containing the `ranker-distilbert-mlm-int8.zip` bundle on `assets-v1`.
+pub const DEFAULT_DECISION_MODEL_ID: &str = "ettin-gec-int8";
+/// Zero-compression chunk archive containing the `ranker-ettin-gec-int8.zip` bundle on `assets-v1`.
 pub const DECISION_MODELS_BUNDLE_ASSET: &str = "ranker_models.zip";
 const DEFAULT_DECISION_RELEASE_HOST: &str = "github.com";
 const DEFAULT_DECISION_RELEASE_REPO: &str = "Humiditron/word-gremlin";
@@ -50,7 +50,7 @@ const ORT_REQUIRED_DLL: &str = "onnxruntime.dll";
 const ORT_DLL_NAMES: &[&str] = &[ORT_REQUIRED_DLL, "onnxruntime_providers_shared.dll"];
 const MIN_ONNX_FILE_BYTES: u64 = 64;
 const PROGRESS_THROTTLE_MS: u64 = 100;
-const ALLOWED_BUNDLE_ENTRIES: &[&str] = &["model.onnx", "tokenizer.json", "config.json"];
+const ALLOWED_BUNDLE_ENTRIES: &[&str] = gremlin_protocol::gec::REQUIRED_BUNDLE_FILES;
 
 /// Recoverable errors during ranker-model download, verification, or local import.
 #[derive(Debug, Error)]
@@ -88,7 +88,7 @@ pub struct RankerModelSpec {
 /// Status row returned to Settings / Proofread UI for each cataloged or custom model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RankerModelStatus {
-    /// Model identifier (`"distilbert-mlm-int8"`, `"custom"`, etc.).
+    /// Model identifier (`"ettin-gec-int8"`).
     pub id: String,
     /// Display label.
     pub label: String,
@@ -123,12 +123,12 @@ pub struct DecisionDownloadProgress {
     pub stage: String,
 }
 
-/// Built-in catalog of downloadable Tier 1.5 ONNX ranker models.
+/// Built-in catalog of downloadable Tier 1.5 ONNX proofreading models.
 pub const DECISION_MODEL_CATALOG: &[RankerModelSpec] = &[RankerModelSpec {
     id: DEFAULT_DECISION_MODEL_ID,
-    label: "DistilBERT MLM (INT8)",
-    kind: RankerModelKind::MaskedLm,
-    size_hint: "68 MB",
+    label: "Ettin-68M GEC (INT8)",
+    kind: RankerModelKind::EttinGec,
+    size_hint: "71 MB",
 }];
 
 /// Returns the root directory for ranker-model assets (`<data_dir>/models/ranker`).
@@ -181,31 +181,22 @@ pub fn model_dir_for(models_root: &Path, model_id: &str) -> Result<PathBuf, Deci
     Ok(models_root.join(model_id))
 }
 
-/// Validates that `dir` contains a non-empty `model.onnx` file and a parseable
-/// Hugging Face `tokenizer.json`.
+/// Validates that `dir` contains a SHA-256-verified `ettin-gec-int8` bundle
+/// (`ettin_gec_int8.onnx`, `tokenizer.json`, `tag_vocab.json`, `calibration_lock.json`,
+/// `SHA256SUMS.json`) and a parseable Hugging Face `tokenizer.json`.
 ///
 /// # Errors
 ///
 /// Returns [`DecisionInstallError::InvalidBundle`] if any required artifact is missing,
-/// truncated, HTML-corrupted, or unparseable.
+/// truncated, HTML-corrupted, fails SHA-256 verification, or is unparseable.
 pub fn validate_onnx_bundle(dir: &Path) -> Result<(), DecisionInstallError> {
-    let model_onnx = dir.join("model.onnx");
-    if !model_onnx.is_file() {
-        return Err(DecisionInstallError::InvalidBundle(format!(
-            "missing model.onnx in {}",
-            dir.display()
-        )));
-    }
+    gremlin_protocol::gec::verify_bundle_checksums(dir)
+        .map_err(|err| DecisionInstallError::InvalidBundle(err.to_string()))?;
 
+    let model_onnx = dir.join("ettin_gec_int8.onnx");
     validate_onnx_file(&model_onnx)?;
 
     let tokenizer_path = dir.join("tokenizer.json");
-    if !tokenizer_path.is_file() {
-        return Err(DecisionInstallError::InvalidBundle(format!(
-            "missing tokenizer.json in {}",
-            dir.display()
-        )));
-    }
     Tokenizer::from_file(&tokenizer_path).map_err(|err| {
         DecisionInstallError::InvalidBundle(format!("invalid tokenizer.json: {err}"))
     })?;
@@ -285,10 +276,12 @@ where
     let spec = find_catalog_model(model_id)
         .ok_or_else(|| DecisionInstallError::UnknownModel(model_id.to_string()))?;
     let target_dir = model_dir_for(models_root, spec.id)?;
-    fs::create_dir_all(&target_dir)?;
+    tokio::fs::create_dir_all(&target_dir).await?;
 
     let client = Client::builder()
-        .user_agent("word-gremlin/0.1.6")
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .user_agent(concat!("word-gremlin/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|err| DecisionInstallError::Http(err.to_string()))?;
 
@@ -302,7 +295,12 @@ where
         percent: 100.0,
         stage: "verifying".to_string(),
     });
-    validate_onnx_bundle(&target_dir)?;
+    let verify_dir = target_dir.clone();
+    tokio::task::spawn_blocking(move || validate_onnx_bundle(&verify_dir))
+        .await
+        .map_err(|err| {
+            DecisionInstallError::InvalidBundle(format!("bundle verification task failed: {err}"))
+        })??;
 
     on_progress(DecisionDownloadProgress {
         model_id: spec.id.to_string(),
@@ -328,7 +326,7 @@ where
     if cancel.is_cancelled() {
         return Err(DecisionInstallError::Cancelled);
     }
-    fs::create_dir_all(models_root)?;
+    tokio::fs::create_dir_all(models_root).await?;
     let url = ranker_models_bundle_release_url();
     let resp = client
         .get(&url)
@@ -351,8 +349,16 @@ where
         file_name: DECISION_MODELS_BUNDLE_ASSET,
     };
     stream_response_to_file(resp, &meta, cancel, on_progress).await?;
-    extract_ranker_models_chunk_zip(&zip_part, models_root)?;
-    let _ = fs::remove_file(&zip_part);
+    let zip_for_extract = zip_part.clone();
+    let root_for_extract = models_root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        extract_ranker_models_chunk_zip(&zip_for_extract, &root_for_extract)
+    })
+    .await
+    .map_err(|err| {
+        DecisionInstallError::InvalidBundle(format!("ranker bundle unzip task failed: {err}"))
+    })??;
+    let _ = tokio::fs::remove_file(&zip_part).await;
     guard.defuse();
     Ok(())
 }
@@ -550,7 +556,7 @@ where
     if cancel.is_cancelled() {
         return Err(DecisionInstallError::Cancelled);
     }
-    fs::create_dir_all(dest_dir)?;
+    tokio::fs::create_dir_all(dest_dir).await?;
 
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(30))
@@ -591,7 +597,7 @@ where
         DecisionInstallError::InvalidBundle(format!("ONNX Runtime unzip task failed: {err}"))
     })??;
 
-    let _ = fs::remove_file(&zip_part);
+    let _ = tokio::fs::remove_file(&zip_part).await;
     guard.defuse();
     Ok(dll_path)
 }
@@ -755,8 +761,10 @@ async fn stream_response_to_file<F>(
 where
     F: FnMut(DecisionDownloadProgress),
 {
+    use tokio::io::AsyncWriteExt;
+
     let total_bytes = resp.content_length().unwrap_or(0);
-    let mut file = File::create(meta.dest)?;
+    let mut file = tokio::fs::File::create(meta.dest).await?;
     let mut downloaded: u64 = 0;
     let mut last_emit = Instant::now();
 
@@ -768,7 +776,7 @@ where
         if cancel.is_cancelled() {
             return Err(DecisionInstallError::Cancelled);
         }
-        file.write_all(&chunk)?;
+        file.write_all(&chunk).await?;
         downloaded += chunk.len() as u64;
 
         if last_emit.elapsed() >= Duration::from_millis(PROGRESS_THROTTLE_MS) {
@@ -782,7 +790,7 @@ where
             last_emit = Instant::now();
         }
     }
-    file.flush()?;
+    file.flush().await?;
     drop(file);
 
     emit_download_progress(
@@ -894,9 +902,9 @@ mod tests {
         assert!(model_dir_for(tmp.path(), "../escape").is_err());
         assert!(model_dir_for(tmp.path(), "a/b").is_err());
         assert!(model_dir_for(tmp.path(), "").is_err());
-        assert!(model_dir_for(tmp.path(), "distilbert-mlm-int8").is_ok());
+        assert!(model_dir_for(tmp.path(), "ettin-gec-int8").is_ok());
         assert_eq!(
-            normalize_ranker_model_id("safedecide-140m"),
+            normalize_ranker_model_id("distilbert-mlm-int8"),
             DEFAULT_DECISION_MODEL_ID
         );
     }
@@ -908,25 +916,61 @@ mod tests {
 
     #[test]
     fn extract_ranker_bundle_zip_unpacks_valid_and_rejects_traversal() {
+        use gremlin_protocol::gec::{BundleFileChecksum, Sha256SumsManifest, sha256_file_hex};
+        use std::collections::BTreeMap;
         use zip::CompressionMethod;
         use zip::write::SimpleFileOptions;
 
         let tmp = TempDir::new().expect("tempdir");
+        let src_dir = tmp.path().join("src_bundle");
+        fs::create_dir_all(&src_dir).expect("mkdir src");
+        fs::write(src_dir.join("ettin_gec_int8.onnx"), [0x08u8; 128]).expect("write onnx");
+        write_valid_tokenizer(&src_dir.join("tokenizer.json"));
+        fs::write(src_dir.join("tag_vocab.json"), r#"{"$KEEP":0}"#).expect("write vocab");
+        fs::write(
+            src_dir.join("calibration_lock.json"),
+            r#"{"calibration_temp":2.0023,"keep_bias":0.0,"min_error_probability":0.3,"tau_auto":0.85,"tau_suggest":0.4}"#,
+        )
+        .expect("write cal");
+
+        let mut files = BTreeMap::new();
+        for name in [
+            "ettin_gec_int8.onnx",
+            "tokenizer.json",
+            "tag_vocab.json",
+            "calibration_lock.json",
+        ] {
+            let p = src_dir.join(name);
+            files.insert(
+                name.to_string(),
+                BundleFileChecksum {
+                    bytes: fs::metadata(&p).expect("meta").len(),
+                    sha256: sha256_file_hex(&p).expect("sha"),
+                },
+            );
+        }
+        let manifest = Sha256SumsManifest {
+            version: "0.3.0".to_string(),
+            track: "track_a_commercial".to_string(),
+            files,
+        };
+        fs::write(
+            src_dir.join("SHA256SUMS.json"),
+            serde_json::to_string_pretty(&manifest).expect("json"),
+        )
+        .expect("write sums");
+
         let valid_zip = tmp.path().join("valid.zip");
         {
             let file = File::create(&valid_zip).expect("create valid zip");
             let mut writer = zip::ZipWriter::new(file);
             let opts = SimpleFileOptions::default();
-            writer.start_file("model.onnx", opts).expect("start model");
-            writer.write_all(&[0x08u8; 128]).expect("write model");
-            writer
-                .start_file("tokenizer.json", opts)
-                .expect("start tok");
-            let tok_tmp = tmp.path().join("tok_src.json");
-            write_valid_tokenizer(&tok_tmp);
-            writer
-                .write_all(&fs::read(&tok_tmp).expect("read tok"))
-                .expect("write tok");
+            for &name in gremlin_protocol::gec::REQUIRED_BUNDLE_FILES {
+                writer.start_file(name, opts).expect("start file");
+                writer
+                    .write_all(&fs::read(src_dir.join(name)).expect("read file"))
+                    .expect("write file");
+            }
             writer.start_file("README.md", opts).expect("start ignored");
             writer.write_all(b"ignored").expect("write ignored");
             writer.finish().expect("finish valid zip");
@@ -945,7 +989,7 @@ mod tests {
             let mut writer = zip::ZipWriter::new(file);
             let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
             writer
-                .start_file("ranker-distilbert-mlm-int8.zip", opts)
+                .start_file("ranker-ettin-gec-int8.zip", opts)
                 .expect("start inner");
             writer
                 .write_all(&fs::read(&valid_zip).expect("read valid zip"))
@@ -954,8 +998,8 @@ mod tests {
         }
         let models_root = tmp.path().join("models_root");
         let ids = extract_ranker_models_chunk_zip(&chunk_zip, &models_root).expect("extract chunk");
-        assert_eq!(ids, vec!["distilbert-mlm-int8".to_string()]);
-        assert!(validate_onnx_bundle(&models_root.join("distilbert-mlm-int8")).is_ok());
+        assert_eq!(ids, vec!["ettin-gec-int8".to_string()]);
+        assert!(validate_onnx_bundle(&models_root.join("ettin-gec-int8")).is_ok());
 
         let bad_zip = tmp.path().join("bad.zip");
         {

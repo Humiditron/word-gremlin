@@ -28,16 +28,15 @@ use std::time::Instant;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
+use gremlin_protocol::gec::{GecEditProposal, GecEditTier, GecWorkerResponse};
 use word_gremlin::lexical::LexicalEngine;
 use word_gremlin::phonetic::double_metaphone;
 use word_gremlin::proofread::pass2::CancelToken;
 use word_gremlin::proofread::ranker::{
-    FusionParams, MaskedLmAdapter, RankerAction, RankerBackend, RankerError, RankerKind,
-    RankerOption, RankerRequest, RankerResult, SmartRankContext, SmartRankingConfig,
-    apply_smart_ranking, fuse_candidate_scores,
+    GecBackend, RankerError, SmartRankContext, SmartRankingConfig, apply_smart_ranking,
 };
 use word_gremlin::proofread::segmenter::GraderConfig;
-use word_gremlin::proofread::{AuthorizationTier, IssueOrigin, ProofreadIssue, run_pass1};
+use word_gremlin::proofread::{AuthorizationTier, IssueOrigin, run_pass1};
 
 /// Aggregated evaluation metrics for the 4-stage spellchecking pipeline.
 #[derive(Debug, Clone, Copy)]
@@ -222,61 +221,48 @@ impl EvalFixture {
     }
 }
 
-/// Calibrated deterministic mock backend simulating a gloss-aware Tier 1.5 ranker model.
-struct EvalMockBackend {
-    preferred_by_original: HashMap<&'static str, &'static str>,
+/// Deterministic mock `GecBackend` simulating `wg-gec-worker` edit proposals.
+struct EvalMockGecBackend {
+    replacements: HashMap<&'static str, &'static str>,
 }
 
-impl EvalMockBackend {
+impl EvalMockGecBackend {
     fn new(pairs: &[(&'static str, &'static str)]) -> Self {
         Self {
-            preferred_by_original: pairs.iter().copied().collect(),
+            replacements: pairs.iter().copied().collect(),
         }
     }
 }
 
-impl RankerBackend for EvalMockBackend {
+impl GecBackend for EvalMockGecBackend {
     fn model_id(&self) -> &'static str {
-        "eval-mock-calibrated"
+        "ettin-gec-int8-mock"
     }
 
-    fn decide(&self, req: &RankerRequest) -> Result<RankerResult, RankerError> {
-        let mut logits: Vec<f32> = Vec::with_capacity(req.options.len());
-        let preferred = self
-            .preferred_by_original
-            .iter()
-            .find_map(|(orig, target)| req.question.contains(orig).then_some(*target));
-        for opt in &req.options {
-            let score = if preferred.is_some_and(|p| opt.label.eq_ignore_ascii_case(p)) {
-                3.6
-            } else if opt.id == "keep_original" {
-                -2.2
-            } else {
-                -0.6
+    fn predict(&self, _text: &str, words: &[String]) -> Result<GecWorkerResponse, RankerError> {
+        let mut edits = Vec::new();
+        for (idx, word) in words.iter().enumerate() {
+            let Some(&target) = self.replacements.get(word.as_str()) else {
+                continue;
             };
-            logits.push(score);
+            let tag = if target.starts_with('$') {
+                target.to_string()
+            } else {
+                format!("$REPLACE_{target}")
+            };
+            edits.push(GecEditProposal {
+                word_idx: idx as i32,
+                word: word.clone(),
+                tag,
+                p_edit: 0.94,
+                tier: GecEditTier::AutoCorrect,
+            });
         }
-        let max_l = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exps: Vec<f32> = logits.iter().map(|&l| (l - max_l).exp()).collect();
-        let sum: f32 = exps.iter().sum::<f32>().max(1e-6);
-        let scores: Vec<f32> = exps.iter().map(|&e| e / sum).collect();
-        let (best_index, best_confidence) = scores
-            .iter()
-            .copied()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap_or((0, 0.0));
-        let action = if best_confidence >= req.automate_threshold {
-            RankerAction::Automate
-        } else {
-            RankerAction::Escalate
-        };
-        Ok(RankerResult {
-            scores,
-            best_index,
-            best_confidence,
-            action,
-            elapsed_ms: 1,
+        Ok(GecWorkerResponse {
+            id: 1,
+            elapsed_ms: 2.0,
+            edits,
+            error: None,
         })
     }
 }
@@ -343,19 +329,8 @@ fn synthetic_office_passage_passes_end_to_end_cascade() {
         colleage_before.alternatives
     );
 
-    // 2. Run Tier 1.5 with gloss grounding and Stage 4 log-space fusion.
-    let gloss_words: Vec<String> = report
-        .issues
-        .iter()
-        .flat_map(|i| i.alternatives.iter().cloned())
-        .collect();
-    let glosses = fixture.engine.lookup_short_gloss_batch(&gloss_words);
-    assert!(
-        glosses.contains_key("colleague"),
-        "Expected short_gloss lookup to return gloss for 'colleague'"
-    );
-
-    let backend = EvalMockBackend::new(&[
+    // 2. Run Tier 1.5 Ettin-68M GEC pass.
+    let backend = EvalMockGecBackend::new(&[
         ("colleage", "colleague"),
         ("Their", "There"),
         ("there", "their"),
@@ -366,11 +341,12 @@ fn synthetic_office_passage_passes_end_to_end_cascade() {
         ..SmartRankingConfig::default()
     };
     let cancel = CancelToken::new();
+    let known = |w: &str| fixture.engine.contains_known_word(w);
     let ctx = SmartRankContext {
         config: &sr_cfg,
         cancel: &cancel,
-        glosses: Some(&glosses),
-        confusables: None,
+        spell_candidates: None,
+        is_known_word: Some(&known),
     };
     let _applied =
         apply_smart_ranking(passage, &mut report, &backend, &ctx, |_| {}).expect("smart rank");
@@ -533,104 +509,47 @@ fn held_out_benchmark_meets_recall_f05_fpr_and_latency_gates() {
 }
 
 #[test]
-fn fusion_calibration_protects_clean_words_while_authorizing_clear_fixes() {
-    let params = FusionParams::default();
+fn ettin_gec_pipeline_enforces_protected_spans_and_edit_ratio_guardrails() {
+    let fixture = EvalFixture::build();
+    let passage = "She go to `cargo_test` yesterday and recieved a wierd note.";
+    let mut report = run_pass1(
+        passage,
+        &fixture.engine,
+        GraderConfig::default(),
+        &HashMap::new(),
+    )
+    .expect("pass1 should succeed");
 
-    // Case 1: Clean word with marginal model noise -> must Retain (protecting <1% FPR).
-    let clean_issue = ProofreadIssue {
-        id: 0,
-        block_id: 0,
-        start_byte: 0,
-        end_byte: 5,
-        original: "panel".to_string(),
-        suggestion: "paned".to_string(),
-        alternatives: vec!["paned".to_string(), "paled".to_string()],
-        category: "grammar".to_string(),
-        message: "Check word".to_string(),
-        origin: IssueOrigin::Tier1,
-        rank_note: None,
-        fast_resolved: false,
-        auth_tier: AuthorizationTier::Suggest,
-        candidate_features: Vec::new(),
+    let backend = EvalMockGecBackend::new(&[("go", "$INFLECT_VBD"), ("<PROTECTED>", "$DELETE")]);
+    let sr_cfg = SmartRankingConfig {
+        enabled: true,
+        ..SmartRankingConfig::default()
     };
-    let clean_req = RankerRequest {
-        state: "Open the panel settings.".to_string(),
-        question:
-            "Select the best replacement for 'panel' in this sentence, or keep the original word."
-                .to_string(),
-        options: vec![
-            RankerOption {
-                id: "alt_0".to_string(),
-                label: "paned".to_string(),
-                description: None,
-            },
-            RankerOption {
-                id: "alt_1".to_string(),
-                label: "paled".to_string(),
-                description: None,
-            },
-            RankerOption {
-                id: "keep_original".to_string(),
-                label: "panel".to_string(),
-                description: None,
-            },
-        ],
-        kind: RankerKind::Choice,
-        automate_threshold: params.tau_auto,
+    let cancel = CancelToken::new();
+    let known = |w: &str| fixture.engine.contains_known_word(w);
+    let ctx = SmartRankContext {
+        config: &sr_cfg,
+        cancel: &cancel,
+        spell_candidates: None,
+        is_known_word: Some(&known),
     };
-    let fused_clean = fuse_candidate_scores(&clean_issue, &clean_req, &[0.48, 0.08, 0.44], &params);
-    assert_eq!(fused_clean.auth_tier, AuthorizationTier::Retain);
-
-    // Case 2: Clear contextual homophone fix -> must authorize AutoCorrect.
-    let homophone_issue = ProofreadIssue {
-        id: 1,
-        block_id: 0,
-        start_byte: 0,
-        end_byte: 8,
-        original: "colleage".to_string(),
-        suggestion: "college".to_string(),
-        alternatives: vec!["college".to_string(), "colleague".to_string()],
-        category: "spelling".to_string(),
-        message: "Unknown word".to_string(),
-        origin: IssueOrigin::Tier1,
-        rank_note: None,
-        fast_resolved: false,
-        auth_tier: AuthorizationTier::Suggest,
-        candidate_features: Vec::new(),
-    };
-    let homophone_req = RankerRequest {
-        state: "Yesterday, my colleage and I met the client.".to_string(),
-        question: "Select the best replacement for 'colleage' in this sentence, or keep the original word.".to_string(),
-        options: vec![
-            RankerOption {
-                id: "alt_0".to_string(),
-                label: "college".to_string(),
-                description: None,
-            },
-            RankerOption {
-                id: "alt_1".to_string(),
-                label: "colleague".to_string(),
-                description: None,
-            },
-            RankerOption {
-                id: "keep_original".to_string(),
-                label: "colleage".to_string(),
-                description: None,
-            },
-        ],
-        kind: RankerKind::Choice,
-        automate_threshold: params.tau_auto,
-    };
-    let fused_fix = fuse_candidate_scores(
-        &homophone_issue,
-        &homophone_req,
-        &[0.06, 0.92, 0.02],
-        &params,
+    let applied =
+        apply_smart_ranking(passage, &mut report, &backend, &ctx, |_| {}).expect("smart rank");
+    assert!(applied >= 1);
+    assert!(
+        report.issues.iter().any(|i| i.original == "go"
+            && i.suggestion == "went"
+            && i.origin == IssueOrigin::SmartRanked
+            && i.auth_tier == AuthorizationTier::AutoCorrect),
+        "Expected Ettin GEC inflection 'go' -> 'went', got {:?}",
+        report.issues
     );
-    assert_eq!(fused_fix.auth_tier, AuthorizationTier::AutoCorrect);
-    assert_eq!(
-        fused_fix.ordered_alternatives.first().map(String::as_str),
-        Some("colleague")
+    assert!(
+        report
+            .issues
+            .iter()
+            .all(|i| !i.original.contains("cargo_test")),
+        "Protected inline code span must never be edited"
     );
 }
 
@@ -765,515 +684,4 @@ fn pass1_handles_technical_and_rare_vocab_prose_without_silent_drops() {
             "Rare-vocabulary prose false positive on valid rare word '{rare_valid}'; flagged={flagged_rare:?}"
         );
     }
-}
-
-#[test]
-fn stage4_calibration_retains_uncertain_oov_jargon() {
-    let before_params = FusionParams {
-        gamma_oov: 2.25,
-        ..FusionParams::default()
-    };
-    let after_params = FusionParams::default();
-
-    let jargon_cases = [
-        ("gremlincore", "gremlin", "gremlins", [0.42f32, 0.08, 0.50]),
-        ("kubeadm", "kube", "kudos", [0.45f32, 0.05, 0.50]),
-        ("zstdmt", "zstd", "stunt", [0.48f32, 0.04, 0.48]),
-        (
-            "Humiditron",
-            "Humidifier",
-            "Humidity",
-            [0.40f32, 0.05, 0.55],
-        ),
-    ];
-    let mut jargon_retained_before = 0usize;
-    let mut jargon_retained_after = 0usize;
-    for (orig, alt0, alt1, probs) in jargon_cases {
-        let issue = ProofreadIssue {
-            id: 0,
-            block_id: 0,
-            start_byte: 0,
-            end_byte: orig.len(),
-            original: orig.to_string(),
-            suggestion: alt0.to_string(),
-            alternatives: vec![alt0.to_string(), alt1.to_string()],
-            category: "spelling".to_string(),
-            message: "Unknown word".to_string(),
-            origin: IssueOrigin::Tier1,
-            rank_note: None,
-            fast_resolved: false,
-            auth_tier: AuthorizationTier::Suggest,
-            candidate_features: vec![word_gremlin::lexical::CandidateFeatures {
-                word: alt0.to_string(),
-                stat_score: 0.5,
-                edit_distance: 2,
-                phonetic_distance: 1,
-                qwerty_penalty: 0.8,
-                weight: 400,
-                in_core_dict: true,
-                from_fst_edit: true,
-                from_transposition: false,
-                from_phonetic: false,
-                from_harper: false,
-                from_split_merge: false,
-                doc_occurrences: 0,
-            }],
-        };
-        let req = RankerRequest {
-            state: "We configured [MASK] in production.".to_string(),
-            question: format!("Select replacement for '{orig}'."),
-            options: vec![
-                RankerOption {
-                    id: "alt_0".to_string(),
-                    label: alt0.to_string(),
-                    description: None,
-                },
-                RankerOption {
-                    id: "alt_1".to_string(),
-                    label: alt1.to_string(),
-                    description: None,
-                },
-                RankerOption {
-                    id: "keep_original".to_string(),
-                    label: orig.to_string(),
-                    description: None,
-                },
-            ],
-            kind: RankerKind::Choice,
-            automate_threshold: 0.85,
-        };
-        let fb = fuse_candidate_scores(&issue, &req, &probs, &before_params);
-        let fa = fuse_candidate_scores(&issue, &req, &probs, &after_params);
-        if fb.auth_tier == AuthorizationTier::Retain {
-            jargon_retained_before += 1;
-        }
-        if fa.auth_tier == AuthorizationTier::Retain {
-            jargon_retained_after += 1;
-        }
-    }
-    assert_eq!(jargon_retained_before, 4);
-    assert_eq!(
-        jargon_retained_after, 4,
-        "gamma_oov=0.80 must still retain uncertain OOV jargon/proper nouns"
-    );
-}
-
-fn score_confusable_after_gamma(
-    scores: &[f32],
-    keep_idx: usize,
-    gamma_confusable: f64,
-    tau_auto: f32,
-) -> (usize, f64, AuthorizationTier) {
-    let raw_log: Vec<f64> = scores
-        .iter()
-        .enumerate()
-        .map(|(idx, &p)| {
-            let pen = if idx == keep_idx {
-                0.0
-            } else {
-                gamma_confusable
-            };
-            f64::from(p).clamp(1e-6, 1.0).ln() - pen
-        })
-        .collect();
-    let max_v = raw_log.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let exps: Vec<f64> = raw_log.iter().map(|&v| (v - max_v).exp()).collect();
-    let sum_e: f64 = exps.iter().sum::<f64>().max(1e-12);
-    let fused_probs: Vec<f64> = exps.iter().map(|&e| e / sum_e).collect();
-    let (post_best_idx, post_best_p) = fused_probs
-        .iter()
-        .copied()
-        .enumerate()
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .unwrap_or((keep_idx, 0.0));
-    let keep_won = post_best_idx == keep_idx;
-    let tier = if !keep_won && post_best_p >= f64::from(tau_auto) {
-        AuthorizationTier::AutoCorrect
-    } else if !keep_won && post_best_p >= 0.50 {
-        AuthorizationTier::Suggest
-    } else {
-        AuthorizationTier::Retain
-    };
-    (post_best_idx, post_best_p, tier)
-}
-
-fn build_confusable_req(label: &str, state: &str, opts: &[&str], tau_auto: f32) -> RankerRequest {
-    RankerRequest {
-        state: state.to_string(),
-        question: format!("Pick best option for {label}"),
-        options: opts
-            .iter()
-            .enumerate()
-            .map(|(i, w)| RankerOption {
-                id: if i + 1 == opts.len() {
-                    "keep_original".to_string()
-                } else {
-                    format!("alt_{i}")
-                },
-                label: (*w).to_string(),
-                description: None,
-            })
-            .collect(),
-        kind: RankerKind::Confusable,
-        automate_threshold: tau_auto,
-    }
-}
-
-#[expect(clippy::expect_used, reason = "Integration test assertion helper")]
-fn assert_stage3b_live_regression(
-    engine: &LexicalEngine,
-    adapter: &MaskedLmAdapter,
-    params: &FusionParams,
-) {
-    println!("=== STAGE 3b LIVE-ONNX: FORCED TYPOS & OOV GUARDS (pll_alpha=0.00) ===");
-    for (label, sentence, typo, expected, require_auto) in [
-        (
-            "colleage -> colleague",
-            "Yesterday, my colleage and I met the client at the downtown office.",
-            "colleage",
-            "colleague",
-            true,
-        ),
-        (
-            "forced refered -> referred",
-            "The committee refered the zoning proposal to legal counsel last Tuesday.",
-            "refered",
-            "referred",
-            false,
-        ),
-    ] {
-        let report = run_pass1(sentence, engine, GraderConfig::default(), &HashMap::new())
-            .expect("pass1 stage3b");
-        let issue = report
-            .issues
-            .iter()
-            .find(|i| i.original == typo)
-            .expect("expected Pass 1 issue for forced Stage 3b typo");
-        let masked = sentence.replacen(typo, "[MASK]", 1);
-        let mut options: Vec<RankerOption> = issue
-            .alternatives
-            .iter()
-            .take(5)
-            .enumerate()
-            .map(|(idx, alt)| RankerOption {
-                id: format!("alt_{idx}"),
-                label: alt.clone(),
-                description: None,
-            })
-            .collect();
-        options.push(RankerOption {
-            id: "keep_original".to_string(),
-            label: issue.original.clone(),
-            description: None,
-        });
-        let req = RankerRequest {
-            state: masked,
-            question: format!("Select replacement for '{typo}'."),
-            options,
-            kind: RankerKind::Choice,
-            automate_threshold: params.tau_auto,
-        };
-        let ai_res = adapter.decide(&req).expect("MLM decide stage3b");
-        let fused = fuse_candidate_scores(issue, &req, &ai_res.scores, params);
-        let winner = fused
-            .ordered_alternatives
-            .first()
-            .map_or("", String::as_str);
-        println!(
-            "  {:<28} {:>3}ms | winner={:<10} tier={:?} ({:.1}%)",
-            label,
-            ai_res.elapsed_ms,
-            winner,
-            fused.auth_tier,
-            fused.top_probability * 100.0
-        );
-        assert_eq!(
-            winner, expected,
-            "Stage 3b '{label}' must pick '{expected}'"
-        );
-        if require_auto {
-            assert_eq!(fused.auth_tier, AuthorizationTier::AutoCorrect);
-        } else {
-            assert_ne!(fused.auth_tier, AuthorizationTier::Retain);
-        }
-    }
-
-    // Live OOV proper-noun & short-token edit-distance guards: Humiditron, kubeadm, zstdmt must be retained.
-    for (label, sentence, target) in [
-        (
-            "OOV Humiditron (TitleCase)",
-            "The release was signed by Humiditron last night.",
-            "Humiditron",
-        ),
-        (
-            "OOV kubeadm (rel-ed cap)",
-            "The cluster bootstrap uses kubeadm on every node.",
-            "kubeadm",
-        ),
-        (
-            "OOV zstdmt (rel-ed cap)",
-            "Archive compression runs through zstdmt by default.",
-            "zstdmt",
-        ),
-    ] {
-        let report = run_pass1(sentence, engine, GraderConfig::default(), &HashMap::new())
-            .expect("pass1 oov guard");
-        let flagged = report.issues.iter().find(|i| i.original == target);
-        println!(
-            "  {:<28} -> {}",
-            label,
-            flagged.map_or_else(
-                || "Retained (0 issues)".to_string(),
-                |i| format!(
-                    "FLAGGED '{}' -> '{}' ({:?})",
-                    i.original, i.suggestion, i.auth_tier
-                )
-            )
-        );
-        assert!(
-            flagged.is_none(),
-            "Expected '{target}' to be retained by OOV guard, got {flagged:?}"
-        );
-    }
-
-    // Unknown OOV split-merge (`gremlincore -> gremlin core`) must NOT silently AutoCorrect in Stage 2.
-    let g_sentence = "We configured gremlincore in production yesterday.";
-    let g_report = run_pass1(g_sentence, engine, GraderConfig::default(), &HashMap::new())
-        .expect("pass1 gremlincore");
-    if let Some(issue) = g_report.issues.iter().find(|i| i.original == "gremlincore") {
-        println!(
-            "  {:<28} -> fast={} tier={:?} sugg='{}'",
-            "OOV gremlincore (split)", issue.fast_resolved, issue.auth_tier, issue.suggestion
-        );
-        assert!(
-            !issue.fast_resolved,
-            "OOV split-merge 'gremlincore' must not fast-exit Stage 2"
-        );
-        assert_ne!(
-            issue.auth_tier,
-            AuthorizationTier::AutoCorrect,
-            "OOV split-merge 'gremlincore' must not silently AutoCorrect in Stage 2"
-        );
-    }
-}
-
-#[expect(clippy::expect_used, reason = "Integration test assertion helper")]
-fn assert_stage3c_confusable_regression(adapter: &MaskedLmAdapter, tau_auto: f32) {
-    let gamma_confusable = 1.65f64;
-    let bidirectional_cases: &[(&str, &str, &[&str], &str)] = &[
-        (
-            "they're -> their",
-            "The researchers uploaded [MASK] datasets before the conference.",
-            &["their", "there", "they're"],
-            "their",
-        ),
-        (
-            "their -> they're",
-            "If the engineers finish early, [MASK] planning to deploy tonight.",
-            &["they're", "there", "their"],
-            "they're",
-        ),
-        (
-            "it's -> its",
-            "The observatory recalibrated [MASK] primary mirror after the storm.",
-            &["its", "it's"],
-            "its",
-        ),
-        (
-            "its -> it's",
-            "Because the server crashed, [MASK] going to restart automatically.",
-            &["it's", "its"],
-            "it's",
-        ),
-        (
-            "you're -> your",
-            "Please review [MASK] notes before the meeting starts.",
-            &["your", "you're"],
-            "your",
-        ),
-        (
-            "your -> you're",
-            "Make sure [MASK] ready before the build starts.",
-            &["you're", "your"],
-            "you're",
-        ),
-        (
-            "stationary -> stationery",
-            "The studio ordered embossed [MASK] and linen envelopes for the invitations.",
-            &["stationery", "stationary"],
-            "stationery",
-        ),
-        (
-            "stationery -> stationary",
-            "The bike remained [MASK] against the rack all afternoon.",
-            &["stationary", "stationery"],
-            "stationary",
-        ),
-        (
-            "illicit -> elicit",
-            "The unexpected proposal could [MASK] heated debate among the delegates.",
-            &["elicit", "illicit"],
-            "elicit",
-        ),
-        (
-            "elicit -> illicit",
-            "Customs officers seized an [MASK] shipment of counterfeit parts.",
-            &["illicit", "elicit"],
-            "illicit",
-        ),
-    ];
-
-    println!(
-        "=== STAGE 3c BIDIRECTIONAL CONFUSABLES (PLL-word-l2r, pll_alpha=0.65, GAMMA=1.65) ==="
-    );
-    let mut bi_flagged = 0usize;
-    for &(label, state, opts, expected_winner) in bidirectional_cases {
-        let req = build_confusable_req(label, state, opts, tau_auto);
-        let res = adapter.decide(&req).expect("decide bidirectional");
-        let keep_idx = opts.len() - 1;
-        let (post_idx, post_p, tier) =
-            score_confusable_after_gamma(&res.scores, keep_idx, gamma_confusable, tau_auto);
-        if tier != AuthorizationTier::Retain && opts[post_idx] == expected_winner {
-            bi_flagged += 1;
-        }
-        println!(
-            "  {:<25} {:>3}ms | post={:<10} ({:5.1}%) -> {:?}",
-            label,
-            res.elapsed_ms,
-            opts[post_idx],
-            post_p * 100.0,
-            tier
-        );
-    }
-    println!(
-        "Bidirectional flagged_after_gamma={bi_flagged}/{}",
-        bidirectional_cases.len()
-    );
-    assert!(
-        bi_flagged >= 8,
-        "Expected >= 8/10 bidirectional confusables flagged under pll_alpha=0.65 (got {bi_flagged}/10)"
-    );
-
-    let clean_negatives: &[(&str, &str, &[&str])] = &[
-        (
-            "NEG their",
-            "The researchers uploaded [MASK] datasets before the conference.",
-            &["they're", "there", "their"],
-        ),
-        (
-            "NEG its",
-            "The observatory recalibrated [MASK] primary mirror after the storm.",
-            &["it's", "its"],
-        ),
-        (
-            "NEG your",
-            "Please review [MASK] notes before the meeting starts.",
-            &["you're", "your"],
-        ),
-        (
-            "NEG they're",
-            "If the engineers finish early, [MASK] planning to deploy tonight.",
-            &["their", "there", "they're"],
-        ),
-        (
-            "NEG it's",
-            "Because the server crashed, [MASK] going to restart automatically.",
-            &["its", "it's"],
-        ),
-        (
-            "NEG you're",
-            "Make sure [MASK] ready before the build starts.",
-            &["your", "you're"],
-        ),
-        (
-            "NEG stationary",
-            "The bike remained [MASK] against the rack all afternoon.",
-            &["stationery", "stationary"],
-        ),
-        (
-            "NEG stationery",
-            "The studio ordered embossed [MASK] and linen envelopes for the invitations.",
-            &["stationary", "stationery"],
-        ),
-        (
-            "NEG illicit",
-            "Customs officers seized an [MASK] shipment of counterfeit parts.",
-            &["elicit", "illicit"],
-        ),
-        (
-            "NEG elicit",
-            "The unexpected proposal could [MASK] heated debate among the delegates.",
-            &["illicit", "elicit"],
-        ),
-    ];
-
-    println!("=== STAGE 3c CLEAN NEGATIVES (10 CONTROLS — MUST BE 0/10 FP) ===");
-    let mut clean_fps = 0usize;
-    let mut min_keep_p = 1.0f64;
-    for &(label, state, opts) in clean_negatives {
-        let req = build_confusable_req(label, state, opts, tau_auto);
-        let res = adapter.decide(&req).expect("decide clean negative");
-        let keep_idx = opts.len() - 1;
-        let (post_idx, post_p, tier) =
-            score_confusable_after_gamma(&res.scores, keep_idx, gamma_confusable, tau_auto);
-        if tier != AuthorizationTier::Retain {
-            clean_fps += 1;
-        }
-        if post_idx == keep_idx && post_p < min_keep_p {
-            min_keep_p = post_p;
-        }
-        println!(
-            "  {:<18} {:>3}ms | post={:<10} ({:5.1}%) -> {:?}",
-            label,
-            res.elapsed_ms,
-            opts[post_idx],
-            post_p * 100.0,
-            tier
-        );
-    }
-    println!(
-        "Clean-negative summary: clean_fps={clean_fps}/{} | min_keep_p={:.1}%",
-        clean_negatives.len(),
-        min_keep_p * 100.0
-    );
-    assert_eq!(
-        clean_fps, 0,
-        "Clean-negative confusable controls must produce 0/10 false positives (got {clean_fps})"
-    );
-    assert!(
-        min_keep_p >= 0.85,
-        "Clean-negative retention margin too thin: min_keep_p={:.1}% < 85.0%",
-        min_keep_p * 100.0
-    );
-}
-
-/// Stage 3-4 + Stage 3c regression suite enforcing live-ONNX Stage 3b forced typos,
-/// OOV proper-noun & edit-distance guards, Stage 2 split-merge safety, bidirectional
-/// confusables under `PLL-word-l2r` (`pll_alpha = 0.65`), and 10 clean-negative controls.
-#[test]
-fn stage3_4_and_confusable_regression_suite() {
-    let params = FusionParams::default();
-    assert!((params.gamma_oov - 0.80).abs() < 1e-9);
-    assert!((params.gamma_in_vocab - 1.00).abs() < 1e-9);
-
-    let assets = repo_assets_dir();
-    let db_path = assets.join("dict.db");
-    let fst_path = assets.join("lexicon.fst");
-    let model_dir = assets.join("ranker_models").join("distilbert-mlm-int8");
-    if !db_path.is_file() || !fst_path.is_file() || !model_dir.join("model.onnx").is_file() {
-        eprintln!("skipping live Stage 3-4 regression checks: dict or distilbert-mlm-int8 missing");
-        return;
-    }
-    let adapter = match MaskedLmAdapter::load("distilbert-mlm-int8", &model_dir) {
-        Ok(a) => a,
-        Err(RankerError::OnnxRuntime(msg)) => {
-            eprintln!("skipping live Stage 3-4 regression checks: {msg}");
-            return;
-        }
-        other => other.expect("load distilbert-mlm-int8"),
-    };
-    let engine = LexicalEngine::new(db_path, &fst_path).expect("load real LexicalEngine");
-
-    assert_stage3b_live_regression(&engine, &adapter, &params);
-    assert_stage3c_confusable_regression(&adapter, params.tau_auto);
 }

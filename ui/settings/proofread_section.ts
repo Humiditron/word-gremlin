@@ -237,7 +237,7 @@ export class ProofreadSection {
     this.statusEl = document.createElement("div");
     this.statusEl.className = "config-status-text";
     this.statusEl.textContent =
-      "Enabling Smart Ranking auto-downloads DistilBERT MLM (INT8) if needed and loads it into memory.";
+      "Enabling Smart Ranking auto-downloads Ettin-68M GEC (INT8) if needed and runs it in an isolated worker.";
     const bar = makeProgressBar();
     this.progressTrackEl = bar.trackEl;
     this.progressFillEl = bar.fillEl;

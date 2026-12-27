@@ -313,6 +313,7 @@ def _required_release_paths(out_dir: Path, ext: str) -> tuple[Path, ...]:
         out_dir / f"word-gremlin{ext}",
         out_dir / f"gremlin-mcp-tools{ext}",
         out_dir / f"gremlin-radio-mcp{ext}",
+        out_dir / f"wg-gec-worker{ext}",
         out_dir / "config.default.json",
         out_dir / "mcp_servers.default.json",
         out_dir / "LICENSE",
@@ -505,7 +506,12 @@ def _stage_files(
     cargo_profile: str,
 ) -> None:
     target_dir = repo_root / "target" / cargo_profile
-    for name in ("word-gremlin", "gremlin-mcp-tools", "gremlin-radio-mcp"):
+    for name in (
+        "word-gremlin",
+        "gremlin-mcp-tools",
+        "gremlin-radio-mcp",
+        "wg-gec-worker",
+    ):
         binary = target_dir / f"{name}{ext}"
         if not binary.is_file():
             raise RuntimeError(f"Expected release binary not found: {binary}")

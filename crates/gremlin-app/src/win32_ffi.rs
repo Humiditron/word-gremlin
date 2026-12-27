@@ -13,11 +13,6 @@
 //! Single source of truth for Win32 `kernel32` / `user32` ABI structs, constants,
 //! and `extern "system"` declarations used across `main`, `clipboard`, and `job_object`.
 
-#![expect(
-    clippy::upper_case_acronyms,
-    reason = "Win32 FFI structs and constants match Microsoft SDK names."
-)]
-
 use std::ffi::c_void;
 
 // ---------------------------------------------------------------------------

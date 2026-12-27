@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use crate::lexical::{CandidateFeatures, LexicalEngine, LexicalError, MAX_STAGE1_CANDIDATES};
 
 pub mod gate;
+pub mod gec_text;
+pub mod gec_worker;
 pub mod pass2;
 pub mod ranker;
 pub mod ranker_installer;
@@ -33,7 +35,9 @@ pub use self::pass2::{
     CancelToken, Pass2AnchoredIssue, build_pass2_user_prompt, filter_pass2_against_locked_pass1,
     pack_chunks, parse_and_anchor_issues,
 };
-pub use self::ranker::{RankerRuntime, SmartRankContext, SmartRankingConfig, apply_smart_ranking};
+pub use self::ranker::{
+    GecBackend, RankerRuntime, SmartRankContext, SmartRankingConfig, apply_smart_ranking,
+};
 pub use self::ranker_installer::{
     RankerModelStatus, download_ranker_model, ensure_onnx_runtime_installed, list_ranker_models,
     model_dir_for, normalize_ranker_model_id, ranker_models_root, resolve_model_kind,

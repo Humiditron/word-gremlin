@@ -2,107 +2,252 @@
 ######################################################
 #||                                                ||#
 #||  File:       fetch_ranker_assets.py            ||#
-#||  Abstract:   Sync ONNX ranker model assets.    ||#
-#||  Date:       12/26/2026                        ||#
+#||  Abstract:   Sync Ettin GEC ONNX model assets. ||#
+#||  Date:       12/27/2026                        ||#
 #||  Author:     Humiditron and Gemini             ||#
 #||  License:    MIT                               ||#
 #||                                                ||#
 ######################################################
 
-"""Sync local Tier 1.5 ONNX ranker model repos into assets/ranker_models/ for assets-v1 packaging."""
+"""Sync staged Ettin-68M GEC ONNX bundles into assets/ranker_models/ for assets-v1 packaging."""
 
 __all__ = [
+    "ETTIN_GEC_MODEL_ID",
+    "ETTIN_GEC_REQUIRED_FILES",
     "REPO_MODEL_SPECS",
+    "BundleFileChecksum",
+    "SHA256SumsManifest",
     "main",
     "sync_ranker_models",
+    "verify_bundle_sha256sums",
 ]
 
 import argparse
 import shutil
 import sys
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from _app_common import REPO_ROOT, sha256_file
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+ETTIN_GEC_MODEL_ID = "ettin-gec-int8"
+ETTIN_GEC_REQUIRED_FILES: tuple[str, ...] = (
+    "ettin_gec_int8.onnx",
+    "tokenizer.json",
+    "tag_vocab.json",
+    "calibration_lock.json",
+    "SHA256SUMS.json",
+)
+LEGACY_MODEL_IDS: tuple[str, ...] = ("distilbert-mlm-int8",)
 
 
 @dataclass(frozen=True, slots=True)
 class RepoModelSpec:
-    """Mapping from a local model repo/folder into a normalized assets/ranker_models/<model_id>/ bundle."""
+    """Mapping from a staged release archive or directory into assets/ranker_models/<model_id>/."""
 
     model_id: str
     folder_names: tuple[str, ...]
-    onnx_mappings: tuple[tuple[str, tuple[str, ...]], ...]
-    tokenizer_candidates: tuple[str, ...]
-    config_candidates: tuple[str, ...]
+    zip_glob: str
+    required_files: tuple[str, ...]
 
 
 REPO_MODEL_SPECS: tuple[RepoModelSpec, ...] = (
     RepoModelSpec(
-        model_id="distilbert-mlm-int8",
-        folder_names=("distilbert-mlm-int8", "distilbert-base-uncased"),
-        onnx_mappings=(
-            (
-                "model.onnx",
-                (
-                    "model.onnx",
-                    "onnx/model_quantized.onnx",
-                    "onnx/model_int8.onnx",
-                    "onnx/model.onnx",
-                    "model_quantized.onnx",
-                ),
-            ),
-        ),
-        tokenizer_candidates=("tokenizer.json", "onnx/tokenizer.json"),
-        config_candidates=("config.json", "onnx/config.json"),
+        model_id=ETTIN_GEC_MODEL_ID,
+        folder_names=(ETTIN_GEC_MODEL_ID, "ettin_gec"),
+        zip_glob="release_v*.zip",
+        required_files=ETTIN_GEC_REQUIRED_FILES,
     ),
 )
 
 
-def _first_existing(root: Path, candidates: tuple[str, ...]) -> Path | None:
-    for rel in candidates:
-        candidate = root / rel
-        if candidate.is_file():
-            return candidate
-    return None
+class BundleFileChecksum(BaseModel):
+    """Single file integrity entry inside ``SHA256SUMS.json``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bytes: int = Field(ge=0)
+    sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+
+
+class SHA256SumsManifest(BaseModel):
+    """Parsed ``SHA256SUMS.json`` bundle integrity manifest."""
+
+    model_config = ConfigDict(frozen=True)
+
+    version: str = Field(min_length=1)
+    track: str = ""
+    files: dict[str, BundleFileChecksum] = Field(min_length=1)
+
+
+def _verify_zip_sidecar(zip_path: Path) -> None:
+    sidecar = zip_path.with_name(f"{zip_path.name}.sha256")
+    if not sidecar.is_file():
+        return
+    raw = sidecar.read_text(encoding="utf-8").strip()
+    if not raw:
+        raise ValueError(f"Empty SHA-256 sidecar file: {sidecar}")
+    expected = raw.split()[0].lower()
+    actual = sha256_file(zip_path).lower()
+    if actual != expected:
+        raise ValueError(
+            f"SHA-256 mismatch for {zip_path.name}: expected {expected}, got {actual}"
+        )
+
+
+def verify_bundle_sha256sums(bundle_dir: Path) -> SHA256SumsManifest:
+    """Verify every file in ``bundle_dir`` against ``SHA256SUMS.json``.
+
+    Args:
+        bundle_dir: Extracted Ettin GEC model directory.
+
+    Returns:
+        The validated ``SHA256SumsManifest``.
+
+    Raises:
+        FileNotFoundError: If ``SHA256SUMS.json`` or a required bundle file is missing.
+        ValueError: If ``SHA256SUMS.json`` is malformed or any file size/digest mismatches.
+    """
+    sums_path = bundle_dir / "SHA256SUMS.json"
+    if not sums_path.is_file():
+        raise FileNotFoundError(f"Missing SHA256SUMS.json in {bundle_dir}")
+
+    try:
+        manifest = SHA256SumsManifest.model_validate_json(
+            sums_path.read_text(encoding="utf-8")
+        )
+    except ValidationError as exc:
+        raise ValueError(f"Malformed SHA256SUMS.json ({sums_path}): {exc}") from exc
+
+    required_payloads = {
+        name for name in ETTIN_GEC_REQUIRED_FILES if name != "SHA256SUMS.json"
+    }
+    missing_entries = sorted(required_payloads - manifest.files.keys())
+    if missing_entries:
+        raise ValueError(
+            f"SHA256SUMS.json ({sums_path}) omits required files: {', '.join(missing_entries)}"
+        )
+
+    for filename, entry in manifest.files.items():
+        if Path(filename).name != filename or filename in {".", ".."}:
+            raise ValueError(
+                f"Unsafe path '{filename}' in SHA256SUMS.json ({sums_path})"
+            )
+        target = bundle_dir / filename
+        if not target.is_file():
+            raise FileNotFoundError(
+                f"Missing bundle file '{filename}' referenced by {sums_path}"
+            )
+        actual_size = target.stat().st_size
+        if actual_size != entry.bytes:
+            raise ValueError(
+                f"Size mismatch for {target}: expected {entry.bytes} bytes, got {actual_size}"
+            )
+        expected = entry.sha256.lower()
+        actual = sha256_file(target).lower()
+        if actual != expected:
+            raise ValueError(
+                f"SHA-256 mismatch for {target}: expected {expected}, got {actual}"
+            )
+
+    return manifest
+
+
+def _write_zip_members(
+    zip_path: Path, dst_dir: Path, required_files: tuple[str, ...]
+) -> None:
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = set(zf.namelist())
+        missing = [req for req in required_files if req not in names]
+        if missing:
+            raise FileNotFoundError(
+                f"Archive {zip_path} is missing required files: {', '.join(missing)}"
+            )
+        for req in required_files:
+            (dst_dir / req).write_bytes(zf.read(req))
+
+
+def _extract_from_zip(zip_path: Path, dst_dir: Path, spec: RepoModelSpec) -> None:
+    _verify_zip_sidecar(zip_path)
+    tmp_dir = dst_dir.with_name(f".{dst_dir.name}.tmp")
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        _write_zip_members(zip_path, tmp_dir, spec.required_files)
+        verify_bundle_sha256sums(tmp_dir)
+        if dst_dir.exists():
+            shutil.rmtree(dst_dir)
+        tmp_dir.replace(dst_dir)
+    except BaseException:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+
+def _copy_from_dir(repo_dir: Path, dst_dir: Path, spec: RepoModelSpec) -> None:
+    missing = [req for req in spec.required_files if not (repo_dir / req).is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"Directory {repo_dir} is missing required files: {', '.join(missing)}"
+        )
+    tmp_dir = dst_dir.with_name(f".{dst_dir.name}.tmp")
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        for req in spec.required_files:
+            shutil.copy2(repo_dir / req, tmp_dir / req)
+        verify_bundle_sha256sums(tmp_dir)
+        if dst_dir.exists():
+            shutil.rmtree(dst_dir)
+        tmp_dir.replace(dst_dir)
+    except BaseException:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
 
 
 def _sync_single_model(src_root: Path, dst_root: Path, spec: RepoModelSpec) -> bool:
+    dst_dir = dst_root / spec.model_id
+
+    zips = sorted(p for p in src_root.glob(spec.zip_glob) if p.is_file())
+    if zips:
+        _extract_from_zip(zips[-1], dst_dir, spec)
+        return True
+
     repo_dir = next(
         (src_root / name for name in spec.folder_names if (src_root / name).is_dir()),
         None,
     )
-    if repo_dir is None:
-        return False
+    if repo_dir is not None:
+        _copy_from_dir(repo_dir, dst_dir, spec)
+        return True
 
-    primary_name, primary_candidates = spec.onnx_mappings[0]
-    primary_onnx = _first_existing(repo_dir, primary_candidates)
-    tokenizer_path = _first_existing(repo_dir, spec.tokenizer_candidates)
-    if primary_onnx is None or tokenizer_path is None:
-        return False
+    if all((src_root / req).is_file() for req in spec.required_files):
+        _copy_from_dir(src_root, dst_dir, spec)
+        return True
 
-    dst_dir = dst_root / spec.model_id
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(primary_onnx, dst_dir / primary_name)
-    for extra_name, extra_candidates in spec.onnx_mappings[1:]:
-        extra_src = _first_existing(repo_dir, extra_candidates)
-        if extra_src is not None:
-            shutil.copy2(extra_src, dst_dir / extra_name)
-    shutil.copy2(tokenizer_path, dst_dir / "tokenizer.json")
-    config_path = _first_existing(repo_dir, spec.config_candidates)
-    if config_path is not None:
-        shutil.copy2(config_path, dst_dir / "config.json")
-    return True
+    return False
+
+
+def _prune_legacy_models(dst_root: Path) -> None:
+    for legacy_id in LEGACY_MODEL_IDS:
+        legacy_dir = dst_root / legacy_id
+        if legacy_dir.is_dir():
+            shutil.rmtree(legacy_dir)
 
 
 def sync_ranker_models(src_root: Path, dst_root: Path) -> list[str]:
-    """Copy and normalize local ranker model repos from ``src_root`` into ``dst_root``.
+    """Sync and SHA-256-verify staged Ettin GEC model bundles from ``src_root`` into ``dst_root``.
 
-    Supports both normalized ``distilbert-mlm-int8/`` folders and raw Hugging Face clone layouts
-    (e.g. ``distilbert-base-uncased/onnx/``).
+    Supports staged ``release_v*.zip`` archives (with optional ``.sha256`` sidecar) as well as
+    extracted ``ettin-gec-int8/`` directories containing ``SHA256SUMS.json``.
 
     Args:
-        src_root: Parent directory containing model repo subdirectories.
+        src_root: Staging directory (default: ``assets/.ettin_gec``).
         dst_root: Destination ``assets/ranker_models/`` directory.
 
     Returns:
@@ -111,17 +256,21 @@ def sync_ranker_models(src_root: Path, dst_root: Path) -> list[str]:
     if not src_root.is_dir():
         return []
 
-    return [
+    dst_root.mkdir(parents=True, exist_ok=True)
+    synced = [
         spec.model_id
         for spec in REPO_MODEL_SPECS
         if _sync_single_model(src_root, dst_root, spec)
     ]
+    if synced:
+        _prune_legacy_models(dst_root)
+    return synced
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Sync local Tier 1.5 ONNX ranker model repos into assets/ranker_models/ "
+            "Sync staged Ettin-68M GEC ONNX bundles into assets/ranker_models/ "
             "for assets-v1 packaging."
         )
     )
@@ -134,14 +283,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--from-dir",
         type=Path,
-        default=REPO_ROOT.parent,
-        help="Parent directory containing cloned model repos (default: parent of word-gremlin repo).",
+        default=REPO_ROOT / "assets" / ".ettin_gec",
+        help="Stage directory containing release_v*.zip or extracted bundle (default: assets/.ettin_gec).",
     )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point for staging Tier 1.5 ONNX ranker models into ``assets/ranker_models/``.
+    """Entry point for staging Ettin-68M GEC bundles into ``assets/ranker_models/``.
 
     Args:
         argv: Optional CLI argument list (defaults to ``sys.argv[1:]``).
@@ -159,8 +308,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Synced ranker models into {out_dir}: {', '.join(synced)}")
         else:
             print(
-                f"No ranker models found under {args.from_dir.resolve()} "
-                "(pass --from-dir <path> or place <model_id>/ folders directly in assets/ranker_models/)."
+                f"No Ettin GEC bundles found under {args.from_dir.resolve()} "
+                "(pass --from-dir <path> or place release_v*.zip in assets/.ettin_gec/)."
             )
     except Exception as exc:
         print(f"ALERT: Failed to sync ranker models: {exc}", file=sys.stderr)

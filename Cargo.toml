@@ -5,6 +5,7 @@ members = [
   "crates/gremlin-protocol",
   "crates/gremlin-mcp-tools",
   "crates/gremlin-radio-mcp",
+  "crates/wg-gec-worker",
 ]
 
 [workspace.package]

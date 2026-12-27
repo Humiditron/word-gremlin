@@ -170,7 +170,7 @@ export class BenchWidget implements PanelWidget {
     addRun(
       () => Icons.scale(12),
       "Ranker",
-      "Benchmark active Tier 1.5 ONNX decision ranker",
+      "Benchmark active Tier 1.5 Ettin-68M GEC sidecar",
       "ranker",
     );
 

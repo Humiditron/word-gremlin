@@ -281,7 +281,7 @@ export class ConfigDrawer {
       {
         id: "proofread",
         label: "Proofread & Ranker",
-        subtitle: "Deterministic spellcheck, Smart Ranker (DistilBERT MLM), and Deep Pass options.",
+        subtitle: "Deterministic spellcheck, Smart Ranker (Ettin-68M GEC), and Deep Pass options.",
         sections: () => [this.proofreadSection.details],
       },
       {
@@ -473,11 +473,11 @@ export class ConfigDrawer {
         },
       },
       {
-        name: "DistilBERT (Hugging Face), pyke ort & ONNX Runtime",
-        detail: "Opt-in Stage 3 neural context ranking and tokenization (Apache-2.0 / MIT) — ",
+        name: "Ettin-68M (JHU CLSP), pyke ort & ONNX Runtime",
+        detail: "Opt-in Stage 3 neural grammar & spelling correction (MIT) — ",
         link: {
-          label: "distilbert/distilbert-base-uncased",
-          href: "https://huggingface.co/distilbert/distilbert-base-uncased",
+          label: "jhu-clsp/ettin-encoder-68m",
+          href: "https://huggingface.co/jhu-clsp/ettin-encoder-68m",
         },
       },
       {

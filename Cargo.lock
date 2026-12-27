@@ -8904,6 +8904,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
+name = "wg-gec-worker"
+version = "1.0.0"
+dependencies = [
+ "gremlin-protocol",
+ "ort",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokenizers",
+]
+
+[[package]]
 name = "wgpu"
 version = "26.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9639,7 +9651,6 @@ dependencies = [
  "mimalloc",
  "notify",
  "num_cpus",
- "ort",
  "proptest",
  "ptts",
  "rand 0.9.5",
@@ -9664,6 +9675,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "unicode-normalization",
  "xn",
  "zip 8.6.0",
  "zstd 0.13.6",

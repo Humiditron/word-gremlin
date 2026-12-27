@@ -14,7 +14,9 @@
 //! and multi-stage proofreading engine to integration tests and helper binaries.
 
 pub mod config;
+pub mod job_object;
 pub mod lexical;
 pub mod part_file;
 pub mod phonetic;
 pub mod proofread;
+pub mod win32_ffi;

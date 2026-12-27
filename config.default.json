@@ -155,7 +155,7 @@
     "recent_doc_dirs": [],
     "smart_ranking": {
       "enabled": false,
-      "model_id": "distilbert-mlm-int8",
+      "model_id": "ettin-gec-int8",
       "automate_threshold": 0.85,
       "rank_code_vs_prose": false,
       "rank_selection_pills": true,

@@ -44,7 +44,12 @@ import zipfile
 from pathlib import Path
 
 from _app_common import REPO_ROOT, ZSTD_MAGIC, atomic_write_text, sha256_file
-from fetch_ranker_assets import sync_ranker_models
+from fetch_ranker_assets import (
+    ETTIN_GEC_MODEL_ID,
+    ETTIN_GEC_REQUIRED_FILES,
+    sync_ranker_models,
+    verify_bundle_sha256sums,
+)
 
 GGUF_HASH_MANIFEST = ".gguf_hashes.json"
 GGUF_CONVERTER_FLAGS = ("--force-bf16", "--no-mimi-encoder")
@@ -63,8 +68,8 @@ REQUIRED_TTS_FILES = (
 )
 EXCLUDED_TTS_NAMES = frozenset({"model.safetensors", GGUF_HASH_MANIFEST})
 RANKER_MODELS_DIR_NAME = "ranker_models"
-RANKER_MODEL_IDS = ("distilbert-mlm-int8",)
-RANKER_BUNDLE_ALLOWED_NAMES = frozenset({"model.onnx", "tokenizer.json", "config.json"})
+RANKER_MODEL_IDS = (ETTIN_GEC_MODEL_ID,)
+RANKER_BUNDLE_ALLOWED_NAMES = frozenset(ETTIN_GEC_REQUIRED_FILES)
 MIN_ONNX_FILE_BYTES = 64
 LEXICAL_CHUNK_ZIP = "lexical.zip"
 POCKET_TTS_BUNDLE_ZIP = "pocket_tts_bundle.zip"
@@ -402,29 +407,32 @@ def _validate_onnx_payload(path: Path) -> None:
 
 
 def pack_ranker_model_zip(model_dir: Path, dst_zip: Path) -> Path:
-    """Pack a validated Tier 1.5 ONNX ranker model directory into a flat ZIP archive.
+    """Pack a validated Ettin-68M GEC ONNX model directory into a flat ZIP archive.
 
     Args:
-        model_dir: Directory containing ``model.onnx`` and ``tokenizer.json``.
+        model_dir: Directory containing ``ettin_gec_int8.onnx``, ``tokenizer.json``,
+            ``tag_vocab.json``, ``calibration_lock.json``, and ``SHA256SUMS.json``.
         dst_zip: Output ZIP path to write atomically.
 
     Returns:
         The written ``dst_zip`` path.
 
     Raises:
-        FileNotFoundError: If required ONNX or tokenizer files are missing.
-        ValueError: If the ONNX payload is truncated or HTML-corrupted.
+        FileNotFoundError: If required ONNX, tokenizer, vocab, calibration, or checksum files are missing.
+        ValueError: If the ONNX payload is truncated/HTML-corrupted or SHA-256 verification fails.
     """
-    primary_onnx = model_dir / "model.onnx"
+    primary_onnx = model_dir / "ettin_gec_int8.onnx"
     if not primary_onnx.is_file():
         raise FileNotFoundError(
-            f"Missing model.onnx in ranker model directory: {model_dir}"
+            f"Missing ettin_gec_int8.onnx in ranker model directory: {model_dir}"
         )
     _validate_onnx_payload(primary_onnx)
-    if not (model_dir / "tokenizer.json").is_file():
-        raise FileNotFoundError(
-            f"Missing tokenizer.json in ranker model directory: {model_dir}"
-        )
+    for required_name in ETTIN_GEC_REQUIRED_FILES:
+        if not (model_dir / required_name).is_file():
+            raise FileNotFoundError(
+                f"Missing {required_name} in ranker model directory: {model_dir}"
+            )
+    verify_bundle_sha256sums(model_dir)
 
     files = sorted(
         p
@@ -677,8 +685,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--ranker-models-src",
         type=Path,
-        default=REPO_ROOT.parent,
-        help="Parent directory containing cloned ranker model repos (used with --sync-ranker-models).",
+        default=REPO_ROOT / "assets" / ".ettin_gec",
+        help="Stage directory containing Ettin GEC release_v*.zip or bundle (used with --sync-ranker-models).",
     )
     return parser
 

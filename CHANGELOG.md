@@ -5,6 +5,7 @@ All notable changes to **Word Gremlin** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Ettin-68M GEC Out-of-Process Sidecar (`crates/wg-gec-worker/`, `crates/gremlin-protocol/src/gec.rs`, `crates/gremlin-app/src/proofread/{gec_worker.rs,gec_text.rs}`, `crates/gremlin-app/src/bin/bench_gec.rs`, `docs/specs/SPEC-WG-GEC-{001,IMPL-001}.md`):** Replaced in-process DistilBERT MLM fill-mask reranking with the fine-tuned `ettin-gec-int8` (`jhu-clsp/ettin-encoder-68m` + 5,000-tag `GECToR` edit-tagger, MIT) running inside an isolated `wg-gec-worker` sidecar (`u32 LE` framed JSON stdio IPC, `DaemonJobObject` binding, `250 ms` deadline, `300 s` idle exit for `0 MiB` idle RSS, SHA-256 `SHA256SUMS.json` verification, `<PROTECTED>` bijection, and `R_edit <= 0.25` guardrails), hosted via `assets-v1` (`ranker_models.zip`).
 - **Standardized 54-Character MIT Title Blocks (All First-Party Sources):** Added aligned 54-char ASCII title blocks (`File`, `Abstract`, `Date`, `Author`, `License: MIT`, LF endings) across all 130 first-party source files (`64` Rust files excluding vendored `pocket_tts`, `40` TypeScript files, and `26` Python files).
 - **Auxiliary Crate Indexing/Slicing Lint Gate (`clippy.toml`, `crates/{gremlin-protocol,gremlin-mcp-tools,gremlin-radio-mcp}`):** Enabled `#![deny(clippy::indexing_slicing)]` on `gremlin-protocol`, `gremlin-mcp-tools`, and `gremlin-radio-mcp` with `allow-indexing-slicing-in-tests = true` in `clippy.toml`.
 - **Atomic Proofread File Persistence (`crates/gremlin-app/src/commands/proofread.rs`):** Extracted `atomic_write_utf8` (`.wg.tmp` + `rename` + cleanup) and wired it into `proofread_apply_file` and `proofread_pick_save_file`.
@@ -17,6 +18,7 @@ All notable changes to **Word Gremlin** are documented in this file.
 - **Python Type-Narrowing Polish (`scripts/app_scripts/build_skins.py`, `scripts/skin_tools/scripts/{bayer_dither.py,make_contact_sheet.py}`):** Narrowed `dict[str, Any]` annotations to `dict[str, object]`.
 
 ### Removed
+- **DistilBERT MLM Ranker & Calibration Tools:** Removed `distilbert-mlm-int8`, in-process `ort` dependency from `crates/gremlin-app/Cargo.toml`, `crates/gremlin-app/src/bin/{bench_mlm.rs,export_calib_dataset.rs}`, and obsolete DistilBERT fusion/confusable test suites from `crates/gremlin-app/tests/proofread_eval.rs`.
 - **Legacy Windowing & GIMP Scripts:** Removed superseded `ui/windowing/{window_shell.ts,overlay_panel.ts}` modules and unused `scripts/skin_tools/gimp_plugins/` scripts.
 
 ## [1.0.0] - 2026-12-25

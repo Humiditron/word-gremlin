@@ -183,6 +183,28 @@ def test_stage_ci_assets_creates_archives_and_checksums(tmp_path: Path) -> None:
         assert zf.namelist() == ["gremlin.wgs"]
 
 
+def _write_sample_ettin_bundle(gec_dir: Path) -> None:
+    """Populate a minimal SHA-256-verified Ettin GEC bundle directory for testing."""
+    gec_dir.mkdir(parents=True, exist_ok=True)
+    bundle_files: dict[str, bytes] = {
+        "ettin_gec_int8.onnx": b"\x08\x03" * 64,
+        "tokenizer.json": b'{"version":"1.0"}',
+        "tag_vocab.json": b'{"$KEEP":0,"$DELETE":1,"$SPELL":2}',
+        "calibration_lock.json": b'{"calibration_temp":2.0023}',
+    }
+    sha_entries: dict[str, dict[str, object]] = {}
+    for fname, blob in bundle_files.items():
+        (gec_dir / fname).write_bytes(blob)
+        sha_entries[fname] = {
+            "bytes": len(blob),
+            "sha256": pack_ci_assets.sha256_file(gec_dir / fname),
+        }
+    (gec_dir / "SHA256SUMS.json").write_text(
+        json.dumps({"version": "0.3.0", "files": sha_entries}),
+        encoding="utf-8",
+    )
+
+
 def test_stage_ci_assets_includes_ranker_models_and_onnx_dll(tmp_path: Path) -> None:
     """Verify stage_ci_assets bundles ranker-<id>.zip inside zero-compression ranker_models.zip."""
     assets_dir = tmp_path / "assets"
@@ -210,12 +232,10 @@ def test_stage_ci_assets_includes_ranker_models_and_onnx_dll(tmp_path: Path) -> 
         for _quant_arg, filename in pack_ci_assets.GGUF_QUANT_TARGETS:
             (ckpt_dir / filename).write_bytes(b"GGUF\x03\x00\x00\x00")
 
-    mlm_dir = ranker_dir / "distilbert-mlm-int8"
-    mlm_dir.mkdir(parents=True)
+    gec_dir = ranker_dir / "ettin-gec-int8"
+    _write_sample_ettin_bundle(gec_dir)
     (ranker_dir / "onnxruntime.dll").write_bytes(b"MZ" + b"\x00" * 128)
-    (mlm_dir / "model.onnx").write_bytes(b"\x08\x03" * 64)
-    (mlm_dir / "tokenizer.json").write_text('{"version":"1.0"}', encoding="utf-8")
-    (mlm_dir / "ignored.tmp").write_bytes(b"skip-me")
+    (gec_dir / "ignored.tmp").write_bytes(b"skip-me")
 
     rows = pack_ci_assets.stage_ci_assets(assets_dir, out_dir, quantize=False)
     names = [name for name, _digest, _size in rows]
@@ -224,47 +244,121 @@ def test_stage_ci_assets_includes_ranker_models_and_onnx_dll(tmp_path: Path) -> 
     assert pack_ci_assets.RANKER_MODELS_CHUNK_ZIP in names
 
     with zipfile.ZipFile(out_dir / pack_ci_assets.RANKER_MODELS_CHUNK_ZIP) as outer:
-        assert outer.namelist() == ["ranker-distilbert-mlm-int8.zip"]
+        assert outer.namelist() == ["ranker-ettin-gec-int8.zip"]
         assert all(
             info.compress_type == zipfile.ZIP_STORED for info in outer.infolist()
         )
         import io
 
         with zipfile.ZipFile(
-            io.BytesIO(outer.read("ranker-distilbert-mlm-int8.zip"))
+            io.BytesIO(outer.read("ranker-ettin-gec-int8.zip"))
         ) as inner:
-            assert sorted(inner.namelist()) == ["model.onnx", "tokenizer.json"]
+            assert sorted(inner.namelist()) == [
+                "SHA256SUMS.json",
+                "calibration_lock.json",
+                "ettin_gec_int8.onnx",
+                "tag_vocab.json",
+                "tokenizer.json",
+            ]
+
+
+def test_pack_ranker_model_zip_rejects_tamper_truncation_and_traversal(
+    tmp_path: Path,
+) -> None:
+    """Verify SHA256SUMS.json catches byte flips, truncation, missing entries, and traversal."""
+    gec_dir = tmp_path / "ettin-gec-int8"
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    _write_sample_ettin_bundle(gec_dir)
+
+    # Same-length byte flip must fail SHA-256 verification before packing.
+    (gec_dir / "tag_vocab.json").write_text(
+        '{"$KEEP":9,"$DELETE":1,"$SPELL":2}', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        pack_ci_assets.pack_ranker_model_zip(gec_dir, out_dir / "bad.zip")
+
+    # Truncating a file must fail byte-size verification before packing.
+    (gec_dir / "tag_vocab.json").write_text('{"$KEEP":0}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Size mismatch"):
+        pack_ci_assets.pack_ranker_model_zip(gec_dir, out_dir / "bad_size.zip")
+
+    # Manifest omitting required ONNX entry must fail.
+    (gec_dir / "SHA256SUMS.json").write_text(
+        json.dumps(
+            {
+                "version": "0.3.0",
+                "files": {"tag_vocab.json": {"bytes": 11, "sha256": "a" * 64}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="omits required files"):
+        pack_ci_assets.pack_ranker_model_zip(gec_dir, out_dir / "bad_manifest.zip")
+
+    # Manifest containing a traversal key alongside required entries must fail.
+    _write_sample_ettin_bundle(gec_dir)
+    manifest = json.loads((gec_dir / "SHA256SUMS.json").read_text(encoding="utf-8"))
+    manifest["files"]["../evil.onnx"] = {"bytes": 1, "sha256": "a" * 64}
+    (gec_dir / "SHA256SUMS.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsafe path"):
+        pack_ci_assets.pack_ranker_model_zip(gec_dir, out_dir / "bad_traversal.zip")
 
 
 def test_fetch_ranker_assets_syncs_models(tmp_path: Path) -> None:
-    """Verify local ranker model clone layouts sync cleanly into assets/ranker_models/."""
+    """Verify staged Ettin GEC release_v*.zip syncs cleanly and prunes legacy DistilBERT."""
     fetch_mod = _load_script(
         "scripts/app_scripts/fetch_ranker_assets.py", "wg_fetch_ranker_assets"
     )
     ranker_dir = tmp_path / "assets" / "ranker_models"
+    legacy_dir = ranker_dir / "distilbert-mlm-int8"
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "model.onnx").write_bytes(b"legacy")
 
-    repos_root = tmp_path / "github_clones"
-    mlm_onnx = repos_root / "distilbert-base-uncased" / "onnx"
-    mlm_onnx.mkdir(parents=True)
-    (mlm_onnx / "model_quantized.onnx").write_bytes(b"\x08" * 128)
-    (repos_root / "distilbert-base-uncased" / "tokenizer.json").write_text(
-        "{}", encoding="utf-8"
+    stage_root = tmp_path / "assets" / ".ettin_gec"
+    stage_root.mkdir(parents=True)
+    bundle_files: dict[str, bytes] = {
+        "ettin_gec_int8.onnx": b"\x08" * 128,
+        "tokenizer.json": b'{"version":"1.0"}',
+        "tag_vocab.json": b'{"$KEEP":0,"$DELETE":1,"$SPELL":2}',
+        "calibration_lock.json": b'{"calibration_temp":2.0023}',
+    }
+    import hashlib
+
+    sha_entries = {
+        fname: {"bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest()}
+        for fname, blob in bundle_files.items()
+    }
+    sums_bytes = json.dumps({"version": "0.3.0", "files": sha_entries}).encode("utf-8")
+
+    zip_path = stage_root / "release_v0.3.0.zip"
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fname, blob in bundle_files.items():
+            zf.writestr(fname, blob)
+        zf.writestr("SHA256SUMS.json", sums_bytes)
+
+    zip_digest = pack_ci_assets.sha256_file(zip_path)
+    (stage_root / "release_v0.3.0.zip.sha256").write_text(
+        f"{zip_digest}  release_v0.3.0.zip\n", encoding="utf-8"
     )
 
-    sd_onnx = repos_root / "safedecide-140m" / "onnx"
-    sd_onnx.mkdir(parents=True)
-    (sd_onnx / "model_quantized.onnx").write_bytes(b"\x08" * 128)
-    (repos_root / "safedecide-140m" / "tokenizer.json").write_text(
-        "{}", encoding="utf-8"
-    )
-
-    synced = fetch_mod.sync_ranker_models(repos_root, ranker_dir)
-    assert synced == ["distilbert-mlm-int8"]
-    assert sorted(p.name for p in (ranker_dir / "distilbert-mlm-int8").iterdir()) == [
-        "model.onnx",
+    synced = fetch_mod.sync_ranker_models(stage_root, ranker_dir)
+    assert synced == ["ettin-gec-int8"]
+    assert sorted(p.name for p in (ranker_dir / "ettin-gec-int8").iterdir()) == [
+        "SHA256SUMS.json",
+        "calibration_lock.json",
+        "ettin_gec_int8.onnx",
+        "tag_vocab.json",
         "tokenizer.json",
     ]
-    assert not (ranker_dir / "safedecide-140m").exists()
+    assert not legacy_dir.exists()
+
+    # Corrupt sidecar checksum must fail loudly.
+    (stage_root / "release_v0.3.0.zip.sha256").write_text(
+        "0" * 64 + "  release_v0.3.0.zip\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        fetch_mod.sync_ranker_models(stage_root, ranker_dir)
 
 
 def test_normalize_sprites_paired_affine_bimodal_invariance() -> None:
