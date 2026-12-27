@@ -22,7 +22,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, BufReader, BufWriter};
+use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -585,7 +585,7 @@ fn run_worker() -> Result<(), WorkerError> {
 
 fn stdin_reader_loop(tx: &mpsc::Sender<Result<Option<GecWorkerRequest>, String>>) {
     let stdin = io::stdin();
-    let mut reader = BufReader::new(stdin.lock());
+    let mut reader = stdin.lock();
     loop {
         match read_frame::<_, GecWorkerRequest>(&mut reader) {
             Ok(Some(req)) => {
