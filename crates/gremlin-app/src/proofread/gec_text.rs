@@ -616,11 +616,7 @@ fn inflect_word(
     }
     let candidates = regular_inflection_candidates(&lower, pos_tag);
     if let Some(known) = is_known_word {
-        for cand in &candidates {
-            if known(cand) {
-                return Some(cand.clone());
-            }
-        }
+        return candidates.into_iter().find(|cand| known(cand));
     }
     candidates.into_iter().next()
 }
@@ -758,6 +754,9 @@ fn regular_inflection_candidates(lower: &str, pos_tag: &str) -> Vec<String> {
 }
 
 fn inflect_plural_or_vbz(lower: &str) -> Vec<String> {
+    if lower.ends_with("ies") {
+        return Vec::new();
+    }
     let mut cands = Vec::new();
     if ends_with_consonant_y(lower) {
         cands.push(format!("{}ies", &lower[..lower.len() - 1]));
@@ -964,5 +963,16 @@ mod tests {
         assert!((char_edit_ratio("hello world", "hello world") - 0.0).abs() < 1e-6);
         assert!(char_edit_ratio("She go to school.", "She went to school.") <= 0.25);
         assert!(char_edit_ratio("short text", "completely different sentence") > 0.25);
+    }
+
+    #[test]
+    fn decode_inflect_rejects_already_plural_and_unknown_candidates() {
+        let known_fn = |w: &str| matches!(w, "diseases" | "families");
+        assert!(decode_gec_tag("families", "$INFLECT_NNS", 0, None, Some(&known_fn)).is_none());
+        assert!(decode_gec_tag("families", "$INFLECT_NNS", 0, None, None).is_none());
+        assert!(decode_gec_tag("box", "$INFLECT_NNS", 0, None, Some(&known_fn)).is_none());
+        let ok = decode_gec_tag("disease", "$INFLECT_NNS", 0, None, Some(&known_fn))
+            .expect("known plural");
+        assert_eq!(ok.replacement, "diseases");
     }
 }

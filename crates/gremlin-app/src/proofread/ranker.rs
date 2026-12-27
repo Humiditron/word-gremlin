@@ -400,10 +400,6 @@ fn process_prose_block(
         tracing::warn!(block_id, error_code = %err_code, "Ettin GEC returned error; passthrough");
         return 0;
     }
-    if resp.edits.is_empty() {
-        return 0;
-    }
-
     let mut staged = stage_block_edits(
         slice,
         &anchored_words,
@@ -418,7 +414,48 @@ fn process_prose_block(
             }
         }
     }
+    suppress_uncorroborated_tier1_grammar(block_id, block.start_byte, &staged, issues);
+    if staged.is_empty() {
+        return 0;
+    }
     merge_staged_edits(block_id, block.start_byte, staged, issues)
+}
+
+/// Drops low-confidence Tier 1 heuristic grammar/style lints in `block_id` when
+/// Ettin-68M GEC succeeded on the block and voted `$KEEP` across their span.
+/// Preserves deterministic spelling/typo/boundary, punctuation, capitalization,
+/// fast-resolved hits, and any lint corroborated by Ettin-68M GEC.
+fn suppress_uncorroborated_tier1_grammar(
+    block_id: usize,
+    block_start: usize,
+    staged: &[StagedEdit],
+    issues: &mut Vec<ProofreadIssue>,
+) {
+    issues.retain(|iss| {
+        if iss.block_id != block_id || iss.origin != IssueOrigin::Tier1 || iss.fast_resolved {
+            return true;
+        }
+        let is_heuristic_grammar_or_style = matches!(
+            iss.category.as_str(),
+            "grammar"
+                | "style"
+                | "wordchoice"
+                | "redundancy"
+                | "enhancement"
+                | "readability"
+                | "miscellaneous"
+                | "usage"
+                | "agreement"
+        );
+        if !is_heuristic_grammar_or_style {
+            return true;
+        }
+        staged.iter().any(|edit| {
+            let abs_start = block_start + edit.local_start;
+            let abs_end = block_start + edit.local_end;
+            iss.start_byte < abs_end && iss.end_byte > abs_start
+        })
+    });
 }
 
 fn stage_block_edits(
@@ -581,9 +618,18 @@ fn passes_auto_edit_ratio(slice: &str, edits: &[StagedEdit]) -> bool {
 }
 
 fn expand_delete_span(slice: &str, start: usize, end: usize) -> (usize, usize) {
-    if slice.as_bytes().get(end) == Some(&b' ') {
+    let bytes = slice.as_bytes();
+    let left_is_boundary = start == 0 || bytes.get(start - 1) == Some(&b' ');
+    let right_is_space = bytes.get(end) == Some(&b' ');
+    let right_is_punct_or_end = end == slice.len()
+        || matches!(
+            bytes.get(end),
+            Some(b'.' | b',' | b';' | b':' | b'?' | b'!' | b')' | b']')
+        );
+
+    if left_is_boundary && right_is_space {
         (start, end + 1)
-    } else if start > 0 && slice.as_bytes().get(start - 1) == Some(&b' ') {
+    } else if start > 0 && bytes.get(start - 1) == Some(&b' ') && right_is_punct_or_end {
         (start - 1, end)
     } else {
         (start, end)
@@ -744,5 +790,60 @@ mod tests {
             apply_smart_ranking(text, &mut report, &backend, &ctx, |_| {}).expect("cancelled");
         assert_eq!(applied, 0);
         assert_eq!(report.issues.len(), 0);
+    }
+
+    #[test]
+    fn expand_delete_span_preserves_word_separation_on_split_contraction() {
+        let s = "Huntington 's disease";
+        // Deleting "'" (11..12) and "s" (12..13) must not eat both flanking spaces.
+        assert_eq!(expand_delete_span(s, 11, 12), (11, 12));
+        assert_eq!(expand_delete_span(s, 12, 13), (12, 13));
+        // Deleting a standalone word eats exactly one flanking space.
+        let s2 = "in the box";
+        assert_eq!(expand_delete_span(s2, 3, 6), (3, 7));
+        // Deleting a word before punctuation eats the leading space.
+        let s3 = "diagnosed out.";
+        assert_eq!(expand_delete_span(s3, 10, 13), (9, 13));
+    }
+
+    #[test]
+    fn suppress_uncorroborated_tier1_grammar_keeps_spelling_and_corroborated_hits() {
+        let mut issues = vec![
+            ProofreadIssue {
+                id: 0,
+                block_id: 0,
+                start_byte: 0,
+                end_byte: 4,
+                original: "wierd".to_string(),
+                suggestion: "weird".to_string(),
+                alternatives: vec!["weird".to_string()],
+                category: "spelling".to_string(),
+                message: "typo".to_string(),
+                origin: IssueOrigin::Tier1,
+                rank_note: None,
+                fast_resolved: false,
+                auth_tier: AuthorizationTier::Suggest,
+                candidate_features: Vec::new(),
+            },
+            ProofreadIssue {
+                id: 1,
+                block_id: 0,
+                start_byte: 10,
+                end_byte: 14,
+                original: "that".to_string(),
+                suggestion: "which".to_string(),
+                alternatives: vec!["which".to_string()],
+                category: "style".to_string(),
+                message: "style nit".to_string(),
+                origin: IssueOrigin::Tier1,
+                rank_note: None,
+                fast_resolved: false,
+                auth_tier: AuthorizationTier::Suggest,
+                candidate_features: Vec::new(),
+            },
+        ];
+        suppress_uncorroborated_tier1_grammar(0, 0, &[], &mut issues);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].category, "spelling");
     }
 }

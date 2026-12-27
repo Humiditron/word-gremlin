@@ -5,6 +5,7 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 ## Quick Navigation
 
 * [Capabilities](#capabilities)
+* [Proofread Benchmarks (CoNLL-2014)](#proofread-benchmarks-conll-2014)
 * [Privacy & Data Handling](#privacy--data-handling)
 * [Prerequisites & First-Time Setup](#prerequisites--first-time-setup)
 * [Running & Packaging](#running--packaging)
@@ -43,6 +44,17 @@ Word Gremlin runs **local-first** with zero telemetry (see [docs/ARCHITECTURE.md
    - Skins are distributed as single-file, memory-mapped `.wgs` v1 archives (`assets/skins/*.wgs`) served over the `wgs://` custom protocol with strict header, alignment, and CRC-32 validation.
    - Optional **MET Norway** weather pill displays monochrome SVG icons, an attached top-expanding 3-day forecast hood, and automatic startup + 15-minute background refresh.
    - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 20`) and customizable in **Settings → Theme & Colors**.
+
+## Proofread Benchmarks (CoNLL-2014)
+
+Zero-shot evaluation on the official **CoNLL-2014** test set (`official-2014.combined.m2`, `1,312` L2 essays, scored with NUS `m2scorer`, CPU-only `onnxruntime.dll` `1.32.0`, `0 MiB` GPU VRAM, `0 B` idle RAM). `ettin-gec-int8` is a `96.39 MB` Selective-INT8 `Ettin-68M` GECToR model trained strictly on Track A commercial corpora (`C4_200M` + `FineWeb-EDU`, never trained on NUCLE/W&I/FCE) and calibrated for high-precision desktop prose rather than aggressive essay rewrites:
+
+| Engine | Precision | Recall | `F0.5` | Edits / Lines | P50 Latency | P95 Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Control: [`past/spellcheck`](https://github.com/past/spellcheck) *(Norvig Bayes, 29k vocab)* | `0.2053` | `0.0523` | `0.1295` | `573` / `414` | `0.01 ms` | `36.67 ms` |
+| Word Gremlin Pass 1 *(`lexicon.fst` + `harper-core`, zero ONNX)* | `0.4233` | `0.0845` | `0.2348` | `415` / `313` | `6.10 ms` | `21.37 ms` |
+| `ettin-gec-int8` Only *(1-pass `wg-gec-worker.exe`, CPU)* | **`0.7006`** | `0.1032` | `0.3247` | `302` / `276` | `15.36 ms` | `27.81 ms` |
+| **Word Gremlin Combined** *(Pass 1 + Ettin Arbitration)* | `0.5852` | **`0.1322`** | **`0.3472`** | `485` / `377` | `~21.5 ms` | `~49.2 ms` |
 
 ## Privacy & Data Handling
 

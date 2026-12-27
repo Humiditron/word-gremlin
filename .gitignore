@@ -5,6 +5,7 @@
 /target/
 /node_modules/
 /.word-gremlin/
+/ettin_bench/
 
 # Environment Files
 /__pycache__/
