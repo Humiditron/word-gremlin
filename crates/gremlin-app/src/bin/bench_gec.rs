@@ -232,7 +232,8 @@ fn eval_single_line(
     };
 
     let t0 = Instant::now();
-    let _ = apply_smart_ranking(line, &mut report, backend, ctx, |_| {});
+    apply_smart_ranking(line, &mut report, backend, ctx, |_| {})
+        .map_err(|err| format!("apply_smart_ranking failed: {err}"))?;
     state
         .stats
         .latencies_ms
@@ -255,32 +256,30 @@ fn eval_single_line(
     let no_overrides: HashMap<usize, BlockOverride> = HashMap::new();
     let tp1 = Instant::now();
     let mut p1_report = run_pass1(line, eng, GraderConfig::default(), &no_overrides)
-        .unwrap_or_else(|_| ProofreadReport {
-            blocks: Vec::new(),
-            issues: Vec::new(),
-            elapsed_ms: 0,
-            prose_word_count: 0,
-            skipped_block_count: 0,
-            confusable_probes_truncated: false,
-        });
+        .map_err(|err| format!("run_pass1 failed: {err}"))?;
     state
         .stats
         .pass1_latencies_ms
         .push(tp1.elapsed().as_secs_f64() * 1_000.0);
 
     let (p1_text, n_p1) = apply_issues_to_line(line, &p1_report.issues, false);
-    state.stats.pass1_edits += n_p1;
-    state.stats.pass1_lines += usize::from(n_p1 > 0);
+    stats_add_pass1(&mut state.stats, n_p1);
     write_opt_line(&mut state.writers.pass1, &p1_text)?;
 
     if state.writers.combined.is_some() {
-        let _ = apply_smart_ranking(line, &mut p1_report, backend, ctx, |_| {});
+        apply_smart_ranking(line, &mut p1_report, backend, ctx, |_| {})
+            .map_err(|err| format!("combined apply_smart_ranking failed: {err}"))?;
         let (comb_text, n_comb) = apply_issues_to_line(line, &p1_report.issues, false);
         state.stats.combined_edits += n_comb;
         state.stats.combined_lines += usize::from(n_comb > 0);
         write_opt_line(&mut state.writers.combined, &comb_text)?;
     }
     Ok(())
+}
+
+fn stats_add_pass1(stats: &mut EvalStats, n_p1: usize) {
+    stats.pass1_edits += n_p1;
+    stats.pass1_lines += usize::from(n_p1 > 0);
 }
 
 fn print_eval_summary(line_count: usize, total_secs: f64, stats: &mut EvalStats) {
