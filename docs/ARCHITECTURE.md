@@ -33,7 +33,7 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
   * `phonetic.rs`: Double-Metaphone encoder and staggered ANSI QWERTY-weighted OSA edit distance (`qwerty_osa_distance`).
   * `lexical.rs`: Persistent `Mutex<Connection>` SQLite handle (`dict.db`, auto-inflated from `dict.db.zst`) + memory-mapped `fst` (`lexicon.fst` and Double-Metaphone `phonetic.fst`) + `harper-core` powering Stage 1 candidate generation.
   * `lib.rs`: Thin library root re-exporting `config`, `lexical`, `part_file`, `phonetic`, and `proofread` so integration tests (`crates/gremlin-app/tests/proofread_eval.rs`) exercise the public offline proofread engine independently of `main.rs`.
-  * `proofread/*`: Document proofing engine (`mod.rs`, `segmenter.rs`, `gate.rs`, `ranker.rs`, `ranker_installer.rs`, `pass2.rs`, `wgb.rs`) providing format-agnostic prose-vs-code grading, the 4-stage spellchecking pipeline (Stage 2 Early-Exit Margin Gate, opt-in Stage 3 glossed ONNX ranking with 'Keep Original', Stage 4 log-space score fusion & 3-tier `AutoCorrect`/`Suggest`/`Retain` authorization with `0 B` retained when disabled), paragraph-gated Tier 2 LLM chunking, and session-scoped `.wgb` atomic backup staging & crash recovery.
+  * `proofread/*`: Document proofing engine (`mod.rs`, `segmenter.rs`, `gate.rs`, `gec_text.rs`, `gec_worker.rs`, `ranker.rs`, `ranker_installer.rs`, `pass2.rs`, `wgb.rs`) providing format-agnostic prose-vs-code grading, Stage 1 normalization & `<PROTECTED>` span masking, Stage 2 Early-Exit Margin Gate, opt-in Stage 3 out-of-process Ettin-68M `GECToR` sidecar (`wg-gec-worker`, `0 B` retained when off or idle), Stage 4 calibrated `AutoCorrect`/`Suggest` routing with `R_edit <= 0.25`, paragraph-gated Tier 2 LLM chunking, and session-scoped `.wgb` atomic backup staging & crash recovery.
   * `clipboard.rs`: Clipboard listener with noise/code filter, auto-escalation to the Proofread Review Dialog (`> 100 words`), unconditional Win32 foreground focus restoration on Accept, and optional `Ctrl+V` auto-paste.
   * `skins.rs` + `wgs.rs`: Hot-reloadable `.wgs` v1 skin archive loader (`assets/skins/*.wgs` in dev, `skins/*.wgs` in portable builds) over `wgs://` serving zstd-compressed PNG frames, `theme.css`, `manifest.json`, and 64-byte-aligned raw safetensors voice buffers via `memmap2`.
   * `sidecar/*`: Modular LLM & MCP supervisor (`mod.rs`, `process.rs`, `installer.rs`, `mcp.rs`, `chat.rs`) with persistent `McpSessionPool`, 5-turn multi-tool chat loop, dynamic system-prompt tool & prosody injection, and cross-platform `llama.cpp` installer.
@@ -92,6 +92,7 @@ word-gremlin/
 │   │       ├── wgs.rs
 │   │       ├── win32_ffi.rs
 │   │       ├── bin/
+│   │       │   ├── bench_gec.rs
 │   │       │   └── build_lexicon_fst.rs
 │   │       ├── commands/
 │   │       ├── proofread/
@@ -100,7 +101,8 @@ word-gremlin/
 │   │       └── pocket_tts/
 │   ├── gremlin-mcp-tools/
 │   ├── gremlin-protocol/
-│   └── gremlin-radio-mcp/
+│   ├── gremlin-radio-mcp/
+│   └── wg-gec-worker/
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── CONFIGURATION.md
@@ -113,6 +115,9 @@ word-gremlin/
 │   │   └── 0001-strict-workspace-clippy-baseline.md
 │   └── specs/
 │       ├── SPEC-REPO-001.md
+│       ├── SPEC-WG-GEC-001.md
+│       ├── SPEC-WG-GEC-IMPL-001.md
+│       ├── SPEC-WG-LINUX-001.md
 │       ├── SPEC-WG-PROOF-001.md
 │       └── SPEC-WORK-001.md
 ├── scripts/

@@ -335,7 +335,7 @@
         </tr>
         <tr>
           <td>Effective Date</td>
-          <td><code>2026-12-26</code></td>
+          <td><code>2026-12-27</code></td>
         </tr>
         <tr>
           <td>Text Companion</td>
@@ -365,7 +365,7 @@
         </div>
         <div class="card">
           <h3>2. On-Demand Workbench &amp; AI</h3>
-          <p><code>Ctrl+Shift+Space</code> (Chat) or <code>Ctrl+Shift+P</code> (Proofread Studio) opens the unified Workbench, waking local <code>llama-server</code> (<code>:8088</code>, <code>300s</code> TTL) or OpenRouter / Agnes / Gemini plus stdio MCP tools and opt-in Stage 3 ONNX ranking.</p>
+          <p><code>Ctrl+Shift+Space</code> (Chat) or <code>Ctrl+Shift+P</code> (Proofread Studio) opens the unified Workbench, waking local <code>llama-server</code> (<code>:8088</code>, <code>300s</code> TTL) or OpenRouter / Agnes / Gemini plus stdio MCP tools and an opt-in Stage 3 <strong>Ettin-68M GEC</strong> sidecar (<code>wg-gec-worker.exe</code>, <code>0 B</code> retained when off or idle).</p>
         </div>
         <div class="card">
           <h3>3. Two-Window Pixel-Art Shell</h3>
@@ -397,7 +397,7 @@
           <tr>
             <td>Rust (<code>rustup</code>)</td>
             <td><code>1.92+</code> (Edition 2024: <code>rustc</code>, <code>cargo</code>, <code>rustfmt</code>, <code>clippy</code>)</td>
-            <td>Compiles the four Rust workspace crates (<code>gremlin-app</code>, <code>gremlin-mcp-tools</code>, <code>gremlin-radio-mcp</code>, <code>gremlin-protocol</code>).</td>
+            <td>Compiles the five Rust workspace crates (<code>gremlin-app</code>, <code>gremlin-mcp-tools</code>, <code>gremlin-radio-mcp</code>, <code>gremlin-protocol</code>, <code>wg-gec-worker</code>).</td>
           </tr>
           <tr>
             <td>Node.js</td>
@@ -478,7 +478,7 @@ cargo build --workspace</code></pre>
           <text x="847" y="85" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">or Proofread &gt;100w</text>
 
           <!-- Row 2: Lazy AI + Workbench + MCP Path -->
-          <text x="18" y="150" fill="#38bdf8" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">ON-DEMAND WORKBENCH, AI, OPT-IN ONNX &amp; NEURAL VOICE (LAZY-LOADED)</text>
+          <text x="18" y="150" fill="#38bdf8" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">ON-DEMAND WORKBENCH, AI, OPT-IN GEC SIDECAR &amp; NEURAL VOICE (LAZY-LOADED)</text>
 
           <rect x="18" y="166" width="208" height="82" rx="8" fill="#122b3a" stroke="#38bdf8" stroke-width="1.5" />
           <text x="122" y="194" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Ctrl+Shift+Space / P</text>
@@ -488,9 +488,9 @@ cargo build --workspace</code></pre>
           <line x1="226" y1="207" x2="262" y2="207" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)" />
 
           <rect x="266" y="166" width="232" height="82" rx="8" fill="#1c252e" stroke="#38bdf8" stroke-width="1.5" />
-          <text x="382" y="193" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Tier 3: LLM + Opt-In ONNX</text>
+          <text x="382" y="193" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Tier 3: LLM + Ettin-68M GEC</text>
           <text x="382" y="213" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">llama-server (:8088, 300s TTL)</text>
-          <text x="382" y="232" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">API Providers · ettin-gec-int8</text>
+          <text x="382" y="232" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">API · wg-gec-worker (0 B idle)</text>
 
           <line x1="498" y1="207" x2="534" y2="207" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)" />
 
@@ -506,7 +506,7 @@ cargo build --workspace</code></pre>
           <text x="845" y="213" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">In-Process CPU GGUF</text>
           <text x="845" y="232" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Web Audio Stream</text>
         </svg>
-        <div class="figure-caption">Figure 1 — Passive clipboard checking stays strictly offline in Tiers 1–2; Workbench AI, opt-in ONNX ranking, MCP tools, and Pocket TTS wake only on demand.</div>
+        <div class="figure-caption">Figure 1 — Passive clipboard checking stays strictly offline in Tiers 1–2; Workbench AI, opt-in Ettin-68M GEC sidecar, MCP tools, and Pocket TTS wake only on demand.</div>
       </div>
 
       <table>
@@ -535,7 +535,11 @@ cargo build --workspace</code></pre>
           </tr>
           <tr>
             <td><code>crates/gremlin-protocol/</code></td>
-            <td>Shared Rust types for radio state snapshots and encrypted credential files (<code>player.hash</code>, <code>api_keys.hash</code>).</td>
+            <td>Shared Rust types for <code>wg-gec-worker</code> IPC framing, <code>SHA256SUMS.json</code> bundle checksum verification, radio state snapshots, and encrypted credential files (<code>player.hash</code>, <code>api_keys.hash</code>).</td>
+          </tr>
+          <tr>
+            <td><code>crates/wg-gec-worker/</code></td>
+            <td>Isolated out-of-process Stage 3 Ettin-68M GEC sidecar (<code>wg-gec-worker.exe</code>): verifies <code>SHA256SUMS.json</code>, runs INT8 ONNX Runtime + tokenizers over newline-delimited JSON stdio, and auto-exits when idle (<code>0 B</code> retained).</td>
           </tr>
           <tr>
             <td><code>assets/</code></td>
@@ -575,13 +579,13 @@ cargo build --workspace</code></pre>
             <li><strong>Auto-Hide Diff Bubble</strong> <em>(checkable)</em> — Toggles automatic hiding of the Diff Bubble (<code>8s</code> default or your last configured timeout).</li>
             <li><strong>Unload LLM Sidecar</strong> — Immediately stops <code>llama-server</code> to reclaim GPU/RAM while keeping spellcheck active.</li>
             <li><strong>About v1.0.0</strong> — Jumps straight to the in-app <strong>About</strong> overlay with version info, acknowledgments, and attribution links.</li>
-            <li><strong>Quit Word Gremlin</strong> — Cleanly terminates the app, <code>llama-server</code>, and the radio daemon (backed by a Windows Job Object and <code>JoinSet</code> async task abort so no orphan processes survive).</li>
+            <li><strong>Quit Word Gremlin</strong> — Cleanly stops the app, <code>llama-server</code>, <code>wg-gec-worker</code>, and the radio daemon (backed by a Windows Job Object and <code>JoinSet</code> async task abort so no orphan processes survive).</li>
           </ul>
         </li>
       </ul>
 
       <h3>4.2 Two-Window Tauri v2 Shell &amp; IPC Hardening</h3>
-      <p>Word Gremlin uses two focused Tauri webviews coordinated by <code>ui/workbench/workbench_shell.ts</code> and <code>ui/windowing/</code>. Every frontend <code>invoke()</code> call is validated against Rust's <code>generate_handler![]</code> list by <code>npm run check:ipc</code> (<code>84</code> frontend targets verified 1-to-1 against <code>84</code> Rust registered commands), all UI icons render as inline <strong>Font Awesome Free 7.x</strong> SVGs (<code>ui/icons.ts</code>, CC BY 4.0) alongside the custom shuffling-boxes loading spinner, and <code>tauri.conf.json</code> enforces <code>withGlobalTauri: false</code> with an explicit Content Security Policy.</p>
+      <p>Word Gremlin uses two focused Tauri webviews coordinated by <code>ui/workbench/workbench_shell.ts</code> and <code>ui/windowing/</code>. Every frontend <code>invoke()</code> call is validated against Rust's <code>generate_handler![]</code> list by <code>npm run check:ipc</code> (<code>85</code> frontend targets verified 1-to-1 against <code>85</code> Rust registered commands), all UI icons render as inline <strong>Font Awesome Free 7.x</strong> SVGs (<code>ui/icons.ts</code>, CC BY 4.0) alongside the custom shuffling-boxes loading spinner, and <code>tauri.conf.json</code> enforces <code>withGlobalTauri: false</code> with an explicit Content Security Policy.</p>
 
       <div class="figure">
         <svg class="diagram" viewBox="0 0 940 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two-Window Tauri v2 Shell and IPC Topology">
@@ -606,12 +610,12 @@ cargo build --workspace</code></pre>
           <!-- IPC Connectors -->
           <line x1="283" y1="83" x2="368" y2="118" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-ipc)" />
           <line x1="283" y1="179" x2="368" y2="148" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-ipc)" />
-          <text x="326" y="106" text-anchor="middle" fill="#fbbf24" font-family="Consolas, monospace" font-size="12">84 IPC</text>
+          <text x="326" y="106" text-anchor="middle" fill="#fbbf24" font-family="Consolas, monospace" font-size="12">85 IPC</text>
 
           <!-- Center: Rust Daemon -->
           <rect x="372" y="38" width="248" height="192" rx="10" fill="#1c252e" stroke="#34d399" stroke-width="2" />
           <text x="496" y="65" text-anchor="middle" fill="#34d399" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">gremlin-app (Rust)</text>
-          <text x="496" y="88" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">commands/* (84 Handlers)</text>
+          <text x="496" y="88" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">commands/* (85 Handlers)</text>
           <text x="496" y="109" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">lexical + phonetic + proofread/*</text>
           <text x="496" y="130" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">skins (wgs://) + tts + part_file</text>
           <text x="496" y="151" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="12">sidecar/* + clipboard + badges</text>
@@ -628,14 +632,14 @@ cargo build --workspace</code></pre>
           <text x="801" y="81" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Dict, Notes, Web, MET Weather</text>
 
           <rect x="680" y="108" width="242" height="58" rx="8" fill="#1c252e" stroke="#a78bfa" stroke-width="1.5" />
-          <text x="801" y="132" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">gremlin-radio-mcp</text>
-          <text x="801" y="151" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Pandora Daemon + player.hash</text>
+          <text x="801" y="132" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">radio-mcp &amp; wg-gec-worker</text>
+          <text x="801" y="151" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">Pandora + Ettin-68M GEC Sidecar</text>
 
           <rect x="680" y="178" width="242" height="58" rx="8" fill="#1c252e" stroke="#fbbf24" stroke-width="1.5" />
           <text x="801" y="202" text-anchor="middle" fill="#e6edf3" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">.word-gremlin/ State</text>
           <text x="801" y="221" text-anchor="middle" fill="#9fb0c0" font-family="Segoe UI, sans-serif" font-size="12">config, logs, models, .wgb</text>
         </svg>
-        <div class="figure-caption">Figure 2 — Two isolated Tauri v2 webviews communicate over 84 verified 1-to-1 IPC calls with the Rust daemon (84 handlers) and its managed child processes.</div>
+        <div class="figure-caption">Figure 2 — Two isolated Tauri v2 webviews communicate over 85 verified 1-to-1 IPC calls with the Rust daemon (85 handlers) and its managed child processes.</div>
       </div>
 
       <h3>4.3 <code>.wgs</code> v1 Skins, On-Demand Pocket TTS &amp; Chunked <code>assets-v1</code></h3>
@@ -727,7 +731,7 @@ cargo build --workspace</code></pre>
             <td><code>proofread.smart_ranking.enabled</code></td>
             <td><code>false</code></td>
             <td><code>true</code> / <code>false</code> (<code>model_id: "ettin-gec-int8"</code>)</td>
-            <td>Opt-in Stage 3 glossed ONNX context ranking (<code>automate_threshold: 0.70</code>; retains <code>0 B</code> RAM when <code>false</code>).</td>
+            <td>Opt-in Stage 3 Ettin-68M GEC sidecar (<code>automate_threshold: 0.85</code>; retains <code>0 B</code> RAM when <code>false</code> or idle).</td>
           </tr>
           <tr>
             <td><code>clipboard_watch</code></td>
@@ -829,7 +833,7 @@ cargo build --workspace</code></pre>
 
 # Preview an automated dev -&gt; main -&gt; tag release cut (no git mutations)
 .\scripts\app_scripts\cut_release.ps1 -Target patch -DryRun</code></pre>
-          <p><em>Tip:</em> Add <code>-SyncRankerModels</code> to <code>upload_ci_assets.ps1</code> when refreshing optional Stage 3 ONNX ranker models.</p>
+          <p><em>Tip:</em> Add <code>-SyncRankerModels</code> to <code>upload_ci_assets.ps1</code> when refreshing the optional Stage 3 Ettin-68M GEC model bundle (<code>ettin-gec-int8</code>).</p>
         </li>
         <li>
           <strong>Inspect Runtime Logs or Run Full Pre-PR Verification Gates:</strong>
@@ -868,7 +872,7 @@ Get-Content .word-gremlin/logs/word-gremlin.log -Tail 40</code></pre>
           </tr>
           <tr>
             <td>Stage 3 Smart Ranking is inactive</td>
-            <td><code>proofread.smart_ranking.enabled</code> defaults to <code>false</code> (<code>0 B</code> retained)</td>
+            <td><code>proofread.smart_ranking.enabled</code> defaults to <code>false</code> (<code>0 B</code> retained when off or idle)</td>
             <td>Open <strong>Settings → Proofread</strong>, enable Smart Ranking, and download <code>ettin-gec-int8</code> on demand.</td>
           </tr>
           <tr>
@@ -916,7 +920,7 @@ Get-Content .word-gremlin/logs/word-gremlin.log -Tail 40</code></pre>
     </section>
 
     <footer>
-      Word Gremlin v1.0.0 · Format <code>REM-SPEC-001</code> · Effective 2026-12-25 · Zero-JS self-contained companion (printable via browser print / PDF).
+      Word Gremlin v1.0.0 · Format <code>REM-SPEC-001</code> · Effective 2026-12-27 · Zero-JS self-contained companion (printable via browser print / PDF).
     </footer>
   </div>
 </body>

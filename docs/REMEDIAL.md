@@ -4,7 +4,7 @@
 | :--- | :--- |
 | Document Format | `REM-SPEC-001` |
 | Project & Version | `word-gremlin` v`1.0.0` |
-| Effective Date | `2026-12-26` |
+| Effective Date | `2026-12-27` |
 | Visual Companion | [REMEDIAL.html](REMEDIAL.html) |
 
 Never touched Rust, Tauri, or a multi-language desktop build before? This workbook explains how Word Gremlin works in plain English, walks through one-time Windows setup, documents everyday hotkeys and tray controls, lists verified operator defaults, and gives copy-paste fixes for common snags.
@@ -21,7 +21,7 @@ Never touched Rust, Tauri, or a multi-language desktop build before? This workbo
 Think of Word Gremlin as a **three-stage editorial assistant glued together by Tauri v2**:
 
 1. **The Fast-Path Inspector (Rust — `< 15 ms`, Zero AI by Default):** Whenever you copy text (`Ctrl+C`), the Rust backend skips code/URLs and runs a four-stage spellcheck and grammar pipeline locally using memory-mapped FST indexes (`lexicon.fst` + Double-Metaphone `phonetic.fst`), QWERTY-weighted OSA edit distance, a local SQLite Wiktionary database (`dict.db` with `entries.short_gloss`), `harper-core` offline grammar (`< 10 ms`), and a Stage 2 Early-Exit Margin Gate. Short clips pop up in the **Diff Bubble** next to your mascot; long copies (`> 100 words`) can auto-escalate into **Proofread Studio**.
-2. **The On-Demand Workbench, AI & MCP Bench (`Ctrl+Shift+Space` / `Ctrl+Shift+P`):** Opening **Chat** (`Ctrl+Shift+Space`) or **Proofread Studio** (`Ctrl+Shift+P`) inside the unified floating Workbench wakes up a local `llama.cpp` sidecar (`127.0.0.1:8088`, auto-unloaded after `300s` idle) or calls your chosen remote API (`openrouter`, `agnes`, or `gemini`), optionally invoking stdio **MCP** (Model Context Protocol) tools for dictionary lookups, local notes, weather, or Pandora radio, plus optional Stage 3 glossed ONNX context ranking (`0 B` retained when disabled).
+2. **The On-Demand Workbench, AI & MCP Bench (`Ctrl+Shift+Space` / `Ctrl+Shift+P`):** Opening **Chat** (`Ctrl+Shift+Space`) or **Proofread Studio** (`Ctrl+Shift+P`) inside the unified floating Workbench wakes up a local `llama.cpp` sidecar (`127.0.0.1:8088`, auto-unloaded after `300s` idle) or calls your chosen remote API (`openrouter`, `agnes`, or `gemini`), optionally invoking stdio **MCP** (Model Context Protocol) tools for dictionary lookups, local notes, weather, or Pandora radio, plus an opt-in Stage 3 **Ettin-68M GEC** sidecar (`wg-gec-worker.exe`, `0 B` retained when off or idle).
 3. **The Two-Window Floating Pixel-Art Shell (`ui/` — Vanilla TypeScript + HTML5 Canvas + Vite 8):** Renders the transparent mascot overlay (`index.html`) and the unified floating Workbench (`panels.html` hosting Diff Bubble, Chat, Proofread Studio, Bench, and Settings), while Python 3.14 and PowerShell scripts (`scripts/`) build dictionaries, compile `.wgs` skin packs, sync chunked `assets-v1` bundles, and package portable releases.
 
 **Single Most Important Invariant:** Word Gremlin is **local-first with zero telemetry**. Passive spellcheck, grammar checking, and Pocket TTS run 100% on your machine with `< 65 MB` idle RAM. Data leaves your host only when you explicitly configure a remote LLM provider, enable web MCP lookups (`allow_web: true`), set a weather location, stream Pandora radio, or download a model/backend.
@@ -35,7 +35,7 @@ Install these tools once on Windows (in this order), then **close and reopen Pow
 | Requirement | Version / Target | Why It Is Needed |
 | :--- | :--- | :--- |
 | Microsoft C++ Build Tools | Visual Studio Build Tools (**Desktop development with C++**) | Provides `link.exe` so Rust can link native Windows `.exe` binaries. |
-| Rust (`rustup`) | `1.92+` (Edition 2024: `rustc`, `cargo`, `rustfmt`, `clippy`) | Compiles the four Rust workspace crates (`gremlin-app`, `gremlin-mcp-tools`, `gremlin-radio-mcp`, `gremlin-protocol`). |
+| Rust (`rustup`) | `1.92+` (Edition 2024: `rustc`, `cargo`, `rustfmt`, `clippy`) | Compiles the five Rust workspace crates (`gremlin-app`, `gremlin-mcp-tools`, `gremlin-radio-mcp`, `gremlin-protocol`, `wg-gec-worker`). |
 | Node.js | `24 LTS` (`node`, `npm`) | Runs Vite 8 frontend builds, TypeScript/Biome/Oxlint/ESLint checks, and native `node --test`. |
 | Python | `3.14+` (`python`) | Runs dictionary builder (`build_dict_db.py`), skin tools, asset packing, and portable `.zip` release packaging. |
 | WebView2 Runtime | Windows 10/11 built-in (or Evergreen Bootstrapper) | Powers Tauri v2's lightweight desktop webview without bundling Chromium. |
@@ -69,7 +69,7 @@ Ctrl+C Copy ──► Prose/Noise Filter ──► Tier 1 (lexicon.fst + phoneti
 Ctrl+Shift+Space / P ──► Unified Workbench (Chat · Proofread · Bench · Settings) ◄─────────┘
                               │                          │
                               ▼                          ▼
-                     Pocket TTS (CPU GGUF)     Tier 3 LLM (:8088 or API) + Opt-In ONNX + McpSessionPool
+                     Pocket TTS (CPU GGUF)     Tier 3 LLM (:8088 or API) + Opt-In wg-gec-worker + McpSessionPool
 ```
 
 | Path | Plain-English Role |
@@ -78,7 +78,8 @@ Ctrl+Shift+Space / P ──► Unified Workbench (Chat · Proofread · Bench · 
 | `crates/gremlin-app/` | Main Rust + Tauri v2 daemon: clipboard watcher, 4-stage lexical/proofread engine (`lexical.rs`, `phonetic.rs`, `proofread/*`), Pocket TTS, `llama-server` supervisor, `.wgs` skin protocol, RAII `.part` downloads (`part_file.rs`), `JoinSet` async supervision, tray menu, and `5 MiB` rotating logs. |
 | `crates/gremlin-mcp-tools/` | Built-in stdio MCP server: local dictionary, custom words, local notes, plus opt-in web dictionary, Wikipedia, geocoding, and MET Norway weather. |
 | `crates/gremlin-radio-mcp/` | Pure-Rust Pandora radio daemon (`127.0.0.1:<port>`) and stdio MCP server with machine-bound encrypted `player.hash` credentials. |
-| `crates/gremlin-protocol/` | Shared Rust types for radio state snapshots and encrypted credential files (`player.hash`, `api_keys.hash`). |
+| `crates/gremlin-protocol/` | Shared Rust types for `wg-gec-worker` IPC framing, `SHA256SUMS.json` bundle checksum verification, radio state snapshots, and encrypted credential files (`player.hash`, `api_keys.hash`). |
+| `crates/wg-gec-worker/` | Isolated out-of-process Stage 3 Ettin-68M GEC sidecar (`wg-gec-worker.exe`): verifies `SHA256SUMS.json`, runs INT8 ONNX Runtime + tokenizers over newline-delimited JSON stdio, and auto-exits when idle (`0 B` retained). |
 | `assets/` | Tracked `splash.png` plus gitignored dev binaries (`skins/*.wgs`, `dict.db`, `lexicon.fst`, `phonetic.fst`, `pocket_tts/`, optional `ranker_models/`, `.kaikki/`) hosted as chunked archives on the `assets-v1` GitHub Release. |
 | `scripts/` | Python 3.14, PowerShell, and Node utilities (`scripts/app_scripts/` with `_app_common.py`, dictionary/release/IPC/CI-asset scripts; `scripts/skin_tools/` with `_skin_common.py` for pixel-art skin authoring). |
 | `.word-gremlin/` | Local runtime state directory: `config.user.json`, `logs/word-gremlin.log`, `mcp_tool_calls.log`, `badges/`, `models/`, `pocket_tts/`, `.wgb` proofread crash backups, and portable dictionary files. |
@@ -105,14 +106,14 @@ Once launched, the pixel-art mascot floats on your desktop and a **Word Gremlin*
   - **Auto-Hide Diff Bubble** *(checkable)* — Toggles automatic hiding of the Diff Bubble (`8s` default or your last configured timeout).
   - **Unload LLM Sidecar** — Immediately stops `llama-server` to reclaim GPU/RAM while keeping spellcheck active.
   - **About v1.0.0** — Jumps straight to the in-app **About** overlay with version info, acknowledgments, and attribution links.
-  - **Quit Word Gremlin** — Cleanly terminates the app, `llama-server`, and the radio daemon (backed by a Windows Job Object and `JoinSet` async task abort so no orphan processes survive).
+  - **Quit Word Gremlin** — Cleanly stops the app, `llama-server`, `wg-gec-worker`, and the radio daemon (backed by a Windows Job Object and `JoinSet` async task abort so no orphan processes survive).
 
 ### 4.2 Two-Window Tauri v2 Shell & IPC Hardening
 Word Gremlin uses two focused Tauri webviews coordinated by `ui/workbench/workbench_shell.ts` and `ui/windowing/`:
 - **`index.html` (`main.ts`):** Always-on-top mascot canvas using an OS-level mouse hook (`gremlin-mouse-hook`) for crisp pixel hit-testing, plus the lightweight Diff Bubble popover.
 - **`panels.html` (`panels.ts`):** Single unified floating **Workbench** hosting Chat, Proofread Studio, Bench, and Settings with magnetic edge snapping (`snap_solver.ts`), directional resizing, and persistent `SnapBond` clusters.
 
-Every frontend `invoke()` call is checked against Rust's `generate_handler![]` list by `npm run check:ipc` (`84` frontend targets verified 1-to-1 against `84` Rust registered commands), all UI icons render as inline **Font Awesome Free 7.x** SVGs (`ui/icons.ts`, CC BY 4.0) alongside the custom shuffling-boxes loading spinner, and `tauri.conf.json` enforces `withGlobalTauri: false` with an explicit Content Security Policy.
+Every frontend `invoke()` call is checked against Rust's `generate_handler![]` list by `npm run check:ipc` (`85` frontend targets verified 1-to-1 against `85` Rust registered commands), all UI icons render as inline **Font Awesome Free 7.x** SVGs (`ui/icons.ts`, CC BY 4.0) alongside the custom shuffling-boxes loading spinner, and `tauri.conf.json` enforces `withGlobalTauri: false` with an explicit Content Security Policy.
 
 ### 4.3 `.wgs` v1 Skins, On-Demand Pocket TTS & Chunked `assets-v1`
 - **`.wgs` Skin Archives:** Each mascot skin (`gremlin`, `sourCherry`, `kitty`, `cybernetic`) is packed into a single memory-mapped `.wgs` binary served over the custom `wgs://` protocol with header, alignment, CRC-32, and `64 MiB` Zstd decompression caps. For skin authoring, see [docs/HOW_TO_FILET_MIGNON.md](HOW_TO_FILET_MIGNON.md) and [scripts/skin_tools/README.md](../scripts/skin_tools/README.md).
@@ -170,7 +171,7 @@ All runtime defaults live in [`config.default.json`](../config.default.json) and
    # Preview an automated dev -> main -> tag release cut (no git mutations)
    .\scripts\app_scripts\cut_release.ps1 -Target patch -DryRun
    ```
-   *(Add `-SyncRankerModels` to `upload_ci_assets.ps1` when refreshing optional Stage 3 ONNX ranker models.)*
+   *(Add `-SyncRankerModels` to `upload_ci_assets.ps1` when refreshing the optional Stage 3 Ettin-68M GEC model bundle `ettin-gec-int8`.)*
 5. **Inspect Runtime Logs or Run Full Pre-PR Verification Gates:**
    ```powershell
    # Tail the last 40 lines of the 5 MiB rotating runtime log
@@ -187,7 +188,7 @@ All runtime defaults live in [`config.default.json`](../config.default.json) and
 | `error: linker 'link.exe' not found` | Missing Windows C++ linker | Open Visual Studio Installer and install **Desktop development with C++**. |
 | `'cargo' is not recognized` | `PATH` not refreshed after `rustup` install | Close and reopen PowerShell after running `rustup-init.exe`. |
 | Diff Bubble never triggers / `dict.db` or `phonetic.fst` missing | Dictionary/FST indexes not built yet (or copied text is code/URL) | Run `python scripts/app_scripts/build_dict_db.py --out-dir assets`. Remember URLs, file paths, JSON, and code snippets are intentionally ignored. |
-| Stage 3 Smart Ranking is inactive | `proofread.smart_ranking.enabled` defaults to `false` (`0 B` retained) | Open **Settings → Proofread**, enable Smart Ranking, and download `ettin-gec-int8` on demand. |
+| Stage 3 Smart Ranking is inactive | `proofread.smart_ranking.enabled` defaults to `false` (`0 B` retained when off or idle) | Open **Settings → Proofread**, enable Smart Ranking, and download `ettin-gec-int8` on demand. |
 | Unsaved Proofread Studio edits after an unexpected close | Session `.wgb` atomic backup remains on disk | Relaunch Word Gremlin (`poll_wgb_on_startup: true`) to recover the staged `.wgb` draft automatically. |
 | First `cargo` build takes 5–10 minutes | Compiling `harper-core` and `ptts` with optimizations | Normal on the first run; Cargo caches compiled artifacts in `target/` for future builds. |
 | `npm run build` fails with `Cannot find module` | `node_modules/` missing or out of date | Run `npm install` again in the repository root. |
