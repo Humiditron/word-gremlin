@@ -190,8 +190,8 @@ function wireWorkbenchResize(
   const getDynamicBounds = () => ({
     minW: workbench.getActiveTab() === "chat" ? 320 : 600,
     minH: 360,
-    maxW: Math.max(600, Math.floor(window.innerWidth * 0.94)),
-    maxH: Math.max(360, Math.floor(window.innerHeight * 0.92)),
+    maxW: Math.max(600, window.innerWidth - 16),
+    maxH: Math.max(360, window.innerHeight - 16),
   });
 
   return attachResizeHandles(workbenchEl, {

@@ -209,7 +209,10 @@ export class ProofreadSection {
       if (!this.config) {
         return;
       }
-      void this.saveSmartRanking({ ...this.config.smart_ranking, rank_hotfix: val });
+      void this.saveConfig({
+        ...this.config,
+        smart_ranking: { ...this.config.smart_ranking, rank_hotfix: val },
+      });
     });
 
     const modelRow = document.createElement("div");

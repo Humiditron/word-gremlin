@@ -533,7 +533,17 @@ pub fn decode_gec_tag(
         });
     }
     if let Some(target) = tag.strip_prefix("$REPLACE_") {
-        if target.is_empty() || target == word {
+        if target.is_empty() {
+            return None;
+        }
+        let is_all_lowercase =
+            target.chars().any(char::is_alphabetic) && !target.chars().any(char::is_uppercase);
+        let replacement = if is_all_lowercase {
+            preserve_query_casing(word, target)
+        } else {
+            target.to_string()
+        };
+        if replacement == word {
             return None;
         }
         let category = if target.chars().all(|c| !c.is_alphanumeric()) {
@@ -542,9 +552,9 @@ pub fn decode_gec_tag(
             "grammar"
         };
         return Some(DecodedEdit {
-            replacement: target.to_string(),
+            replacement: replacement.clone(),
             category,
-            message: format!("Replace \"{word}\" with \"{target}\""),
+            message: format!("Replace \"{word}\" with \"{replacement}\""),
             is_delete: false,
             is_prepend_start: false,
         });
@@ -951,6 +961,16 @@ mod tests {
 
         let rep = decode_gec_tag("their", "$REPLACE_they're", 0, None, None).expect("replace");
         assert_eq!(rep.replacement, "they're");
+
+        let rep_cap =
+            decode_gec_tag("Their", "$REPLACE_there", 0, None, None).expect("replace cap");
+        assert_eq!(rep_cap.replacement, "There");
+
+        let rep_proper =
+            decode_gec_tag("monday", "$REPLACE_Monday", 0, None, None).expect("replace proper");
+        assert_eq!(rep_proper.replacement, "Monday");
+
+        assert!(decode_gec_tag("There", "$REPLACE_there", 0, None, None).is_none());
 
         let app_comma = decode_gec_tag("However", "$APPEND_,", 0, None, None).expect("comma");
         assert_eq!(app_comma.replacement, "However,");

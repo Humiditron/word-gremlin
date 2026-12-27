@@ -374,9 +374,9 @@ function wireBubbleResize(
   syncHitRegions: () => void,
 ): { dispose: () => void; isResizing: () => boolean } {
   const getDynamicBounds = () => ({
-    minW: 260,
+    minW: 440,
     minH: 140,
-    maxW: Math.max(260, Math.floor(window.innerWidth * 0.9)),
+    maxW: Math.max(440, Math.floor(window.innerWidth * 0.9)),
     maxH: Math.max(140, Math.floor(window.innerHeight * 0.85)),
   });
   return attachResizeHandles(bubbleEl, {
