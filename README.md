@@ -91,7 +91,7 @@ npm run tauri dev
 ```
 
 ### Portable Release Package (Local)
-Build optimized release binaries (`word-gremlin.exe`, `gremlin-mcp-tools.exe`, and `gremlin-radio-mcp.exe`) and assemble a clean portable bundle (including `.wgs` skin archives and `dict.db.zst`) in `release/WordGremlin-Portable/`:
+Build optimized release binaries (`word-gremlin.exe`, `wg-gec-worker.exe`, `gremlin-mcp-tools.exe`, and `gremlin-radio-mcp.exe`) and assemble a clean portable bundle (including `.wgs` skin archives and `dict.db.zst`) in `release/WordGremlin-Portable/`:
 ```powershell
 python scripts/app_scripts/package_release.py
 ```
