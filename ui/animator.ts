@@ -316,10 +316,12 @@ export class SpriteAnimator {
 
   public setOrigin(x: number, y: number): void {
     const [dw, dh] = this.getDisplaySize();
-    const minX = 0;
-    const minY = 0;
-    const maxX = Math.max(minX, window.innerWidth - dw);
-    const maxY = Math.max(minY, window.innerHeight - dh);
+    const halfW = Math.floor(dw / 2);
+    const halfH = Math.floor(dh / 2);
+    const minX = -halfW;
+    const minY = -halfH;
+    const maxX = Math.max(minX, window.innerWidth - dw + halfW);
+    const maxY = Math.max(minY, window.innerHeight - dh + halfH);
     this.originX = Math.max(minX, Math.min(x, maxX));
     this.originY = Math.max(minY, Math.min(y, maxY));
     this.canvas.style.transform = `translate3d(${this.originX}px, ${this.originY}px, 0)`;

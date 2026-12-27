@@ -173,7 +173,8 @@ canvas.gremlin-canvas:active {
 }
 
 #diff-bubble {
-  width: 340px;
+  width: 420px;
+  max-height: 440px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -354,7 +355,13 @@ canvas.gremlin-canvas:active {
 
 .bubble-actions {
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.bubble-actions button.gremlin-btn {
+  padding: 3px 7px;
+  font-size: 10.5px;
 }
 
 button.gremlin-btn {

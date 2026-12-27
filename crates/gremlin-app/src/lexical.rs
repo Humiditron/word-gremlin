@@ -1051,7 +1051,9 @@ impl LexicalEngine {
             alternatives = candidate_features.iter().map(|f| f.word.clone()).collect();
         }
 
-        if replacement == orig {
+        let norm_eq = replacement.replace(['\u{2019}', '\u{2018}'], "'")
+            == orig.replace(['\u{2019}', '\u{2018}'], "'");
+        if replacement == orig || norm_eq {
             return None;
         }
         if is_spelling && self.is_user_word(&orig).unwrap_or(false) {

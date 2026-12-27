@@ -362,6 +362,8 @@ struct StagedEdit {
     tag: String,
 }
 
+const MAX_CHUNK_WORDS: usize = 64;
+
 fn process_prose_block(
     slice: &str,
     block: &ParagraphBlock,
@@ -369,8 +371,28 @@ fn process_prose_block(
     backend: &dyn GecBackend,
     ctx: &SmartRankContext<'_>,
 ) -> usize {
+    let mut total_applied = 0usize;
+    for (chunk_start, chunk_end) in split_sentence_spans(slice) {
+        let Some(chunk_slice) = slice.get(chunk_start..chunk_end) else {
+            continue;
+        };
+        total_applied +=
+            process_sentence_chunk((chunk_slice, chunk_start), block, issues, backend, ctx);
+    }
+    total_applied
+}
+
+fn process_sentence_chunk(
+    chunk: (&str, usize),
+    block: &ParagraphBlock,
+    issues: &mut Vec<ProofreadIssue>,
+    backend: &dyn GecBackend,
+    ctx: &SmartRankContext<'_>,
+) -> usize {
+    let (chunk_slice, chunk_start) = chunk;
+    let chunk_end = chunk_start + chunk_slice.len();
     let block_id = block.id;
-    let normalized = normalize_text(slice);
+    let normalized = normalize_text(chunk_slice);
     let Ok(masked_check) = mask_protected_spans(&normalized) else {
         return 0;
     };
@@ -381,7 +403,7 @@ fn process_prose_block(
         );
         return 0;
     }
-    let Ok((anchored_words, _spans)) = tokenize_block_anchored(slice) else {
+    let Ok((anchored_words, _spans)) = tokenize_block_anchored(chunk_slice) else {
         return 0;
     };
     if anchored_words.is_empty() {
@@ -400,39 +422,169 @@ fn process_prose_block(
         tracing::warn!(block_id, error_code = %err_code, "Ettin GEC returned error; passthrough");
         return 0;
     }
+
+    let chunk_masked_spans: Vec<TextSpan> = block
+        .masked_spans
+        .iter()
+        .filter_map(|span| {
+            if span.end_byte <= chunk_start || span.start_byte >= chunk_end {
+                return None;
+            }
+            Some(TextSpan {
+                start_byte: span.start_byte.saturating_sub(chunk_start),
+                end_byte: span.end_byte.min(chunk_end) - chunk_start,
+            })
+        })
+        .collect();
+
     let mut staged = stage_block_edits(
-        slice,
+        chunk_slice,
         &anchored_words,
-        &block.masked_spans,
+        &chunk_masked_spans,
         &resp.edits,
         ctx,
     );
-    if !passes_auto_edit_ratio(slice, &staged) {
+    if !passes_auto_edit_ratio(chunk_slice, &staged) {
         for edit in &mut staged {
             if edit.auth_tier == AuthorizationTier::AutoCorrect {
                 edit.auth_tier = AuthorizationTier::Suggest;
             }
         }
     }
-    suppress_uncorroborated_tier1_grammar(block_id, block.start_byte, &staged, issues);
+    for edit in &mut staged {
+        edit.local_start += chunk_start;
+        edit.local_end += chunk_start;
+    }
+    let abs_range = (block.start_byte + chunk_start, block.start_byte + chunk_end);
+    suppress_uncorroborated_tier1_grammar(block_id, abs_range, block.start_byte, &staged, issues);
     if staged.is_empty() {
         return 0;
     }
     merge_staged_edits(block_id, block.start_byte, staged, issues)
 }
 
-/// Drops low-confidence Tier 1 heuristic grammar/style lints in `block_id` when
-/// Ettin-68M GEC succeeded on the block and voted `$KEEP` across their span.
+/// Splits a prose paragraph into sentence-aligned byte spans capped at `MAX_CHUNK_WORDS`
+/// so every chunk fits well within `MAX_STAGE3_TOKENS` (128 BPE tokens) and matches
+/// `Ettin-68M`'s single-sentence training distribution.
+fn split_sentence_spans(slice: &str) -> Vec<(usize, usize)> {
+    let mut raw_spans: Vec<(usize, usize)> = Vec::new();
+    let bytes = slice.as_bytes();
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if matches!(b, b'.' | b'!' | b'?') {
+            let mut end = i + 1;
+            while end < bytes.len() && matches!(bytes[end], b'"' | b'\'' | b')' | b']') {
+                end += 1;
+            }
+            let next_is_ws_or_eof =
+                end == bytes.len() || slice[end..].starts_with(char::is_whitespace);
+            let is_decimal = b == b'.'
+                && i > 0
+                && bytes[i - 1].is_ascii_digit()
+                && bytes.get(i + 1).is_some_and(u8::is_ascii_digit);
+            let is_abbrev = b == b'.' && ends_with_abbreviation(&slice[seg_start..=i]);
+            if next_is_ws_or_eof && !is_decimal && !is_abbrev {
+                push_trimmed_span(slice, seg_start, end, &mut raw_spans);
+                seg_start = end;
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if seg_start < slice.len() {
+        push_trimmed_span(slice, seg_start, slice.len(), &mut raw_spans);
+    }
+
+    let mut out = Vec::with_capacity(raw_spans.len());
+    for (s, e) in raw_spans {
+        split_span_by_word_cap(slice, (s, e), MAX_CHUNK_WORDS, &mut out);
+    }
+    out
+}
+
+fn ends_with_abbreviation(prefix: &str) -> bool {
+    const ABBREVS: &[&str] = &[
+        "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "e.g.", "i.e.",
+        "fig.", "no.", "inc.", "ltd.",
+    ];
+    let last_word = prefix
+        .split_whitespace()
+        .next_back()
+        .unwrap_or("")
+        .trim_start_matches(['(', '[', '"', '\''])
+        .to_ascii_lowercase();
+    ABBREVS.contains(&last_word.as_str())
+}
+
+fn push_trimmed_span(slice: &str, start: usize, end: usize, out: &mut Vec<(usize, usize)>) {
+    let Some(sub) = slice.get(start..end) else {
+        return;
+    };
+    let lead = sub.len() - sub.trim_start().len();
+    let trimmed = sub.trim();
+    if !trimmed.is_empty() {
+        let s = start + lead;
+        out.push((s, s + trimmed.len()));
+    }
+}
+
+fn split_span_by_word_cap(
+    slice: &str,
+    range: (usize, usize),
+    max_words: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    let (start, end) = range;
+    let Some(sub) = slice.get(start..end) else {
+        return;
+    };
+    let mut word_count = 0usize;
+    let mut cur_start = start;
+    let mut in_word = false;
+    for (rel, ch) in sub.char_indices() {
+        if !ch.is_whitespace() {
+            if !in_word {
+                in_word = true;
+                word_count += 1;
+            }
+            continue;
+        }
+        if !in_word {
+            continue;
+        }
+        in_word = false;
+        if word_count >= max_words {
+            push_trimmed_span(slice, cur_start, start + rel, out);
+            cur_start = start + rel;
+            word_count = 0;
+        }
+    }
+    if cur_start < end {
+        push_trimmed_span(slice, cur_start, end, out);
+    }
+}
+
+/// Drops low-confidence Tier 1 heuristic grammar/style lints inside `abs_range`
+/// when Ettin-68M GEC succeeded on that chunk and voted `$KEEP` across their span.
 /// Preserves deterministic spelling/typo/boundary, punctuation, capitalization,
 /// fast-resolved hits, and any lint corroborated by Ettin-68M GEC.
 fn suppress_uncorroborated_tier1_grammar(
     block_id: usize,
+    abs_range: (usize, usize),
     block_start: usize,
     staged: &[StagedEdit],
     issues: &mut Vec<ProofreadIssue>,
 ) {
+    let (chunk_abs_start, chunk_abs_end) = abs_range;
     issues.retain(|iss| {
         if iss.block_id != block_id || iss.origin != IssueOrigin::Tier1 || iss.fast_resolved {
+            return true;
+        }
+        if iss.end_byte <= chunk_abs_start || iss.start_byte >= chunk_abs_end {
             return true;
         }
         let is_heuristic_grammar_or_style = matches!(
@@ -842,8 +994,21 @@ mod tests {
                 candidate_features: Vec::new(),
             },
         ];
-        suppress_uncorroborated_tier1_grammar(0, 0, &[], &mut issues);
+        suppress_uncorroborated_tier1_grammar(0, (0, 100), 0, &[], &mut issues);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].category, "spelling");
+    }
+
+    #[test]
+    fn split_sentence_spans_handles_abbrevs_decimals_and_long_paragraphs() {
+        let para = "Dr. Smith tested kernel 6.8 today. Their going to ship it! Will it work?";
+        let spans = split_sentence_spans(para);
+        assert_eq!(spans.len(), 3);
+        assert_eq!(
+            &para[spans[0].0..spans[0].1],
+            "Dr. Smith tested kernel 6.8 today."
+        );
+        assert_eq!(&para[spans[1].0..spans[1].1], "Their going to ship it!");
+        assert_eq!(&para[spans[2].0..spans[2].1], "Will it work?");
     }
 }

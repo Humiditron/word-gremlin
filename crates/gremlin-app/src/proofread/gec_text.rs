@@ -762,12 +762,14 @@ fn inflect_plural_or_vbz(lower: &str) -> Vec<String> {
         cands.push(format!("{}ies", &lower[..lower.len() - 1]));
     } else if lower.ends_with("ch")
         || lower.ends_with("sh")
-        || lower.ends_with('s')
+        || lower.ends_with("ss")
         || lower.ends_with('x')
         || lower.ends_with('z')
         || lower.ends_with('o')
     {
         cands.push(format!("{lower}es"));
+    } else if lower.ends_with('s') {
+        return Vec::new();
     }
     cands.push(format!("{lower}s"));
     cands

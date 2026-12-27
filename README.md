@@ -51,10 +51,10 @@ Zero-shot evaluation on the official **CoNLL-2014** test set (`official-2014.com
 
 | Engine | Precision | Recall | `F0.5` | Edits / Lines | P50 Latency | P95 Latency |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Control: [`past/spellcheck`](https://github.com/past/spellcheck) *(Norvig Bayes, 29k vocab)* | `0.2053` | `0.0523` | `0.1295` | `573` / `414` | `0.01 ms` | `36.67 ms` |
-| Word Gremlin Pass 1 *(`lexicon.fst` + `harper-core`, zero ONNX)* | `0.4233` | `0.0845` | `0.2348` | `415` / `313` | `6.10 ms` | `21.37 ms` |
-| `ettin-gec-int8` Only *(1-pass `wg-gec-worker.exe`, CPU)* | **`0.7006`** | `0.1032` | `0.3247` | `302` / `276` | `15.36 ms` | `27.81 ms` |
-| **Word Gremlin Combined** *(Pass 1 + Ettin Arbitration)* | `0.5852` | **`0.1322`** | **`0.3472`** | `485` / `377` | `~21.5 ms` | `~49.2 ms` |
+| Control: [`past/spellcheck`](https://github.com/past/spellcheck) *(Norvig Bayes, 29k vocab)* | `0.2053` | `0.0523` | `0.1295` | `573` / `414` | `0.01 ms` | `35.85 ms` |
+| Word Gremlin Pass 1 *(`lexicon.fst` + `harper-core`, zero ONNX)* | `0.4233` | `0.0845` | `0.2348` | `415` / `313` | `6.50 ms` | `22.98 ms` |
+| `ettin-gec-int8` Only *(1-pass `wg-gec-worker.exe`, CPU)* | **`0.7038`** | `0.1037` | `0.3262` | `302` / `275` | `15.70 ms` | `27.91 ms` |
+| **Word Gremlin Combined** *(Pass 1 + Ettin Arbitration)* | `0.5872` | **`0.1326`** | **`0.3484`** | `485` / `376` | `~22.2 ms` | `~50.9 ms` |
 
 ## Privacy & Data Handling
 
