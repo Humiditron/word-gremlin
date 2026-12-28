@@ -226,6 +226,57 @@ pub fn strip_spoken_markdown(raw: &str) -> String {
     out
 }
 
+/// Honorifics, titles, and pre-nominal abbreviations that precede a name or noun
+/// and never terminate a sentence (matched case-insensitively).
+const ALWAYS_NON_TERMINAL_ABBREVS: &[&str] = &[
+    "dr.", "mr.", "mrs.", "ms.", "mx.", "prof.", "rev.", "fr.", "st.", "hon.", "pres.", "gov.",
+    "sen.", "rep.", "gen.", "col.", "maj.", "capt.", "lt.", "sgt.", "cpl.", "pvt.", "adm.",
+    "cmdr.", "supt.", "dept.", "univ.", "assoc.", "est.", "fig.", "no.", "vol.", "ch.", "pp.",
+    "ed.", "vs.", "e.g.", "i.e.", "cf.", "ca.", "approx.",
+];
+
+/// Post-nominal credentials, suffixes, and general abbreviations that do not end a
+/// sentence when followed by a continuation (lowercase word or comma/conjunction).
+const CONTINUATION_ABBREVS: &[&str] = &[
+    "m.d.", "md.", "d.d.s.", "dds.", "ph.d.", "phd.", "d.o.", "r.n.", "rn.", "b.s.", "m.s.",
+    "b.a.", "m.a.", "j.d.", "jd.", "ll.b.", "ll.m.", "esq.", "c.p.a.", "cpa.", "jr.", "sr.",
+    "inc.", "ltd.", "llc.", "corp.", "co.", "etc.", "a.m.", "p.m.", "u.s.", "u.s.a.", "u.k.",
+];
+
+/// Returns `true` when `left` ends with an abbreviation or single-letter initial that
+/// should not trigger an inter-sentence TTS pause before `right`.
+fn ends_with_non_terminal_abbreviation(left: &str, right: &str) -> bool {
+    let Some(raw_last) = left.split_whitespace().last() else {
+        return false;
+    };
+    let token = raw_last
+        .trim_start_matches(['"', '\'', '(', '[', '«', '“', '‘'])
+        .to_ascii_lowercase();
+    if !token.ends_with('.') {
+        return false;
+    }
+
+    // Single-letter initial like "J." in "J. R. R. Tolkien" or "Dr. A. Smith".
+    let stem = &token[..token.len() - 1];
+    if stem.len() == 1 && stem.as_bytes()[0].is_ascii_alphabetic() {
+        return true;
+    }
+
+    if ALWAYS_NON_TERMINAL_ABBREVS.contains(&token.as_str()) {
+        return true;
+    }
+
+    if CONTINUATION_ABBREVS.contains(&token.as_str()) {
+        let next_char = right
+            .trim_start_matches(['"', '\'', '(', '[', '«', '“', '‘'])
+            .chars()
+            .next();
+        return next_char.is_some_and(|ch| ch.is_lowercase() || matches!(ch, ',' | ';' | ':'));
+    }
+
+    false
+}
+
 /// Splits a segment's spoken text into sentences (preserving commas and semicolons
 /// intact so Flow LM KV cache and Mimi state never reset mid-sentence).
 #[must_use]
@@ -253,6 +304,10 @@ pub fn split_inner_clauses(raw: &str) -> Vec<ClauseChunk> {
         if is_sentence_end && !inside_ellipsis {
             let left = collapsed[start..=i].trim();
             let right = collapsed[i + 2..].trim();
+            if ch == '.' && ends_with_non_terminal_abbreviation(left, right) {
+                i += 1;
+                continue;
+            }
             let left_words = left.split_whitespace().count();
             let right_words = right.split_whitespace().count();
 
@@ -555,6 +610,23 @@ mod tests {
             strip_spoken_markdown(list_doc),
             "Quote line. First bullet. Second bullet"
         );
+    }
+
+    #[test]
+    fn preserves_abbreviations_and_initials_without_sentence_pause() {
+        let chunks = split_inner_clauses(
+            "The laboratory doors slammed wide open as Dr. Spark and Jane Smith, MD. and John Doe, DDS. ran inside! Next sentence here.",
+        );
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(
+            chunks[0].text,
+            "The laboratory doors slammed wide open as Dr. Spark and Jane Smith, MD. and John Doe, DDS. ran inside!"
+        );
+        assert_eq!(chunks[0].after_break, ClauseBreak::Sentence);
+        assert_eq!(chunks[1].text, "Next sentence here.");
+
+        let initials = split_inner_clauses("Prof. J. R. R. Tolkien wrote many books.");
+        assert_eq!(initials.len(), 1);
     }
 
     #[test]

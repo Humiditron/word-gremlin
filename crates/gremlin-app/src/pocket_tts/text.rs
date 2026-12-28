@@ -180,14 +180,17 @@ fn ensure_terminal_punctuation(text: &str) -> String {
     }
 }
 
-/// Abbreviations that always precede a name or an example, never end a sentence.
-const TITLES: [&str; 9] = [
-    "Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "Rev.", "vs.", "e.g.", "i.e.",
+/// Abbreviations that precede a name, credential, or example and should not split a sentence.
+const TITLES: &[&str] = &[
+    "mr.", "mrs.", "ms.", "mx.", "dr.", "prof.", "rev.", "fr.", "st.", "hon.", "pres.", "gov.",
+    "sen.", "rep.", "gen.", "col.", "maj.", "capt.", "lt.", "sgt.", "md.", "m.d.", "dds.",
+    "d.d.s.", "phd.", "ph.d.", "jr.", "sr.", "esq.", "vs.", "etc.", "e.g.", "i.e.", "fig.", "no.",
+    "vol.", "ch.",
 ];
 
 /// Whether the punctuation right before `segment_start_idx` does not end a sentence or clause: it
 /// is followed by a letter or digit without a space ("3.14", "3,14" with a decimal comma,
-/// "1,000", "4 p.m.", "www.kyutai.org"), or it ends a title that precedes a name ("Dr. Miller").
+/// "1,000", "4 p.m.", "www.kyutai.org"), or it ends a title/abbreviation ("Dr. Miller", "MD.").
 /// Only the tokens next to the boundary are decoded, as in Python.
 fn is_inner_punctuation(
     tokens: &[u32],
@@ -205,9 +208,12 @@ fn is_inner_punctuation(
     let window = tokenizer.decode(&tokens[window_start..segment_start_idx])?;
     let words: Vec<&str> = window.split_whitespace().collect();
     // The first word of the window may be cut, unless the window starts the text.
-    Ok(words
-        .last()
-        .is_some_and(|w| TITLES.contains(w) && (words.len() > 1 || window_start == 0)))
+    Ok(words.last().is_some_and(|w| {
+        let lower = w.to_ascii_lowercase();
+        let is_initial =
+            lower.len() == 2 && lower.ends_with('.') && lower.as_bytes()[0].is_ascii_alphabetic();
+        (is_initial || TITLES.contains(&lower.as_str())) && (words.len() > 1 || window_start == 0)
+    }))
 }
 
 /// Whether `text` ends on a decimal number, possibly followed by punctuation or symbols, as in
