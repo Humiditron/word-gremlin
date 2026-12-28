@@ -335,7 +335,7 @@
         </tr>
         <tr>
           <td>Effective Date</td>
-          <td><code>2026-12-27</code></td>
+          <td><code>2026-12-28</code></td>
         </tr>
         <tr>
           <td>Text Companion</td>
@@ -539,7 +539,7 @@ cargo build --workspace</code></pre>
           </tr>
           <tr>
             <td><code>crates/wg-gec-worker/</code></td>
-            <td>Isolated out-of-process Stage 3 Ettin-68M GEC sidecar (<code>wg-gec-worker.exe</code>): verifies <code>SHA256SUMS.json</code>, runs INT8 ONNX Runtime + tokenizers over newline-delimited JSON stdio, and auto-exits when idle (<code>0 B</code> retained).</td>
+            <td>Isolated out-of-process Stage 3 Ettin-68M GEC sidecar (<code>wg-gec-worker.exe</code>): verifies <code>SHA256SUMS.json</code>, runs INT8 ONNX Runtime + tokenizers over <code>u32 LE</code> length-prefixed JSON stdio, and auto-exits when idle (<code>0 B</code> retained).</td>
           </tr>
           <tr>
             <td><code>assets/</code></td>
@@ -576,7 +576,7 @@ cargo build --workspace</code></pre>
             <li><strong>Clipboard Inspection</strong> <em>(checkable)</em> — Pauses or resumes automatic <code>Ctrl+C</code> checking (stays synced with Settings).</li>
             <li><strong>Global Hotkeys</strong> <em>(checkable)</em> — Dynamically registers or unregisters all global shortcuts (<code>Ctrl+Shift+Space</code>, <code>Ctrl+Shift+A</code>, <code>Ctrl+Shift+P</code>; persisted as <code>hotkeys_enabled</code>).</li>
             <li><strong>Auto-Paste on Accept</strong> <em>(checkable)</em> — Toggles automatic <code>Ctrl+V</code> pasting after accepting a fix.</li>
-            <li><strong>Auto-Hide Diff Bubble</strong> <em>(checkable)</em> — Toggles automatic hiding of the Diff Bubble (<code>8s</code> default or your last configured timeout).</li>
+            <li><strong>Auto-Hide Diff Bubble</strong> <em>(checkable)</em> — Toggles automatic hiding of the Diff Bubble (<code>0s</code> off by default; toggles to <code>8s</code> or your last configured timeout).</li>
             <li><strong>Unload LLM Sidecar</strong> — Immediately stops <code>llama-server</code> to reclaim GPU/RAM while keeping spellcheck active.</li>
             <li><strong>About v1.0.0</strong> — Jumps straight to the in-app <strong>About</strong> overlay with version info, acknowledgments, and attribution links.</li>
             <li><strong>Quit Word Gremlin</strong> — Cleanly stops the app, <code>llama-server</code>, <code>wg-gec-worker</code>, and the radio daemon (backed by a Windows Job Object and <code>JoinSet</code> async task abort so no orphan processes survive).</li>
@@ -707,7 +707,7 @@ cargo build --workspace</code></pre>
             <td><code>active_skin</code></td>
             <td><code>"gremlin"</code></td>
             <td><code>"gremlin"</code>, <code>"sourCherry"</code>, <code>"kitty"</code>, <code>"cybernetic"</code></td>
-            <td>Selects the active <code>.wgs</code> mascot skin (default scales: <code>0.18</code>, <code>0.27</code>, <code>0.33</code>, <code>0.28</code>).</td>
+            <td>Selects the active <code>.wgs</code> mascot skin (default scales: <code>0.18</code>, <code>0.26</code>, <code>0.33</code>, <code>0.28</code>).</td>
           </tr>
           <tr>
             <td><code>hotkey</code> / <code>accept_hotkey</code></td>
@@ -797,12 +797,12 @@ cargo build --workspace</code></pre>
             <td><code>radio.enabled</code> / <code>squelch_on_speak</code></td>
             <td><code>false</code> / <code>true</code></td>
             <td><code>true</code> / <code>false</code></td>
-            <td>Enables optional Pandora radio MCP (<code>provider: "pandora"</code>), drives the bottom-bar rotating track ticker, and ducks volume while TTS speaks.</td>
+            <td>Enables optional Pandora radio MCP (<code>provider: "pandora"</code>, optional <code>default_station: ""</code> picked at runtime), drives the bottom-bar rotating track ticker, and ducks volume while TTS speaks.</td>
           </tr>
           <tr>
             <td><code>theme_color.hue_cycle</code></td>
             <td><code>false</code></td>
-            <td><code>true</code> / <code>false</code> (<code>cycle_seconds: 20</code>)</td>
+            <td><code>true</code> / <code>false</code> (<code>cycle_seconds: 60</code>)</td>
             <td>Cycles <code>--gremlin-*</code> UI accent colors smoothly around the HSV wheel (default <code>hue: 199</code>).</td>
           </tr>
         </tbody>

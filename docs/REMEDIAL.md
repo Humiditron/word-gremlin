@@ -4,7 +4,7 @@
 | :--- | :--- |
 | Document Format | `REM-SPEC-001` |
 | Project & Version | `word-gremlin` v`1.0.0` |
-| Effective Date | `2026-12-27` |
+| Effective Date | `2026-12-28` |
 | Visual Companion | [REMEDIAL.html](REMEDIAL.html) |
 
 Never touched Rust, Tauri, or a multi-language desktop build before? This workbook explains how Word Gremlin works in plain English, walks through one-time Windows setup, documents everyday hotkeys and tray controls, lists verified operator defaults, and gives copy-paste fixes for common snags.
@@ -79,7 +79,7 @@ Ctrl+Shift+Space / P ──► Unified Workbench (Chat · Proofread · Bench · 
 | `crates/gremlin-mcp-tools/` | Built-in stdio MCP server: local dictionary, custom words, local notes, plus opt-in web dictionary, Wikipedia, geocoding, and MET Norway weather. |
 | `crates/gremlin-radio-mcp/` | Pure-Rust Pandora radio daemon (`127.0.0.1:<port>`) and stdio MCP server with machine-bound encrypted `player.hash` credentials. |
 | `crates/gremlin-protocol/` | Shared Rust types for `wg-gec-worker` IPC framing, `SHA256SUMS.json` bundle checksum verification, radio state snapshots, and encrypted credential files (`player.hash`, `api_keys.hash`). |
-| `crates/wg-gec-worker/` | Isolated out-of-process Stage 3 Ettin-68M GEC sidecar (`wg-gec-worker.exe`): verifies `SHA256SUMS.json`, runs INT8 ONNX Runtime + tokenizers over newline-delimited JSON stdio, and auto-exits when idle (`0 B` retained). |
+| `crates/wg-gec-worker/` | Isolated out-of-process Stage 3 Ettin-68M GEC sidecar (`wg-gec-worker.exe`): verifies `SHA256SUMS.json`, runs INT8 ONNX Runtime + tokenizers over `u32 LE` length-prefixed JSON stdio, and auto-exits when idle (`0 B` retained). |
 | `assets/` | Tracked `splash.png` plus gitignored dev binaries (`skins/*.wgs`, `dict.db`, `lexicon.fst`, `phonetic.fst`, `pocket_tts/`, optional `ranker_models/`, `.kaikki/`) hosted as chunked archives on the `assets-v1` GitHub Release. |
 | `scripts/` | Python 3.14, PowerShell, and Node utilities (`scripts/app_scripts/` with `_app_common.py`, dictionary/release/IPC/CI-asset scripts; `scripts/skin_tools/` with `_skin_common.py` for pixel-art skin authoring). |
 | `.word-gremlin/` | Local runtime state directory: `config.user.json`, `logs/word-gremlin.log`, `mcp_tool_calls.log`, `badges/`, `models/`, `pocket_tts/`, `.wgb` proofread crash backups, and portable dictionary files. |
@@ -103,7 +103,7 @@ Once launched, the pixel-art mascot floats on your desktop and a **Word Gremlin*
   - **Clipboard Inspection** *(checkable)* — Pauses or resumes automatic `Ctrl+C` checking (stays synced with Settings).
   - **Global Hotkeys** *(checkable)* — Dynamically registers or unregisters all global shortcuts (`Ctrl+Shift+Space`, `Ctrl+Shift+A`, `Ctrl+Shift+P`; persisted as `hotkeys_enabled`).
   - **Auto-Paste on Accept** *(checkable)* — Toggles automatic `Ctrl+V` pasting after accepting a fix.
-  - **Auto-Hide Diff Bubble** *(checkable)* — Toggles automatic hiding of the Diff Bubble (`8s` default or your last configured timeout).
+  - **Auto-Hide Diff Bubble** *(checkable)* — Toggles automatic hiding of the Diff Bubble (`0s` off by default; toggles to `8s` or your last configured timeout).
   - **Unload LLM Sidecar** — Immediately stops `llama-server` to reclaim GPU/RAM while keeping spellcheck active.
   - **About v1.0.0** — Jumps straight to the in-app **About** overlay with version info, acknowledgments, and attribution links.
   - **Quit Word Gremlin** — Cleanly stops the app, `llama-server`, `wg-gec-worker`, and the radio daemon (backed by a Windows Job Object and `JoinSet` async task abort so no orphan processes survive).
@@ -127,7 +127,7 @@ All runtime defaults live in [`config.default.json`](../config.default.json) and
 
 | Setting (`config.default.json`) | Default | Valid Values / Units | Effect |
 | :--- | :--- | :--- | :--- |
-| `active_skin` | `"gremlin"` | `"gremlin"`, `"sourCherry"`, `"kitty"`, `"cybernetic"` | Selects the active `.wgs` mascot skin (default scales: `0.18`, `0.27`, `0.33`, `0.28`). |
+| `active_skin` | `"gremlin"` | `"gremlin"`, `"sourCherry"`, `"kitty"`, `"cybernetic"` | Selects the active `.wgs` mascot skin (default scales: `0.18`, `0.26`, `0.33`, `0.28`). |
 | `hotkey` / `accept_hotkey` | `CommandOrControl+Shift+Space` / `...+A` | Tauri accelerator string | Global hotkeys to toggle Chat and accept a Diff Bubble fix. |
 | `proofread.hotkey` / `auto_escalate_words` | `CommandOrControl+Shift+P` / `100` | Accelerator / Word count | Opens Proofread Studio and sets the clipboard word-count threshold for automatic escalation. |
 | `proofread.phonetic_enabled` | `true` | `true` / `false` | Enables Double-Metaphone (`phonetic.fst`) candidate generation alongside `lexicon.fst`. |
@@ -142,8 +142,8 @@ All runtime defaults live in [`config.default.json`](../config.default.json) and
 | `llm.temperature` / `top_k` / `top_p` | `0.3` / `40` / `0.9` | Float / Int / Float | Controls local LLM sampling creativity (`thinking_enabled: false`, `reasoning_budget: 384`). |
 | `mcp.enabled` / `mcp.allow_web` | `true` / `false` | `true` / `false` | Enables stdio MCP tools; `allow_web` gates web dictionary, Wikipedia, and weather tools. |
 | `tts.enabled` / `tts.auto_speak` | `false` / `false` | `true` / `false` | Enables offline Pocket TTS (`english_18m_refl_2026-10`, `quant: "q8_0"` or `"q4_0"`, `dsp_profile: "post-gen-tts"`). |
-| `radio.enabled` / `squelch_on_speak` | `false` / `true` | `true` / `false` | Enables optional Pandora radio MCP (`provider: "pandora"`), drives the bottom-bar rotating track ticker, and ducks volume while TTS speaks. |
-| `theme_color.hue_cycle` | `false` | `true` / `false` (`cycle_seconds: 20`) | Cycles `--gremlin-*` UI accent colors smoothly around the HSV wheel (default `hue: 199`). |
+| `radio.enabled` / `squelch_on_speak` | `false` / `true` | `true` / `false` | Enables optional Pandora radio MCP (`provider: "pandora"`, optional `default_station: ""` picked at runtime), drives the bottom-bar rotating track ticker, and ducks volume while TTS speaks. |
+| `theme_color.hue_cycle` | `false` | `true` / `false` (`cycle_seconds: 60`) | Cycles `--gremlin-*` UI accent colors smoothly around the HSV wheel (default `hue: 199`). |
 
 ---
 
