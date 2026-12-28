@@ -17,17 +17,17 @@ import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_he
 
 export class McpSection {
   public readonly details: HTMLDetailsElement;
-  private mcpEnabledInput!: HTMLInputElement;
-  private allowWebInput!: HTMLInputElement;
-  private builtinContainerEl!: HTMLDivElement;
-  private userSelectEl!: HTMLSelectElement;
-  private userServerDetailEl!: HTMLDivElement;
-  private userRemoveBtnEl!: HTMLButtonElement;
-  private refreshBtnEl!: HTMLButtonElement;
-  private addNameInput!: HTMLInputElement;
-  private addCmdInput!: HTMLInputElement;
-  private addArgsInput!: HTMLInputElement;
-  private statusEl!: HTMLDivElement;
+  private readonly mcpEnabledInput: HTMLInputElement;
+  private readonly allowWebInput: HTMLInputElement;
+  private readonly builtinContainerEl = document.createElement("div");
+  private readonly userSelectEl = document.createElement("select");
+  private readonly userServerDetailEl = document.createElement("div");
+  private readonly userRemoveBtnEl = document.createElement("button");
+  private readonly refreshBtnEl = document.createElement("button");
+  private readonly addNameInput = document.createElement("input");
+  private readonly addCmdInput = document.createElement("input");
+  private readonly addArgsInput = document.createElement("input");
+  private readonly statusEl = document.createElement("div");
 
   private overview: McpOverview | null = null;
   private selectedUserServer = "";
@@ -37,20 +37,22 @@ export class McpSection {
 
   constructor(handlers: ConfigHandlers) {
     this.handlers = handlers;
-    const { details, body } = makeCollapsibleSection("MCP Tools Manager", false, () =>
-      this.handlers.onLayoutChange?.(),
-    );
+    const { details, body } = makeCollapsibleSection("MCP Tools Manager");
     this.details = details;
-    this.build(body);
+    const toggles = this.build(body);
+    this.mcpEnabledInput = toggles.mcpEnabledInput;
+    this.allowWebInput = toggles.allowWebInput;
   }
 
-  private build(sec: HTMLDivElement): void {
+  private build(sec: HTMLDivElement): {
+    mcpEnabledInput: HTMLInputElement;
+    allowWebInput: HTMLInputElement;
+  } {
     const topRow = document.createElement("div");
     topRow.className = "config-row";
-    this.mcpEnabledInput = makeToggle(topRow, "Enable MCP Tools", () => {
+    const mcpEnabledInput = makeToggle(topRow, "Enable MCP Tools", () => {
       void this.persistOverviewChanges();
     });
-    this.refreshBtnEl = document.createElement("button");
     this.refreshBtnEl.type = "button";
     this.refreshBtnEl.className = "gremlin-btn";
     this.refreshBtnEl.appendChild(Icons.refresh(12));
@@ -66,14 +68,13 @@ export class McpSection {
     builtinSectionHeader.textContent = "Section A · Built-in Tools (gremlin_tools)";
     sec.appendChild(builtinSectionHeader);
 
-    this.allowWebInput = makeToggle(sec, "Allow Web Lookup (web_dict / wiki)", (v) => {
+    const allowWebInput = makeToggle(sec, "Allow Web Lookup (web_dict / wiki)", (v) => {
       if (this.overview) {
         this.overview.allow_web = v;
       }
       void this.persistOverviewChanges();
     });
 
-    this.builtinContainerEl = document.createElement("div");
     this.builtinContainerEl.className = "mcp-tools-list";
     sec.appendChild(this.builtinContainerEl);
 
@@ -85,14 +86,12 @@ export class McpSection {
 
     const userSelectRow = document.createElement("div");
     userSelectRow.className = "config-row";
-    this.userSelectEl = document.createElement("select");
     this.userSelectEl.className = "gremlin-select";
     this.userSelectEl.style.flex = "1";
     this.userSelectEl.onchange = () => {
       this.selectedUserServer = this.userSelectEl.value;
       this.renderSelectedUserServer();
     };
-    this.userRemoveBtnEl = document.createElement("button");
     this.userRemoveBtnEl.className = "gremlin-btn";
     this.userRemoveBtnEl.textContent = "Remove";
     this.userRemoveBtnEl.title = "Remove selected user MCP server";
@@ -101,7 +100,6 @@ export class McpSection {
     userSelectRow.appendChild(this.userRemoveBtnEl);
     sec.appendChild(userSelectRow);
 
-    this.userServerDetailEl = document.createElement("div");
     this.userServerDetailEl.className = "mcp-tools-list";
     sec.appendChild(this.userServerDetailEl);
 
@@ -114,17 +112,14 @@ export class McpSection {
     const addBody = document.createElement("div");
     addBody.className = "llm-subpanel";
 
-    this.addNameInput = document.createElement("input");
     this.addNameInput.type = "text";
     this.addNameInput.className = "config-input";
     this.addNameInput.placeholder = "Server name (e.g. filesystem)";
 
-    this.addCmdInput = document.createElement("input");
     this.addCmdInput.type = "text";
     this.addCmdInput.className = "config-input";
     this.addCmdInput.placeholder = "Command (e.g. npx or python)";
 
-    this.addArgsInput = document.createElement("input");
     this.addArgsInput.type = "text";
     this.addArgsInput.className = "config-input";
     this.addArgsInput.placeholder = "Args (space-separated)";
@@ -142,9 +137,9 @@ export class McpSection {
     addBox.appendChild(addBody);
     sec.appendChild(addBox);
 
-    this.statusEl = document.createElement("div");
     this.statusEl.className = "config-status-text";
     sec.appendChild(this.statusEl);
+    return { mcpEnabledInput, allowWebInput };
   }
 
   public setAllowWeb(allow: boolean): void {

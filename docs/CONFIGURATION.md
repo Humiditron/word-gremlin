@@ -166,18 +166,18 @@ Word Gremlin checks each provider's environment variable first, then falls back 
 
 ### Remote Provider API Keys
 
-| Provider | Env Variable | Free Tier | Where to Get a Key |
-| :--- | :--- | :--- | :--- |
-| **Google Gemini** | `GEMINI_API_KEY` | Yes (no card) | [Google AI Studio](https://aistudio.google.com/apikey) → **Create API key** (`AIza...`). Quota resets at midnight PT. |
-| **OpenRouter** | `OPENROUTER_API_KEY` | Yes (`openrouter/free` & `:free`) | [openrouter.ai/keys](https://openrouter.ai/keys) → **Create Key**. If `openrouter/free` returns 404, enable free-model prompt policy at [openrouter.ai/settings/privacy](https://openrouter.ai/settings/privacy). |
-| **Agnes AI** | `AGNES_API_KEY` | Account-dependent | [apihub.agnes-ai.com](https://apihub.agnes-ai.com) → API key dashboard. |
+| Provider | Env Variable | Where to Get a Key |
+| :--- | :--- | :--- |
+| **Google Gemini** | `GEMINI_API_KEY` | [Google AI Studio](https://aistudio.google.com/apikey) → **Create API key** (`AIza...`). Quota resets at midnight PT. |
+| **OpenRouter** | `OPENROUTER_API_KEY` | [openrouter.ai/keys](https://openrouter.ai/keys) → **Create Key**. If `openrouter/free` returns 404, enable model prompt policy at [openrouter.ai/settings/privacy](https://openrouter.ai/settings/privacy). |
+| **Agnes AI** | `AGNES_API_KEY` | [apihub.agnes-ai.com](https://apihub.agnes-ai.com) → API key dashboard. |
 
 ### Provider Discovery & Parameter Rules
 
 * **Local (`llama.cpp`):** `sidecar/installer.rs` queries `ggml-org/llama.cpp` releases (including `prerelease` `b*` binary builds, skipping drafts) and matches platform/backend zips (`vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, `openvino`). Always sends `temperature`, `top_k`, `top_p`, and `max_tokens`.
 * **OpenRouter (`https://openrouter.ai/api/v1`):** Reads `supported_parameters` and `default_parameters` from `/v1/models` to auto-adapt visible sliders; pins `openrouter/free` at the top.
 * **Agnes AI (`https://apihub.agnes-ai.com/v1`):** Supports all four knobs (`temperature`, `top_k`, `top_p`, `max_tokens`). For reasoning models (`agnes-3.0-pro`), use `max_tokens` `2048`–`8192`.
-* **Google Gemini (`https://generativelanguage.googleapis.com/v1beta/openai`):** Strips `models/` prefixes, filters out non-chat media/embedding models, and **never sends `top_k`**. Keep `temperature` at `1.0` on Gemini 3.x models (`gemini-3.5-flash-lite` and `gemma-4-31b-it` handle multi-turn MCP loops well on free-tier RPM). For Gemini `3.6+` and `4.x`, custom `temperature`/`top_p`/`top_k` sliders are automatically hidden and omitted while keeping `max_tokens` (`2048+` recommended for thinking tokens).
+* **Google Gemini (`https://generativelanguage.googleapis.com/v1beta/openai`):** Strips `models/` prefixes, filters out non-chat media/embedding models, and **never sends `top_k`**. Keep `temperature` at `1.0` on Gemini 3.x models (`gemini-3.5-flash-lite` and `gemma-4-31b-it` handle multi-turn MCP loops well within standard RPM limits). For Gemini `3.6+` and `4.x`, custom `temperature`/`top_p`/`top_k` sliders are automatically hidden and omitted while keeping `max_tokens` (`2048+` recommended for thinking tokens).
 
 ### Built-In Local GGUF Profiles & Provider Defaults
 

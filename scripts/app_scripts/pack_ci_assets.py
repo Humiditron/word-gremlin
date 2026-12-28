@@ -107,9 +107,15 @@ def _load_gguf_hash_cache(cache_path: Path) -> dict[str, dict[str, object]]:
         return {}
     try:
         data = json.loads(cache_path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except OSError, json.JSONDecodeError:
-        return {}
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"FAIL: Corrupt or unreadable GGUF hash cache {cache_path}: {exc}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise TypeError(
+            f"FAIL: Expected JSON object in {cache_path}, got {type(data).__name__}."
+        )
+    return data
 
 
 def _save_gguf_hash_cache(

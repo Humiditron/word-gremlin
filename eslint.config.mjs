@@ -11,6 +11,7 @@ export default tseslint.config(
       "target/**",
       ".venv/**",
       "assets/**",
+      "ettin_bench/**",
       "scripts/**/*.py",
     ],
   },

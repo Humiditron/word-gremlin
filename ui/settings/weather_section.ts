@@ -18,15 +18,15 @@ import { type ConfigHandlers, makeCollapsibleSection } from "./ui_helpers";
 export class WeatherSection {
   public readonly details: HTMLDetailsElement;
 
-  private queryEl!: HTMLInputElement;
-  private lookupBtn!: HTMLButtonElement;
-  private resultsEl!: HTMLDivElement;
-  private placeEl!: HTMLInputElement;
-  private latEl!: HTMLInputElement;
-  private lonEl!: HTMLInputElement;
-  private unitEl!: HTMLSelectElement;
-  private clearBtn!: HTMLButtonElement;
-  private statusEl!: HTMLDivElement;
+  private readonly queryEl = document.createElement("input");
+  private readonly lookupBtn = document.createElement("button");
+  private readonly resultsEl = document.createElement("div");
+  private readonly placeEl = document.createElement("input");
+  private readonly latEl = document.createElement("input");
+  private readonly lonEl = document.createElement("input");
+  private readonly unitEl = document.createElement("select");
+  private readonly clearBtn = document.createElement("button");
+  private readonly statusEl = document.createElement("div");
 
   private handlers: ConfigHandlers;
 
@@ -34,8 +34,6 @@ export class WeatherSection {
     this.handlers = handlers;
     const { details, body } = makeCollapsibleSection(
       "Weather (MET Norway)",
-      false,
-      () => this.handlers.onLayoutChange?.(),
       Icons.weather("cloud-sun", 13),
     );
     this.details = details;
@@ -68,7 +66,6 @@ export class WeatherSection {
     lookupRow.className = "config-row";
     lookupRow.style.gap = "6px";
 
-    this.queryEl = document.createElement("input");
     this.queryEl.type = "text";
     this.queryEl.className = "config-input";
     this.queryEl.placeholder = "ZIP / postal code or city (e.g. Tokyo, Japan or 10001)";
@@ -79,7 +76,6 @@ export class WeatherSection {
       }
     });
 
-    this.lookupBtn = document.createElement("button");
     this.lookupBtn.type = "button";
     this.lookupBtn.className = "gremlin-btn";
     this.lookupBtn.textContent = "Lookup";
@@ -90,13 +86,11 @@ export class WeatherSection {
     lookupRow.appendChild(this.lookupBtn);
     body.appendChild(lookupRow);
 
-    this.resultsEl = document.createElement("div");
     this.resultsEl.className = "weather-lookup-results hidden";
     body.appendChild(this.resultsEl);
 
     const placeRow = document.createElement("div");
     placeRow.className = "config-row";
-    this.placeEl = document.createElement("input");
     this.placeEl.type = "text";
     this.placeEl.className = "config-input";
     this.placeEl.placeholder = "Display label (e.g. Tokyo, Japan)";
@@ -108,14 +102,12 @@ export class WeatherSection {
     coordRow.className = "config-row";
     coordRow.style.gap = "6px";
 
-    this.latEl = document.createElement("input");
     this.latEl.type = "number";
     this.latEl.step = "any";
     this.latEl.className = "config-input";
     this.latEl.placeholder = "Latitude (-90..90)";
     this.latEl.onchange = () => void this.persistSettings();
 
-    this.lonEl = document.createElement("input");
     this.lonEl.type = "number";
     this.lonEl.step = "any";
     this.lonEl.className = "config-input";
@@ -136,7 +128,6 @@ export class WeatherSection {
     unitLabel.style.fontSize = "11px";
     unitLabel.style.opacity = "0.85";
 
-    this.unitEl = document.createElement("select");
     this.unitEl.className = "config-input";
     const optF = document.createElement("option");
     optF.value = "fahrenheit";
@@ -156,7 +147,6 @@ export class WeatherSection {
     btnRow.className = "config-row";
     btnRow.style.width = "100%";
 
-    this.clearBtn = document.createElement("button");
     this.clearBtn.type = "button";
     this.clearBtn.className = "gremlin-btn";
     this.clearBtn.style.width = "100%";
@@ -174,7 +164,6 @@ export class WeatherSection {
     btnRow.appendChild(this.clearBtn);
     body.appendChild(btnRow);
 
-    this.statusEl = document.createElement("div");
     this.statusEl.className = "config-hint";
     this.statusEl.textContent =
       "Enter a ZIP code or city and click Lookup, or set lat/lon manually.";

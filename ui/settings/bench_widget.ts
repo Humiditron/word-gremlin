@@ -11,6 +11,11 @@
 */
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import {
+  decodeBase64ToArrayBuffer,
+  ensureResumedAudioContext,
+  stopAudioSources,
+} from "../audio_utils";
 import { Icons } from "../icons";
 import { logIpcError } from "../ipc_errors";
 import { DisposableBag, ScopedTimer } from "../lifecycle";
@@ -79,16 +84,16 @@ export class BenchWidget implements PanelWidget {
 
   private ctx: WindowHostContext | null = null;
   private rootEl: HTMLElement | null = null;
-  private envEl!: HTMLElement;
-  private statusEl!: HTMLElement;
-  private progressWrapEl!: HTMLDivElement;
-  private progressFillEl!: HTMLDivElement;
-  private tableWrapEl!: HTMLElement;
-  private detailsEl!: HTMLElement;
-  private playAudioCb!: HTMLInputElement;
+  private envEl: HTMLElement = document.createElement("div");
+  private statusEl: HTMLElement = document.createElement("div");
+  private progressWrapEl: HTMLDivElement = document.createElement("div");
+  private progressFillEl: HTMLDivElement = document.createElement("div");
+  private tableWrapEl: HTMLElement = document.createElement("div");
+  private detailsEl: HTMLElement = document.createElement("div");
+  private playAudioCb: HTMLInputElement = document.createElement("input");
   private runButtons: HTMLButtonElement[] = [];
-  private stopBtn!: HTMLButtonElement;
-  private copyBtn!: HTMLButtonElement;
+  private stopBtn: HTMLButtonElement = document.createElement("button");
+  private copyBtn: HTMLButtonElement = document.createElement("button");
   private running = false;
 
   private mdEnvLines: string[] = [];
@@ -285,14 +290,7 @@ export class BenchWidget implements PanelWidget {
   }
 
   private stopAudio(): void {
-    for (const src of this.activeSources) {
-      try {
-        src.stop();
-        src.disconnect();
-      } catch {
-        // Ignore already-stopped nodes.
-      }
-    }
+    stopAudioSources(this.activeSources, { disconnect: true });
     this.activeSources = [];
     this.nextStartTime = 0;
   }
@@ -300,18 +298,8 @@ export class BenchWidget implements PanelWidget {
   private enqueueWavChunk(wavBase64: string): void {
     this.audioChain = this.audioChain
       .then(async () => {
-        if (!this.audioCtx) {
-          this.audioCtx = new AudioContext();
-        }
-        if (this.audioCtx.state === "suspended") {
-          await this.audioCtx.resume();
-        }
-        const bin = atob(wavBase64);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i += 1) {
-          bytes[i] = bin.charCodeAt(i);
-        }
-        const decoded = await this.audioCtx.decodeAudioData(bytes.buffer.slice(0));
+        this.audioCtx = await ensureResumedAudioContext(this.audioCtx);
+        const decoded = await this.audioCtx.decodeAudioData(decodeBase64ToArrayBuffer(wavBase64));
         const src = this.audioCtx.createBufferSource();
         src.buffer = decoded;
         src.connect(this.audioCtx.destination);
@@ -327,8 +315,8 @@ export class BenchWidget implements PanelWidget {
           }
         };
       })
-      .catch(() => {
-        // Audio playback errors must not interrupt metric collection.
+      .catch((err: unknown) => {
+        logIpcError("benchAudio.enqueueWavChunk", err);
       });
   }
 
@@ -474,7 +462,8 @@ export class BenchWidget implements PanelWidget {
           prev.textContent = "Copy Markdown";
         }
       });
-    } catch {
+    } catch (err: unknown) {
+      logIpcError("bench.copyMarkdown", err);
       this.statusEl.textContent = "Clipboard copy failed.";
     }
   }

@@ -637,6 +637,27 @@ def normalize_frame_tree(
             )
 
 
+def _resolve_sheet_reference(
+    input_path: Path,
+    sheet_data: tuple[np.ndarray, np.ndarray, list[tuple[slice, slice]]],
+    *,
+    frame_size: tuple[int, int | None],
+    ref_spec: tuple[Path | None, int],
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    lab, alpha, frames = sheet_data
+    frame_w, frame_h = frame_size
+    ref_sheet_path, ref_frame_idx = ref_spec
+    if ref_sheet_path is not None and ref_sheet_path.resolve() != input_path.resolve():
+        ref_lab_full, ref_alpha_full, _ = load_image_lab(ref_sheet_path)
+        rh, rw = ref_lab_full.shape[:2]
+        ry, rx = slice_frames(rh, rw, frame_w=frame_w, frame_h=frame_h or rh)[
+            ref_frame_idx
+        ]
+        return ref_lab_full[ry, rx], ref_alpha_full[ry, rx], False
+    ry, rx = frames[ref_frame_idx]
+    return lab[ry, rx].copy(), alpha[ry, rx], True
+
+
 def normalize_sheet(
     input_path: Path,
     output_path: Path,
@@ -655,7 +676,7 @@ def normalize_sheet(
         cfg: Normalization configuration.
     """
     frame_w, frame_h = frame_size
-    ref_sheet_path, ref_frame_idx = ref_spec
+    _, ref_frame_idx = ref_spec
     lab, alpha, has_alpha = load_image_lab(input_path)
     h, w = lab.shape[:2]
     actual_frame_h = frame_h or h
@@ -664,21 +685,12 @@ def normalize_sheet(
         actual_frame_h, frame_w, grid_rows=cfg.grid_rows, grid_cols=cfg.grid_cols
     )
 
-    if ref_sheet_path is not None and ref_sheet_path.resolve() != input_path.resolve():
-        ref_lab_full, ref_alpha_full, _ = load_image_lab(ref_sheet_path)
-        rh, rw = ref_lab_full.shape[:2]
-        ry, rx = slice_frames(rh, rw, frame_w=frame_w, frame_h=frame_h or rh)[
-            ref_frame_idx
-        ]
-        ref_lab = ref_lab_full[ry, rx]
-        ref_alpha = ref_alpha_full[ry, rx]
-        is_self_ref = False
-    else:
-        ry, rx = frames[ref_frame_idx]
-        ref_lab = lab[ry, rx].copy()
-        ref_alpha = alpha[ry, rx]
-        is_self_ref = True
-
+    ref_lab, ref_alpha, is_self_ref = _resolve_sheet_reference(
+        input_path,
+        (lab, alpha, frames),
+        frame_size=frame_size,
+        ref_spec=ref_spec,
+    )
     ref_lab_meas = smooth_for_measurement(ref_lab, cfg.blur_sigma)
     ref_cell_medians = get_cell_medians(
         ref_lab_meas,
@@ -692,6 +704,12 @@ def normalize_sheet(
             f"No solid grid cells found in reference frame {ref_frame_idx}."
         )
 
+    ref_ctx = _ReferenceContext(
+        ref_lab_meas=ref_lab_meas,
+        ref_alpha=ref_alpha,
+        ref_cell_medians=ref_cell_medians,
+        grid_cells=grid_cells,
+    )
     debug_img = (
         util.img_as_ubyte(np.clip(color.lab2rgb(lab), 0, 1))
         if cfg.save_debug_grid
@@ -700,12 +718,6 @@ def normalize_sheet(
     for idx, (fy, fx) in enumerate(frames):
         if is_self_ref and idx == ref_frame_idx:
             continue
-        ref_ctx = _ReferenceContext(
-            ref_lab_meas=ref_lab_meas,
-            ref_alpha=ref_alpha,
-            ref_cell_medians=ref_cell_medians,
-            grid_cells=grid_cells,
-        )
         norm_lab, dbg_overlay, note = normalize_frame_against_ref(
             lab[fy, fx],
             alpha[fy, fx],
@@ -762,6 +774,29 @@ def _fail(msg: str) -> int:
     return 1
 
 
+def _dispatch_sheet_dir(args: argparse.Namespace, cfg: NormalizeConfig) -> int:
+    if args.frame_width is None:
+        return _fail(
+            "--frame-width is required when normalizing a directory of sheets."
+        )
+    pngs = sorted(
+        p for p in args.input.glob("*.png") if not p.stem.endswith("_debug_grid")
+    )
+    if not pngs:
+        return _fail(f"No PNG files or action subdirectories found in {args.input}")
+    ref_sheet = args.ref_sheet or pngs[0]
+    print(f"Master reference: {ref_sheet.name} (frame {args.ref_frame})")
+    for sheet_path in pngs:
+        normalize_sheet(
+            sheet_path,
+            args.output / sheet_path.name,
+            frame_size=(args.frame_width, args.frame_height),
+            ref_spec=(ref_sheet, args.ref_frame),
+            cfg=cfg,
+        )
+    return 0
+
+
 def _dispatch_input(args: argparse.Namespace, cfg: NormalizeConfig) -> int:
     if args.input.is_file():
         if args.frame_width is None:
@@ -788,27 +823,8 @@ def _dispatch_input(args: argparse.Namespace, cfg: NormalizeConfig) -> int:
             ref_spec=(args.ref_action, args.ref_frame, args.ref_sheet),
             cfg=cfg,
         )
-    elif args.frame_width is None:
-        return _fail(
-            "--frame-width is required when normalizing a directory of sheets."
-        )
-    else:
-        pngs = sorted(
-            p for p in args.input.glob("*.png") if not p.stem.endswith("_debug_grid")
-        )
-        if not pngs:
-            return _fail(f"No PNG files or action subdirectories found in {args.input}")
-        ref_sheet = args.ref_sheet or pngs[0]
-        print(f"Master reference: {ref_sheet.name} (frame {args.ref_frame})")
-        for sheet_path in pngs:
-            normalize_sheet(
-                sheet_path,
-                args.output / sheet_path.name,
-                frame_size=(args.frame_width, args.frame_height),
-                ref_spec=(ref_sheet, args.ref_frame),
-                cfg=cfg,
-            )
-    return 0
+        return 0
+    return _dispatch_sheet_dir(args, cfg)
 
 
 def main() -> int:

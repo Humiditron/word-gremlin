@@ -14,12 +14,18 @@
 
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
+#![warn(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
 
 use std::collections::VecDeque;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -27,7 +33,9 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gremlin_protocol::creds;
-use gremlin_protocol::radio::{DaemonCommand, DaemonResponse, RadioPlayerState, StationEntry};
+use gremlin_protocol::radio::{
+    self as radio_ipc, DaemonCommand, DaemonResponse, RadioIpcError, RadioPlayerState, StationEntry,
+};
 use pandora::{PandoraClient, PandoraError, StationInfo, TrackInfo};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -72,10 +80,23 @@ pub enum RadioDaemonError {
     Other(String),
 }
 
+impl From<RadioIpcError> for RadioDaemonError {
+    fn from(err: RadioIpcError) -> Self {
+        match err {
+            RadioIpcError::NotRunning(msg) => Self::NotRunning(msg),
+            RadioIpcError::InvalidPort(msg) => Self::InvalidState(msg),
+            RadioIpcError::Io { context, source } => Self::Io { context, source },
+            RadioIpcError::Json { context, source } => Self::Json { context, source },
+            RadioIpcError::Daemon(msg) => Self::Other(msg),
+            other => Self::Other(other.to_string()),
+        }
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, val: &T) -> Result<(), RadioDaemonError> {
@@ -128,7 +149,7 @@ fn default_data_dir() -> PathBuf {
 struct DaemonEngine {
     data_dir: PathBuf,
     state_path: PathBuf,
-    default_station: String,
+    default_station: Option<String>,
     client: PandoraClient,
     stations: Vec<StationInfo>,
     queue: VecDeque<TrackInfo>,
@@ -150,7 +171,10 @@ impl DaemonEngine {
         };
         state.updated_at_ms = now_ms();
 
-        let default_station = env::var("GREMLIN_RADIO_DEFAULT_STATION").unwrap_or_default();
+        let default_station = env::var("GREMLIN_RADIO_DEFAULT_STATION")
+            .ok()
+            .map(|val| val.trim().to_string())
+            .filter(|val| !val.is_empty());
         let client = PandoraClient::new()?;
         let mut engine = Self {
             data_dir,
@@ -213,7 +237,7 @@ impl DaemonEngine {
     fn find_station(&self, query: &str) -> Option<StationInfo> {
         let q = query.trim();
         if q.is_empty() {
-            return self.stations.first().cloned();
+            return None;
         }
         if let Some(exact_id) = self.stations.iter().find(|s| s.id == q) {
             return Some(exact_id.clone());
@@ -287,11 +311,20 @@ impl DaemonEngine {
         Ok(())
     }
 
+    fn play_default_station(&mut self) -> Result<(), RadioDaemonError> {
+        let Some(default_q) = self.default_station.clone() else {
+            self.ensure_logged_in_and_stations()?;
+            return Err(RadioDaemonError::InvalidState(
+                "No station selected. Please pick a station first.".to_string(),
+            ));
+        };
+        self.play_station(&default_q)
+    }
+
     fn next_track(&mut self) -> Result<(), RadioDaemonError> {
         self.ensure_logged_in_and_stations()?;
         if self.state.station_id.is_empty() {
-            let default_q = self.default_station.clone();
-            return self.play_station(&default_q);
+            return self.play_default_station();
         }
         let was_paused =
             self.state.active && self.state.paused && !self.state.stream_url.is_empty();
@@ -314,6 +347,42 @@ impl DaemonEngine {
         Ok(())
     }
 
+    fn set_volume(&mut self, volume: f32) {
+        self.state.volume = volume.clamp(0.0, 1.0);
+        self.save_state();
+    }
+
+    fn require_current_track(&self, action: &str) -> Result<TrackInfo, RadioDaemonError> {
+        self.current_track
+            .clone()
+            .ok_or_else(|| RadioDaemonError::InvalidState(format!("No active track{action}")))
+    }
+
+    fn apply_playback_state(&mut self, toggle: bool) -> Result<(), RadioDaemonError> {
+        if self.state.stream_url.is_empty() {
+            return self.play_default_station();
+        }
+        self.state.active = true;
+        self.state.paused = if toggle { !self.state.paused } else { false };
+        self.state.playing = !self.state.paused;
+        self.save_state();
+        Ok(())
+    }
+
+    fn apply_track_feedback(&mut self, positive: bool) -> Result<(), RadioDaemonError> {
+        let label = if positive { " to love" } else { " to ban" };
+        let track = self.require_current_track(label)?;
+        self.client
+            .add_feedback(&track.station_id, &track.track_token, positive)?;
+        if positive {
+            self.state.loved = true;
+            self.save_state();
+        } else {
+            self.next_track()?;
+        }
+        Ok(())
+    }
+
     fn handle_command(&mut self, cmd: DaemonCommand) -> Result<bool, RadioDaemonError> {
         match cmd {
             DaemonCommand::Ping => Ok(false),
@@ -326,14 +395,8 @@ impl DaemonEngine {
                 self.save_state();
                 Ok(true)
             }
-            DaemonCommand::PlayStation { query } => {
-                self.play_station(&query)?;
-                Ok(false)
-            }
-            DaemonCommand::Next => {
-                self.next_track()?;
-                Ok(false)
-            }
+            DaemonCommand::PlayStation { query } => self.play_station(&query).map(|()| false),
+            DaemonCommand::Next => self.next_track().map(|()| false),
             DaemonCommand::Open => {
                 self.state.active = true;
                 if self.state.stream_url.is_empty() {
@@ -343,18 +406,7 @@ impl DaemonEngine {
                 self.save_state();
                 Ok(false)
             }
-            DaemonCommand::Play => {
-                if self.state.stream_url.is_empty() {
-                    let default_q = self.default_station.clone();
-                    self.play_station(&default_q)?;
-                } else {
-                    self.state.active = true;
-                    self.state.playing = true;
-                    self.state.paused = false;
-                    self.save_state();
-                }
-                Ok(false)
-            }
+            DaemonCommand::Play => self.apply_playback_state(false).map(|()| false),
             DaemonCommand::Pause => {
                 if self.state.active {
                     self.state.paused = true;
@@ -363,59 +415,24 @@ impl DaemonEngine {
                 }
                 Ok(false)
             }
-            DaemonCommand::Toggle => {
-                if self.state.stream_url.is_empty() {
-                    let default_q = self.default_station.clone();
-                    self.play_station(&default_q)?;
-                } else {
-                    self.state.active = true;
-                    self.state.paused = !self.state.paused;
-                    self.state.playing = !self.state.paused;
-                    self.save_state();
-                }
-                Ok(false)
-            }
-            DaemonCommand::Love => {
-                let track = self.current_track.clone().ok_or_else(|| {
-                    RadioDaemonError::InvalidState("No active track to love".to_string())
-                })?;
-                self.client
-                    .add_feedback(&track.station_id, &track.track_token, true)?;
-                self.state.loved = true;
-                self.save_state();
-                Ok(false)
-            }
-            DaemonCommand::Ban => {
-                let track = self.current_track.clone().ok_or_else(|| {
-                    RadioDaemonError::InvalidState("No active track to ban".to_string())
-                })?;
-                self.client
-                    .add_feedback(&track.station_id, &track.track_token, false)?;
-                self.next_track()?;
-                Ok(false)
-            }
+            DaemonCommand::Toggle => self.apply_playback_state(true).map(|()| false),
+            DaemonCommand::Love => self.apply_track_feedback(true).map(|()| false),
+            DaemonCommand::Ban => self.apply_track_feedback(false).map(|()| false),
             DaemonCommand::Tired => {
-                let track = self
-                    .current_track
-                    .clone()
-                    .ok_or_else(|| RadioDaemonError::InvalidState("No active track".to_string()))?;
+                let track = self.require_current_track("")?;
                 self.client.sleep_song(&track.track_token)?;
-                self.next_track()?;
-                Ok(false)
+                self.next_track().map(|()| false)
             }
             DaemonCommand::SetVolume { volume } => {
-                self.state.volume = volume.clamp(0.0, 1.0);
-                self.save_state();
+                self.set_volume(volume);
                 Ok(false)
             }
             DaemonCommand::VolumeUp => {
-                self.state.volume = (self.state.volume + 0.1).clamp(0.0, 1.0);
-                self.save_state();
+                self.set_volume(self.state.volume + 0.1);
                 Ok(false)
             }
             DaemonCommand::VolumeDown => {
-                self.state.volume = (self.state.volume - 0.1).clamp(0.0, 1.0);
-                self.save_state();
+                self.set_volume(self.state.volume - 0.1);
                 Ok(false)
             }
         }
@@ -546,45 +563,7 @@ fn run_daemon(data_dir: PathBuf) -> Result<(), RadioDaemonError> {
 }
 
 fn send_to_daemon(data_dir: &Path, command: &DaemonCommand) -> Result<(), RadioDaemonError> {
-    let port_file = data_dir.join("radio_daemon.port");
-    let port_str = fs::read_to_string(&port_file)
-        .map_err(|_| RadioDaemonError::NotRunning("Radio daemon is not running".to_string()))?;
-    let port: u16 = port_str
-        .trim()
-        .parse()
-        .map_err(|_| RadioDaemonError::InvalidState("Invalid radio_daemon.port".to_string()))?;
-    let mut stream =
-        TcpStream::connect(("127.0.0.1", port)).map_err(|source| RadioDaemonError::Io {
-            context: "Failed to connect to radio daemon".to_string(),
-            source,
-        })?;
-    stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
-    let payload = serde_json::to_string(command).map_err(|source| RadioDaemonError::Json {
-        context: "Failed serializing daemon command".to_string(),
-        source,
-    })?;
-    writeln!(stream, "{payload}").map_err(|source| RadioDaemonError::Io {
-        context: "Failed sending command".to_string(),
-        source,
-    })?;
-    stream.flush().ok();
-    let mut reader = BufReader::new(stream);
-    let mut resp = String::new();
-    reader
-        .read_line(&mut resp)
-        .map_err(|source| RadioDaemonError::Io {
-            context: "Failed reading daemon response".to_string(),
-            source,
-        })?;
-    let parsed: DaemonResponse =
-        serde_json::from_str(resp.trim()).map_err(|source| RadioDaemonError::Json {
-            context: "Invalid daemon response".to_string(),
-            source,
-        })?;
-    match parsed {
-        DaemonResponse::Ok => Ok(()),
-        DaemonResponse::Err { message } => Err(RadioDaemonError::Other(message)),
-    }
+    Ok(radio_ipc::send_daemon_command(data_dir, command)?)
 }
 
 struct RadioClient {

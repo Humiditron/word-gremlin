@@ -15,13 +15,11 @@ __all__: list[str] = []
 import importlib.util
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
+import pytest
 from PIL import Image
-
-if TYPE_CHECKING:
-    import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 APP_SCRIPTS = REPO_ROOT / "scripts" / "app_scripts"
@@ -357,3 +355,17 @@ def test_compute_skin_scale_summary_normalizes_by_frame_height(tmp_path: Path) -
         work_root, ["gremlin"], target_height=350, config_path=cfg_path
     )
     assert forced["gremlin"] == 0.32
+
+
+def test_compute_skin_scale_summary_fails_fast_on_corrupt_config(
+    tmp_path: Path,
+) -> None:
+    """Verify corrupt config.default.json raises instead of silently returning {}."""
+    cfg_path = tmp_path / "config.default.json"
+    cfg_path.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Could not read skin_scales"):
+        bs.compute_skin_scale_summary(tmp_path, ["gremlin"], config_path=cfg_path)
+
+    cfg_path.write_text('{"skin_scales": [1, 2, 3]}\n', encoding="utf-8")
+    with pytest.raises(TypeError, match="skin_scales"):
+        bs.compute_skin_scale_summary(tmp_path, ["gremlin"], config_path=cfg_path)

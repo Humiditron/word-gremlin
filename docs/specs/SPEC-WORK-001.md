@@ -43,7 +43,7 @@ This specification defines the canonical directory topology, strict directory ow
 4. **Pure Undithered Staging (`MUST`):** `work/staged/<id>/` `MUST` contain only `skin.json`, `theme.css`, `voice/`, and `sprites/<state>/1..N.png`. `sprites/` `MUST` hold clean, aligned, clamped, **undithered** RGBA frames.
 5. **Single Ephemeral Zone (`MUST`):** All disposable outputs — `test_skin_pipeline.py` A/B sheets, `agnes_frame_edit.py` edits/proofs, and `align_frames.py` onion-skin QA — `MUST` default to `work/ab_tests/<id>/`. Deleting `work/ab_tests/` at any time `MUST NOT` lose any authoring master or staged asset.
 6. **Zero-Residue Packing (`MUST`):** `pack_wgs.py --preset <json>` `MUST` run `normalize_sprites.py` and `bayer_dither.py` inside a Python `tempfile.TemporaryDirectory()` that auto-deletes on exit and write the final archive directly to `assets/skins/<id>.wgs`.
-6. **Key Isolation & Spend Gate (`MUST`):** Generative scripts (`gemini_master.py`, `gemini_video_state.py`, `agnes_bw_matte.py`, `agnes_frame_edit.py`) `MUST` load `GEMINI_API_KEY` and `AGNES_API_KEY` strictly from `work/.env` (ignoring shell environment variables), support `--dry-run`, and halt on the first error with zero retry loops.
+6. **Key Isolation & Confirmation Gate (`MUST`):** Generative scripts (`gemini_master.py`, `gemini_video_state.py`, `agnes_bw_matte.py`, `agnes_frame_edit.py`) `MUST` load `GEMINI_API_KEY` and `AGNES_API_KEY` strictly from `work/.env` (ignoring shell environment variables), support `--dry-run`, and halt on the first error with zero retry loops.
 
 ### 2.2 Assumptions
 - Voice embeddings (`voice_manifest.json` + `*.safetensors`) are authored externally in `pocket-steer` and placed directly in `work/staged/<id>/voice/`.
@@ -130,14 +130,14 @@ release/                                       # [GITIGNORED] CI asset bundles &
 
 ### 4.4 Stage 2B — B&W Difference Matting (`agnes_bw_matte.py` + `extract.py`)
 - **When:** Immediately after Stage 2A frame extraction (or automatically via `build_skins.py`).
-- **Where:** Reads `key_color/green/<state>/` -> writes `key_color/{white,black,alphas}/<state>/f1..fN.png` and `previews/{gif,png}/`. Agnes calls are `$0.00` (free) and resumable via `--skip-existing`.
+- **Where:** Reads `key_color/green/<state>/` -> writes `key_color/{white,black,alphas}/<state>/f1..fN.png` and `previews/{gif,png}/`. Agnes calls are resumable via `--skip-existing`.
 
 ### 4.5 Stage 3 — Self-Alignment, Clamping & Surgical Fixes
 - **When:** Turning raw `key_color/alphas/` into uniform, clean, aligned `1..N.png` exports (automated by `build_skins.py`).
 - **Where:**
   - **Per-State Frame-1 ECC Self-Align (`align_frames.py --self-align`):** Registers Frame 1 of each state to `idle/f1`, applies each state's single rigid premultiplied-alpha warp uniformly across `f1..fN`, crops to a shared even-dimension morphological union bounding box (`--pad 16`), writes `exports/<state>/1..N.png`, and emits F1 Before/After onion-skin QA + `align_metrics.json` in `work/ab_tests/<id>/align/`.
   - **Vectorized Alpha Clamp (`alpha_clamp.py`):** Clamps `exports/<state>/1..N.png` (`low=38, high=204, gamma=1.0`).
-  - **Surgical Frame Edit (broken frames only):** `agnes_frame_edit.py` (`--frames <N>`, `--white-only` for `$0.034` proofing only; full two-pass B&W matting required before promotion) -> writes to `work/ab_tests/<id>/edits_out/` and `edits_work/`.
+  - **Surgical Frame Edit (broken frames only):** `agnes_frame_edit.py` (`--frames <N>`, `--white-only` for single-pass proofing only; full two-pass B&W matting required before promotion) -> writes to `work/ab_tests/<id>/edits_out/` and `edits_work/`.
 
 ### 4.6 Stage 4 — Staging Handoff (`src_skin` -> `staged`)
 - **When:** Automatically mirrored by `build_skins.py` (or copied manually after surgical edits).

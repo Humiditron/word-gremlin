@@ -23,7 +23,7 @@ import type { ProofreadConfig, ProofreadLaunchPayload } from "./proofread/types"
 import { BenchWidget } from "./settings/bench_widget";
 import { ConfigDrawer } from "./settings/drawer";
 import type { ConfigHandlers } from "./settings/ui_helpers";
-import { ThemeColorController } from "./theme_color";
+import { syncSkinThemeStyle, ThemeColorController } from "./theme_color";
 import type {
   ChatReply,
   ExternalBadge,
@@ -47,6 +47,7 @@ import type {
   TtsStatus,
   WeatherSettings,
 } from "./types";
+import { createHitRegionSync } from "./windowing/hit_sync";
 import { attachResizeHandles } from "./windowing/resize_controller";
 import type { Rect } from "./windowing/snap_solver";
 import type { PanelWidget, WindowHostContext } from "./windowing/widget";
@@ -78,15 +79,6 @@ function focusWorkbench(): void {
   void getCurrentWindow()
     .setFocus()
     .catch((err) => logIpcError("setFocus(workbench)", err));
-}
-
-function buildHitSignature(rects: readonly HitRect[], anyDragging: boolean): string {
-  const body = rects
-    .map(
-      (r) => `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`,
-    )
-    .join(";");
-  return `${anyDragging ? 1 : 0}|${body}`;
 }
 
 function getElementRect(el: HTMLElement): Rect {
@@ -129,57 +121,28 @@ function createPanelsHitSync(options: {
   getExtraHitRects: () => HitRect[];
   isDragging: () => boolean;
 }): () => void {
-  let hitSyncRaf: number | null = null;
-  let lastHitSignature = "";
-  let wasDragging = false;
-
-  const flush = (): void => {
-    if (options.state.mascotHidden) {
-      if (lastHitSignature === "hidden") {
-        return;
+  return createHitRegionSync({
+    isHidden: () => options.state.mascotHidden,
+    isDragging: options.isDragging,
+    getRects: () => {
+      const rects: HitRect[] = [...options.getExtraHitRects()];
+      if (!options.workbenchEl.classList.contains("hidden")) {
+        const r = options.workbenchEl.getBoundingClientRect();
+        rects.push({
+          x: r.left - RESIZE_HIT_PAD_PX,
+          y: r.top - RESIZE_HIT_PAD_PX,
+          width: r.width + RESIZE_HIT_PAD_PX * 2,
+          height: r.height + RESIZE_HIT_PAD_PX * 2,
+        });
       }
-      lastHitSignature = "hidden";
-      void invoke("update_panels_hit_region", { rects: [], dragging: false }).catch((err) =>
-        logIpcError("update_panels_hit_region(hidden)", err),
+      return rects;
+    },
+    sendHitRegion: (rects, dragging) => {
+      void invoke("update_panels_hit_region", { rects, dragging }).catch((err) =>
+        logIpcError("update_panels_hit_region", err),
       );
-      return;
-    }
-
-    const anyDragging = options.isDragging();
-    if (anyDragging && wasDragging) {
-      return;
-    }
-    wasDragging = anyDragging;
-
-    const rects: HitRect[] = [...options.getExtraHitRects()];
-    if (!options.workbenchEl.classList.contains("hidden")) {
-      const r = options.workbenchEl.getBoundingClientRect();
-      rects.push({
-        x: r.left - RESIZE_HIT_PAD_PX,
-        y: r.top - RESIZE_HIT_PAD_PX,
-        width: r.width + RESIZE_HIT_PAD_PX * 2,
-        height: r.height + RESIZE_HIT_PAD_PX * 2,
-      });
-    }
-    const sig = buildHitSignature(rects, anyDragging);
-    if (sig === lastHitSignature) {
-      return;
-    }
-    lastHitSignature = sig;
-    void invoke("update_panels_hit_region", { rects, dragging: anyDragging }).catch((err) =>
-      logIpcError("update_panels_hit_region", err),
-    );
-  };
-
-  return () => {
-    if (hitSyncRaf !== null) {
-      return;
-    }
-    hitSyncRaf = requestAnimationFrame(() => {
-      hitSyncRaf = null;
-      flush();
-    });
-  };
+    },
+  });
 }
 
 function wireWorkbenchResize(
@@ -265,17 +228,7 @@ function applyLocalThemeCss(
     skin.manifest.frame_width,
     skin.manifest.frame_height,
   );
-  if (skin.theme_css !== "") {
-    if (!state.themeStyleEl) {
-      state.themeStyleEl = document.createElement("style");
-      state.themeStyleEl.id = "gremlin-skin-theme";
-      document.head.appendChild(state.themeStyleEl);
-    }
-    state.themeStyleEl.textContent = skin.theme_css;
-  } else if (state.themeStyleEl) {
-    state.themeStyleEl.remove();
-    state.themeStyleEl = null;
-  }
+  state.themeStyleEl = syncSkinThemeStyle(state.themeStyleEl, skin.theme_css);
 }
 
 async function showMcpToolCallLogs(): Promise<void> {
@@ -310,15 +263,40 @@ async function showMcpToolCallLogs(): Promise<void> {
   });
 }
 
-function createConfigDrawerHandlers(ctx: {
+interface ConfigDrawerHandlerCtx {
   state: PanelsState;
   workbench: WorkbenchShell;
   chat: ChatDrawer;
   themeController: ThemeColorController;
   getConfigDrawer: () => ConfigDrawer;
   syncHitRegions: () => void;
-}): ConfigHandlers {
-  const { state, workbench, chat, themeController, getConfigDrawer, syncHitRegions } = ctx;
+}
+
+async function refreshMcpOverview(
+  getConfigDrawer: () => ConfigDrawer,
+  reason: string,
+): Promise<void> {
+  try {
+    getConfigDrawer().setMcpOverview(await invoke<McpOverview>("get_mcp_overview"));
+  } catch (err) {
+    logIpcError(`get_mcp_overview(${reason})`, err);
+  }
+}
+
+function createSkinAndGeneralHandlers(
+  ctx: ConfigDrawerHandlerCtx,
+): Pick<
+  ConfigHandlers,
+  | "onListSkins"
+  | "onGetSkinPreview"
+  | "onSelectSkin"
+  | "onSetSkinScale"
+  | "onSetClipboardWatch"
+  | "onSetAutoPaste"
+  | "onSetBubbleAutoHide"
+  | "onSetAllowWeb"
+> {
+  const { state, chat, getConfigDrawer, syncHitRegions } = ctx;
   return {
     onListSkins: async () => invoke<string[]>("list_skins"),
     onGetSkinPreview: async (skinId) => invoke<SkinPreview>("get_skin_preview", { skinId }),
@@ -380,6 +358,25 @@ function createConfigDrawerHandlers(ctx: {
     onSetAllowWeb: async (allow) => {
       await invoke("set_allow_web", { allow });
     },
+  };
+}
+
+function createLlmAndMcpHandlers(
+  ctx: ConfigDrawerHandlerCtx,
+): Pick<
+  ConfigHandlers,
+  | "onGetMcpOverview"
+  | "onSaveMcpSettings"
+  | "onAddMcpServer"
+  | "onRemoveMcpServer"
+  | "onSaveLlmSettings"
+  | "onListRemoteModels"
+  | "onSelectOrDownloadModel"
+  | "onInstallBackend"
+  | "onListModelProfiles"
+> {
+  const { chat } = ctx;
+  return {
     onGetMcpOverview: async () => invoke<McpOverview>("get_mcp_overview"),
     onSaveMcpSettings: async (enabled, allowWeb, disabledServers, disabledTools) =>
       invoke<McpOverview>("save_mcp_settings", {
@@ -431,6 +428,23 @@ function createConfigDrawerHandlers(ctx: {
       return updated;
     },
     onListModelProfiles: async () => invoke<ModelProfileStatus[]>("list_model_profiles"),
+  };
+}
+
+function createTtsAndThemeHandlers(
+  ctx: ConfigDrawerHandlerCtx,
+): Pick<
+  ConfigHandlers,
+  | "onSaveTtsSettings"
+  | "onWarmupTts"
+  | "onTestSpeak"
+  | "onQuickInspect"
+  | "onSaveThemeColor"
+  | "onSetStateFps"
+  | "onDemoState"
+> {
+  const { state, chat, themeController, getConfigDrawer } = ctx;
+  return {
     onSaveTtsSettings: async (
       enabled,
       autoSpeak,
@@ -528,6 +542,26 @@ function createConfigDrawerHandlers(ctx: {
     onDemoState: (stateName, loops = 3) => {
       emitToMain({ type: "animator-demo", state: stateName, loops });
     },
+  };
+}
+
+function createMediaAndSystemHandlers(
+  ctx: ConfigDrawerHandlerCtx,
+): Pick<
+  ConfigHandlers,
+  | "onSaveRadioSettings"
+  | "onRelaunchRadio"
+  | "onStopRadio"
+  | "onSaveWeatherSettings"
+  | "onLookupWeatherLocation"
+  | "onShowLogs"
+  | "onStopSidecar"
+  | "onQuitApp"
+  | "onOpenBench"
+  | "onLayoutChange"
+> {
+  const { workbench, chat, getConfigDrawer, syncHitRegions } = ctx;
+  return {
     onSaveRadioSettings: async (
       enabled,
       username,
@@ -545,11 +579,7 @@ function createConfigDrawerHandlers(ctx: {
         squelchOnSpeak,
       });
       emitToMain({ type: "radio-squelch", enabled: updated.squelch_on_speak ?? true });
-      try {
-        getConfigDrawer().setMcpOverview(await invoke<McpOverview>("get_mcp_overview"));
-      } catch (err) {
-        logIpcError("get_mcp_overview(after-radio-save)", err);
-      }
+      await refreshMcpOverview(getConfigDrawer, "after-radio-save");
       return updated;
     },
     onRelaunchRadio: async () => invoke<RadioSettings>("relaunch_radio_daemon"),
@@ -561,11 +591,7 @@ function createConfigDrawerHandlers(ctx: {
         placeLabel,
         unit,
       });
-      try {
-        getConfigDrawer().setMcpOverview(await invoke<McpOverview>("get_mcp_overview"));
-      } catch (err) {
-        logIpcError("get_mcp_overview(after-weather-save)", err);
-      }
+      await refreshMcpOverview(getConfigDrawer, "after-weather-save");
       return updated;
     },
     onLookupWeatherLocation: async (query) =>
@@ -582,6 +608,15 @@ function createConfigDrawerHandlers(ctx: {
       focusWorkbench();
     },
     onLayoutChange: syncHitRegions,
+  };
+}
+
+function createConfigDrawerHandlers(ctx: ConfigDrawerHandlerCtx): ConfigHandlers {
+  return {
+    ...createSkinAndGeneralHandlers(ctx),
+    ...createLlmAndMcpHandlers(ctx),
+    ...createTtsAndThemeHandlers(ctx),
+    ...createMediaAndSystemHandlers(ctx),
   };
 }
 
@@ -800,6 +835,44 @@ async function subscribePanelsEvents(ctx: {
       focusWorkbench();
     }),
   );
+  await subscribeSettingsAndBadgeEvents({ bag, chat, configDrawer });
+  bag.add(
+    await listen<ProofreadLaunchPayload | null>("proofread:open-docked", (ev) => {
+      if (!state.proofreadEnabled) {
+        return;
+      }
+      fireAndLog(
+        (async () => {
+          state.mascotHidden = false;
+          const wasMounted = state.proofreadMounted;
+          workbench.open("proofread");
+          workbench.anchorTo(state.mascotOrigin[0], state.mascotOrigin[1]);
+          await ensureTabMounted("proofread");
+          if (wasMounted && ev.payload !== null) {
+            await emit("proofread:launch", ev.payload);
+          }
+          syncHitRegions();
+          focusWorkbench();
+        })(),
+        "proofread:open-docked",
+      );
+    }),
+  );
+  bag.add(
+    await listen<void>("gremlin://toggle-hide", () => {
+      state.mascotHidden = !state.mascotHidden;
+      overlayRoot?.classList.toggle("hidden", state.mascotHidden);
+      syncHitRegions();
+    }),
+  );
+}
+
+async function subscribeSettingsAndBadgeEvents(ctx: {
+  bag: DisposableBag;
+  chat: ChatDrawer;
+  configDrawer: ConfigDrawer;
+}): Promise<void> {
+  const { bag, chat, configDrawer } = ctx;
   bag.add(
     await listen<boolean>("gremlin://clipboard-watch-changed", (ev) =>
       configDrawer.setClipboardWatch(ev.payload),
@@ -836,36 +909,112 @@ async function subscribePanelsEvents(ctx: {
   void invoke<ExternalBadge[]>("get_external_badges")
     .then((badges) => chat.setExternalBadges(badges))
     .catch((err) => logIpcError("get_external_badges", err));
+}
 
-  bag.add(
-    await listen<ProofreadLaunchPayload | null>("proofread:open-docked", (ev) => {
-      if (!state.proofreadEnabled) {
-        return;
+function createPanelsChatDrawer(options: {
+  state: PanelsState;
+  workbench: WorkbenchShell;
+  getConfigDrawer: () => ConfigDrawer;
+  syncHitRegions: () => void;
+}): ChatDrawer {
+  const { state, workbench, getConfigDrawer, syncHitRegions } = options;
+  return new ChatDrawer(workbench.getPane("chat"), {
+    onSend: async (message) => {
+      emitToMain({ type: "animator-state", state: "thinking" });
+      try {
+        const reply = await invoke<ChatReply>("chat_send", {
+          prompt: message,
+          systemPrompt: state.activeSystemPrompt,
+        });
+        emitToMain({
+          type: "animator-state",
+          state: reply.used_mcp_tools ? "casting" : "smug",
+          nextState: "idle",
+        });
+        return reply;
+      } catch (err) {
+        emitToMain({ type: "animator-state", state: "idle" });
+        throw err;
       }
-      fireAndLog(
-        (async () => {
-          state.mascotHidden = false;
-          const wasMounted = state.proofreadMounted;
-          workbench.open("proofread");
-          workbench.anchorTo(state.mascotOrigin[0], state.mascotOrigin[1]);
-          await ensureTabMounted("proofread");
-          if (wasMounted && ev.payload !== null) {
-            await emit("proofread:launch", ev.payload);
-          }
-          syncHitRegions();
-          focusWorkbench();
-        })(),
-        "proofread:open-docked",
-      );
-    }),
+    },
+    onRefreshStatus: async () => invoke<SidecarStatus>("sidecar_status"),
+    onToggleConfig: () => {
+      workbench.open("settings");
+      return Promise.resolve();
+    },
+    onQuitApp: async () => invoke<void>("quit_app"),
+    onRadioControl: async (action, value) =>
+      invoke<void>("radio_control", { action, value: value ?? null }),
+    onOpenRadioSettings: () => {
+      workbench.open("settings");
+      getConfigDrawer().openCategory("connections");
+    },
+    onToggleContext: async (enabled) => invoke<void>("set_chat_context", { enabled }),
+    onClearHistory: async () => invoke<void>("clear_chat_history"),
+    onDeleteMessage: async (role, text) => invoke<void>("delete_chat_message", { role, text }),
+    onSpeak: (text, sourceId) => {
+      emitToMain({
+        type: "speak-text",
+        text,
+        ...(sourceId !== undefined ? { sourceId } : {}),
+      });
+      return Promise.resolve();
+    },
+    onStopSpeak: () => emitToMain({ type: "stop-speak" }),
+    shouldAutoSpeak: () => state.ttsAutoSpeak,
+    onLayoutChange: syncHitRegions,
+    onStatusUpdate: (summary) => workbench.setStatusSummary(summary),
+    onWeatherChipUpdate: (chip) => workbench.setWeatherChip(chip),
+    onRadioSummaryUpdate: (active, playing, trackLabel) =>
+      workbench.setRadioState(active, playing, trackLabel),
+  });
+}
+
+function registerPanelsLifecycle(options: {
+  workbenchEl: HTMLElement;
+  state: PanelsState;
+  workbench: WorkbenchShell;
+  chat: ChatDrawer;
+  configDrawer: ConfigDrawer;
+  proofreadWidget: ProofreadWidget;
+  benchWidget: BenchWidget;
+  themeController: ThemeColorController;
+  resizeHandle: { dispose: () => void; isResizing: () => boolean };
+  syncHitRegions: () => void;
+}): DisposableBag {
+  const {
+    workbenchEl,
+    state,
+    workbench,
+    chat,
+    configDrawer,
+    proofreadWidget,
+    benchWidget,
+    themeController,
+    resizeHandle,
+    syncHitRegions,
+  } = options;
+  const bag = new DisposableBag();
+  bag.add(() => resizeHandle.dispose());
+  bag.add(() => workbench.dispose());
+  bag.add(() => chat.dispose());
+  bag.add(() => configDrawer.dispose());
+  bag.add(() => {
+    void proofreadWidget.dispose();
+    void benchWidget.dispose();
+  });
+  bag.add(() => themeController.dispose());
+  const observer = new MutationObserver(syncHitRegions);
+  observer.observe(workbenchEl, { attributes: true, attributeFilter: ["class"] });
+  bag.add(() => observer.disconnect());
+  const resizeObserver = new ResizeObserver(syncHitRegions);
+  resizeObserver.observe(workbenchEl);
+  bag.add(() => resizeObserver.disconnect());
+  bag.listen(window, "resize", () =>
+    workbench.anchorTo(state.mascotOrigin[0], state.mascotOrigin[1]),
   );
-  bag.add(
-    await listen<void>("gremlin://toggle-hide", () => {
-      state.mascotHidden = !state.mascotHidden;
-      overlayRoot?.classList.toggle("hidden", state.mascotHidden);
-      syncHitRegions();
-    }),
-  );
+  window.addEventListener("beforeunload", () => bag.dispose(), { once: true });
+  return bag;
 }
 
 async function bootstrapPanels(): Promise<void> {
@@ -951,57 +1100,12 @@ async function bootstrapPanels(): Promise<void> {
     onLiveHue: (hue) => configDrawer.syncLiveHue(hue),
   });
 
-  const chat = new ChatDrawer(workbench.getPane("chat"), {
-    onSend: async (message) => {
-      emitToMain({ type: "animator-state", state: "thinking" });
-      try {
-        const reply = await invoke<ChatReply>("chat_send", {
-          prompt: message,
-          systemPrompt: state.activeSystemPrompt,
-        });
-        emitToMain({
-          type: "animator-state",
-          state: reply.used_mcp_tools ? "casting" : "smug",
-          nextState: "idle",
-        });
-        return reply;
-      } catch (err) {
-        emitToMain({ type: "animator-state", state: "idle" });
-        throw err;
-      }
-    },
-    onRefreshStatus: async () => invoke<SidecarStatus>("sidecar_status"),
-    onToggleConfig: () => {
-      workbench.open("settings");
-      return Promise.resolve();
-    },
-    onQuitApp: async () => invoke<void>("quit_app"),
-    onRadioControl: async (action, value) =>
-      invoke<void>("radio_control", { action, value: value ?? null }),
-    onOpenRadioSettings: () => {
-      workbench.open("settings");
-      configDrawer.openCategory("connections");
-    },
-    onToggleContext: async (enabled) => invoke<void>("set_chat_context", { enabled }),
-    onClearHistory: async () => invoke<void>("clear_chat_history"),
-    onDeleteMessage: async (role, text) => invoke<void>("delete_chat_message", { role, text }),
-    onSpeak: (text, sourceId) => {
-      emitToMain({
-        type: "speak-text",
-        text,
-        ...(sourceId !== undefined ? { sourceId } : {}),
-      });
-      return Promise.resolve();
-    },
-    onStopSpeak: () => emitToMain({ type: "stop-speak" }),
-    shouldAutoSpeak: () => state.ttsAutoSpeak,
-    onLayoutChange: syncHitRegions,
-    onStatusUpdate: (summary) => workbench.setStatusSummary(summary),
-    onWeatherChipUpdate: (chip) => workbench.setWeatherChip(chip),
-    onRadioSummaryUpdate: (active, playing, trackLabel) =>
-      workbench.setRadioState(active, playing, trackLabel),
+  const chat = createPanelsChatDrawer({
+    state,
+    workbench,
+    getConfigDrawer: () => configDrawer,
+    syncHitRegions,
   });
-
   workbench.mountRadioDeck(chat.getRadioDeckEl());
   workbench.mountWeatherHood(
     chat.getWeatherHoodEl(),
@@ -1024,27 +1128,18 @@ async function bootstrapPanels(): Promise<void> {
   workbench.mountAboutOverlay(configDrawer.getAboutOverlayEl());
 
   resizeHandle = wireWorkbenchResize(workbenchEl, workbench, syncHitRegions);
-
-  const bag = new DisposableBag();
-  bag.add(() => resizeHandle?.dispose());
-  bag.add(() => workbench.dispose());
-  bag.add(() => chat.dispose());
-  bag.add(() => configDrawer.dispose());
-  bag.add(() => {
-    void proofreadWidget.dispose();
-    void benchWidget.dispose();
+  const bag = registerPanelsLifecycle({
+    workbenchEl,
+    state,
+    workbench,
+    chat,
+    configDrawer,
+    proofreadWidget,
+    benchWidget,
+    themeController,
+    resizeHandle,
+    syncHitRegions,
   });
-  bag.add(() => themeController.dispose());
-  const observer = new MutationObserver(syncHitRegions);
-  observer.observe(workbenchEl, { attributes: true, attributeFilter: ["class"] });
-  bag.add(() => observer.disconnect());
-  const resizeObserver = new ResizeObserver(syncHitRegions);
-  resizeObserver.observe(workbenchEl);
-  bag.add(() => resizeObserver.disconnect());
-  bag.listen(window, "resize", () =>
-    workbench.anchorTo(state.mascotOrigin[0], state.mascotOrigin[1]),
-  );
-  window.addEventListener("beforeunload", () => bag.dispose(), { once: true });
 
   await loadInitialPanelsState({ state, workbench, chat, configDrawer, themeController });
   await subscribePanelsEvents({

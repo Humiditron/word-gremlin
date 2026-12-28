@@ -553,92 +553,91 @@ pub const fn restore_foreground_window(_target_hwnd: WindowHandle) -> bool {
     false
 }
 
+#[cfg(windows)]
+fn wait_for_keys_released(vks: &[i32], max_iters: usize) {
+    use crate::win32_ffi::GetAsyncKeyState;
+    for _ in 0..max_iters {
+        // SAFETY: `GetAsyncKeyState` takes any Win32 virtual-key code and has no pointer preconditions.
+        let any_down = vks
+            .iter()
+            .any(|&vk| (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0);
+        if !any_down {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[cfg(windows)]
+fn ensure_target_foreground(target_hwnd: WindowHandle) -> bool {
+    use crate::win32_ffi::{GetForegroundWindow, IsWindow};
+    let raw_hwnd = target_hwnd.as_raw();
+    // SAFETY: `IsWindow` safely validates an arbitrary Win32 HWND value.
+    if !target_hwnd.is_valid() || unsafe { IsWindow(raw_hwnd) } == 0 {
+        std::thread::sleep(Duration::from_millis(50));
+        return true;
+    }
+    if restore_foreground_window(target_hwnd) {
+        return true;
+    }
+    for attempt in 0..30 {
+        // SAFETY: `GetForegroundWindow` takes no arguments and returns a handle or null.
+        if unsafe { GetForegroundWindow() } == raw_hwnd {
+            return true;
+        }
+        if matches!(attempt, 1 | 3 | 6) && restore_foreground_window(target_hwnd) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    tracing::warn!("Auto-paste skipped: could not restore focus to target HWND {raw_hwnd:#x}");
+    false
+}
+
+#[cfg(windows)]
+fn send_keyboard_vk(vk: u16, flags: u32) {
+    use crate::win32_ffi::{INPUT, INPUT_KEYBOARD, INPUT_UNION, KEYBDINPUT, SendInput};
+    let inp = INPUT {
+        r#type: INPUT_KEYBOARD,
+        u: INPUT_UNION {
+            ki: KEYBDINPUT {
+                w_vk: vk,
+                w_scan: 0,
+                dw_flags: flags,
+                time: 0,
+                dw_extra_info: 0,
+            },
+        },
+    };
+    // SAFETY: `inp` is a valid stack-allocated `INPUT` struct matching `size_of::<INPUT>()`.
+    unsafe {
+        SendInput(1, &raw const inp, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 /// Restores focus to `target_hwnd` (if valid) and synthesizes a `Ctrl+V` paste keystroke on Windows.
 #[cfg(windows)]
 pub fn synthesize_ctrl_v(target_hwnd: WindowHandle) {
     use crate::win32_ffi::{
-        GetAsyncKeyState, GetForegroundWindow, INPUT, INPUT_KEYBOARD, INPUT_UNION, IsWindow,
-        KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU,
-        VK_RBUTTON, VK_RWIN, VK_SHIFT, VK_V,
+        KEYEVENTF_KEYUP, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
+        VK_V,
     };
-    let raw_hwnd = target_hwnd.as_raw();
-    #[expect(
-        clippy::multiple_unsafe_ops_per_block,
-        reason = "Sequential Win32 key-state polling and SendInput Ctrl+V synthesis"
-    )]
-    // SAFETY: Win32 window focus, key state, and SendInput calls with valid structs.
-    unsafe {
-        // Wait up to ~200ms for mouse buttons (e.g. from clicking Accept) to release before switching focus.
-        for _ in 0..14 {
-            let mouse_down = [VK_LBUTTON, VK_RBUTTON]
-                .iter()
-                .any(|&vk| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0);
-            if !mouse_down {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
 
-        if target_hwnd.is_valid() && IsWindow(raw_hwnd) != 0 {
-            let mut focused = restore_foreground_window(target_hwnd);
-            if !focused {
-                for attempt in 0..30 {
-                    if GetForegroundWindow() == raw_hwnd {
-                        focused = true;
-                        break;
-                    }
-                    if matches!(attempt, 1 | 3 | 6) && restore_foreground_window(target_hwnd) {
-                        focused = true;
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(15));
-                }
-            }
-            if !focused {
-                tracing::warn!(
-                    "Auto-paste skipped: could not restore focus to target HWND {raw_hwnd:#x}"
-                );
-                return;
-            }
-        } else {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-
-        // Wait up to 250ms for physical Shift/Alt/Win modifiers (e.g. from Ctrl+Shift+A) to release
-        for _ in 0..17 {
-            let down = [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
-                .iter()
-                .any(|&vk| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0);
-            if !down {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        std::thread::sleep(Duration::from_millis(40));
-
-        let send_key = |vk: u16, flags: u32| {
-            let inp = INPUT {
-                r#type: INPUT_KEYBOARD,
-                u: INPUT_UNION {
-                    ki: KEYBDINPUT {
-                        w_vk: vk,
-                        w_scan: 0,
-                        dw_flags: flags,
-                        time: 0,
-                        dw_extra_info: 0,
-                    },
-                },
-            };
-            SendInput(1, &raw const inp, std::mem::size_of::<INPUT>() as i32);
-        };
-
-        send_key(VK_CONTROL, 0);
-        std::thread::sleep(Duration::from_millis(15));
-        send_key(VK_V, 0);
-        std::thread::sleep(Duration::from_millis(15));
-        send_key(VK_V, KEYEVENTF_KEYUP);
-        send_key(VK_CONTROL, KEYEVENTF_KEYUP);
+    // Wait up to ~200ms for mouse buttons (e.g. from clicking Accept) to release before switching focus.
+    wait_for_keys_released(&[VK_LBUTTON, VK_RBUTTON], 14);
+    if !ensure_target_foreground(target_hwnd) {
+        return;
     }
+    // Wait up to 250ms for physical Shift/Alt/Win modifiers (e.g. from Ctrl+Shift+A) to release.
+    wait_for_keys_released(&[VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN], 17);
+    std::thread::sleep(Duration::from_millis(40));
+
+    send_keyboard_vk(VK_CONTROL, 0);
+    std::thread::sleep(Duration::from_millis(15));
+    send_keyboard_vk(VK_V, 0);
+    std::thread::sleep(Duration::from_millis(15));
+    send_keyboard_vk(VK_V, KEYEVENTF_KEYUP);
+    send_keyboard_vk(VK_CONTROL, KEYEVENTF_KEYUP);
 }
 
 /// No-op stub for `synthesize_ctrl_v` on non-Windows targets.

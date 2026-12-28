@@ -34,7 +34,9 @@ use crate::proofread::gec_text::{
 use crate::proofread::gec_worker::{GecPredictOptions, GecWorkerSupervisor};
 use crate::proofread::pass2::CancelToken;
 use crate::proofread::segmenter::{ParagraphBlock, ParagraphKind, TextSpan};
-use crate::proofread::{AuthorizationTier, IssueOrigin, ProofreadIssue, ProofreadReport};
+use crate::proofread::{
+    AuthorizationTier, IssueOrigin, ProofreadIssue, ProofreadReport, push_trimmed_span,
+};
 
 /// Recoverable errors returned by the Tier 1.5 Ettin GEC backend.
 #[derive(Debug, Error)]
@@ -494,18 +496,6 @@ fn ends_with_abbreviation(prefix: &str) -> bool {
         .trim_start_matches(['(', '[', '"', '\''])
         .to_ascii_lowercase();
     ABBREVS.contains(&last_word.as_str())
-}
-
-fn push_trimmed_span(slice: &str, start: usize, end: usize, out: &mut Vec<(usize, usize)>) {
-    let Some(sub) = slice.get(start..end) else {
-        return;
-    };
-    let lead = sub.len() - sub.trim_start().len();
-    let trimmed = sub.trim();
-    if !trimmed.is_empty() {
-        let s = start + lead;
-        out.push((s, s + trimmed.len()));
-    }
 }
 
 fn split_span_by_word_cap(

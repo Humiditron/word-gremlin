@@ -31,46 +31,46 @@ import {
 
 export class LlmSection {
   public readonly details: HTMLDetailsElement;
-  private providerSelectEl!: HTMLSelectElement;
-  private localPanelEl!: HTMLDivElement;
-  private openaiPanelEl!: HTMLDivElement;
-  private backendSelectEl!: HTMLSelectElement;
-  private backendInstallBtnEl!: HTMLButtonElement;
-  private modelSelectEl!: HTMLSelectElement;
-  private modelBtnEl!: HTMLButtonElement;
-  private portInput!: HTMLInputElement;
-  private extraArgsInput!: HTMLInputElement;
-  private modelStatusEl!: HTMLDivElement;
-  private modelProgressTrackEl!: HTMLDivElement;
-  private modelProgressFillEl!: HTMLDivElement;
-  private remoteModelSelectEl!: HTMLSelectElement;
-  private remoteRefreshBtnEl!: HTMLButtonElement;
-  private showFreeRowEl!: HTMLLabelElement;
-  private showFreeInput!: HTMLInputElement;
-  private chatOnlyRowEl!: HTMLLabelElement;
-  private chatOnlyInput!: HTMLInputElement;
-  private remoteModelStatusEl!: HTMLDivElement;
-  private openaiKeyInput!: HTMLInputElement;
-  private openaiModelInput!: HTMLInputElement;
-  private openaiUrlInput!: HTMLInputElement;
+  private providerSelectEl: HTMLSelectElement = document.createElement("select");
+  private localPanelEl: HTMLDivElement = document.createElement("div");
+  private openaiPanelEl: HTMLDivElement = document.createElement("div");
+  private backendSelectEl: HTMLSelectElement = document.createElement("select");
+  private backendInstallBtnEl: HTMLButtonElement = document.createElement("button");
+  private modelSelectEl: HTMLSelectElement = document.createElement("select");
+  private modelBtnEl: HTMLButtonElement = document.createElement("button");
+  private portInput: HTMLInputElement = document.createElement("input");
+  private extraArgsInput: HTMLInputElement = document.createElement("input");
+  private modelStatusEl: HTMLDivElement = document.createElement("div");
+  private modelProgressTrackEl: HTMLDivElement = document.createElement("div");
+  private modelProgressFillEl: HTMLDivElement = document.createElement("div");
+  private remoteModelSelectEl: HTMLSelectElement = document.createElement("select");
+  private remoteRefreshBtnEl: HTMLButtonElement = document.createElement("button");
+  private showFreeRowEl: HTMLLabelElement = document.createElement("label");
+  private showFreeInput: HTMLInputElement = document.createElement("input");
+  private chatOnlyRowEl: HTMLLabelElement = document.createElement("label");
+  private chatOnlyInput: HTMLInputElement = document.createElement("input");
+  private remoteModelStatusEl: HTMLDivElement = document.createElement("div");
+  private openaiKeyInput: HTMLInputElement = document.createElement("input");
+  private openaiModelInput: HTMLInputElement = document.createElement("input");
+  private openaiUrlInput: HTMLInputElement = document.createElement("input");
 
-  private tempRowEl!: HTMLDivElement;
-  private tempSlider!: HTMLInputElement;
-  private tempValEl!: HTMLSpanElement;
-  private topkRowEl!: HTMLDivElement;
-  private topkSlider!: HTMLInputElement;
-  private topkValEl!: HTMLSpanElement;
-  private toppRowEl!: HTMLDivElement;
-  private toppSlider!: HTMLInputElement;
-  private toppValEl!: HTMLSpanElement;
-  private maxTokSlider!: HTMLInputElement;
-  private maxTokValEl!: HTMLSpanElement;
-  private thinkingRowEl!: HTMLLabelElement;
-  private thinkingInput!: HTMLInputElement;
-  private reasoningRowEl!: HTMLDivElement;
-  private reasoningSlider!: HTMLInputElement;
-  private reasoningValEl!: HTMLSpanElement;
-  private tuningNoteEl!: HTMLDivElement;
+  private tempRowEl: HTMLDivElement = document.createElement("div");
+  private tempSlider: HTMLInputElement = document.createElement("input");
+  private tempValEl: HTMLSpanElement = document.createElement("span");
+  private topkRowEl: HTMLDivElement = document.createElement("div");
+  private topkSlider: HTMLInputElement = document.createElement("input");
+  private topkValEl: HTMLSpanElement = document.createElement("span");
+  private toppRowEl: HTMLDivElement = document.createElement("div");
+  private toppSlider: HTMLInputElement = document.createElement("input");
+  private toppValEl: HTMLSpanElement = document.createElement("span");
+  private maxTokSlider: HTMLInputElement = document.createElement("input");
+  private maxTokValEl: HTMLSpanElement = document.createElement("span");
+  private thinkingRowEl: HTMLLabelElement = document.createElement("label");
+  private thinkingInput: HTMLInputElement = document.createElement("input");
+  private reasoningRowEl: HTMLDivElement = document.createElement("div");
+  private reasoningSlider: HTMLInputElement = document.createElement("input");
+  private reasoningValEl: HTMLSpanElement = document.createElement("span");
+  private tuningNoteEl: HTMLDivElement = document.createElement("div");
 
   private llmSettings: LlmSettings | null = null;
   private localModels: ModelProfileStatus[] = [];
@@ -84,9 +84,7 @@ export class LlmSection {
 
   constructor(handlers: ConfigHandlers) {
     this.handlers = handlers;
-    const { details, body } = makeCollapsibleSection("LLM & Models", false, () =>
-      this.handlers.onLayoutChange?.(),
-    );
+    const { details, body } = makeCollapsibleSection("LLM & Models");
     this.details = details;
     this.bodyEl = body;
     this.build(body);

@@ -25,7 +25,6 @@ import type {
   SmartRankingConfig,
 } from "../proofread/types";
 import {
-  type ConfigHandlers,
   hideProgressBar,
   makeCollapsibleSection,
   makeProgressBar,
@@ -38,34 +37,30 @@ import {
 export class ProofreadSection {
   public readonly details: HTMLDetailsElement;
   private bag = new DisposableBag();
-  private handlers: ConfigHandlers;
 
   private config: ProofreadConfig | null = null;
   private models: RankerModelStatus[] = [];
 
-  private enabledToggle!: HTMLInputElement;
-  private autoPromoteToggle!: HTMLInputElement;
-  private controlsWrapEl!: HTMLDivElement;
-  private escalateSlider!: HTMLInputElement;
-  private escalateValEl!: HTMLSpanElement;
-  private hotkeyInput!: HTMLInputElement;
-  private phoneticToggle!: HTMLInputElement;
-  private autoPasteToggle!: HTMLInputElement;
-  private pollWgbToggle!: HTMLInputElement;
+  private enabledToggle: HTMLInputElement = document.createElement("input");
+  private autoPromoteToggle: HTMLInputElement = document.createElement("input");
+  private controlsWrapEl: HTMLDivElement = document.createElement("div");
+  private escalateSlider: HTMLInputElement = document.createElement("input");
+  private escalateValEl: HTMLSpanElement = document.createElement("span");
+  private hotkeyInput: HTMLInputElement = document.createElement("input");
+  private phoneticToggle: HTMLInputElement = document.createElement("input");
+  private autoPasteToggle: HTMLInputElement = document.createElement("input");
+  private pollWgbToggle: HTMLInputElement = document.createElement("input");
 
-  private smartEnabledToggle!: HTMLInputElement;
-  private hotfixRankToggle!: HTMLInputElement;
-  private modelSelectEl!: HTMLSelectElement;
-  private statusEl!: HTMLDivElement;
-  private progressTrackEl!: HTMLDivElement;
-  private progressFillEl!: HTMLDivElement;
+  private smartEnabledToggle: HTMLInputElement = document.createElement("input");
+  private hotfixRankToggle: HTMLInputElement = document.createElement("input");
+  private modelSelectEl: HTMLSelectElement = document.createElement("select");
+  private statusEl: HTMLDivElement = document.createElement("div");
+  private progressTrackEl: HTMLDivElement = document.createElement("div");
+  private progressFillEl: HTMLDivElement = document.createElement("div");
 
-  constructor(handlers: ConfigHandlers) {
-    this.handlers = handlers;
+  constructor() {
     const { details, body } = makeCollapsibleSection(
       "Proofread & Smart Ranking",
-      false,
-      () => this.handlers.onLayoutChange?.(),
       Icons.proofread(12),
     );
     this.details = details;

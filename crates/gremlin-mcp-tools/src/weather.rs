@@ -436,6 +436,19 @@ fn round_1dp(val: f64) -> f64 {
     (val * 10.0).round() / 10.0
 }
 
+fn round_temp_i64(val: f64) -> i64 {
+    if !val.is_finite() {
+        return 0;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Meteorological temperatures are bounded well within i64"
+    )]
+    {
+        val.round() as i64
+    }
+}
+
 /// Rounds coordinates onto a `0.01 deg` grid (`~1.1 km`) for deterministic cache keys.
 fn grid_key(lat: f64, lon: f64) -> String {
     let lat_r = (lat * 100.0).round() / 100.0;
@@ -754,8 +767,8 @@ fn aggregate_daily_rows(
                 date,
                 symbol_code: acc.symbol_code,
                 label,
-                hi: acc.hi.round() as i64,
-                lo: acc.lo.round() as i64,
+                hi: round_temp_i64(acc.hi),
+                lo: round_temp_i64(acc.lo),
                 precip_mm,
             }
         })
@@ -831,7 +844,7 @@ fn write_cached_badge(
         .unwrap_or_default();
     let badge = build_weather_badge_json(&WeatherBadgeInput {
         place,
-        temp_rounded: temp.round() as i64,
+        temp_rounded: round_temp_i64(temp),
         symbol_code: sym,
         unit,
         fetched_at_unix_s: rec.fetched_at_unix_s,
@@ -1101,7 +1114,7 @@ fn parse_current_weather_payload<'a>(
     });
     Ok(ParsedCurrentWeather {
         payload,
-        temp_rounded: temp.round() as i64,
+        temp_rounded: round_temp_i64(temp),
         symbol_code,
         forecast_3day_json,
     })

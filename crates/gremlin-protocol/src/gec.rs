@@ -364,6 +364,12 @@ pub fn tokenize_words(masked_text: &str) -> Vec<String> {
     words
 }
 
+fn char_slice(token: &str, byte_idx: usize, ch: char) -> Option<String> {
+    token
+        .get(byte_idx..byte_idx + ch.len_utf8())
+        .map(str::to_string)
+}
+
 fn push_split_token(token: &str, out: &mut Vec<String>) {
     if token.is_empty() {
         return;
@@ -380,47 +386,38 @@ fn push_split_token(token: &str, out: &mut Vec<String>) {
     }
 
     let chars: Vec<(usize, char)> = token.char_indices().collect();
-    let mut start = 0usize;
-    while let Some(&(byte_idx, ch)) = chars.get(start) {
-        if ch.is_alphanumeric() {
-            break;
-        }
-        let end_byte = byte_idx + ch.len_utf8();
-        if let Some(piece) = token.get(byte_idx..end_byte) {
-            out.push(piece.to_string());
-        }
-        start += 1;
-    }
-
-    let mut end = chars.len();
-    let mut trailing = Vec::new();
-    while end > start {
-        if let Some(&(byte_idx, ch)) = chars.get(end - 1) {
-            if ch.is_alphanumeric() {
-                break;
-            }
-            let end_byte = byte_idx + ch.len_utf8();
-            if let Some(piece) = token.get(byte_idx..end_byte) {
-                trailing.push(piece.to_string());
-            }
-            end -= 1;
-        } else {
-            break;
+    let start = chars
+        .iter()
+        .take_while(|(_, ch)| !ch.is_alphanumeric())
+        .count();
+    for &(byte_idx, ch) in chars.get(..start).unwrap_or_default() {
+        if let Some(piece) = char_slice(token, byte_idx, ch) {
+            out.push(piece);
         }
     }
 
-    if start < end
-        && let Some(&(start_byte, _)) = chars.get(start)
-        && let Some(&(last_byte, last_ch)) = chars.get(end - 1)
+    let trailing_count = chars
+        .get(start..)
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .take_while(|(_, ch)| !ch.is_alphanumeric())
+        .count();
+    let end = chars.len() - trailing_count;
+
+    if let (Some(&(start_byte, _)), Some(&(last_byte, last_ch))) = (
+        chars.get(start),
+        end.checked_sub(1).and_then(|i| chars.get(i)),
+    ) && start < end
+        && let Some(core) = token.get(start_byte..last_byte + last_ch.len_utf8())
     {
-        let end_byte = last_byte + last_ch.len_utf8();
-        if let Some(core) = token.get(start_byte..end_byte) {
-            out.push(core.to_string());
-        }
+        out.push(core.to_string());
     }
 
-    for piece in trailing.into_iter().rev() {
-        out.push(piece);
+    for &(byte_idx, ch) in chars.get(end..).unwrap_or_default() {
+        if let Some(piece) = char_slice(token, byte_idx, ch) {
+            out.push(piece);
+        }
     }
 }
 

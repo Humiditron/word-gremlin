@@ -165,7 +165,7 @@ impl PandoraClient {
     fn now_secs() -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
     }
 
     fn sync_time(&self) -> i64 {
@@ -354,78 +354,10 @@ impl PandoraClient {
         let Some(items) = res.get("items").and_then(Value::as_array) else {
             return Ok(Vec::new());
         };
-        let mut tracks = Vec::new();
-        for item in items {
-            let Some(artist) = item.get("artistName").and_then(Value::as_str) else {
-                continue;
-            };
-            let title = item
-                .get("songName")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let album = item
-                .get("albumName")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let track_token = item
-                .get("trackToken")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let item_station_id = item
-                .get("stationId")
-                .and_then(Value::as_str)
-                .unwrap_or(station_id)
-                .to_string();
-            let artwork_url = item
-                .get("albumArtUrl")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let duration_sec = item
-                .get("trackLength")
-                .and_then(|v| {
-                    v.as_u64()
-                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
-                })
-                .unwrap_or(0) as u32;
-            let loved = item
-                .get("songRating")
-                .and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
-                })
-                .unwrap_or(0)
-                == 1;
-
-            let stream_url = ["highQuality", "mediumQuality", "lowQuality"]
-                .iter()
-                .find_map(|q| {
-                    item.get("audioUrlMap")
-                        .and_then(|m| m.get(*q))
-                        .and_then(|qobj| qobj.get("audioUrl"))
-                        .and_then(Value::as_str)
-                })
-                .unwrap_or("")
-                .to_string();
-
-            if !stream_url.is_empty() && !title.is_empty() {
-                tracks.push(TrackInfo {
-                    title,
-                    artist: artist.to_string(),
-                    album,
-                    station_id: item_station_id,
-                    track_token,
-                    artwork_url,
-                    stream_url,
-                    duration_sec,
-                    loved,
-                });
-            }
-        }
-        Ok(tracks)
+        Ok(items
+            .iter()
+            .filter_map(|item| parse_playlist_track(item, station_id))
+            .collect())
     }
 
     /// Submits positive (thumb-up) or negative (thumb-down) feedback for `track_token` on `station_id`.
@@ -464,6 +396,66 @@ impl PandoraClient {
         )?;
         Ok(())
     }
+}
+
+fn parse_playlist_track(item: &Value, fallback_station_id: &str) -> Option<TrackInfo> {
+    let artist = item.get("artistName").and_then(Value::as_str)?;
+    let title = item
+        .get("songName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let stream_url = ["highQuality", "mediumQuality", "lowQuality"]
+        .iter()
+        .find_map(|q| {
+            item.get("audioUrlMap")
+                .and_then(|m| m.get(*q))
+                .and_then(|qobj| qobj.get("audioUrl"))
+                .and_then(Value::as_str)
+        })
+        .filter(|s| !s.is_empty())?;
+    let duration_sec = item
+        .get("trackLength")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        })
+        .map_or(0, |secs| u32::try_from(secs).unwrap_or(u32::MAX));
+    let loved = item
+        .get("songRating")
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        })
+        .unwrap_or(0)
+        == 1;
+
+    Some(TrackInfo {
+        title: title.to_string(),
+        artist: artist.to_string(),
+        album: item
+            .get("albumName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        station_id: item
+            .get("stationId")
+            .and_then(Value::as_str)
+            .unwrap_or(fallback_station_id)
+            .to_string(),
+        track_token: item
+            .get("trackToken")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        artwork_url: item
+            .get("albumArtUrl")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        stream_url: stream_url.to_string(),
+        duration_sec,
+        loved,
+    })
 }
 
 #[cfg(test)]

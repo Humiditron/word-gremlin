@@ -12,7 +12,7 @@ If `config.default.json`, `llama-server`, `gremlin-mcp-tools`, a `.gguf` model, 
 
 ## 2. Asset Generation Guardrails (§2.1)
 - **Zero Retry Loops:** Never run autonomous retry/backoff loops on `429`/`503`/queue-full errors or "regenerate until good" loops. On any error or defect, stop after one attempt, report the sanitized error, and wait.
-- **Double-Confirmation Gate:** Before running any generative skin script (`gemini_master.py`, `gemini_video_state.py`, `agnes_bw_matte.py`), run `--dry-run` first, present the exact model(s), call count, estimated cost, prompt(s), input(s), and output path(s), and wait for explicit user confirmation.
+- **Double-Confirmation Gate:** Before running any generative skin script (`gemini_master.py`, `gemini_video_state.py`, `agnes_bw_matte.py`), run `--dry-run` first, present the exact model(s), call count, prompt(s), input(s), and output path(s), and wait for explicit user confirmation.
 - **Secret Hygiene:** Load API keys strictly from gitignored `work/.env` (never shell env vars for skin scripts) and never print or log secrets.
 
 ## 3. Non-Negotiable Code Constraints

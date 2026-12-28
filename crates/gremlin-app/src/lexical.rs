@@ -995,54 +995,32 @@ impl LexicalEngine {
         let orig: String = chars[span.start..span.end].iter().collect();
         let first_sugg = lint.suggestions.first()?;
         let mut replacement = suggestion_text(&orig, first_sugg);
+        let mut alternatives = collect_unique_suggestions(&orig, &lint.suggestions);
 
-        let mut alternatives: Vec<String> = Vec::new();
-        for suggestion in lint.suggestions.iter().take(MAX_STAGE1_CANDIDATES) {
-            let txt = suggestion_text(&orig, suggestion);
-            if !alternatives.contains(&txt) {
-                alternatives.push(txt);
-            }
-        }
-
-        let is_sentence_start = span.start == 0
-            && text.trim_end().ends_with(['.', '!', '?'])
-            && orig.chars().next().is_some_and(|c| c.is_ascii_lowercase());
-        let is_cap = matches!(lint.lint_kind, LintKind::Capitalization)
-            || (span.start == 0
-                && replacement.chars().next().is_some_and(char::is_uppercase)
-                && !orig.chars().next().is_some_and(char::is_uppercase))
-            || (matches!(lint.lint_kind, LintKind::Spelling) && is_sentence_start);
-
-        let is_case_only_fix = replacement.eq_ignore_ascii_case(&orig) && replacement != orig;
+        let is_cap = is_capitalization_lint(lint.lint_kind, span.start, &orig, &replacement, text);
         let is_spelling = matches!(lint.lint_kind, LintKind::Spelling);
+        let is_case_only_fix = replacement.eq_ignore_ascii_case(&orig) && replacement != orig;
         let is_oov = is_spelling && self.is_oov_token(&orig);
-        let mut candidate_features = if is_spelling && !is_case_only_fix {
-            self.refine_spelling_replacement(
+
+        let mut candidate_features = Vec::new();
+        if is_spelling && !is_case_only_fix {
+            candidate_features = self.refine_spelling_replacement(
                 lint,
                 &orig,
                 is_cap,
                 doc_word_counts,
                 &mut replacement,
                 &mut alternatives,
-            )
-        } else {
-            Vec::new()
-        };
-
-        if is_spelling && !is_case_only_fix {
+            );
             if is_oov && is_mid_sentence_titlecase(chars, span.start, &orig) {
                 candidate_features.retain(|feat| feat.edit_distance <= 1);
             }
-            if candidate_features.is_empty() {
-                return None;
-            }
-            replacement.clone_from(&candidate_features[0].word);
+            let best = candidate_features.first()?;
+            replacement.clone_from(&best.word);
             alternatives = candidate_features.iter().map(|f| f.word.clone()).collect();
         }
 
-        let norm_eq = replacement.replace(['\u{2019}', '\u{2018}'], "'")
-            == orig.replace(['\u{2019}', '\u{2018}'], "'");
-        if replacement == orig || norm_eq {
+        if is_apostrophe_equivalent(&orig, &replacement) {
             return None;
         }
         if is_spelling && self.is_user_word(&orig).unwrap_or(false) {
@@ -1805,6 +1783,40 @@ fn capitalize_first(s: &str) -> String {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => String::new(),
     }
+}
+
+fn collect_unique_suggestions(orig: &str, suggestions: &[Suggestion]) -> Vec<String> {
+    let mut alternatives: Vec<String> = Vec::new();
+    for suggestion in suggestions.iter().take(MAX_STAGE1_CANDIDATES) {
+        let txt = suggestion_text(orig, suggestion);
+        if !alternatives.contains(&txt) {
+            alternatives.push(txt);
+        }
+    }
+    alternatives
+}
+
+fn is_capitalization_lint(
+    lint_kind: LintKind,
+    start: usize,
+    orig: &str,
+    replacement: &str,
+    text: &str,
+) -> bool {
+    let is_sentence_start = start == 0
+        && text.trim_end().ends_with(['.', '!', '?'])
+        && orig.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+    matches!(lint_kind, LintKind::Capitalization)
+        || (start == 0
+            && replacement.chars().next().is_some_and(char::is_uppercase)
+            && !orig.chars().next().is_some_and(char::is_uppercase))
+        || (matches!(lint_kind, LintKind::Spelling) && is_sentence_start)
+}
+
+fn is_apostrophe_equivalent(orig: &str, replacement: &str) -> bool {
+    replacement == orig
+        || replacement.replace(['\u{2019}', '\u{2018}'], "'")
+            == orig.replace(['\u{2019}', '\u{2018}'], "'")
 }
 
 fn suggestion_text(orig: &str, suggestion: &Suggestion) -> String {

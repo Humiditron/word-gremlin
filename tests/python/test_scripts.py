@@ -538,3 +538,52 @@ def test_ensure_dict_db_zst_caches_and_rebuilds_on_change(
     src_db.unlink()
     assert pkg.ensure_dict_db_zst(tmp_path, min_zst_bytes=8) == out1
     assert len(calls) == 2
+
+
+def test_pack_ci_assets_fails_fast_on_corrupt_hash_cache(tmp_path: Path) -> None:
+    """Verify corrupt GGUF hash cache raises rather than silently returning {}."""
+    bad_cache = tmp_path / "gguf_hashes.json"
+    bad_cache.write_text("{bad json", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Corrupt or unreadable GGUF hash cache"):
+        pack_ci_assets._load_gguf_hash_cache(bad_cache)
+
+    bad_cache.write_text("[1, 2, 3]\n", encoding="utf-8")
+    with pytest.raises(TypeError, match="Expected JSON object"):
+        pack_ci_assets._load_gguf_hash_cache(bad_cache)
+
+
+def test_skin_pipeline_run_checked_enforces_timeout() -> None:
+    """Verify test_skin_pipeline.run_checked wraps subprocess timeout in RuntimeError."""
+    tsp = _load_script(
+        "scripts/skin_tools/scripts/test_skin_pipeline.py", "wg_test_skin_pipeline"
+    )
+    with pytest.raises(RuntimeError, match="timed out"):
+        tsp.run_checked(
+            [sys.executable, "-c", "import time; time.sleep(5)"],
+            "sleep-check",
+            timeout=0.05,
+        )
+
+
+def test_skin_common_resolve_states(tmp_path: Path) -> None:
+    """Verify canonical resolve_states handles --all-states, dedup, and errors."""
+    skin_common = _load_script(
+        "scripts/skin_tools/scripts/_skin_common.py", "wg_skin_common_states"
+    )
+    (tmp_path / "idle").mkdir()
+    (tmp_path / "casting").mkdir()
+    assert skin_common.resolve_states(tmp_path, None, all_states=True) == [
+        "casting",
+        "idle",
+    ]
+    assert skin_common.resolve_states(
+        tmp_path, ["idle, casting", "idle"], all_states=False
+    ) == ["idle", "casting"]
+
+    with pytest.raises(ValueError, match="Specify at least one --state"):
+        skin_common.resolve_states(tmp_path, None, all_states=False)
+
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    with pytest.raises(FileNotFoundError, match="No state subdirectories"):
+        skin_common.resolve_states(empty_dir, None, all_states=True)

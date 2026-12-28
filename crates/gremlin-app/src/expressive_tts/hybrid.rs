@@ -18,6 +18,7 @@ use anyhow::{Context, Result, bail};
 use safetensors::SafeTensors;
 
 use crate::expressive_tts::manifest::{IN_DIM, ModelKind};
+use crate::expressive_tts::read_f32_tensor;
 
 const LAYER_NORM_EPS: f32 = 1e-5;
 const NORM_EPS: f32 = 1e-8;
@@ -569,23 +570,6 @@ pub fn apply_hidden_hook(h_l: &mut [f32], params: &HiddenHookParams<'_>) -> Resu
 
 fn silu(x: f32) -> f32 {
     x / (1.0_f32 + (-x).exp())
-}
-
-fn read_f32_tensor(st: &SafeTensors<'_>, name: &str) -> Result<(Vec<f32>, Vec<usize>)> {
-    let t = st
-        .tensor(name)
-        .with_context(|| format!("Missing tensor '{name}' in Head B safetensors"))?;
-    let vals: Vec<f32> = t
-        .data()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| f32::from_le_bytes(*b))
-        .collect();
-    if !vals.iter().all(|v| v.is_finite()) {
-        bail!("Tensor '{name}' contains NaN or Inf values");
-    }
-    Ok((vals, t.shape().to_vec()))
 }
 
 #[cfg(test)]

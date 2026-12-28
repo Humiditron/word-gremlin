@@ -34,6 +34,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -433,6 +434,35 @@ def open_kaikki_stream(path: Path) -> TextIO:
     return path.open("rt", encoding="utf-8")
 
 
+_US_IPA_TAGS = frozenset({"US", "General-American"})
+_RP_IPA_TAGS = frozenset({"Received-Pronunciation", "UK"})
+
+
+@dataclass(frozen=True, slots=True)
+class _ParsedEntrySenses:
+    entry_flags: int
+    modern_sense_count: int
+    misspelling_target: str
+    parsed_senses: list[dict[str, str]]
+    synonyms: list[str]
+    antonyms: list[str]
+    related: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class _EntryWeightSignals:
+    entry_flags: int
+    modern_sense_count: int
+    is_proper: bool
+    has_us_rp_ipa: bool
+    has_audio: bool
+    syn_count: int
+
+
+def _sound_has_audio(sound: dict[str, Any]) -> bool:
+    return bool(sound.get("audio") or sound.get("ogg_url") or sound.get("mp3_url"))
+
+
 def extract_sound_signals(entry: dict[str, Any]) -> tuple[str, bool, bool]:
     """Extract preferred IPA and audio availability flags from Kaikki sounds.
 
@@ -450,15 +480,14 @@ def extract_sound_signals(entry: dict[str, Any]) -> tuple[str, bool, bool]:
     for sound in entry.get("sounds") or ():
         if not isinstance(sound, dict):
             continue
-        if sound.get("audio") or sound.get("ogg_url") or sound.get("mp3_url"):
-            has_audio = True
+        has_audio = has_audio or _sound_has_audio(sound)
         ipa = str(sound.get("ipa") or "").strip()
         if not ipa:
             continue
         tags = set(sound.get("tags") or ())
-        if not us_ipa and ("US" in tags or "General-American" in tags):
+        if not us_ipa and (tags & _US_IPA_TAGS):
             us_ipa = ipa
-        elif not rp_ipa and ("Received-Pronunciation" in tags or "UK" in tags):
+        elif not rp_ipa and (tags & _RP_IPA_TAGS):
             rp_ipa = ipa
         elif not first_ipa:
             first_ipa = ipa
@@ -562,9 +591,22 @@ def _extract_misspelling_target(
     return match.group(1).lower() if match is not None else ""
 
 
+def _sense_tag_flags(tags: set[str]) -> tuple[int, bool]:
+    flags = 0
+    is_modern = True
+    if tags & OBSOLETE_TAGS:
+        flags |= FLAG_OBSOLETE_ARCHAIC
+        is_modern = False
+    if tags & RARE_TAGS:
+        flags |= FLAG_RARE
+    if tags & SLANG_TAGS:
+        flags |= FLAG_SLANG
+    return flags, is_modern
+
+
 def _parse_entry_senses(
     entry: dict[str, Any], pos: str, *, initial_flags: int
-) -> tuple[int, int, str, list[dict[str, str]], list[str], list[str], list[str]]:
+) -> _ParsedEntrySenses:
     entry_flags = initial_flags
     modern_sense_count = 0
     misspelling_target = ""
@@ -580,29 +622,24 @@ def _parse_entry_senses(
     for sense in entry.get("senses") or ():
         if not isinstance(sense, dict):
             continue
-        tags = {str(t).lower() for t in (sense.get("tags") or ())}
         glosses = [
             str(g).strip() for g in (sense.get("glosses") or ()) if str(g).strip()
         ]
         if not glosses:
             continue
+        tags = {str(t).lower() for t in (sense.get("tags") or ())}
         gloss_text = " ".join(" — ".join(glosses).split())
         m_miss = MISSPELLING_GLOSS_RE.match(gloss_text)
         if (tags & MISSPELLING_TAGS) or m_miss:
             entry_flags |= FLAG_KNOWN_MISSPELLING
-            if not misspelling_target:
-                misspelling_target = _extract_misspelling_target(sense, m_miss)
+            misspelling_target = misspelling_target or _extract_misspelling_target(
+                sense, m_miss
+            )
             continue
 
-        if tags & OBSOLETE_TAGS:
-            entry_flags |= FLAG_OBSOLETE_ARCHAIC
-        else:
-            modern_sense_count += 1
-        if tags & RARE_TAGS:
-            entry_flags |= FLAG_RARE
-        if tags & SLANG_TAGS:
-            entry_flags |= FLAG_SLANG
-
+        sense_flags, is_modern = _sense_tag_flags(tags)
+        entry_flags |= sense_flags
+        modern_sense_count += int(is_modern)
         if len(parsed_senses) < MAX_SENSES_PER_WORD:
             parsed_senses.append(
                 {
@@ -616,42 +653,34 @@ def _parse_entry_senses(
         _append_unique_words(entry_ants, sense.get("antonyms"))
         _append_unique_words(entry_rels, sense.get("related"))
 
-    return (
-        entry_flags,
-        modern_sense_count,
-        misspelling_target,
-        parsed_senses,
-        entry_syns,
-        entry_ants,
-        entry_rels,
+    return _ParsedEntrySenses(
+        entry_flags=entry_flags,
+        modern_sense_count=modern_sense_count,
+        misspelling_target=misspelling_target,
+        parsed_senses=parsed_senses,
+        synonyms=entry_syns,
+        antonyms=entry_ants,
+        related=entry_rels,
     )
 
 
 def _compute_entry_weight(
     entry: dict[str, Any],
-    signals: tuple[int, int, bool, bool, bool, int],
+    signals: _EntryWeightSignals,
 ) -> int:
-    (
-        entry_flags,
-        modern_sense_count,
-        is_proper,
-        has_us_rp_ipa,
-        has_audio,
-        syn_count,
-    ) = signals
     dampened_mask = FLAG_KNOWN_MISSPELLING | FLAG_OBSOLETE_ARCHAIC | FLAG_PROPER_NOUN
     is_dampened = (
-        (entry_flags & dampened_mask) != 0 and modern_sense_count == 0
-    ) or is_proper
+        (signals.entry_flags & dampened_mask) != 0 and signals.modern_sense_count == 0
+    ) or signals.is_proper
     if is_dampened:
         return 1
     trans_count = min(len(entry.get("translations") or ()), 300)
-    thes_count = syn_count + len(entry.get("derived") or ())
+    thes_count = signals.syn_count + len(entry.get("derived") or ())
     return (
         100
-        + min(modern_sense_count * 50, 500)
-        + (150 if has_us_rp_ipa else 0)
-        + (100 if has_audio else 0)
+        + min(signals.modern_sense_count * 50, 500)
+        + (150 if signals.has_us_rp_ipa else 0)
+        + (100 if signals.has_audio else 0)
         + trans_count
         + min(thes_count * 25, 250)
     )
@@ -811,33 +840,25 @@ def _process_kaikki_entry(
     hyphenation = extract_hyphenation(entry)
     etymology = strip_etymology_tree(entry.get("etymology_text") or "")
 
-    (
-        entry_flags,
-        modern_sense_count,
-        misspelling_target,
-        parsed_senses,
-        entry_syns,
-        entry_ants,
-        entry_rels,
-    ) = _parse_entry_senses(
+    senses = _parse_entry_senses(
         entry, pos, initial_flags=FLAG_PROPER_NOUN if is_proper else 0
     )
-
     weight = _compute_entry_weight(
         entry,
-        (
-            entry_flags,
-            modern_sense_count,
-            is_proper,
-            has_us_rp_ipa,
-            has_audio,
-            len(entry_syns),
+        _EntryWeightSignals(
+            entry_flags=senses.entry_flags,
+            modern_sense_count=senses.modern_sense_count,
+            is_proper=is_proper,
+            has_us_rp_ipa=has_us_rp_ipa,
+            has_audio=has_audio,
+            syn_count=len(senses.synonyms),
         ),
     )
-    lemma = misspelling_target if (entry_flags & FLAG_KNOWN_MISSPELLING) else ""
-    _merge_lexicon(lexicon_agg, word, [lemma, pos_bit, entry_flags, ipa, weight])
+    is_misspelling = bool(senses.entry_flags & FLAG_KNOWN_MISSPELLING)
+    lemma = senses.misspelling_target if is_misspelling else ""
+    _merge_lexicon(lexicon_agg, word, [lemma, pos_bit, senses.entry_flags, ipa, weight])
 
-    if parsed_senses and not is_proper and not (entry_flags & FLAG_KNOWN_MISSPELLING):
+    if senses.parsed_senses and not is_proper and not is_misspelling:
         _merge_entry(
             entries_agg,
             word,
@@ -845,10 +866,10 @@ def _process_kaikki_entry(
             fields=[
                 ipa,
                 hyphenation,
-                parsed_senses,
-                entry_syns,
-                entry_ants,
-                entry_rels,
+                senses.parsed_senses,
+                senses.synonyms,
+                senses.antonyms,
+                senses.related,
                 etymology,
             ],
         )

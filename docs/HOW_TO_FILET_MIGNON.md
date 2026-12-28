@@ -5,7 +5,7 @@
 Turn concept art (or existing green-screen state clips) into verified `.wgs` desktop pet skins while keeping `work/` strictly compliant with [`SPEC-WORK-001`](specs/SPEC-WORK-001.md) (`v3.0.0`):
 
 1. **New skin authoring (Stages 0–2A):** Scaffold `work/src_skin/<skin_id>/` with `init_skin.py`, generate `masters/master_white.png` + `master_green.png` from `reference/` with `gemini_master.py`, and generate all 8 green-screen state clips into `videos/<state>_green.mp4` with `gemini_video_state.py`.
-2. **Automated video-to-skin build (`build_skins.py`, zero args):** Extracts keyframes, runs fresh Agnes two-pass B&W difference matting (`$0.00` free), self-aligns every state via Per-State Frame-1 ECC + global autocrop, clamps alpha (`38/204/1.0`), mirrors clean undithered frames into `work/staged/<skin_id>/sprites/`, and packs + verifies `assets/skins/<skin_id>.wgs` using paired-cell affine CIELAB normalization and 12-bit RGB444 Bayer dithering (`03b_chan_16_b8.json`).
+2. **Automated video-to-skin build (`build_skins.py`, zero args):** Extracts keyframes, runs fresh Agnes two-pass B&W difference matting, self-aligns every state via Per-State Frame-1 ECC + global autocrop, clamps alpha (`38/204/1.0`), mirrors clean undithered frames into `work/staged/<skin_id>/sprites/`, and packs + verifies `assets/skins/<skin_id>.wgs` using paired-cell affine CIELAB normalization and 12-bit RGB444 Bayer dithering (`03b_chan_16_b8.json`).
 3. **Grandfathered skins:** `kitty` stays directly in `work/staged/kitty/` (and `assets/skins/kitty.wgs`) until its video clips are authored; `build_skins.py` automatically skips skins without `work/src_skin/<id>/videos/`.
 4. **Ephemeral QA:** All onion-skin alignment checks, surgical edits, and A/B proofs live under `work/ab_tests/<skin_id>/`.
 
@@ -32,7 +32,7 @@ Ingests `work\src_skin\<skin_id>\reference\` and generates `masters\master_white
 .\.venv\Scripts\python.exe scripts\skin_tools\scripts\gemini_master.py <skin_id> `
   --ref work\src_skin\<skin_id>\reference\ref.png --image-size 1K --aspect-ratio 9:16 --dry-run
 
-# 2. Live run (remove --dry-run after verifying cost and paths)
+# 2. Live run (remove --dry-run after verifying call plan and paths)
 ```
 
 Visually inspect `masters\master_white.png` and `masters\master_green.png` before moving to Stage 2A.
@@ -63,7 +63,7 @@ Before running `build_skins.py`, make sure `work\staged\<skin_id>\` contains `sk
 .\.venv\Scripts\python.exe scripts\app_scripts\build_skins.py
 ```
 
-- **Agnes B&W matting is `$0.00` (free) and resumable by default:** Skips any frame whose `key_color\alphas\<state>\fN.png` already exists (`--skip-existing`). If an error occurs mid-run, fix it and re-run to pick up where it stopped.
+- **Agnes B&W matting is resumable by default:** Skips any frame whose `key_color\alphas\<state>\fN.png` already exists (`--skip-existing`). If an error occurs mid-run, fix it and re-run to pick up where it stopped.
 - **Exact Frame Picking (`make_contact_sheet.py` + `frame_picks.json`):**
   ```powershell
   # Dump default picks into work\src_skin\<skin>\frame_picks.json + render numbered contact sheets
@@ -110,7 +110,7 @@ Registers Frame 1 of every state to `idle/f1` via OpenCV affine ECC, applies eac
 
 ### Surgical Single-Frame Edit (`agnes_frame_edit.py`)
 
-Targets only specific broken frames. Use `--white-only` strictly for fast `$0.034` visual proofing; always re-run full two-pass B&W matting (`--backend hybrid` or `--backend banana` without `--white-only`) before promoting any edited frame to `exports/` and `staged/`.
+Targets only specific broken frames. Use `--white-only` strictly for fast single-pass visual proofing; always re-run full two-pass B&W matting (`--backend hybrid` or `--backend banana` without `--white-only`) before promoting any edited frame to `exports/` and `staged/`.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\skin_tools\scripts\agnes_frame_edit.py `

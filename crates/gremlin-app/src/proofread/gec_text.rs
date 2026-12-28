@@ -533,36 +533,40 @@ pub fn decode_gec_tag(
         });
     }
     if let Some(target) = tag.strip_prefix("$REPLACE_") {
-        if target.is_empty() {
-            return None;
-        }
-        let is_all_lowercase =
-            target.chars().any(char::is_alphabetic) && !target.chars().any(char::is_uppercase);
-        let replacement = if is_all_lowercase {
-            preserve_query_casing(word, target)
-        } else {
-            target.to_string()
-        };
-        if replacement == word {
-            return None;
-        }
-        let category = if target.chars().all(|c| !c.is_alphanumeric()) {
-            "punctuation"
-        } else {
-            "grammar"
-        };
-        return Some(DecodedEdit {
-            replacement: replacement.clone(),
-            category,
-            message: format!("Replace \"{word}\" with \"{replacement}\""),
-            is_delete: false,
-            is_prepend_start: false,
-        });
+        return decode_replace_tag(word, target);
     }
     if let Some(suffix) = tag.strip_prefix("$APPEND_") {
         return decode_append_tag(word, suffix, word_idx);
     }
     None
+}
+
+fn decode_replace_tag(word: &str, target: &str) -> Option<DecodedEdit> {
+    if target.is_empty() {
+        return None;
+    }
+    let is_all_lowercase =
+        target.chars().any(char::is_alphabetic) && !target.chars().any(char::is_uppercase);
+    let replacement = if is_all_lowercase {
+        preserve_query_casing(word, target)
+    } else {
+        target.to_string()
+    };
+    if replacement == word {
+        return None;
+    }
+    let category = if target.chars().all(|c| !c.is_alphanumeric()) {
+        "punctuation"
+    } else {
+        "grammar"
+    };
+    Some(DecodedEdit {
+        replacement: replacement.clone(),
+        category,
+        message: format!("Replace \"{word}\" with \"{replacement}\""),
+        is_delete: false,
+        is_prepend_start: false,
+    })
 }
 
 fn decode_append_tag(word: &str, suffix: &str, word_idx: i32) -> Option<DecodedEdit> {

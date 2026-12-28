@@ -522,7 +522,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--reextract-only",
         action="store_true",
-        help="Skip Gemini API and re-extract smart keyframes locally ($0)",
+        help="Skip Gemini API and re-extract smart keyframes locally (local, no API call)",
     )
     parser.add_argument(
         "--motion",
@@ -720,19 +720,7 @@ def _run_generate(
     return results
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Generate green-screen state clips or re-extract smart keyframes.
-
-    Args:
-        argv: Optional argument list overriding ``sys.argv``.
-
-    Returns:
-        Process exit code (0 on success).
-    """
-    args = parse_args(argv)
-    work_root = args.work_root.resolve()
-    skin_root = work_root / "src_skin" / args.skin_id
-    master_green = skin_root / "masters" / "master_green.png"
+def _validate_cli_args(args: argparse.Namespace, master_green: Path) -> None:
     if not args.reextract_only and not master_green.is_file():
         raise FileNotFoundError(
             f"FAIL: Approved green master not found: {master_green}"
@@ -748,22 +736,51 @@ def main(argv: list[str] | None = None) -> int:
             f"FAIL: Keyframe loop duration must be 3..10s (got {args.duration})"
         )
 
+
+def _build_dry_run_payload(
+    args: argparse.Namespace,
+    master_green: Path,
+    *,
+    jobs: list[dict[str, Any]],
+    total_cost: float,
+) -> dict[str, Any]:
+    reextract = args.reextract_only
+    return {
+        "dry_run": True,
+        "reextract_only": reextract,
+        "model": None if reextract else MODEL_ID,
+        "api_version": None if reextract else API_VERSION,
+        "resolution": args.resolution,
+        "aspect_ratio": args.aspect_ratio,
+        "call_count": 0 if reextract else len(jobs),
+        "estimated_total_cost_usd": round(total_cost, 3),
+        "master_input": None if reextract else str(master_green),
+        "jobs": jobs,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Generate green-screen state clips or re-extract smart keyframes.
+
+    Args:
+        argv: Optional argument list overriding ``sys.argv``.
+
+    Returns:
+        Process exit code (0 on success).
+    """
+    args = parse_args(argv)
+    work_root = args.work_root.resolve()
+    skin_root = work_root / "src_skin" / args.skin_id
+    master_green = skin_root / "masters" / "master_green.png"
+    _validate_cli_args(args, master_green)
+
     jobs, total_cost = _build_jobs(skin_root, args)
     if args.dry_run:
         print(
             json.dumps(
-                {
-                    "dry_run": True,
-                    "reextract_only": args.reextract_only,
-                    "model": None if args.reextract_only else MODEL_ID,
-                    "api_version": None if args.reextract_only else API_VERSION,
-                    "resolution": args.resolution,
-                    "aspect_ratio": args.aspect_ratio,
-                    "call_count": 0 if args.reextract_only else len(jobs),
-                    "estimated_total_cost_usd": round(total_cost, 3),
-                    "master_input": None if args.reextract_only else str(master_green),
-                    "jobs": jobs,
-                },
+                _build_dry_run_payload(
+                    args, master_green, jobs=jobs, total_cost=total_cost
+                ),
                 indent=2,
             )
         )

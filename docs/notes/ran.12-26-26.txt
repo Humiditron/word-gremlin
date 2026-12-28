@@ -1,6 +1,6 @@
 ==> Step 1: Generating 4-field seeds via Gemini 3.5 Flash-Lite Batch API (.env isolated)...
 Plan: model=gemini-3.5-flash-lite, calls=137, target_rows=6727, thinkingLevel=MINIMAL, poll=60s
-Est. Batch API footprint: ~41,100 in tok + ~269,080 out tok -> ~$0.343 USD
+Est. Batch API footprint: ~41,100 in tok + ~269,080 out tok
 ==> Wrote 137 Batch envelopes (339,727 bytes) -> C:\Users\Humiditron\Documents\GitHub\word-gremlin\calib_model_data\batch_input.jsonl
 ==> Uploading batch_input.jsonl via File API (mime_type='jsonl')...
     Uploaded handle: files/efb09jraequf

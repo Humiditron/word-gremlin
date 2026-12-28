@@ -14,11 +14,16 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import "./workbench/workbench.css";
 import { SpriteAnimator } from "./animator";
+import {
+  decodeBase64ToArrayBuffer,
+  ensureResumedAudioContext,
+  stopAudioSources,
+} from "./audio_utils";
 import { DiffBubble } from "./bubble";
 import { createDefaultThemeColorSettings } from "./default_config";
 import { fireAndLog, logIpcError, optionalIpc } from "./ipc_errors";
 import { DisposableBag } from "./lifecycle";
-import { ThemeColorController } from "./theme_color";
+import { syncSkinThemeStyle, ThemeColorController } from "./theme_color";
 import type {
   HitRect,
   LexicalReport,
@@ -29,6 +34,7 @@ import type {
   ThemeColorSettings,
   TtsStatus,
 } from "./types";
+import { createHitRegionSync } from "./windowing/hit_sync";
 import { attachResizeHandles } from "./windowing/resize_controller";
 import { type Rect, solveSnap } from "./windowing/snap_solver";
 
@@ -45,15 +51,6 @@ type TtsStreamEvent =
 const emitToPanels = (ev: MainEvent): void => {
   void emit("gremlin://main-event", ev).catch((err) => logIpcError(`emit(${ev.type})`, err));
 };
-
-function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return bytes.buffer;
-}
 
 class TtsStreamPlayer {
   private audioCtx: AudioContext | null = null;
@@ -81,13 +78,7 @@ class TtsStreamPlayer {
     this.speakGeneration += 1;
     this.cancelPendingStreamWait?.();
     this.cancelPendingStreamWait = null;
-    for (const src of this.activeSources) {
-      try {
-        src.stop();
-      } catch {
-        // Ignore already-stopped source nodes.
-      }
-    }
+    stopAudioSources(this.activeSources);
     this.activeSources.clear();
     this.nextStartTime = 0;
     this.setActiveSpeakId(null);
@@ -130,12 +121,7 @@ class TtsStreamPlayer {
   }
 
   private async ensureAudioContext(): Promise<AudioContext> {
-    if (!this.audioCtx) {
-      this.audioCtx = new AudioContext();
-    }
-    if (this.audioCtx.state === "suspended") {
-      await this.audioCtx.resume();
-    }
+    this.audioCtx = await ensureResumedAudioContext(this.audioCtx);
     return this.audioCtx;
   }
 
@@ -315,57 +301,23 @@ function createMainHitSync(options: {
   isHidden: () => boolean;
   isDragging: () => boolean;
 }): () => void {
-  let hitSyncRaf: number | null = null;
-  let lastHitSignature = "";
-  let wasDragging = false;
-
-  const flush = () => {
-    if (options.isHidden()) {
-      if (lastHitSignature === "hidden") {
-        return;
+  return createHitRegionSync({
+    isHidden: options.isHidden,
+    isDragging: options.isDragging,
+    getRects: () => {
+      const rects: HitRect[] = [...options.animator.getHitRects()];
+      if (!options.bubbleEl.classList.contains("hidden")) {
+        const r = options.bubbleEl.getBoundingClientRect();
+        rects.push({ x: r.left - 6, y: r.top - 6, width: r.width + 12, height: r.height + 12 });
       }
-      lastHitSignature = "hidden";
-      void invoke("update_hit_region", { rects: [], dragging: false }).catch((err) =>
-        logIpcError("update_hit_region(hidden)", err),
+      return rects;
+    },
+    sendHitRegion: (rects, dragging) => {
+      void invoke("update_hit_region", { rects, dragging }).catch((err) =>
+        logIpcError("update_hit_region", err),
       );
-      return;
-    }
-
-    const anyDragging = options.isDragging();
-    if (anyDragging && wasDragging) {
-      return;
-    }
-    wasDragging = anyDragging;
-
-    const rects: HitRect[] = [...options.animator.getHitRects()];
-    if (!options.bubbleEl.classList.contains("hidden")) {
-      const r = options.bubbleEl.getBoundingClientRect();
-      rects.push({ x: r.left - 6, y: r.top - 6, width: r.width + 12, height: r.height + 12 });
-    }
-    const sig = `${anyDragging ? 1 : 0}|${rects
-      .map(
-        (r) =>
-          `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`,
-      )
-      .join(";")}`;
-    if (sig === lastHitSignature) {
-      return;
-    }
-    lastHitSignature = sig;
-    void invoke("update_hit_region", { rects, dragging: anyDragging }).catch((err) =>
-      logIpcError("update_hit_region", err),
-    );
-  };
-
-  return () => {
-    if (hitSyncRaf !== null) {
-      return;
-    }
-    hitSyncRaf = requestAnimationFrame(() => {
-      hitSyncRaf = null;
-      flush();
-    });
-  };
+    },
+  });
 }
 
 function wireBubbleResize(
@@ -422,7 +374,6 @@ async function loadInitialMainState(ctx: {
   ttsPlayer: TtsStreamPlayer;
   themeController: ThemeColorController;
   setSkinScales: (scales: Record<string, number>) => void;
-  setThemeColor: (tc: ThemeColorSettings) => void;
   setSavedMascotPos: (pos: { x: number; y: number } | null) => void;
   applyLoadedSkin: (skin: LoadedSkin, preservePos: boolean) => Promise<void>;
   reanchorBubble: () => void;
@@ -465,7 +416,6 @@ async function loadInitialMainState(ctx: {
     if (radioCfg) {
       ctx.ttsPlayer.setRadioSquelchEnabled(radioCfg.squelch_on_speak ?? true);
     }
-    ctx.setThemeColor(loadedThemeColor);
     ctx.themeController.apply(loadedThemeColor);
     ctx.reanchorBubble();
 
@@ -600,48 +550,14 @@ async function subscribeMainEvents(ctx: {
   ctx.bag.add(await listen<void>("gremlin://toggle-hide", () => ctx.toggleMascotHidden()));
 }
 
-async function bootstrap(): Promise<void> {
-  const canvas = document.getElementById("gremlin-canvas");
-  const bubbleEl = document.getElementById("diff-bubble");
-  if (!(canvas instanceof HTMLCanvasElement) || !bubbleEl) {
-    return;
-  }
-
-  const animator = new SpriteAnimator(canvas);
-  const overlayRoot = document.getElementById("overlay-root");
-  let mascotHidden = false;
-  let skinScales: Record<string, number> = {};
-  let themeStyleEl: HTMLStyleElement | null = null;
-  let bubbleResize: { dispose: () => void; isResizing: () => boolean } | null = null;
-
-  const themeController = new ThemeColorController({
-    shouldSkipTick: () => mascotHidden || bubbleEl.classList.contains("hidden"),
-  });
-  themeController.apply(createDefaultThemeColorSettings());
-
-  const syncHitRegions = createMainHitSync({
-    animator,
-    bubbleEl,
-    isHidden: () => mascotHidden,
-    isDragging: () =>
-      animator.isDragging() || bubble.isDragging() || (bubbleResize?.isResizing() ?? false),
-  });
-
-  const reanchorBubble = () => {
-    const [ox, oy] = animator.getOrigin();
-    bubble.anchorTo(ox, oy, null);
-    syncHitRegions();
-  };
-
-  const ttsPlayer = new TtsStreamPlayer(
-    (id) => bubble.setActiveSpeakId(id),
-    (err) => {
-      bubble.showAlert("TTS Speak Failed", String(err));
-      reanchorBubble();
-    },
-  );
-
-  const bubble = new DiffBubble(bubbleEl, {
+function createMainDiffBubble(options: {
+  bubbleEl: HTMLElement;
+  animator: SpriteAnimator;
+  ttsPlayer: TtsStreamPlayer;
+  syncHitRegions: () => void;
+}): DiffBubble {
+  const { bubbleEl, animator, ttsPlayer, syncHitRegions } = options;
+  const bubble: DiffBubble = new DiffBubble(bubbleEl, {
     onAcceptFix: async (corrected) => {
       await invoke("accept_fix", { corrected });
       animator.setState("fixed");
@@ -689,6 +605,89 @@ async function bootstrap(): Promise<void> {
       }).catch((err) => logIpcError("save_panel_position(bubble)", err));
     },
   });
+  return bubble;
+}
+
+function registerMainLifecycle(options: {
+  canvas: HTMLCanvasElement;
+  bubbleEl: HTMLElement;
+  animator: SpriteAnimator;
+  bubble: DiffBubble;
+  themeController: ThemeColorController;
+  syncHitRegions: () => void;
+  handleViewportResize: () => void;
+}): { bag: DisposableBag; bubbleResize: { dispose: () => void; isResizing: () => boolean } } {
+  const {
+    canvas,
+    bubbleEl,
+    animator,
+    bubble,
+    themeController,
+    syncHitRegions,
+    handleViewportResize,
+  } = options;
+  const bag = new DisposableBag();
+  bag.add(() => animator.dispose());
+  bag.add(() => bubble.dispose());
+  const observer = new MutationObserver(syncHitRegions);
+  observer.observe(bubbleEl, { attributes: true, attributeFilter: ["class"] });
+  bag.add(() => observer.disconnect());
+  const resizeObserver = new ResizeObserver(syncHitRegions);
+  resizeObserver.observe(bubbleEl);
+  bag.add(() => resizeObserver.disconnect());
+  bag.add(() => themeController.dispose());
+  bag.listen(canvas, "contextmenu", (ev) => {
+    ev.preventDefault();
+    emitToPanels({ type: "mascot-toggle-chat" });
+  });
+  bag.listen(window, "resize", handleViewportResize);
+  window.addEventListener("beforeunload", () => bag.dispose(), { once: true });
+
+  const bubbleResize = wireBubbleResize(bubbleEl, bubble, syncHitRegions);
+  bag.add(() => bubbleResize.dispose());
+  return { bag, bubbleResize };
+}
+
+async function bootstrap(): Promise<void> {
+  const canvas = document.getElementById("gremlin-canvas");
+  const bubbleEl = document.getElementById("diff-bubble");
+  if (!(canvas instanceof HTMLCanvasElement) || !bubbleEl) {
+    return;
+  }
+
+  const animator = new SpriteAnimator(canvas);
+  const overlayRoot = document.getElementById("overlay-root");
+  let mascotHidden = false;
+  let skinScales: Record<string, number> = {};
+  let themeStyleEl: HTMLStyleElement | null = null;
+  let savedMascotPos: { x: number; y: number } | null = null;
+  let bubbleResize: { dispose: () => void; isResizing: () => boolean } | null = null;
+
+  const themeController = new ThemeColorController({
+    shouldSkipTick: () => mascotHidden || bubbleEl.classList.contains("hidden"),
+  });
+  themeController.apply(createDefaultThemeColorSettings());
+
+  const syncHitRegions = createMainHitSync({
+    animator,
+    bubbleEl,
+    isHidden: () => mascotHidden,
+    isDragging: () =>
+      animator.isDragging() || bubble.isDragging() || (bubbleResize?.isResizing() ?? false),
+  });
+  const reanchorBubble = () => {
+    const [ox, oy] = animator.getOrigin();
+    bubble.anchorTo(ox, oy, null);
+    syncHitRegions();
+  };
+  const ttsPlayer = new TtsStreamPlayer(
+    (id) => bubble.setActiveSpeakId(id),
+    (err) => {
+      bubble.showAlert("TTS Speak Failed", String(err));
+      reanchorBubble();
+    },
+  );
+  const bubble = createMainDiffBubble({ bubbleEl, animator, ttsPlayer, syncHitRegions });
 
   const applyLoadedSkin = async (
     skin: LoadedSkin,
@@ -697,17 +696,7 @@ async function bootstrap(): Promise<void> {
   ) => {
     const prevAnchor = animator.getBottomCenter();
     bubble.setOffset(...skin.manifest.anchors.bubble_offset);
-    if (skin.theme_css !== "") {
-      if (!themeStyleEl) {
-        themeStyleEl = document.createElement("style");
-        themeStyleEl.id = "gremlin-skin-theme";
-        document.head.appendChild(themeStyleEl);
-      }
-      themeStyleEl.textContent = skin.theme_css;
-    } else if (themeStyleEl) {
-      themeStyleEl.remove();
-      themeStyleEl = null;
-    }
+    themeStyleEl = syncSkinThemeStyle(themeStyleEl, skin.theme_css);
     const scale = scaleOverride ?? skinScales[skin.manifest.id] ?? 1.0;
     skinScales[skin.manifest.id] = scale;
     canvas.style.visibility = "hidden";
@@ -723,21 +712,6 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  let savedMascotPos: { x: number; y: number } | null = null;
-  const setSavedMascotPos = (pos: { x: number; y: number } | null): void => {
-    savedMascotPos = pos;
-  };
-  const handleViewportResize = (): void => {
-    if (savedMascotPos && window.innerWidth > 0 && window.innerHeight > 0) {
-      animator.setOrigin(savedMascotPos.x, savedMascotPos.y);
-    }
-    reanchorBubble();
-  };
-
-  canvas.addEventListener("contextmenu", (ev: MouseEvent) => {
-    ev.preventDefault();
-    emitToPanels({ type: "mascot-toggle-chat" });
-  });
   animator.setCallbacks(
     syncHitRegions,
     () => emitToPanels({ type: "mascot-toggle-chat" }),
@@ -755,21 +729,21 @@ async function bootstrap(): Promise<void> {
     },
   );
 
-  const bag = new DisposableBag();
-  bag.add(() => animator.dispose());
-  bag.add(() => bubble.dispose());
-  const observer = new MutationObserver(syncHitRegions);
-  observer.observe(bubbleEl, { attributes: true, attributeFilter: ["class"] });
-  bag.add(() => observer.disconnect());
-  const resizeObserver = new ResizeObserver(syncHitRegions);
-  resizeObserver.observe(bubbleEl);
-  bag.add(() => resizeObserver.disconnect());
-  bag.add(() => themeController.dispose());
-  bag.listen(window, "resize", handleViewportResize);
-  window.addEventListener("beforeunload", () => bag.dispose(), { once: true });
-
-  bubbleResize = wireBubbleResize(bubbleEl, bubble, syncHitRegions);
-  bag.add(() => bubbleResize?.dispose());
+  const lifecycle = registerMainLifecycle({
+    canvas,
+    bubbleEl,
+    animator,
+    bubble,
+    themeController,
+    syncHitRegions,
+    handleViewportResize: () => {
+      if (savedMascotPos && window.innerWidth > 0 && window.innerHeight > 0) {
+        animator.setOrigin(savedMascotPos.x, savedMascotPos.y);
+      }
+      reanchorBubble();
+    },
+  });
+  bubbleResize = lifecycle.bubbleResize;
 
   await loadInitialMainState({
     animator,
@@ -779,14 +753,15 @@ async function bootstrap(): Promise<void> {
     setSkinScales: (s) => {
       skinScales = s;
     },
-    setThemeColor: () => {},
-    setSavedMascotPos,
+    setSavedMascotPos: (pos) => {
+      savedMascotPos = pos;
+    },
     applyLoadedSkin,
     reanchorBubble,
   });
 
   await subscribeMainEvents({
-    bag,
+    bag: lifecycle.bag,
     animator,
     bubble,
     ttsPlayer,

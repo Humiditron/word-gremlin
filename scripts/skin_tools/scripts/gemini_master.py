@@ -216,7 +216,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--local-green-only",
         action="store_true",
-        help="Rebuild master_green.png from existing master_white.png ($0)",
+        help="Rebuild master_green.png from existing master_white.png (local, no API call)",
     )
     parser.add_argument("--work-root", type=Path, default=default_work_root)
     parser.add_argument(
@@ -263,6 +263,61 @@ def _build_genai_inputs(prompt: str, ref_paths: list[Path]) -> list[dict[str, st
     return inputs
 
 
+def _generate_white_master_bytes(
+    api_key: str,
+    args: argparse.Namespace,
+    ref_paths: list[Path],
+) -> tuple[bytes, str | None, int]:
+    from google import genai  # deferred so --dry-run stays lightweight
+    from google.genai import types
+
+    inputs = _build_genai_inputs(args.prompt, ref_paths)
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=180_000),
+    )
+    t0 = time.perf_counter()
+    interaction = client.interactions.create(
+        model=MODEL_ID,
+        input=inputs,
+        response_format={
+            "type": "image",
+            "aspect_ratio": args.aspect_ratio,
+            "image_size": args.image_size,
+        },
+    )
+    elapsed_ms = round((time.perf_counter() - t0) * 1000)
+
+    out_obj = getattr(interaction, "output_image", None)
+    out_data = getattr(out_obj, "data", None) if out_obj is not None else None
+    if not out_data:
+        raise RuntimeError(
+            f"FAIL: {MODEL_ID} returned no output_image.data "
+            f"(id={getattr(interaction, 'id', None)})"
+        )
+    return base64.b64decode(out_data), getattr(interaction, "id", None), elapsed_ms
+
+
+def _build_dry_run_payload(
+    args: argparse.Namespace,
+    ref_paths: list[Path],
+    *,
+    white_path: Path,
+    green_path: Path,
+) -> dict[str, object]:
+    return {
+        "dry_run": True,
+        "model": MODEL_ID,
+        "call_count": 1,
+        "estimated_cost_usd": EST_COST_USD[args.image_size],
+        "aspect_ratio": args.aspect_ratio,
+        "image_size": args.image_size,
+        "ref_inputs": [str(p) for p in ref_paths],
+        "outputs": [str(white_path), str(green_path)],
+        "prompt": args.prompt,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     """Generate white and green master images for a skin.
 
@@ -289,52 +344,19 @@ def main(argv: list[str] | None = None) -> int:
 
     ref_paths = _resolve_ref_paths(skin_root, args.refs)
     if args.dry_run:
-        print(
-            json.dumps(
-                {
-                    "dry_run": True,
-                    "model": MODEL_ID,
-                    "call_count": 1,
-                    "estimated_cost_usd": EST_COST_USD[args.image_size],
-                    "aspect_ratio": args.aspect_ratio,
-                    "image_size": args.image_size,
-                    "ref_inputs": [str(p) for p in ref_paths],
-                    "outputs": [str(white_path), str(green_path)],
-                    "prompt": args.prompt,
-                },
-                indent=2,
-            )
+        payload = _build_dry_run_payload(
+            args, ref_paths, white_path=white_path, green_path=green_path
         )
+        print(json.dumps(payload, indent=2))
         return 0
 
     api_key = load_gemini_api_key(work_root)
-    from google import genai  # deferred so --dry-run stays lightweight
-
-    inputs = _build_genai_inputs(args.prompt, ref_paths)
-
     master_dir.mkdir(parents=True, exist_ok=True)
-    client = genai.Client(api_key=api_key)
-    t0 = time.perf_counter()
-    interaction = client.interactions.create(
-        model=MODEL_ID,
-        input=inputs,
-        response_format={
-            "type": "image",
-            "aspect_ratio": args.aspect_ratio,
-            "image_size": args.image_size,
-        },
+    img_bytes, interaction_id, elapsed_ms = _generate_white_master_bytes(
+        api_key, args, ref_paths
     )
-    elapsed_ms = round((time.perf_counter() - t0) * 1000)
 
-    out_obj = getattr(interaction, "output_image", None)
-    out_data = getattr(out_obj, "data", None) if out_obj is not None else None
-    if not out_data:
-        raise RuntimeError(
-            f"FAIL: {MODEL_ID} returned no output_image.data "
-            f"(id={getattr(interaction, 'id', None)})"
-        )
-
-    with Image.open(BytesIO(base64.b64decode(out_data))) as im:
+    with Image.open(BytesIO(img_bytes)) as im:
         im_rgb = im.convert("RGB")
         width, height = im_rgb.size
         im_rgb.save(white_path, format="PNG")
@@ -345,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
 
     meta = {
         "model": MODEL_ID,
-        "interaction_id": getattr(interaction, "id", None),
+        "interaction_id": interaction_id,
         "elapsed_ms": elapsed_ms,
         "width": width,
         "height": height,

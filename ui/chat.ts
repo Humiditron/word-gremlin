@@ -46,19 +46,19 @@ export interface ChatHandlers {
 }
 
 export class ChatDrawer {
-  private el: HTMLElement;
-  private handlers: ChatHandlers;
-  private radioDeck!: RadioDeck;
-  private weatherHood!: WeatherHood;
+  private readonly el: HTMLElement;
+  private readonly handlers: ChatHandlers;
+  private readonly radioDeck: RadioDeck;
+  private readonly weatherHood: WeatherHood;
   private llmBadgeText = "Idle";
   private llmBadgeTitle = "Idle";
   private llmOnline = false;
   private ttsStatus: TtsStatus | null = null;
   private ttsLoading = false;
   private contextEnabled = true;
-  private logEl!: HTMLElement;
-  private inputEl!: HTMLInputElement;
-  private headerStopBtn!: HTMLButtonElement;
+  private readonly logEl = document.createElement("div");
+  private readonly inputEl = document.createElement("input");
+  private readonly headerStopBtn = document.createElement("button");
   private msgSeq = 0;
   private activeSpeakId: string | null = null;
   private speakButtons = new Map<string, HTMLButtonElement>();
@@ -67,6 +67,24 @@ export class ChatDrawer {
   constructor(el: HTMLElement, handlers: ChatHandlers) {
     this.el = el;
     this.handlers = handlers;
+    this.weatherHood = new WeatherHood((_visible, changed) => {
+      if (changed) {
+        this.handlers.onLayoutChange?.();
+      }
+    });
+    this.radioDeck = new RadioDeck({
+      ...(this.handlers.onRadioControl !== undefined
+        ? { onControl: this.handlers.onRadioControl }
+        : {}),
+      ...(this.handlers.onOpenRadioSettings !== undefined
+        ? { onOpenSettings: this.handlers.onOpenRadioSettings }
+        : {}),
+      onStateChange: (_active, notifyLayout) => {
+        if (notifyLayout) {
+          this.handlers.onLayoutChange?.();
+        }
+      },
+    });
     this.renderShell();
   }
 
@@ -279,7 +297,6 @@ export class ChatDrawer {
     const actions = document.createElement("div");
     actions.className = "wb-chat-actions";
 
-    this.headerStopBtn = document.createElement("button");
     this.headerStopBtn.className = "wg-btn wg-btn-danger hidden";
     this.headerStopBtn.type = "button";
     this.headerStopBtn.appendChild(Icons.stop(10));
@@ -325,27 +342,6 @@ export class ChatDrawer {
     header.appendChild(actions);
     root.appendChild(header);
 
-    this.weatherHood = new WeatherHood((_visible, changed) => {
-      if (changed) {
-        this.handlers.onLayoutChange?.();
-      }
-    });
-
-    this.radioDeck = new RadioDeck({
-      ...(this.handlers.onRadioControl !== undefined
-        ? { onControl: this.handlers.onRadioControl }
-        : {}),
-      ...(this.handlers.onOpenRadioSettings !== undefined
-        ? { onOpenSettings: this.handlers.onOpenRadioSettings }
-        : {}),
-      onStateChange: (_active, notifyLayout) => {
-        if (notifyLayout) {
-          this.handlers.onLayoutChange?.();
-        }
-      },
-    });
-
-    this.logEl = document.createElement("div");
     this.logEl.className = "chat-log";
     this.appendMessage(
       "gremlin",
@@ -355,7 +351,6 @@ export class ChatDrawer {
 
     const row = document.createElement("form");
     row.className = "wb-chat-composer";
-    this.inputEl = document.createElement("input");
     this.inputEl.type = "text";
     this.inputEl.className = "wb-chat-input";
     this.inputEl.placeholder = "Message Word Gremlin…";

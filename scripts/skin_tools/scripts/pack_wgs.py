@@ -1030,6 +1030,44 @@ def pack_wgs(
     }
 
 
+def _parse_single_toc_entry(
+    data: bytes,
+    wgs_path: Path,
+    pos: int,
+    *,
+    index: int,
+    toc_bounds: tuple[int, int],
+) -> tuple[TocEntry, int]:
+    toc_offset, toc_end = toc_bounds
+    if pos + 2 > toc_end:
+        raise ValueError(f"{wgs_path}: truncated TOC at entry {index}")
+    (path_len,) = struct.unpack("<H", data[pos : pos + 2])
+    pos += 2
+    if not (1 <= path_len <= 256) or pos + path_len + 32 > toc_end:
+        raise ValueError(f"{wgs_path}: invalid TOC entry {index} path_len={path_len}")
+    vpath = data[pos : pos + path_len].decode("utf-8")
+    pos += path_len
+    validate_virtual_path(vpath)
+
+    codec, kind, reserved, crc32, data_offset, stored_size, uncomp_size = struct.unpack(
+        "<BBHIQQQ", data[pos : pos + 32]
+    )
+    pos += 32
+
+    if reserved != 0:
+        raise ValueError(f"{wgs_path}: non-zero reserved field on '{vpath}'")
+    if data_offset % ALIGNMENT != 0:
+        raise ValueError(
+            f"{wgs_path}: unaligned data_offset {data_offset} on '{vpath}'"
+        )
+    if data_offset + stored_size > toc_offset:
+        raise ValueError(f"{wgs_path}: out-of-bounds blob on '{vpath}'")
+    if kind == KIND_SAFETENSORS and codec != CODEC_RAW:
+        raise ValueError(f"{wgs_path}: safetensors '{vpath}' must use codec=0")
+    entry = TocEntry(vpath, codec, kind, crc32, data_offset, stored_size, uncomp_size)
+    return entry, pos
+
+
 def _parse_and_validate_toc(
     data: bytes,
     wgs_path: Path,
@@ -1043,36 +1081,16 @@ def _parse_and_validate_toc(
     entries: dict[str, TocEntry] = {}
 
     for i in range(entry_count):
-        if pos + 2 > toc_end:
-            raise ValueError(f"{wgs_path}: truncated TOC at entry {i}")
-        (path_len,) = struct.unpack("<H", data[pos : pos + 2])
-        pos += 2
-        if not (1 <= path_len <= 256) or pos + path_len + 32 > toc_end:
-            raise ValueError(f"{wgs_path}: invalid TOC entry {i} path_len={path_len}")
-        vpath = data[pos : pos + path_len].decode("utf-8")
-        pos += path_len
-        validate_virtual_path(vpath)
-        if vpath in entries:
-            raise ValueError(f"{wgs_path}: duplicate TOC path '{vpath}'")
-
-        codec, kind, reserved, crc32, data_offset, stored_size, uncomp_size = (
-            struct.unpack("<BBHIQQQ", data[pos : pos + 32])
+        entry, pos = _parse_single_toc_entry(
+            data,
+            wgs_path,
+            pos,
+            index=i,
+            toc_bounds=(toc_offset, toc_end),
         )
-        pos += 32
-
-        if reserved != 0:
-            raise ValueError(f"{wgs_path}: non-zero reserved field on '{vpath}'")
-        if data_offset % ALIGNMENT != 0:
-            raise ValueError(
-                f"{wgs_path}: unaligned data_offset {data_offset} on '{vpath}'"
-            )
-        if data_offset + stored_size > toc_offset:
-            raise ValueError(f"{wgs_path}: out-of-bounds blob on '{vpath}'")
-        if kind == KIND_SAFETENSORS and codec != CODEC_RAW:
-            raise ValueError(f"{wgs_path}: safetensors '{vpath}' must use codec=0")
-        entries[vpath] = TocEntry(
-            vpath, codec, kind, crc32, data_offset, stored_size, uncomp_size
-        )
+        if entry.path in entries:
+            raise ValueError(f"{wgs_path}: duplicate TOC path '{entry.path}'")
+        entries[entry.path] = entry
 
     if pos != toc_end:
         raise ValueError(f"{wgs_path}: {toc_end - pos} trailing unread bytes in TOC")

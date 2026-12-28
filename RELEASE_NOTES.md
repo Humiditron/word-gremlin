@@ -2,7 +2,7 @@
 
 **Word Gremlin v1.0.0** is the first major release, introducing the **Four-Stage Spellchecking & Context-Aware Ranking Pipeline**, **Proofread Studio** inside the unified floating **Workbench Shell** (`Ctrl+Shift+P`), unified zero-emoji profile-themed UI chrome, turnkey release and CI asset automation, and a full-stack 18-pillar code audit across Rust, TypeScript, Python, and PowerShell.
 
-For exhaustive technical changes, see [`CHANGELOG.md`](CHANGELOG.md#100---2026-12-25).
+For exhaustive technical changes, see [`CHANGELOG.md`](CHANGELOG.md#100---2026-12-28).
 
 ## New
 

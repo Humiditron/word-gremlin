@@ -14,6 +14,12 @@
 
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
+#![warn(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
 
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};

@@ -74,17 +74,23 @@ STATES_ORDER = (
 )
 
 
-def run_checked(cmd: list[str], label: str) -> str:
-    """Run a subprocess and raise RuntimeError with captured output on failure.
+def run_checked(cmd: list[str], label: str, *, timeout: float = 600.0) -> str:
+    """Run a subprocess with an explicit timeout and raise RuntimeError on failure.
 
     Args:
         cmd: Command tokens to execute.
         label: Human-readable step label included in error messages.
+        timeout: Maximum execution time in seconds (defaults to 600s).
 
     Returns:
         Trimmed standard output text.
     """
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{label} timed out after {timeout}s") from exc
     if proc.returncode != 0:
         detail = (
             proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
@@ -741,6 +747,57 @@ def _resolve_preset_files(args: argparse.Namespace) -> list[Path]:
     return preset_files
 
 
+def _build_preset_previews(
+    stem: str,
+    preset_frames_dir: Path,
+    *,
+    norm_dir: Path,
+    out_dir: Path,
+    anim_cfg: tuple[int, int],
+) -> dict[str, Any]:
+    idle_apng_rel = f"apng/{stem}_idle.png"
+    casting_apng_rel = f"apng/{stem}_casting.png"
+    idle_gif_rel = f"gifs/{stem}_idle.gif"
+    crop_rel = f"crops/{stem}_crop.png"
+    casting_crop_rel = f"crops/{stem}_casting_crop.png"
+    build_state_animations(
+        preset_frames_dir,
+        out_dir / idle_apng_rel,
+        out_dir / idle_gif_rel,
+        states=("idle",),
+        anim_cfg=anim_cfg,
+    )
+    build_state_animations(
+        preset_frames_dir,
+        out_dir / casting_apng_rel,
+        None,
+        states=("casting",),
+        anim_cfg=anim_cfg,
+    )
+    color_type, _ = make_detail_crop(
+        preset_frames_dir / "idle" / "000.png", out_dir / crop_rel, focus="upper"
+    )
+    make_detail_crop(
+        preset_frames_dir / "casting" / "002.png",
+        out_dir / casting_crop_rel,
+        focus="peak_chroma",
+    )
+    return {
+        "color_type": color_type,
+        "idle_apng": idle_apng_rel,
+        "casting_apng": casting_apng_rel,
+        "idle_gif": idle_gif_rel,
+        "crop_png": crop_rel,
+        "casting_crop_png": casting_crop_rel,
+        "idle_error": measure_color_error(
+            norm_dir / "idle" / "000.png", preset_frames_dir / "idle" / "000.png"
+        ),
+        "casting_error": measure_color_error(
+            norm_dir / "casting" / "002.png", preset_frames_dir / "casting" / "002.png"
+        ),
+    }
+
+
 def _run_single_preset(
     preset_path: Path,
     skin_dir: Path,
@@ -795,56 +852,27 @@ def _run_single_preset(
         )
         wgs_bytes = wgs_path.stat().st_size
 
-    idle_apng_rel = f"apng/{stem}_idle.png"
-    casting_apng_rel = f"apng/{stem}_casting.png"
-    idle_gif_rel = f"gifs/{stem}_idle.gif"
-    crop_rel = f"crops/{stem}_crop.png"
-    casting_crop_rel = f"crops/{stem}_casting_crop.png"
-    build_state_animations(
+    previews = _build_preset_previews(
+        stem,
         preset_frames_dir,
-        out_dir / idle_apng_rel,
-        out_dir / idle_gif_rel,
-        states=("idle",),
+        norm_dir=norm_dir,
+        out_dir=out_dir,
         anim_cfg=(args.preview_height, args.fps),
-    )
-    build_state_animations(
-        preset_frames_dir,
-        out_dir / casting_apng_rel,
-        None,
-        states=("casting",),
-        anim_cfg=(args.preview_height, args.fps),
-    )
-    color_type, _ = make_detail_crop(
-        preset_frames_dir / "idle" / "000.png", out_dir / crop_rel, focus="upper"
-    )
-    make_detail_crop(
-        preset_frames_dir / "casting" / "002.png",
-        out_dir / casting_crop_rel,
-        focus="peak_chroma",
-    )
-    idle_err = measure_color_error(
-        norm_dir / "idle" / "000.png", preset_frames_dir / "idle" / "000.png"
-    )
-    casting_err = measure_color_error(
-        norm_dir / "casting" / "002.png", preset_frames_dir / "casting" / "002.png"
     )
     wgs_str = (
         f"{wgs_bytes / (1024 * 1024):.2f} MB" if wgs_bytes is not None else "skipped"
     )
     print(
         f"  PASS [{stem}]: png={png_bytes / (1024 * 1024):.2f} MB, wgs={wgs_str}, "
-        f"color_type={color_type}, cast002_max_dE={casting_err['max_delta_e']}"
+        f"color_type={previews['color_type']}, "
+        f"cast002_max_dE={previews['casting_error']['max_delta_e']}"
     )
     return {
         "stem": stem,
         "label": str(cfg.get("label", stem)),
         "notes": str(cfg.get("notes", "")),
-        "color_type": color_type,
         "png_bytes": png_bytes,
         "wgs_bytes": wgs_bytes,
-        "idle_apng": idle_apng_rel,
-        "casting_apng": casting_apng_rel,
-        "idle_gif": idle_gif_rel,
         "idle_frame_paths": [
             p.relative_to(out_dir).as_posix()
             for p in sorted(
@@ -857,11 +885,8 @@ def _run_single_preset(
                 (preset_frames_dir / "casting").glob("*.png"), key=natural_frame_key
             )
         ],
-        "crop_png": crop_rel,
-        "casting_crop_png": casting_crop_rel,
-        "idle_error": idle_err,
-        "casting_error": casting_err,
         "config": cfg,
+        **previews,
     }
 
 

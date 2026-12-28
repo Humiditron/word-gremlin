@@ -12,7 +12,14 @@
 
 //! Shared Pandora radio state schema and typed daemon TCP IPC commands.
 
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 /// Station metadata entry persisted in `radio_state.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -138,6 +145,96 @@ pub enum DaemonResponse {
         /// Human-readable failure description.
         message: String,
     },
+}
+
+/// Errors returned while sending a line-delimited JSON command to the local radio daemon.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum RadioIpcError {
+    /// `radio_daemon.port` is missing or unreadable, indicating the daemon is not running.
+    #[error("{0}")]
+    NotRunning(String),
+    /// `radio_daemon.port` contains a malformed port number.
+    #[error("{0}")]
+    InvalidPort(String),
+    /// Socket connect, timeout, read, or write failure.
+    #[error("{context}: {source}")]
+    Io {
+        /// Operation context.
+        context: String,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// Command serialization or response deserialization failure.
+    #[error("{context}: {source}")]
+    Json {
+        /// Operation context.
+        context: String,
+        /// Underlying JSON error.
+        #[source]
+        source: serde_json::Error,
+    },
+    /// The daemon returned an application-level error response.
+    #[error("{0}")]
+    Daemon(String),
+}
+
+/// Send a single [`DaemonCommand`] to the local radio daemon identified by
+/// `<data_dir>/radio_daemon.port` and wait up to 15 seconds for its [`DaemonResponse`].
+///
+/// # Errors
+///
+/// Returns [`RadioIpcError`] if the daemon is not running, the port file is invalid,
+/// socket I/O or JSON framing fails, or the daemon replies with [`DaemonResponse::Err`].
+pub fn send_daemon_command(data_dir: &Path, command: &DaemonCommand) -> Result<(), RadioIpcError> {
+    let port_file = data_dir.join("radio_daemon.port");
+    let port_str = fs::read_to_string(&port_file)
+        .map_err(|_| RadioIpcError::NotRunning("Radio daemon is not running".to_string()))?;
+    let port: u16 = port_str
+        .trim()
+        .parse()
+        .map_err(|_| RadioIpcError::InvalidPort("Invalid radio_daemon.port".to_string()))?;
+    let mut stream =
+        TcpStream::connect(("127.0.0.1", port)).map_err(|source| RadioIpcError::Io {
+            context: "Failed to connect to radio daemon".to_string(),
+            source,
+        })?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .map_err(|source| RadioIpcError::Io {
+            context: "Failed to set read timeout on radio daemon socket".to_string(),
+            source,
+        })?;
+    let payload = serde_json::to_string(command).map_err(|source| RadioIpcError::Json {
+        context: "Failed serializing daemon command".to_string(),
+        source,
+    })?;
+    writeln!(stream, "{payload}").map_err(|source| RadioIpcError::Io {
+        context: "Failed sending command".to_string(),
+        source,
+    })?;
+    stream.flush().map_err(|source| RadioIpcError::Io {
+        context: "Failed flushing daemon command".to_string(),
+        source,
+    })?;
+    let mut reader = BufReader::new(stream);
+    let mut resp = String::new();
+    reader
+        .read_line(&mut resp)
+        .map_err(|source| RadioIpcError::Io {
+            context: "Failed reading daemon response".to_string(),
+            source,
+        })?;
+    let parsed: DaemonResponse =
+        serde_json::from_str(resp.trim()).map_err(|source| RadioIpcError::Json {
+            context: "Invalid daemon response".to_string(),
+            source,
+        })?;
+    match parsed {
+        DaemonResponse::Ok => Ok(()),
+        DaemonResponse::Err { message } => Err(RadioIpcError::Daemon(message)),
+    }
 }
 
 #[cfg(test)]

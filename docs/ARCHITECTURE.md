@@ -22,8 +22,8 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
 * **Frontend (`ui/` — Vanilla TypeScript + HTML5 Canvas + CSS, Vite 8 / Rolldown):**
   * **Two-Window Shell:**
     * `index.html` + `main.ts`: Transparent, always-on-top mascot overlay with decoupled OS-level cursor hit-testing (`gremlin-mouse-hook` signaling `gremlin-hittest`), `animator.ts` (exact-interval sprite sheet state machine), and `bubble.ts` diff/dictionary popover.
-    * `panels.html` + `panels.ts` + `ui/workbench/` (`workbench_shell.ts`, `workbench.css`): Single unified floating Workbench hosting Chat (`chat.ts` lazy-loaded `markdown-it-ts` LLM + MCP trace drawer with weather pill & attached top-expanding forecast hood), Proofread Studio (`ui/proofread/*`), Bench (`ui/settings/bench_widget.ts`), and Settings (`ui/settings/*`), coordinated by `ui/windowing/` (`snap_solver.ts`, `resize_controller.ts`, `widget.ts`) for magnetic edge snapping, persistent `SnapBond` clusters, and directional resizing.
-  * **Shared Utilities:** `lifecycle.ts` (`DisposableBag`, `LatestRequestGate`, `ScopedTimer`), `ipc_errors.ts` (`logIpcError`, `fireAndLog`, `optionalIpc`), `icons.ts` (monochrome inline SVGs + `blocks-shuffle-3` `.wg-spinner`), `theme_color.ts` (`ThemeColorController`: HSV hue cycling, border glow, window transparency, and `--gremlin-*` CSS vars), `types.ts` (consolidated IPC/event contracts), `ui/proofread/*` (`proofread_widget.ts`, `doc_pane.ts`, `triage_pane.ts`, `keyboard.ts`, `types.ts`), and modular `ui/settings/*` (`drawer.ts`, `bench_widget.ts`, `general_section.ts`, `proofread_section.ts`, `mcp_section.ts`, `llm_section.ts`, `radio_section.ts`, `tts_section.ts`, `weather_section.ts`, `theme_section.ts`, `speeds_section.ts`, `logs_section.ts`).
+    * `panels.html` + `panels.ts` + `ui/workbench/` (`workbench_shell.ts`, `workbench.css`): Single unified floating Workbench hosting Chat (`chat.ts` lazy-loaded `markdown-it-ts` LLM + MCP trace drawer with weather pill & attached top-expanding forecast hood), Proofread Studio (`ui/proofread/*`), Bench (`ui/settings/bench_widget.ts`), and Settings (`ui/settings/*`), coordinated by `ui/windowing/` (`hit_sync.ts`, `snap_solver.ts`, `resize_controller.ts`, `widget.ts`) for coalesced hit-region synchronization, magnetic edge snapping, persistent `SnapBond` clusters, and directional resizing.
+  * **Shared Utilities:** `audio_utils.ts` (`decodeBase64ToArrayBuffer`, `ensureResumedAudioContext`, `stopAudioSources`), `default_config.ts`, `lifecycle.ts` (`DisposableBag`, `LatestRequestGate`, `ScopedTimer`), `ipc_errors.ts` (`logIpcError`, `fireAndLog`, `optionalIpc`), `icons.ts` (monochrome inline SVGs + `blocks-shuffle-3` `.wg-spinner`), `theme_color.ts` (`ThemeColorController` + `syncSkinThemeStyle`: HSV hue cycling, border glow, window transparency, and `--gremlin-*` CSS vars), `types.ts` (consolidated IPC/event contracts), `ui/proofread/*` (`proofread_widget.ts`, `doc_pane.ts`, `triage_pane.ts`, `keyboard.ts`, `types.ts`), and modular `ui/settings/*` (`drawer.ts`, `bench_widget.ts`, `general_section.ts`, `proofread_section.ts`, `mcp_section.ts`, `llm_section.ts`, `radio_section.ts`, `tts_section.ts`, `weather_section.ts`, `theme_section.ts`, `speeds_section.ts`, `logs_section.ts`).
 * **Core Daemon (`crates/gremlin-app/src/` — Rust Edition 2024, MSRV 1.92+ + Tauri v2):**
   * `main.rs`: Tauri app bootstrap, managed `AppState`, global shortcuts (`Ctrl+Shift+Space` chat, `Ctrl+Shift+P` proofread), startup `.wgb` orphan crash-recovery polling, and structured lifecycle cleanup (a `tokio::task::JoinSet` supervisor owns background loops `run_weather_refresh_loop` and `run_idle_reaper`, logs unexpected panics, and aborts all tasks cleanly on exit).
   * `logging.rs`: Structured `tracing` logs with `5 MiB` size-capped rotation (`.log` → `.log.1`, closing the active handle before rename on Windows) and bounded `read_tail_lines` under `.word-gremlin/logs/`.
@@ -115,7 +115,10 @@ word-gremlin/
 │   │   └── 0001-strict-workspace-clippy-baseline.md
 │   └── specs/
 │       ├── SPEC-REPO-001.md
+│       ├── SPEC-WG-BENCH-001.md
+│       ├── SPEC-WG-CALIB-001.md
 │       ├── SPEC-WG-GEC-001.md
+│       ├── SPEC-WG-GEC-DATA-001.md
 │       ├── SPEC-WG-GEC-IMPL-001.md
 │       ├── SPEC-WG-LINUX-001.md
 │       ├── SPEC-WG-PROOF-001.md
@@ -136,10 +139,12 @@ word-gremlin/
 │   └── skin_tools/
 │       └── scripts/_skin_common.py
 ├── tests/
+│   ├── hit_sync.test.ts
 │   ├── lifecycle.test.ts
 │   ├── proofread_utf8.test.ts
 │   ├── snap_solver.test.ts
 │   ├── theme_color.test.ts
+│   ├── track_ticker.test.ts
 │   └── python/
 │       ├── test_agnes_frame_edit.py
 │       ├── test_align_frames.py
@@ -165,8 +170,10 @@ word-gremlin/
     ├── main.ts
     ├── panels.ts
     ├── animator.ts
+    ├── audio_utils.ts
     ├── bubble.ts
     ├── chat.ts
+    ├── default_config.ts
     ├── icons.ts
     ├── ipc_errors.ts
     ├── lifecycle.ts
@@ -182,6 +189,7 @@ word-gremlin/
     │   ├── triage_pane.ts
     │   └── types.ts
     ├── windowing/
+    │   ├── hit_sync.ts
     │   ├── resize_controller.ts
     │   ├── snap_solver.ts
     │   └── widget.ts

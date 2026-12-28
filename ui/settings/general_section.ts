@@ -17,18 +17,18 @@ import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_he
 
 export class GeneralSection {
   public readonly details: HTMLDetailsElement;
-  private skinPickerBtnEl!: HTMLButtonElement;
-  private skinPickerMenuEl!: HTMLDivElement;
-  private skinPreviewEl!: HTMLDivElement;
-  private skinPreviewCanvasEl!: HTMLCanvasElement;
-  private skinPreviewNameEl!: HTMLDivElement;
-  private skinPreviewDimsEl!: HTMLDivElement;
-  private sizeSliderEl!: HTMLInputElement;
-  private sizeMetricEl!: HTMLSpanElement;
-  private clipWatchInput!: HTMLInputElement;
-  private autoPasteInput!: HTMLInputElement;
-  private hideSliderEl!: HTMLInputElement;
-  private hideMetricEl!: HTMLSpanElement;
+  private skinPickerBtnEl: HTMLButtonElement = document.createElement("button");
+  private skinPickerMenuEl: HTMLDivElement = document.createElement("div");
+  private skinPreviewEl: HTMLDivElement = document.createElement("div");
+  private skinPreviewCanvasEl: HTMLCanvasElement = document.createElement("canvas");
+  private skinPreviewNameEl: HTMLDivElement = document.createElement("div");
+  private skinPreviewDimsEl: HTMLDivElement = document.createElement("div");
+  private sizeSliderEl: HTMLInputElement = document.createElement("input");
+  private sizeMetricEl: HTMLSpanElement = document.createElement("span");
+  private clipWatchInput: HTMLInputElement = document.createElement("input");
+  private autoPasteInput: HTMLInputElement = document.createElement("input");
+  private hideSliderEl: HTMLInputElement = document.createElement("input");
+  private hideMetricEl: HTMLSpanElement = document.createElement("span");
 
   private skinList: string[] = [];
   private activeSkinId = "";
@@ -81,9 +81,7 @@ export class GeneralSection {
 
   constructor(handlers: ConfigHandlers) {
     this.handlers = handlers;
-    const { details, body } = makeCollapsibleSection("General & Skin", true, () =>
-      this.handlers.onLayoutChange?.(),
-    );
+    const { details, body } = makeCollapsibleSection("General & Skin");
     this.details = details;
     this.bodyEl = body;
     this.build(body);

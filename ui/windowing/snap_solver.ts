@@ -214,14 +214,21 @@ function bondOverlapsAnchor(
   return clampedX < anchor.x + anchor.w;
 }
 
-export function resolveSnapBond(
-  anchor: Rect,
-  child: Rect,
-  edge: SnapEdge,
-  gapPx: number,
-  workArea?: Rect,
-  align: SnapCrossAlign = "none",
-): { x: number; y: number; detached: boolean } {
+export interface ResolveSnapBondOptions {
+  readonly anchor: Rect;
+  readonly child: Rect;
+  readonly edge: SnapEdge;
+  readonly gapPx: number;
+  readonly workArea?: Rect | undefined;
+  readonly align?: SnapCrossAlign | undefined;
+}
+
+export function resolveSnapBond(options: ResolveSnapBondOptions): {
+  x: number;
+  y: number;
+  detached: boolean;
+} {
+  const { anchor, child, edge, gapPx, workArea, align = "none" } = options;
   if (!Number.isFinite(gapPx) || gapPx < 0) {
     throw new RangeError(`Snap bond gap must be >= 0 px: ${gapPx}`);
   }
@@ -292,13 +299,16 @@ export function wouldCreateCycle(
  * Detects if `childRect` is flush (within `thresholdPx`) to any cardinal edge
  * of `anchorRect`, with perpendicular overlap so adjacent panels form a `SnapBond`.
  */
-export function detectSnapBond(
-  anchorId: string,
-  anchorRect: Rect,
-  childId: string,
-  childRect: Rect,
-  thresholdPx: number = SNAP_THRESHOLD_PX,
-): SnapBond | null {
+export interface DetectSnapBondOptions {
+  readonly anchorId: string;
+  readonly anchorRect: Rect;
+  readonly childId: string;
+  readonly childRect: Rect;
+  readonly thresholdPx?: number | undefined;
+}
+
+export function detectSnapBond(options: DetectSnapBondOptions): SnapBond | null {
+  const { anchorId, anchorRect, childId, childRect, thresholdPx = SNAP_THRESHOLD_PX } = options;
   if (anchorId === childId) {
     return null;
   }
@@ -373,14 +383,14 @@ function propagateAnchorBonds(
       continue;
     }
 
-    const resolved = resolveSnapBond(
-      anchorRect,
-      childRect,
-      bond.edge,
-      bond.gapPx,
+    const resolved = resolveSnapBond({
+      anchor: anchorRect,
+      child: childRect,
+      edge: bond.edge,
+      gapPx: bond.gapPx,
       workArea,
-      bond.align ?? "none",
-    );
+      align: bond.align ?? "none",
+    });
     nextRects[bond.childId] = { ...childRect, x: resolved.x, y: resolved.y };
     if (resolved.detached) {
       detachedSet.add(bond);
@@ -409,12 +419,19 @@ function partitionBonds(
   return { activeBonds, detachedBonds };
 }
 
-export function propagateResizeBonds(
-  rects: Readonly<Record<string, Rect>>,
-  bonds: readonly SnapBond[],
-  resizedAnchorId: string,
-  workArea?: Rect,
-): { nextRects: Record<string, Rect>; activeBonds: SnapBond[]; detachedBonds: SnapBond[] } {
+export interface PropagateResizeBondsOptions {
+  readonly rects: Readonly<Record<string, Rect>>;
+  readonly bonds: readonly SnapBond[];
+  readonly resizedAnchorId: string;
+  readonly workArea?: Rect | undefined;
+}
+
+export function propagateResizeBonds(options: PropagateResizeBondsOptions): {
+  nextRects: Record<string, Rect>;
+  activeBonds: SnapBond[];
+  detachedBonds: SnapBond[];
+} {
+  const { rects, bonds, resizedAnchorId, workArea } = options;
   const nextRects: Record<string, Rect> = { ...rects };
   const detachedSet = new Set<SnapBond>();
   const byAnchor = groupBondsByAnchor(bonds);
@@ -469,14 +486,20 @@ function buildUndirectedAdjacency(bonds: readonly SnapBond[]): Map<string, strin
   return adj;
 }
 
-export function translateCluster(
-  rects: Readonly<Record<string, Rect>>,
-  bonds: readonly SnapBond[],
-  draggedId: string,
-  dx: number,
-  dy: number,
-  detachDragged = false,
-): { nextRects: Record<string, Rect>; activeBonds: SnapBond[] } {
+export interface TranslateClusterOptions {
+  readonly rects: Readonly<Record<string, Rect>>;
+  readonly bonds: readonly SnapBond[];
+  readonly draggedId: string;
+  readonly dx: number;
+  readonly dy: number;
+  readonly detachDragged?: boolean | undefined;
+}
+
+export function translateCluster(options: TranslateClusterOptions): {
+  nextRects: Record<string, Rect>;
+  activeBonds: SnapBond[];
+} {
+  const { rects, bonds, draggedId, dx, dy, detachDragged = false } = options;
   const nextRects: Record<string, Rect> = { ...rects };
   if (!nextRects[draggedId]) {
     return { nextRects, activeBonds: [...bonds] };

@@ -18,15 +18,15 @@ import { type ConfigHandlers, makeCollapsibleSection, makeToggle } from "./ui_he
 export class RadioSection {
   public readonly details: HTMLDetailsElement;
 
-  private enabledEl!: HTMLInputElement;
-  private autostartEl!: HTMLInputElement;
-  private squelchEl!: HTMLInputElement;
-  private userEl!: HTMLInputElement;
-  private passEl!: HTMLInputElement;
-  private stationEl!: HTMLInputElement;
-  private saveBtn!: HTMLButtonElement;
-  private runningBadgeEl!: HTMLSpanElement;
-  private statusEl!: HTMLDivElement;
+  private readonly enabledEl: HTMLInputElement;
+  private readonly autostartEl: HTMLInputElement;
+  private readonly squelchEl: HTMLInputElement;
+  private readonly userEl = document.createElement("input");
+  private readonly passEl = document.createElement("input");
+  private readonly stationEl = document.createElement("input");
+  private readonly saveBtn = document.createElement("button");
+  private readonly runningBadgeEl = document.createElement("span");
+  private readonly statusEl = document.createElement("div");
   private currentSettings: RadioSettings | null = null;
   private readonly saveGate = new LatestRequestGate();
 
@@ -34,14 +34,12 @@ export class RadioSection {
 
   constructor(handlers: ConfigHandlers) {
     this.handlers = handlers;
-    const { details, body } = makeCollapsibleSection(
-      "Radio & Music (Pandora)",
-      false,
-      () => this.handlers.onLayoutChange?.(),
-      Icons.music(13),
-    );
+    const { details, body } = makeCollapsibleSection("Radio & Music (Pandora)", Icons.music(13));
     this.details = details;
-    this.render(body);
+    const toggles = this.render(body);
+    this.enabledEl = toggles.enabledEl;
+    this.autostartEl = toggles.autostartEl;
+    this.squelchEl = toggles.squelchEl;
   }
 
   public setRadioSettings(settings: RadioSettings): void {
@@ -77,14 +75,17 @@ export class RadioSection {
     this.statusEl.title = settings.hash_path;
   }
 
-  private render(body: HTMLElement): void {
-    this.enabledEl = makeToggle(body, "Enable Radio MCP (Pandora)", async () => {
+  private render(body: HTMLElement): {
+    enabledEl: HTMLInputElement;
+    autostartEl: HTMLInputElement;
+    squelchEl: HTMLInputElement;
+  } {
+    const enabledEl = makeToggle(body, "Enable Radio MCP (Pandora)", async () => {
       await this.persistSettings();
     });
 
     const userRow = document.createElement("div");
     userRow.className = "config-row";
-    this.userEl = document.createElement("input");
     this.userEl.type = "text";
     this.userEl.className = "config-input";
     this.userEl.placeholder = "Pandora email / username";
@@ -93,7 +94,6 @@ export class RadioSection {
 
     const passRow = document.createElement("div");
     passRow.className = "config-row";
-    this.passEl = document.createElement("input");
     this.passEl.type = "password";
     this.passEl.className = "config-input";
     this.passEl.placeholder = "Pandora password";
@@ -102,25 +102,23 @@ export class RadioSection {
 
     const stationRow = document.createElement("div");
     stationRow.className = "config-row";
-    this.stationEl = document.createElement("input");
     this.stationEl.type = "text";
     this.stationEl.className = "config-input";
     this.stationEl.placeholder = "Default station (optional)";
     stationRow.appendChild(this.stationEl);
     body.appendChild(stationRow);
 
-    this.autostartEl = makeToggle(body, "Autostart radio daemon on launch", async () => {
+    const autostartEl = makeToggle(body, "Autostart radio daemon on launch", async () => {
       await this.persistSettings();
     });
 
-    this.squelchEl = makeToggle(body, "Auto-squelch radio while speaking", async () => {
+    const squelchEl = makeToggle(body, "Auto-squelch radio while speaking", async () => {
       await this.persistSettings();
     });
 
     const saveRow = document.createElement("div");
     saveRow.className = "config-row";
 
-    this.saveBtn = document.createElement("button");
     this.saveBtn.type = "button";
     this.saveBtn.className = "gremlin-btn";
     this.saveBtn.style.width = "100%";
@@ -138,11 +136,9 @@ export class RadioSection {
     statusRow.style.justifyContent = "space-between";
     statusRow.style.gap = "8px";
 
-    this.statusEl = document.createElement("div");
     this.statusEl.className = "config-status-text";
     this.statusEl.textContent = "Enter Pandora credentials & click Save";
 
-    this.runningBadgeEl = document.createElement("span");
     this.runningBadgeEl.className = "chat-status";
     this.runningBadgeEl.textContent = "○ Stopped";
     this.runningBadgeEl.title = "Background Pandora core status";
@@ -150,6 +146,7 @@ export class RadioSection {
     statusRow.appendChild(this.statusEl);
     statusRow.appendChild(this.runningBadgeEl);
     body.appendChild(statusRow);
+    return { enabledEl, autostartEl, squelchEl };
   }
 
   private async persistSettings(): Promise<void> {

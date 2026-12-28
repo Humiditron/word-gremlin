@@ -59,26 +59,26 @@ export class ProofreadWidget implements PanelWidget {
   private bag = new DisposableBag();
   private keyAbort: AbortController | null = null;
 
-  private rootEl!: HTMLDivElement;
-  private sourceBadgeEl!: HTMLSpanElement;
-  private telemetryEl!: HTMLSpanElement;
-  private smartBadgeEl!: HTMLButtonElement;
-  private deepPassBtn!: HTMLButtonElement;
-  private progressWrapEl!: HTMLDivElement;
-  private progressFillEl!: HTMLDivElement;
-  private progressLabelEl!: HTMLSpanElement;
-  private recoveryBannerEl!: HTMLDivElement;
-  private errorBannerEl!: HTMLDivElement;
-  private footerLeftEl!: HTMLDivElement;
-  private wgbBadgeEl!: HTMLSpanElement;
-  private saveAsBtn!: HTMLButtonElement;
-  private magicFixBtn!: HTMLButtonElement;
-  private applyBtn!: HTMLButtonElement;
-  private guardModalEl!: HTMLDivElement;
-  private fileInputEl!: HTMLInputElement;
+  private rootEl: HTMLDivElement = document.createElement("div");
+  private sourceBadgeEl: HTMLSpanElement = document.createElement("span");
+  private telemetryEl: HTMLSpanElement = document.createElement("span");
+  private smartBadgeEl: HTMLButtonElement = document.createElement("button");
+  private deepPassBtn: HTMLButtonElement = document.createElement("button");
+  private progressWrapEl: HTMLDivElement = document.createElement("div");
+  private progressFillEl: HTMLDivElement = document.createElement("div");
+  private progressLabelEl: HTMLSpanElement = document.createElement("span");
+  private recoveryBannerEl: HTMLDivElement = document.createElement("div");
+  private errorBannerEl: HTMLDivElement = document.createElement("div");
+  private footerLeftEl: HTMLDivElement = document.createElement("div");
+  private wgbBadgeEl: HTMLSpanElement = document.createElement("span");
+  private saveAsBtn: HTMLButtonElement = document.createElement("button");
+  private magicFixBtn: HTMLButtonElement = document.createElement("button");
+  private applyBtn: HTMLButtonElement = document.createElement("button");
+  private guardModalEl: HTMLDivElement = document.createElement("div");
+  private fileInputEl: HTMLInputElement = document.createElement("input");
 
-  private docPane!: DocPane;
-  private triagePane!: TriagePane;
+  private docPane: DocPane | null = null;
+  private triagePane: TriagePane | null = null;
 
   private source = "empty";
   private filePath: string | null = null;
@@ -132,9 +132,9 @@ export class ProofreadWidget implements PanelWidget {
           }
         },
         onPickAlt: (idx) => this.pickAlternativeByIndex(idx),
-        onFocusCustomWriteIn: () => this.triagePane.focusCustomWriteIn(),
+        onFocusCustomWriteIn: () => this.triagePane?.focusCustomWriteIn(),
         onUndo: () => this.undo(),
-        onSwitchMode: (m) => this.docPane.switchMode(m),
+        onSwitchMode: (m) => this.docPane?.switchMode(m),
         onApplyPrimary: () => void this.applyPrimary(),
         onCancelOrClose: () => void this.requestClose(),
       },
@@ -161,6 +161,8 @@ export class ProofreadWidget implements PanelWidget {
     this.keyAbort?.abort();
     this.keyAbort = null;
     this.docPane?.dispose();
+    this.docPane = null;
+    this.triagePane = null;
     this.bag.dispose();
     if (this.readingAloud) {
       this.stopReadAloud();
@@ -170,7 +172,7 @@ export class ProofreadWidget implements PanelWidget {
     } catch (err) {
       logIpcError("proofread_close_session", err);
     }
-    this.rootEl?.remove();
+    this.rootEl.remove();
   }
 
   private buildLayout(): HTMLDivElement {
@@ -306,7 +308,7 @@ export class ProofreadWidget implements PanelWidget {
     const split = document.createElement("div");
     split.className = "wg-pr-split";
 
-    this.docPane = new DocPane({
+    const docPane = new DocPane({
       onModeChange: (nextMode) => {
         this.mode = nextMode;
         this.render();
@@ -339,7 +341,7 @@ export class ProofreadWidget implements PanelWidget {
       },
     });
 
-    this.triagePane = new TriagePane({
+    const triagePane = new TriagePane({
       onSelectIssue: (issueId) => {
         this.activeIssueId = issueId;
         this.render();
@@ -360,7 +362,9 @@ export class ProofreadWidget implements PanelWidget {
       },
     });
 
-    split.append(this.docPane.el, this.triagePane.el);
+    this.docPane = docPane;
+    this.triagePane = triagePane;
+    split.append(docPane.el, triagePane.el);
     return split;
   }
 
@@ -762,7 +766,7 @@ export class ProofreadWidget implements PanelWidget {
         logIpcError("proofread_pass2_cancel", err),
       );
     }
-    this.docPane.clearPendingEdit();
+    this.docPane?.clearPendingEdit();
     this.source = "empty";
     this.filePath = null;
     this.text = "";
@@ -844,7 +848,7 @@ export class ProofreadWidget implements PanelWidget {
   }
 
   private async rerunPipeline(): Promise<void> {
-    const flushed = this.docPane.flushPendingEdit();
+    const flushed = this.docPane?.flushPendingEdit() ?? null;
     if (flushed !== null) {
       this.text = flushed;
     }
@@ -915,7 +919,7 @@ export class ProofreadWidget implements PanelWidget {
       }
       return;
     }
-    const flushed = this.docPane.flushPendingEdit();
+    const flushed = this.docPane?.flushPendingEdit() ?? null;
     if (flushed !== null) {
       this.text = flushed;
       await this.runPass1();
@@ -1049,7 +1053,7 @@ export class ProofreadWidget implements PanelWidget {
   }
 
   private stepActiveIssue(delta: number): void {
-    if (!this.report) {
+    if (!this.report || !this.triagePane) {
       return;
     }
     const filtered = this.triagePane.getFilteredIssues(
@@ -1067,7 +1071,7 @@ export class ProofreadWidget implements PanelWidget {
   }
 
   private advanceToNextPending(fromIssueId: number): void {
-    if (!this.report) {
+    if (!this.report || !this.triagePane) {
       return;
     }
     const filtered = this.triagePane.getFilteredIssues(
@@ -1135,7 +1139,7 @@ export class ProofreadWidget implements PanelWidget {
   }
 
   private buildResultText(): string {
-    const flushed = this.docPane.flushPendingEdit();
+    const flushed = this.docPane?.flushPendingEdit() ?? null;
     const baseText = flushed ?? this.text;
     if (flushed !== null) {
       return baseText;
@@ -1144,7 +1148,7 @@ export class ProofreadWidget implements PanelWidget {
   }
 
   private async magicFixAndApply(): Promise<void> {
-    const flushed = this.docPane.flushPendingEdit();
+    const flushed = this.docPane?.flushPendingEdit() ?? null;
     if (flushed !== null) {
       this.text = flushed;
       await this.runPass1();
@@ -1253,7 +1257,7 @@ export class ProofreadWidget implements PanelWidget {
   }
 
   private extractProseForReadAloud(): string {
-    const selected = this.docPane.getSelectedText();
+    const selected = this.docPane?.getSelectedText() ?? "";
     if (selected !== "") {
       return selected;
     }
@@ -1578,7 +1582,7 @@ export class ProofreadWidget implements PanelWidget {
     this.renderHeaderStatus();
     this.renderRecoveryBanner();
 
-    this.docPane.render({
+    this.docPane?.render({
       mode: this.mode,
       text: this.text,
       blocks: this.report?.blocks ?? [],
@@ -1589,7 +1593,7 @@ export class ProofreadWidget implements PanelWidget {
       readStartLine: this.readStartLine,
     });
 
-    this.triagePane.render({
+    this.triagePane?.render({
       issues: this.report?.issues ?? [],
       decisions: this.decisions,
       activeIssueId: this.activeIssueId,

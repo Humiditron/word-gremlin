@@ -13,14 +13,13 @@
 //! Tauri IPC handlers for Pandora radio playback, credentials, and external badges.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use gremlin_protocol::creds::{load_player_hash, resolve_credentials, save_player_hash};
-use gremlin_protocol::radio::{DaemonCommand, DaemonResponse, RadioPlayerState};
+use gremlin_protocol::radio::{self as radio_ipc, DaemonCommand, RadioPlayerState};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -91,35 +90,7 @@ fn build_radio_settings(cfg: &AppConfig) -> RadioSettings {
 }
 
 fn send_daemon_command(data_dir: &Path, command: &DaemonCommand) -> Result<(), String> {
-    let port_file = data_dir.join("radio_daemon.port");
-    let port_str =
-        fs::read_to_string(&port_file).map_err(|_| "Radio daemon is not running".to_string())?;
-    let port: u16 = port_str
-        .trim()
-        .parse()
-        .map_err(|_| "Invalid radio_daemon.port".to_string())?;
-    let mut stream = TcpStream::connect(("127.0.0.1", port))
-        .map_err(|e| format!("Failed to connect to radio daemon: {e}"))?;
-    if let Err(err) = stream.set_read_timeout(Some(Duration::from_secs(15))) {
-        tracing::warn!(error = %err, "Failed to set read timeout on radio daemon socket");
-    }
-    let payload = serde_json::to_string(command)
-        .map_err(|e| format!("Failed serializing daemon command: {e}"))?;
-    writeln!(stream, "{payload}").map_err(|e| format!("Failed sending command: {e}"))?;
-    stream
-        .flush()
-        .map_err(|e| format!("Failed flushing daemon command: {e}"))?;
-    let mut reader = BufReader::new(stream);
-    let mut resp = String::new();
-    reader
-        .read_line(&mut resp)
-        .map_err(|e| format!("Failed reading daemon response: {e}"))?;
-    let parsed: DaemonResponse =
-        serde_json::from_str(resp.trim()).map_err(|e| format!("Invalid daemon response: {e}"))?;
-    match parsed {
-        DaemonResponse::Ok => Ok(()),
-        DaemonResponse::Err { message } => Err(message),
-    }
+    radio_ipc::send_daemon_command(data_dir, command).map_err(|err| err.to_string())
 }
 
 pub fn spawn_radio_daemon_if_ready(cfg: &AppConfig) -> Result<(), String> {

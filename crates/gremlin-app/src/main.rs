@@ -599,6 +599,55 @@ mod win_hittest {
         }
     }
 
+    fn spawn_mouse_hook_thread(
+        shutdown: Arc<AtomicBool>,
+    ) -> std::io::Result<std::thread::JoinHandle<()>> {
+        std::thread::Builder::new()
+            .name("gremlin-mouse-hook".to_string())
+            .spawn(move || {
+                #[expect(
+                    clippy::multiple_unsafe_ops_per_block,
+                    reason = "Sequential Win32 WH_MOUSE_LL hook install, message pump, and teardown"
+                )]
+                // SAFETY: Runs WH_MOUSE_LL on a dedicated thread and unhooks before exiting.
+                unsafe {
+                    let tid = GetCurrentThreadId();
+                    HOOK_THREAD_ID.store(tid, Ordering::Release);
+                    let h_mod = GetModuleHandleW(std::ptr::null());
+                    let hook = SetWindowsHookExW(WH_MOUSE_LL, mouse_hook_proc, h_mod, 0);
+                    if hook == 0 {
+                        tracing::warn!("SetWindowsHookExW(WH_MOUSE_LL) failed; hittest inactive");
+                        HOOK_THREAD_ID.store(0, Ordering::Release);
+                        return;
+                    }
+                    if shutdown.load(Ordering::Relaxed) {
+                        let _ = PostThreadMessageW(tid, WM_QUIT, 0, 0);
+                    }
+                    let mut msg = std::mem::zeroed::<MSG>();
+                    while GetMessageW(&raw mut msg, 0, 0, 0) > 0 {
+                        if shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                    }
+                    let _ = UnhookWindowsHookEx(hook);
+                    HOOK_THREAD_ID.store(0, Ordering::Release);
+                }
+            })
+    }
+
+    fn sync_ignore_state(
+        win: &tauri::WebviewWindow,
+        rects_ref: &Arc<Mutex<Vec<HitRect>>>,
+        drag_ref: &Arc<Mutex<bool>>,
+        last_ignore: &mut Option<bool>,
+    ) {
+        let should_ignore = compute_should_ignore(win, rects_ref, drag_ref);
+        if *last_ignore != Some(should_ignore) {
+            *last_ignore = Some(should_ignore);
+            let _ = win.set_ignore_cursor_events(should_ignore);
+        }
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "Windows mouse-hook loop bundles main/panels windows and shared hit-test state"
@@ -614,7 +663,7 @@ mod win_hittest {
     ) {
         #[expect(
             clippy::multiple_unsafe_ops_per_block,
-            reason = "Sequential Win32 event, WH_MOUSE_LL hook, and message-pump lifecycle"
+            reason = "Sequential Win32 auto-reset event wait and shutdown teardown"
         )]
         // SAFETY: Creates a Win32 auto-reset event (cleared before CloseHandle) and pumps
         // WH_MOUSE_LL on a dedicated non-blocking thread so hit-testing never stalls mouse input.
@@ -626,32 +675,7 @@ mod win_hittest {
             }
             HITTEST_EVENT.store(ev, Ordering::Release);
 
-            let hook_shutdown = Arc::clone(&shutdown);
-            let hook_thread = std::thread::Builder::new()
-                .name("gremlin-mouse-hook".to_string())
-                .spawn(move || {
-                    let tid = GetCurrentThreadId();
-                    HOOK_THREAD_ID.store(tid, Ordering::Release);
-                    let h_mod = GetModuleHandleW(std::ptr::null());
-                    let hook = SetWindowsHookExW(WH_MOUSE_LL, mouse_hook_proc, h_mod, 0);
-                    if hook == 0 {
-                        tracing::warn!("SetWindowsHookExW(WH_MOUSE_LL) failed; hittest inactive");
-                        HOOK_THREAD_ID.store(0, Ordering::Release);
-                        return;
-                    }
-                    if hook_shutdown.load(Ordering::Relaxed) {
-                        let _ = PostThreadMessageW(tid, WM_QUIT, 0, 0);
-                    }
-                    let mut msg = std::mem::zeroed::<MSG>();
-                    while GetMessageW(&raw mut msg, 0, 0, 0) > 0 {
-                        if hook_shutdown.load(Ordering::Relaxed) {
-                            break;
-                        }
-                    }
-                    let _ = UnhookWindowsHookEx(hook);
-                    HOOK_THREAD_ID.store(0, Ordering::Release);
-                });
-
+            let hook_thread = spawn_mouse_hook_thread(Arc::clone(&shutdown));
             if let Err(err) = &hook_thread {
                 tracing::warn!(error = %err, "Failed to spawn mouse hook thread");
             }
@@ -663,18 +687,14 @@ mod win_hittest {
                 if shutdown.load(Ordering::Relaxed) {
                     break;
                 }
-                let should_ignore = compute_should_ignore(&main_win, &rects_ref, &drag_ref);
-                if last_ignore != Some(should_ignore) {
-                    last_ignore = Some(should_ignore);
-                    let _ = main_win.set_ignore_cursor_events(should_ignore);
-                }
+                sync_ignore_state(&main_win, &rects_ref, &drag_ref, &mut last_ignore);
                 if let Some(ref pwin) = panels_win {
-                    let panels_ignore =
-                        compute_should_ignore(pwin, &panels_rects_ref, &panels_drag_ref);
-                    if last_panels_ignore != Some(panels_ignore) {
-                        last_panels_ignore = Some(panels_ignore);
-                        let _ = pwin.set_ignore_cursor_events(panels_ignore);
-                    }
+                    sync_ignore_state(
+                        pwin,
+                        &panels_rects_ref,
+                        &panels_drag_ref,
+                        &mut last_panels_ignore,
+                    );
                 }
             }
 
@@ -1047,28 +1067,36 @@ fn handle_app_exit(app_handle: &tauri::AppHandle) {
     }
 }
 
-fn main() {
-    let log_guard = logging::init_tracing();
-    cap_rayon_thread_pool();
+struct RuntimeSetup {
+    clipboard: Arc<ClipboardSentinel>,
+    lexical: Arc<Mutex<LexicalEngine>>,
+    sidecar: Arc<SidecarSupervisor>,
+    shutdown: Arc<AtomicBool>,
+    shutdown_notify: Arc<tokio::sync::Notify>,
+    worker_handles: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    async_handles: Arc<Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>>,
+    hit_rects: Arc<Mutex<Vec<HitRect>>>,
+    is_dragging: Arc<Mutex<bool>>,
+    panels_hit_rects: Arc<Mutex<Vec<HitRect>>>,
+    panels_is_dragging: Arc<Mutex<bool>>,
+    startup_alert: Option<String>,
+    hotkeys_enabled: bool,
+    hotkey: String,
+    accept_hotkey: String,
+    proofread_hotkey: String,
+    poll_wgb_on_startup: bool,
+    idle_ttl: config::IdleSeconds,
+    radio_autostart_cfg: Option<AppConfig>,
+}
 
-    let cfg = match AppConfig::load(None) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!("Fatal config error (refusing fallback): {e}");
-            drop(log_guard);
-            std::process::exit(1);
-        }
-    };
+struct InitializedRuntime {
+    app_state: AppState,
+    skins_proto: Arc<Mutex<SkinManager>>,
+    accept_shortcut: Option<tauri_plugin_global_shortcut::Shortcut>,
+    setup: RuntimeSetup,
+}
 
-    let lexical = match LexicalEngine::new(resolve_dict_db_path(), &resolve_lexicon_fst_path()) {
-        Ok(eng) => Arc::new(Mutex::new(eng)),
-        Err(e) => {
-            tracing::error!("Fatal LexicalEngine initialization error: {e}");
-            drop(log_guard);
-            std::process::exit(1);
-        }
-    };
-
+fn initialize_runtime(cfg: AppConfig, lexical: Arc<Mutex<LexicalEngine>>) -> InitializedRuntime {
     let clipboard = Arc::new(ClipboardSentinel::new(cfg.clipboard_watch));
     let sidecar = Arc::new(SidecarSupervisor::new(cfg.clone()));
     let tts = Arc::new(tts::TtsSupervisor::new());
@@ -1099,10 +1127,7 @@ fn main() {
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_notify = Arc::new(tokio::sync::Notify::new());
     let worker_handles = Arc::new(Mutex::new(Vec::new()));
-    let worker_handles_setup = Arc::clone(&worker_handles);
     let async_handles = Arc::new(Mutex::new(Vec::new()));
-    let async_handles_setup = Arc::clone(&async_handles);
-    let shutdown_notify_setup = Arc::clone(&shutdown_notify);
     let hit_rects = Arc::new(Mutex::new(Vec::new()));
     let is_dragging = Arc::new(Mutex::new(false));
     let panels_hit_rects = Arc::new(Mutex::new(Vec::new()));
@@ -1129,6 +1154,126 @@ fn main() {
         panels_is_dragging: Arc::clone(&panels_is_dragging),
         tray_menu: Mutex::new(None),
     };
+
+    let setup = RuntimeSetup {
+        clipboard,
+        lexical,
+        sidecar,
+        shutdown,
+        shutdown_notify,
+        worker_handles,
+        async_handles,
+        hit_rects,
+        is_dragging,
+        panels_hit_rects,
+        panels_is_dragging,
+        startup_alert,
+        hotkeys_enabled,
+        hotkey,
+        accept_hotkey,
+        proofread_hotkey,
+        poll_wgb_on_startup,
+        idle_ttl,
+        radio_autostart_cfg,
+    };
+
+    InitializedRuntime {
+        app_state,
+        skins_proto,
+        accept_shortcut,
+        setup,
+    }
+}
+
+fn setup_application(
+    app: &mut tauri::App,
+    setup: RuntimeSetup,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    let tts_dl_handle = app.handle().clone();
+    pocket_tts::set_progress_listener(move |prog| {
+        let _ = tts_dl_handle.emit("gremlin://tts-download-progress", prog);
+    });
+    let panels_win = app.get_webview_window("panels");
+    if let Some(ref pwin) = panels_win {
+        configure_overlay_window(pwin, &handle, &setup.shutdown, "Panels");
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        configure_overlay_window(&main_win, &handle, &setup.shutdown, "Main");
+        spawn_hittest_worker(
+            main_win,
+            setup.hit_rects,
+            setup.is_dragging,
+            panels_win,
+            setup.panels_hit_rects,
+            setup.panels_is_dragging,
+            Arc::clone(&setup.shutdown),
+        );
+    }
+    if let Some(ref alert) = setup.startup_alert {
+        let _ = handle.emit("gremlin://startup-alert", alert.clone());
+    }
+    if setup.hotkeys_enabled {
+        register_app_shortcuts(
+            &handle,
+            &setup.hotkey,
+            &setup.accept_hotkey,
+            &setup.proofread_hotkey,
+        );
+    }
+    build_system_tray(app)?;
+
+    let badges_dir = config::resolve_data_dir().join("badges");
+    let _ = std::fs::create_dir_all(&badges_dir);
+    badges::spawn_badge_watcher(handle.clone(), badges_dir, Arc::clone(&setup.shutdown));
+    if let Some(radio_cfg) = setup.radio_autostart_cfg {
+        spawn_radio_autostart(&setup.worker_handles, radio_cfg);
+    }
+    if setup.poll_wgb_on_startup {
+        spawn_wgb_startup_poll(handle.clone(), &setup.worker_handles);
+    }
+    let supervisor_handle = spawn_background_supervisor(
+        handle.clone(),
+        setup.sidecar,
+        setup.idle_ttl,
+        Arc::clone(&setup.shutdown),
+        setup.shutdown_notify,
+    );
+    spawn_clipboard_watcher(handle, setup.clipboard, setup.lexical, setup.shutdown);
+    if let Ok(mut handles) = setup.async_handles.lock() {
+        handles.push(supervisor_handle);
+    }
+    Ok(())
+}
+
+fn main() {
+    let log_guard = logging::init_tracing();
+    cap_rayon_thread_pool();
+
+    let cfg = match AppConfig::load(None) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("Fatal config error (refusing fallback): {e}");
+            drop(log_guard);
+            std::process::exit(1);
+        }
+    };
+
+    let lexical = match LexicalEngine::new(resolve_dict_db_path(), &resolve_lexicon_fst_path()) {
+        Ok(eng) => Arc::new(Mutex::new(eng)),
+        Err(e) => {
+            tracing::error!("Fatal LexicalEngine initialization error: {e}");
+            drop(log_guard);
+            std::process::exit(1);
+        }
+    };
+
+    let InitializedRuntime {
+        app_state,
+        skins_proto,
+        accept_shortcut,
+        setup,
+    } = initialize_runtime(cfg, lexical);
 
     let builder = tauri::Builder::default()
         .register_uri_scheme_protocol("wgs", move |_ctx, request| {
@@ -1231,58 +1376,7 @@ fn main() {
             log_frontend_error,
             quit_app,
         ])
-        .setup(move |app| {
-            let handle = app.handle().clone();
-            let tts_dl_handle = app.handle().clone();
-            pocket_tts::set_progress_listener(move |prog| {
-                let _ = tts_dl_handle.emit("gremlin://tts-download-progress", prog);
-            });
-            let panels_win = app.get_webview_window("panels");
-            if let Some(ref pwin) = panels_win {
-                configure_overlay_window(pwin, &handle, &shutdown, "Panels");
-            }
-            if let Some(main_win) = app.get_webview_window("main") {
-                configure_overlay_window(&main_win, &handle, &shutdown, "Main");
-                spawn_hittest_worker(
-                    main_win,
-                    Arc::clone(&hit_rects),
-                    Arc::clone(&is_dragging),
-                    panels_win,
-                    Arc::clone(&panels_hit_rects),
-                    Arc::clone(&panels_is_dragging),
-                    Arc::clone(&shutdown),
-                );
-            }
-            if let Some(ref alert) = startup_alert {
-                let _ = handle.emit("gremlin://startup-alert", alert.clone());
-            }
-            if hotkeys_enabled {
-                register_app_shortcuts(&handle, &hotkey, &accept_hotkey, &proofread_hotkey);
-            }
-            build_system_tray(app)?;
-
-            let badges_dir = config::resolve_data_dir().join("badges");
-            let _ = std::fs::create_dir_all(&badges_dir);
-            badges::spawn_badge_watcher(handle.clone(), badges_dir, Arc::clone(&shutdown));
-            if let Some(radio_cfg) = radio_autostart_cfg {
-                spawn_radio_autostart(&worker_handles_setup, radio_cfg);
-            }
-            if poll_wgb_on_startup {
-                spawn_wgb_startup_poll(handle.clone(), &worker_handles_setup);
-            }
-            let supervisor_handle = spawn_background_supervisor(
-                handle.clone(),
-                Arc::clone(&sidecar),
-                idle_ttl,
-                Arc::clone(&shutdown),
-                shutdown_notify_setup,
-            );
-            spawn_clipboard_watcher(handle, clipboard, lexical, Arc::clone(&shutdown));
-            if let Ok(mut handles) = async_handles_setup.lock() {
-                handles.push(supervisor_handle);
-            }
-            Ok(())
-        });
+        .setup(move |app| setup_application(app, setup));
 
     let app = match builder.build(tauri::generate_context!()) {
         Ok(a) => a,

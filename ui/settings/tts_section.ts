@@ -44,38 +44,38 @@ function formatVoiceDisplayName(voiceId: string, voices: TtsVoiceOption[]): stri
 
 export class TtsSection {
   public readonly details: HTMLDetailsElement;
-  private ttsEnabledInput!: HTMLInputElement;
-  private ttsAutoSpeakInput!: HTMLInputElement;
-  private expressiveEnabledInput!: HTMLInputElement;
+  private ttsEnabledInput: HTMLInputElement = document.createElement("input");
+  private ttsAutoSpeakInput: HTMLInputElement = document.createElement("input");
+  private expressiveEnabledInput: HTMLInputElement = document.createElement("input");
   private expressiveToggleLabelEl: HTMLLabelElement | null = null;
-  private expressiveHintEl!: HTMLDivElement;
-  private dspProfileSelectEl!: HTMLSelectElement;
-  private quantRowEl!: HTMLDivElement;
-  private quantSelectEl!: HTMLSelectElement;
-  private quantizeMimiInput!: HTMLInputElement;
+  private expressiveHintEl: HTMLDivElement = document.createElement("div");
+  private dspProfileSelectEl: HTMLSelectElement = document.createElement("select");
+  private quantRowEl: HTMLDivElement = document.createElement("div");
+  private quantSelectEl: HTMLSelectElement = document.createElement("select");
+  private quantizeMimiInput: HTMLInputElement = document.createElement("input");
   private quantizeMimiLabelEl: HTMLLabelElement | null = null;
-  private randomizeSeedInput!: HTMLInputElement;
+  private randomizeSeedInput: HTMLInputElement = document.createElement("input");
   private randomizeSeedLabelEl: HTMLLabelElement | null = null;
-  private ttsVoiceSelectEl!: HTMLSelectElement;
-  private ttsVoiceDescEl!: HTMLDivElement;
-  private ttsResetBtnEl!: HTMLButtonElement;
-  private ttsStatusEl!: HTMLDivElement;
-  private ttsProgressTrackEl!: HTMLDivElement;
-  private ttsProgressFillEl!: HTMLDivElement;
+  private ttsVoiceSelectEl: HTMLSelectElement = document.createElement("select");
+  private ttsVoiceDescEl: HTMLDivElement = document.createElement("div");
+  private ttsResetBtnEl: HTMLButtonElement = document.createElement("button");
+  private ttsStatusEl: HTMLDivElement = document.createElement("div");
+  private ttsProgressTrackEl: HTMLDivElement = document.createElement("div");
+  private ttsProgressFillEl: HTMLDivElement = document.createElement("div");
 
-  private speedSlider!: HTMLInputElement;
-  private speedValEl!: HTMLSpanElement;
-  private tempSlider!: HTMLInputElement;
-  private tempValEl!: HTMLSpanElement;
-  private stepsRow!: HTMLDivElement;
-  private stepsSlider!: HTMLInputElement;
-  private stepsValEl!: HTMLSpanElement;
-  private noiseRow!: HTMLDivElement;
-  private noiseSlider!: HTMLInputElement;
-  private noiseValEl!: HTMLSpanElement;
-  private eosRow!: HTMLDivElement;
-  private eosSlider!: HTMLInputElement;
-  private eosValEl!: HTMLSpanElement;
+  private speedSlider: HTMLInputElement = document.createElement("input");
+  private speedValEl: HTMLSpanElement = document.createElement("span");
+  private tempSlider: HTMLInputElement = document.createElement("input");
+  private tempValEl: HTMLSpanElement = document.createElement("span");
+  private stepsRow: HTMLDivElement = document.createElement("div");
+  private stepsSlider: HTMLInputElement = document.createElement("input");
+  private stepsValEl: HTMLSpanElement = document.createElement("span");
+  private noiseRow: HTMLDivElement = document.createElement("div");
+  private noiseSlider: HTMLInputElement = document.createElement("input");
+  private noiseValEl: HTMLSpanElement = document.createElement("span");
+  private eosRow: HTMLDivElement = document.createElement("div");
+  private eosSlider: HTMLInputElement = document.createElement("input");
+  private eosValEl: HTMLSpanElement = document.createElement("span");
 
   private overrides: TtsParamOverrides = {
     speed: false,
@@ -93,9 +93,7 @@ export class TtsSection {
 
   constructor(handlers: ConfigHandlers) {
     this.handlers = handlers;
-    const { details, body } = makeCollapsibleSection("Voice & TTS (Pocket TTS)", false, () =>
-      this.handlers.onLayoutChange?.(),
-    );
+    const { details, body } = makeCollapsibleSection("Voice & TTS (Pocket TTS)");
     this.details = details;
     this.bodyEl = body;
     this.build(body);

@@ -29,6 +29,7 @@ use crate::expressive_tts::math::{
     PromptDistView, SpeakerSubspace, ThinCovFactor, bures_barycenter_steer, coral_align_frames,
     effective_convex_weights, frechet_mean_sphere, normalize_unit, spherical_exp, spherical_log,
 };
+use crate::expressive_tts::read_f32_tensor;
 use crate::expressive_tts::tags::{EmotionWeight, canonical_emotion, percent_to_tier};
 use crate::skins::ExpressiveVoicePackBytes;
 
@@ -238,18 +239,6 @@ fn compute_anchor_cov(emb: &[f32], frames: usize, emb_dim: usize, mean: &[f64]) 
     }
     let denom = (active.saturating_sub(1)).max(1) as f64;
     ThinCovFactor::from_centered_rows(&centered, active, emb_dim, denom, 1e-2)
-}
-
-fn read_f32_tensor(st: &SafeTensors<'_>, name: &str) -> Result<(Vec<f32>, Vec<usize>)> {
-    let t = st.tensor(name)?;
-    let vals = t
-        .data()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| f32::from_le_bytes(*b))
-        .collect();
-    Ok((vals, t.shape().to_vec()))
 }
 
 fn read_i64_tensor(st: &SafeTensors<'_>, name: &str) -> Result<Vec<i64>> {

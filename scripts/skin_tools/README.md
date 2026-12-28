@@ -16,7 +16,7 @@ scripts/skin_tools/
 │   ├── init_skin.py                # Stage 0: Scaffold flat work/src_skin/<skin_id>/
 │   ├── gemini_master.py            # Stage 1: Generate master_white.png + local master_green.png
 │   ├── gemini_video_state.py       # Stage 2A: Generate 720p green-screen clips + extract keyframes
-│   ├── agnes_bw_matte.py           # Stage 2B: Agnes 1K B&W passes ($0.00 free) + extract.py + GIF/strip
+│   ├── agnes_bw_matte.py           # Stage 2B: Agnes 1K B&W passes + extract.py + GIF/strip
 │   ├── extract.py                  # Standalone two-pass White/Black difference matte -> RGBA PNG
 │   ├── align_frames.py             # Stage 3A: Per-State F1 ECC --self-align + global autocrop / ref align
 │   ├── alpha_clamp.py              # Stage 3B: Clamp alpha haze (38) & solidify interior body (204)
@@ -37,7 +37,7 @@ scripts/skin_tools/
 | [init_skin.py](scripts/init_skin.py) | Stage 0 | Scaffolds flat `work/src_skin/<skin_id>/` (`reference/`, `masters/`, `videos/`, `key_color/`, `previews/`, `exports/`) |
 | [gemini_master.py](scripts/gemini_master.py) | Stage 1 | Generates `master_white.png` (`gemini-nano-banana-2.1`) & local `master_green.png` |
 | [gemini_video_state.py](scripts/gemini_video_state.py) | Stage 2A | Generates `720p` green-screen state videos (`gemini-omni-1.2-flash`) & extracts keyframes into `key_color/green/` |
-| [agnes_bw_matte.py](scripts/agnes_bw_matte.py) | Stage 2B | Runs Agnes `1K` `#FFFFFF`/`#000000` passes (`$0.00` free, `--skip-existing`), mattes via `extract.py`, builds previews |
+| [agnes_bw_matte.py](scripts/agnes_bw_matte.py) | Stage 2B | Runs Agnes `1K` `#FFFFFF`/`#000000` passes (`--skip-existing`), mattes via `extract.py`, builds previews |
 | [extract.py](scripts/extract.py) | Matting Utility | Computes straight RGBA PNG from White-bg + Black-bg image pair |
 | [align_frames.py](scripts/align_frames.py) | Stage 3A | Per-State Frame-1 ECC `--self-align` + morphological global union autocrop (or `--ref-dir` lock) + onion-skin QA |
 | [alpha_clamp.py](scripts/alpha_clamp.py) | Stage 3B | Clamps alpha haze (`<=38 -> 0`) and solidifies interior body (`>=204 -> 255`) |

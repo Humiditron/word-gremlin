@@ -22,9 +22,7 @@ export class SpeedsSection {
 
   constructor(handlers: ConfigHandlers) {
     this.handlers = handlers;
-    const { details, body } = makeCollapsibleSection("Action Speeds (FPS)", false, () =>
-      this.handlers.onLayoutChange?.(),
-    );
+    const { details, body } = makeCollapsibleSection("Action Speeds (FPS)");
     this.details = details;
     this.speedsEl = document.createElement("div");
     this.speedsEl.className = "speed-sliders-panel";

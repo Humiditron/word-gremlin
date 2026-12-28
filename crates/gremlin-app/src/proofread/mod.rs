@@ -154,6 +154,24 @@ fn overlaps_any(start: usize, end: usize, spans: &[TextSpan]) -> bool {
         .any(|span| start < span.end_byte && end > span.start_byte)
 }
 
+/// Trim leading/trailing whitespace from `slice[start..end]` and push its byte span when non-empty.
+pub(crate) fn push_trimmed_span(
+    slice: &str,
+    start: usize,
+    end: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    let Some(sub) = slice.get(start..end) else {
+        return;
+    };
+    let lead = sub.len() - sub.trim_start().len();
+    let trimmed = sub.trim();
+    if !trimmed.is_empty() {
+        let s = start + lead;
+        out.push((s, s + trimmed.len()));
+    }
+}
+
 /// Execute Stage 2 (paragraph segmentation + prose-vs-code grading) and Stage 3 (Pass 1
 /// orthographic + phonetic + Harper inspection) across `text`.
 ///

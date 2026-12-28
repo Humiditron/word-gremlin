@@ -26,7 +26,7 @@ __all__ = [
     "main",
     "parse_agnes_image_payload",
     "parse_args",
-    "rgba_to_gif_frame",
+    "post_agnes_edit",
 ]
 
 import argparse
@@ -139,18 +139,18 @@ def detect_mime(raw: bytes) -> str:
     return "image/png"
 
 
-def call_agnes_edit(
+def post_agnes_edit(
     api_key: str,
-    input_bytes: bytes,
+    image_bytes_list: list[bytes],
     prompt: str,
     *,
     options: tuple[str, str, str],
 ) -> tuple[bytes, int]:
-    """Send an image background-edit request to Agnes 2.5 Flash.
+    """Send a single- or multi-image edit request to Agnes 2.5 Flash.
 
     Args:
         api_key: Agnes API bearer token.
-        input_bytes: Source image bytes.
+        image_bytes_list: Target image bytes followed by optional reference bytes.
         prompt: Editing prompt string.
         options: Tuple of ``(size, ratio, label)`` request settings.
 
@@ -158,18 +158,24 @@ def call_agnes_edit(
         Tuple of ``(output_image_bytes, elapsed_ms)``.
 
     Raises:
+        ValueError: If ``image_bytes_list`` is empty.
         RuntimeError: On HTTP failure, unsupported URL scheme, or missing output.
     """
+    if not image_bytes_list:
+        raise ValueError("FAIL: image_bytes_list must contain at least one image.")
+
     size, ratio, label = options
-    mime = detect_mime(input_bytes)
-    data_uri = f"data:{mime};base64,{base64.b64encode(input_bytes).decode('utf-8')}"
+    data_uris = [
+        f"data:{detect_mime(raw)};base64,{base64.b64encode(raw).decode('utf-8')}"
+        for raw in image_bytes_list
+    ]
     payload = json.dumps(
         {
             "model": AGNES_MODEL,
             "prompt": prompt,
             "size": size,
             "n": 1,
-            "extra_body": {"ratio": ratio, "image": [data_uri]},
+            "extra_body": {"ratio": ratio, "image": data_uris},
         }
     ).encode("utf-8")
 
@@ -196,16 +202,25 @@ def call_agnes_edit(
     return out_bytes, elapsed_ms
 
 
-def rgba_to_gif_frame(frame: Image.Image) -> Image.Image:
-    """Quantize an RGBA frame to 255 colors with index 255 reserved transparent.
+def call_agnes_edit(
+    api_key: str,
+    input_bytes: bytes,
+    prompt: str,
+    *,
+    options: tuple[str, str, str],
+) -> tuple[bytes, int]:
+    """Send a single-image background-edit request to Agnes 2.5 Flash.
 
     Args:
-        frame: Source PIL RGBA image.
+        api_key: Agnes API bearer token.
+        input_bytes: Source image bytes.
+        prompt: Editing prompt string.
+        options: Tuple of ``(size, ratio, label)`` request settings.
 
     Returns:
-        Palette-mode PIL image suitable for transparent GIF output.
+        Tuple of ``(output_image_bytes, elapsed_ms)``.
     """
-    return _rgba_to_gif_frame(frame, alpha_threshold=64, transparent_index=255)
+    return post_agnes_edit(api_key, [input_bytes], prompt, options=options)
 
 
 def build_strip_and_gif(
@@ -245,7 +260,10 @@ def build_strip_and_gif(
     gif_path.unlink(missing_ok=True)
     gif_path.parent.mkdir(parents=True, exist_ok=True)
 
-    pal_frames = [rgba_to_gif_frame(cell) for cell in cells]
+    pal_frames = [
+        _rgba_to_gif_frame(cell, alpha_threshold=64, transparent_index=255)
+        for cell in cells
+    ]
     delay_ms = max(20, round(1000 / max(1, preview.fps)))
     pal_frames[0].save(
         gif_path,
@@ -456,7 +474,6 @@ def main(argv: list[str] | None = None) -> int:
                     "skip_existing": args.skip_existing,
                     "call_count": pending_calls,
                     "total_possible_calls": total_calls,
-                    "estimated_cost_usd": 0.0,
                     "states": {st: [str(p) for p in fs] for st, fs in jobs},
                     "prompts": {
                         "pass_a_white": WHITE_PROMPT,

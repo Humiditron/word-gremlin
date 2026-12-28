@@ -68,25 +68,13 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, RootModel, ValidationError
+from pydantic import RootModel, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKIN_TOOLS_DIR = REPO_ROOT / "scripts" / "skin_tools" / "scripts"
 DEFAULT_PRESET = (
     REPO_ROOT / "scripts" / "skin_tools" / "presets" / "03b_chan_16_b8.json"
 )
-STATE_ORDER = (
-    "idle",
-    "blink",
-    "sniff",
-    "smug",
-    "thinking",
-    "casting",
-    "fixed",
-    "drag",
-)
-AGNES_COST_PER_CALL_USD = 0.0
-FRAME_PICKS_FILENAME = "frame_picks.json"
 COMPACT_SKINS = frozenset({"gremlin", "kitty"})
 COMPACT_TARGET_HEIGHT_PX = 200
 DEFAULT_TARGET_HEIGHT_PX = 350
@@ -98,8 +86,12 @@ def _load_skin_tool(name: str) -> Any:
     return importlib.import_module(name)
 
 
+_skin_common = _load_skin_tool("_skin_common")
 _alpha_clamp = _load_skin_tool("alpha_clamp")
 _gemini_video_state = _load_skin_tool("gemini_video_state")
+STATE_ORDER = _skin_common.STATE_ORDER
+FRAME_PICKS_FILENAME = _skin_common.FRAME_PICKS_FILENAME
+resolve_state_frame_counts = _skin_common.resolve_state_frame_counts
 build_alpha_lut = _alpha_clamp.build_alpha_lut
 clamp_image = _alpha_clamp.clamp_image
 EXTRACTED_STAMP_NAME = _gemini_video_state.EXTRACTED_STAMP_NAME
@@ -266,46 +258,6 @@ def _discover_requested_skins(
     return video_skins, staged_only
 
 
-def resolve_state_frame_counts(
-    skin_id: str,
-    work_root: Path,
-    states: tuple[str, ...],
-) -> dict[str, int]:
-    """Resolve per-state frame counts from ``work/staged/<id>/skin.json`` or defaults.
-
-    Args:
-        skin_id: Skin folder name under ``work/src_skin/``.
-        work_root: Path to the repository ``work/`` directory.
-        states: Discovered state names.
-
-    Returns:
-        Mapping of ``state -> target_frame_count``.
-    """
-    skin_json = work_root / "staged" / skin_id / "skin.json"
-    staged_states: dict[str, object] = {}
-    if skin_json.is_file():
-        manifest = _StagedSkinManifest.model_validate_json(
-            skin_json.read_text(encoding="utf-8-sig")
-        )
-        staged_states = manifest.states
-
-    counts: dict[str, int] = {}
-    for st in states:
-        entry = staged_states.get(st)
-        raw_n = entry.get("frames") if isinstance(entry, dict) else None
-        counts[st] = (
-            int(raw_n)
-            if isinstance(raw_n, int) and raw_n >= 1
-            else int(STATE_SPECS[st]["frames"])
-        )
-    return counts
-
-
-class _StagedSkinManifest(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    states: dict[str, object] = Field(default_factory=dict)
-
-
 class _FramePicksRoot(RootModel[dict[str, object]]):
     pass
 
@@ -404,7 +356,7 @@ def _green_cache_matches(
 
 
 def plan_skin_build(skin_id: str, config: BuildConfig) -> SkinPlan:
-    """Inspect a skin's videos and cached frames to compute pending API spend.
+    """Inspect a skin's videos and cached frames to compute pending API calls.
 
     Args:
         skin_id: Skin folder name under ``work/src_skin/``.
@@ -421,7 +373,9 @@ def plan_skin_build(skin_id: str, config: BuildConfig) -> SkinPlan:
             f"FAIL: '{skin_id}' is missing required anchor video idle_green.mp4"
         )
 
-    counts = resolve_state_frame_counts(skin_id, config.work_root, states)
+    counts = resolve_state_frame_counts(
+        skin_id, config.work_root, states, state_specs=STATE_SPECS
+    )
     picks = load_frame_picks(skin_root, states)
     for st, idx_tuple in picks.items():
         counts[st] = len(idx_tuple)
@@ -678,11 +632,21 @@ def _load_existing_skin_scales(config_path: Path) -> dict[str, float]:
         return {}
     try:
         raw = json.loads(config_path.read_text(encoding="utf-8-sig"))
-    except OSError, json.JSONDecodeError:
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"FAIL: Could not read skin_scales from {config_path}: {exc}"
+        ) from exc
+    if not isinstance(raw, dict):
+        raise TypeError(
+            f"FAIL: Expected JSON object in {config_path}, got {type(raw).__name__}."
+        )
+    scales = raw.get("skin_scales")
+    if scales is None:
         return {}
-    scales = raw.get("skin_scales") if isinstance(raw, dict) else None
     if not isinstance(scales, dict):
-        return {}
+        raise TypeError(
+            f"FAIL: Expected 'skin_scales' in {config_path} to be a JSON object."
+        )
     return {
         str(k): float(v)
         for k, v in scales.items()
@@ -889,13 +853,10 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"  - {p.skin_id:12s}: {len(p.states)} states, {p.total_frames} frames | "
                 f"extract={len(p.states_to_extract)} state(s) | "
-                f"Agnes pending={p.pending_matte_frames}f ({p.pending_api_calls} calls, "
-                f"${AGNES_COST_PER_CALL_USD:.2f} free @ {config.agnes_size})"
+                f"Agnes pending={p.pending_matte_frames}f ({p.pending_api_calls} calls "
+                f"@ {config.agnes_size})"
             )
-        print(
-            f"Total pending Agnes API calls: {total_calls} "
-            f"(${AGNES_COST_PER_CALL_USD:.2f} free @ {config.agnes_size})"
-        )
+        print(f"Total pending Agnes API calls: {total_calls} (@ {config.agnes_size})")
     if staged_only:
         print(
             f"Discovered {len(staged_only)} staged-only skin(s) (pack only): "

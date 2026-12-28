@@ -42,3 +42,26 @@ pub use self::synth::synth_tagged_streaming;
 pub use self::tags::{
     PROSODY_SYSTEM_PROMPT_ADDENDUM, sanitize_truncated_reply, strip_emotion_tags,
 };
+
+/// Read a little-endian `f32` tensor from `st` and reject non-finite (`NaN`/`Inf`) values.
+pub(crate) fn read_f32_tensor(
+    st: &safetensors::SafeTensors<'_>,
+    name: &str,
+) -> anyhow::Result<(Vec<f32>, Vec<usize>)> {
+    use anyhow::{Context, bail};
+
+    let t = st
+        .tensor(name)
+        .with_context(|| format!("Missing tensor '{name}' in safetensors"))?;
+    let vals: Vec<f32> = t
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    if !vals.iter().all(|v| v.is_finite()) {
+        bail!("Tensor '{name}' contains NaN or Inf values");
+    }
+    Ok((vals, t.shape().to_vec()))
+}

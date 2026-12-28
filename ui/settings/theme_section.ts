@@ -18,30 +18,30 @@ export class ThemeSection {
   public readonly details: HTMLDetailsElement;
   public readonly transparencyDetails: HTMLDetailsElement;
 
-  private customColorInput!: HTMLInputElement;
-  private borderGlowCustomInput!: HTMLInputElement;
-  private syncThemeGlowInput!: HTMLInputElement;
-  private hueCycleInput!: HTMLInputElement;
-  private borderGlowInput!: HTMLInputElement;
+  private customColorInput: HTMLInputElement = document.createElement("input");
+  private borderGlowCustomInput: HTMLInputElement = document.createElement("input");
+  private syncThemeGlowInput: HTMLInputElement = document.createElement("input");
+  private hueCycleInput: HTMLInputElement = document.createElement("input");
+  private borderGlowInput: HTMLInputElement = document.createElement("input");
 
-  private cycleSliderEl!: HTMLInputElement;
-  private cycleValEl!: HTMLElement;
-  private hueSliderEl!: HTMLInputElement;
-  private hueValEl!: HTMLElement;
-  private satSliderEl!: HTMLInputElement;
-  private satValEl!: HTMLElement;
-  private valSliderEl!: HTMLInputElement;
-  private valValEl!: HTMLElement;
+  private cycleSliderEl: HTMLInputElement = document.createElement("input");
+  private cycleValEl: HTMLElement = document.createElement("span");
+  private hueSliderEl: HTMLInputElement = document.createElement("input");
+  private hueValEl: HTMLElement = document.createElement("span");
+  private satSliderEl: HTMLInputElement = document.createElement("input");
+  private satValEl: HTMLElement = document.createElement("span");
+  private valSliderEl: HTMLInputElement = document.createElement("input");
+  private valValEl: HTMLElement = document.createElement("span");
 
-  private glowHueRowEl!: HTMLElement;
-  private glowHueSliderEl!: HTMLInputElement;
-  private glowHueValEl!: HTMLElement;
-  private glowIntensitySliderEl!: HTMLInputElement;
-  private glowIntensityValEl!: HTMLElement;
+  private glowHueRowEl: HTMLElement = document.createElement("div");
+  private glowHueSliderEl: HTMLInputElement = document.createElement("input");
+  private glowHueValEl: HTMLElement = document.createElement("span");
+  private glowIntensitySliderEl: HTMLInputElement = document.createElement("input");
+  private glowIntensityValEl: HTMLElement = document.createElement("span");
 
-  private transparencyInput!: HTMLInputElement;
-  private opacitySliderEl!: HTMLInputElement;
-  private opacityValEl!: HTMLElement;
+  private transparencyInput: HTMLInputElement = document.createElement("input");
+  private opacitySliderEl: HTMLInputElement = document.createElement("input");
+  private opacityValEl: HTMLElement = document.createElement("span");
 
   private themeColorState: ThemeColorSettings = createDefaultThemeColorSettings();
 
@@ -49,18 +49,11 @@ export class ThemeSection {
 
   constructor(handlers: ConfigHandlers) {
     this.handlers = handlers;
-    const { details, body } = makeCollapsibleSection("Colors & Border Glow", true, () => {
-      if (this.details.open) {
-        this.syncHueControlsOnly();
-      }
-      this.handlers.onLayoutChange?.();
-    });
+    const { details, body } = makeCollapsibleSection("Colors & Border Glow");
     this.details = details;
     this.build(body);
 
-    const transparency = makeCollapsibleSection("Window Transparency", true, () => {
-      this.handlers.onLayoutChange?.();
-    });
+    const transparency = makeCollapsibleSection("Window Transparency");
     this.transparencyDetails = transparency.details;
     this.buildTransparency(transparency.body);
   }
@@ -283,10 +276,4 @@ export class ThemeSection {
   }
 
   public syncLiveHue(_hue: number): void {}
-
-  private syncHueControlsOnly(): void {
-    const h = this.themeColorState.hue;
-    this.hueSliderEl.value = String(h);
-    this.hueValEl.textContent = `${h}°`;
-  }
 }

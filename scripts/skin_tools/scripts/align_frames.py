@@ -49,9 +49,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from _skin_common import atomic_write_text
+from _skin_common import atomic_write_text, natural_frame_key, resolve_states
 from agnes_bw_matte import PreviewSpec, build_strip_and_gif
-from agnes_frame_edit import natural_frame_key
 from PIL import Image
 
 MODES = ("affine", "euclidean", "translation")
@@ -932,43 +931,24 @@ def _optional_video_f0(
     return _load_video_frame0_rgba(mp4, (sample_rgba.shape[1], sample_rgba.shape[0]))
 
 
-def align_self_per_state(
-    src_dir: Path,
-    dst_dir: Path,
-    *,
-    states: list[str],
-    options: SelfAlignOptions = SelfAlignOptions(),
-) -> tuple[list[AlignMetrics], tuple[int, int, int, int]]:
-    """Self-align every state to ``options.anchor_state`` Frame 1 and autocrop.
-
-    Computes one rigid affine ECC warp per state (Frame 1 -> anchor Frame 1),
-    applies that single warp uniformly to all frames in the state so in-state
-    pose motion is 100% preserved, and crops all states to a shared
-    even-dimension morphological union bounding box.
-
-    Args:
-        src_dir: Root containing ``<state>/f1..fN.png`` RGBA alphas.
-        dst_dir: Destination root where aligned ``<state>/1..N.png`` are written.
-        states: Ordered list of state folder names to process.
-        options: Anchor state, crop padding, QA directory, and ECC config.
-
-    Returns:
-        Tuple of ``(per_state_metrics, (x0, y0, x1, y1))``.
-    """
-    anchor_state = options.anchor_state
-    config = options.config
-    if anchor_state not in states:
-        raise ValueError(
-            f"FAIL: Anchor state '{anchor_state}' not present in states: {states}"
-        )
-
+def _load_state_frames(src_dir: Path, states: list[str]) -> dict[str, list[np.ndarray]]:
     loaded: dict[str, list[np.ndarray]] = {}
     for st in states:
         pngs = sorted((src_dir / st).glob("*.png"), key=natural_frame_key)
         if not pngs:
             raise FileNotFoundError(f"FAIL: No PNGs in {src_dir / st}")
         loaded[st] = [_load_rgba(p) for p in pngs]
+    return loaded
 
+
+def _compute_state_warps(
+    loaded: dict[str, list[np.ndarray]],
+    states: list[str],
+    *,
+    options: SelfAlignOptions,
+) -> tuple[dict[str, np.ndarray], list[AlignMetrics]]:
+    anchor_state = options.anchor_state
+    config = options.config
     anchor_alpha_f1 = loaded[anchor_state][0]
     anchor_vid_f0 = _optional_video_f0(
         options.videos_dir, anchor_state, anchor_alpha_f1
@@ -998,12 +978,44 @@ def align_self_per_state(
         )
         warps[st] = st_warp
         metrics.append(st_metrics)
+    return warps, metrics
 
+
+def align_self_per_state(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    states: list[str],
+    options: SelfAlignOptions = SelfAlignOptions(),
+) -> tuple[list[AlignMetrics], tuple[int, int, int, int]]:
+    """Self-align every state to ``options.anchor_state`` Frame 1 and autocrop.
+
+    Computes one rigid affine ECC warp per state (Frame 1 -> anchor Frame 1),
+    applies that single warp uniformly to all frames in the state so in-state
+    pose motion is 100% preserved, and crops all states to a shared
+    even-dimension morphological union bounding box.
+
+    Args:
+        src_dir: Root containing ``<state>/f1..fN.png`` RGBA alphas.
+        dst_dir: Destination root where aligned ``<state>/1..N.png`` are written.
+        states: Ordered list of state folder names to process.
+        options: Anchor state, crop padding, QA directory, and ECC config.
+
+    Returns:
+        Tuple of ``(per_state_metrics, (x0, y0, x1, y1))``.
+    """
+    anchor_state = options.anchor_state
+    if anchor_state not in states:
+        raise ValueError(
+            f"FAIL: Anchor state '{anchor_state}' not present in states: {states}"
+        )
+    loaded = _load_state_frames(src_dir, states)
+    warps, metrics = _compute_state_warps(loaded, states, options=options)
     crop_box = compute_unclipped_crop_box(
-        loaded, warps, anchor_rgba=anchor_alpha_f1, pad=options.pad
+        loaded, warps, anchor_rgba=loaded[anchor_state][0], pad=options.pad
     )
     x0, y0, x1, y1 = crop_box
-    out_w, out_h = x1 - x0, y1 - y0
+    out_size = (x1 - x0, y1 - y0)
     cropped: dict[str, list[np.ndarray]] = {}
     for st in states:
         if st == anchor_state:
@@ -1011,11 +1023,11 @@ def align_self_per_state(
         else:
             shifted_warp = _shift_inverse_warp(warps[st], x0, y0)
             cropped[st] = [
-                warp_rgba_premultiplied(rgba, shifted_warp, (out_w, out_h))
+                warp_rgba_premultiplied(rgba, shifted_warp, out_size)
                 for rgba in loaded[st]
             ]
     saved_paths = _save_cropped_states(dst_dir, states=states, cropped=cropped)
-    if options.onion_root is not None and not config.skip_onion_skin:
+    if options.onion_root is not None and not options.config.skip_onion_skin:
         _save_self_align_qa(
             (
                 {st: loaded[st][0] for st in states},
@@ -1066,28 +1078,6 @@ def _save_cropped_states(
             out_list.append(dst_p)
         saved_paths[st] = out_list
     return saved_paths
-
-
-def _resolve_states(
-    src_dir: Path,
-    states_arg: list[str] | None,
-    *,
-    all_states: bool,
-) -> list[str]:
-    if all_states:
-        found = sorted(p.name for p in src_dir.iterdir() if p.is_dir())
-        if not found:
-            raise FileNotFoundError(f"FAIL: No state subdirectories in {src_dir}")
-        return found
-    if not states_arg:
-        raise ValueError("FAIL: Specify at least one --state or pass --all-states.")
-    resolved: list[str] = []
-    for entry in states_arg:
-        for item in entry.split(","):
-            name = item.strip()
-            if name and name not in resolved:
-                resolved.append(name)
-    return resolved
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -1214,6 +1204,51 @@ def _run_self_align_cli(
     return 0
 
 
+def _align_state_against_ref(
+    state: str,
+    dirs: tuple[Path, Path, Path, Path],
+    *,
+    config: AlignConfig,
+    keep_ref_names: bool,
+) -> list[AlignMetrics]:
+    src_dir, ref_dir, output_dir, onion_root = dirs
+    src_pngs = sorted((src_dir / state).glob("*.png"), key=natural_frame_key)
+    ref_pngs = sorted((ref_dir / state).glob("*.png"), key=natural_frame_key)
+    if not src_pngs:
+        raise FileNotFoundError(f"FAIL: No PNGs in {src_dir / state}")
+    if len(src_pngs) != len(ref_pngs):
+        raise ValueError(
+            f"FAIL: Frame count mismatch in {state}: "
+            f"{len(src_pngs)} src vs {len(ref_pngs)} ref"
+        )
+
+    state_metrics: list[AlignMetrics] = []
+    state_onions: list[Path] = []
+    for src_p, ref_p in zip(src_pngs, ref_pngs, strict=True):
+        out_name = ref_p.name if keep_ref_names else src_p.name
+        dst_p = output_dir / state / out_name
+        onion_p = onion_root / "frames" / state / out_name
+        m = align_single_frame(src_p, ref_p, dst_p, onion_path=onion_p, config=config)
+        state_metrics.append(m)
+        state_onions.append(onion_p)
+        tag = "ECC" if m.used_ecc else "COARSE"
+        print(
+            f"  [{tag:6s}] {state}/{out_name:8s} "
+            f"d=({m.dx:+5.1f},{m.dy:+5.1f}) s=({m.sx:.3f},{m.sy:.3f}) "
+            f"rot={m.rot_deg:+4.2f}deg shear={m.shear:+.3f} "
+            f"IoU {m.iou_before:.3f}->{m.iou_after:.3f} "
+            f"NCC {m.ncc_before:.3f}->{m.ncc_after:.3f}"
+        )
+
+    if not config.skip_onion_skin:
+        spec = PreviewSpec(cell_w=config.cell_w, cell_h=config.cell_h, fps=config.fps)
+        gif_p = onion_root / "gif" / f"{state}_onion.gif"
+        strip_p = onion_root / "png" / f"{state}_onion_strip.png"
+        build_strip_and_gif(state_onions, strip_p, gif_p, spec=spec)
+        print(f"  [onion ] {gif_p} & {strip_p}")
+    return state_metrics
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run mathematical auto-alignment and onion-skin QA across requested states.
 
@@ -1233,7 +1268,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.src_dir.is_dir():
         raise FileNotFoundError(f"FAIL: Source directory not found: {args.src_dir}")
 
-    states = _resolve_states(args.src_dir, args.state, all_states=args.all_states)
+    states = resolve_states(args.src_dir, args.state, all_states=args.all_states)
     config = AlignConfig(
         mode=args.mode,
         blur_sigma=args.blur_sigma,
@@ -1245,7 +1280,6 @@ def main(argv: list[str] | None = None) -> int:
         fps=args.fps,
         skip_onion_skin=args.skip_onion_skin,
     )
-
     if args.self_align:
         return _run_self_align_cli(
             args,
@@ -1259,49 +1293,18 @@ def main(argv: list[str] | None = None) -> int:
                 config=config,
             ),
         )
-
     if not ref_dir.is_dir():
         raise FileNotFoundError(f"FAIL: Reference directory not found: {ref_dir}")
 
-    spec = PreviewSpec(cell_w=config.cell_w, cell_h=config.cell_h, fps=config.fps)
     all_metrics: list[AlignMetrics] = []
     print(f"Aligning {len(states)} state(s) [{config.mode}] -> {output_dir}")
-
+    dirs = (args.src_dir, ref_dir, output_dir, onion_root)
     for state in states:
-        src_pngs = sorted((args.src_dir / state).glob("*.png"), key=natural_frame_key)
-        ref_pngs = sorted((ref_dir / state).glob("*.png"), key=natural_frame_key)
-        if not src_pngs:
-            raise FileNotFoundError(f"FAIL: No PNGs in {args.src_dir / state}")
-        if len(src_pngs) != len(ref_pngs):
-            raise ValueError(
-                f"FAIL: Frame count mismatch in {state}: "
-                f"{len(src_pngs)} src vs {len(ref_pngs)} ref"
+        all_metrics.extend(
+            _align_state_against_ref(
+                state, dirs, config=config, keep_ref_names=args.keep_ref_names
             )
-
-        state_onions: list[Path] = []
-        for src_p, ref_p in zip(src_pngs, ref_pngs, strict=True):
-            out_name = ref_p.name if args.keep_ref_names else src_p.name
-            dst_p = output_dir / state / out_name
-            onion_p = onion_root / "frames" / state / out_name
-            m = align_single_frame(
-                src_p, ref_p, dst_p, onion_path=onion_p, config=config
-            )
-            all_metrics.append(m)
-            state_onions.append(onion_p)
-            tag = "ECC" if m.used_ecc else "COARSE"
-            print(
-                f"  [{tag:6s}] {state}/{out_name:8s} "
-                f"d=({m.dx:+5.1f},{m.dy:+5.1f}) s=({m.sx:.3f},{m.sy:.3f}) "
-                f"rot={m.rot_deg:+4.2f}deg shear={m.shear:+.3f} "
-                f"IoU {m.iou_before:.3f}->{m.iou_after:.3f} "
-                f"NCC {m.ncc_before:.3f}->{m.ncc_after:.3f}"
-            )
-
-        if not config.skip_onion_skin:
-            gif_p = onion_root / "gif" / f"{state}_onion.gif"
-            strip_p = onion_root / "png" / f"{state}_onion_strip.png"
-            build_strip_and_gif(state_onions, strip_p, gif_p, spec=spec)
-            print(f"  [onion ] {gif_p} & {strip_p}")
+        )
 
     mean_before = sum(m.iou_before for m in all_metrics) / max(len(all_metrics), 1)
     mean_after = sum(m.iou_after for m in all_metrics) / max(len(all_metrics), 1)

@@ -33,17 +33,20 @@ export const ALL_RESIZE_HANDLES: readonly ResizeHandle[] = [
   "bottom-right",
 ];
 
+export interface ApplyResizeDeltaOptions {
+  readonly rect: Rect;
+  readonly handle: ResizeHandle;
+  readonly dx: number;
+  readonly dy: number;
+  readonly bounds: SizeBounds;
+}
+
 /**
  * Applies pointer delta `(dx, dy)` for any cardinal or dual-axis resize handle.
  * Clamps size to `bounds` before adjusting origin so opposite edges stay pinned.
  */
-export function applyResizeDelta(
-  rect: Rect,
-  handle: ResizeHandle,
-  dx: number,
-  dy: number,
-  bounds: SizeBounds,
-): Rect {
+export function applyResizeDelta(options: ApplyResizeDeltaOptions): Rect {
+  const { rect, handle, dx, dy, bounds } = options;
   let { x, y, w, h } = rect;
   const right = x + w;
   const bottom = y + h;
@@ -132,13 +135,13 @@ export function attachResizeHandles(
         return;
       }
       ev.preventDefault();
-      const nextRect = applyResizeDelta(
-        startRect,
+      const nextRect = applyResizeDelta({
+        rect: startRect,
         handle,
-        ev.clientX - startX,
-        ev.clientY - startY,
-        activeBounds,
-      );
+        dx: ev.clientX - startX,
+        dy: ev.clientY - startY,
+        bounds: activeBounds,
+      });
       options.onResize(nextRect, handle);
     };
 
@@ -146,13 +149,13 @@ export function attachResizeHandles(
       if (activePointerId !== ev.pointerId || !startRect) {
         return;
       }
-      const finalRect = applyResizeDelta(
-        startRect,
+      const finalRect = applyResizeDelta({
+        rect: startRect,
         handle,
-        ev.clientX - startX,
-        ev.clientY - startY,
-        activeBounds,
-      );
+        dx: ev.clientX - startX,
+        dy: ev.clientY - startY,
+        bounds: activeBounds,
+      });
       if (grip.hasPointerCapture(ev.pointerId)) {
         grip.releasePointerCapture(ev.pointerId);
       }

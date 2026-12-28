@@ -33,14 +33,14 @@ graph TD;
 ```
 
 1. **Zero Autonomous Retry Loops:** Never run retry/backoff loops on `429`/`503`/queue-full errors or "regenerate until good" loops. Stop after a single failed or defective call and report the sanitized error.
-2. **Double-Confirmation Before Every Generative Stage:** Always run `--dry-run` first (`gemini_master.py`, `gemini_video_state.py`, `agnes_bw_matte.py`, or `build_skins.py --dry-run`), present exact model(s), call count, estimated cost, prompt(s), input(s), and output path(s), and wait for explicit user confirmation.
+2. **Double-Confirmation Before Every Generative Stage:** Always run `--dry-run` first (`gemini_master.py`, `gemini_video_state.py`, `agnes_bw_matte.py`, or `build_skins.py --dry-run`), present exact model(s), call count, prompt(s), input(s), and output path(s), and wait for explicit user confirmation.
 3. **Master Approval Gate:** Never chain from Stage 1 (`masters/master_white.png`, `masters/master_green.png`) into Stage 2A without explicit visual sign-off from the user.
 4. **Secret Hygiene:** Keys (`GEMINI_API_KEY`, `AGNES_API_KEY`) load strictly from gitignored `work/.env`. Never print or log them.
 5. **Confirm Before Overwriting Packed Skins:** Confirm before running live `build_skins.py` or `pack_wgs.py` when it will overwrite `work/staged/<skin_id>/sprites/` or `assets/skins/<skin_id>.wgs`.
 
 ## 2. Canonical 8 States
 
-The 8 canonical skin states are `idle`, `blink`, `sniff`, `smug`, `thinking`, `casting`, `fixed`, and `drag` (each generated as an independent `720p` loop with `first_frame = last_frame = masters/master_green.png` and positive-only prompts; see [`docs/specs/SPEC-WORK-001.md`](../../../docs/specs/SPEC-WORK-001.md) for default frame counts, durations, and estimated per-state costs).
+The 8 canonical skin states are `idle`, `blink`, `sniff`, `smug`, `thinking`, `casting`, `fixed`, and `drag` (each generated as an independent `720p` loop with `first_frame = last_frame = masters/master_green.png` and positive-only prompts; see [`docs/specs/SPEC-WORK-001.md`](../../../docs/specs/SPEC-WORK-001.md) for default frame counts and durations).
 
 ## 3. Agent Execution Sequence
 
@@ -51,6 +51,6 @@ Run all commands from the repository root (`.\.venv\Scripts\python.exe` on Windo
 3. **Stage 2A — `720p` Green-Screen Clips (`gemini-omni-1.2-flash` on `v1beta`):** Run `gemini_video_state.py <skin_id> --state <state> --resolution 720p --dry-run` (or `--all-states`), obtain §2.1 confirmation, and run live into `videos/<state>_green.mp4` + `key_color/green/<state>/f1..fN.png`.
 4. **Optional Frame Picking:** Run `make_contact_sheet.py --skin <skin_id>` to render `previews/png/<state>_contact_sheet.png` and seed `frame_picks.json` (edit 0-based indices as needed before matting).
 5. **Stages 2B–5 — Automated Video-to-Skin Build (`build_skins.py`):**
-   - Run `scripts/app_scripts/build_skins.py --skin <skin_id> --dry-run` and obtain §2.1 confirmation for pending Agnes B&W calls (`$0.00` free, resumable via `--skip-existing`).
+   - Run `scripts/app_scripts/build_skins.py --skin <skin_id> --dry-run` and obtain §2.1 confirmation for pending Agnes B&W calls (resumable via `--skip-existing`).
    - Run `scripts/app_scripts/build_skins.py --skin <skin_id>` to execute: keyframe extraction → `agnes_bw_matte.py --skip-existing` + `extract.py` → `align_frames.py --self-align` (Per-State F1 ECC + global autocrop) → `alpha_clamp.py` (`38/204/1.0`) → mirror clean undithered PNGs to `work/staged/<skin_id>/sprites/` → `pack_wgs.py --verify` (ephemeral paired-cell Huber-IRLS CIELAB normalization + 12-bit `03b_chan_16_b8.json` Bayer dither → `assets/skins/<skin_id>.wgs`).
    - For single-frame touch-ups, use `agnes_frame_edit.py` (`--white-only` for proofing; full B&W matte before promotion).

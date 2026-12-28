@@ -269,3 +269,24 @@ export class ThemeColorController {
     }, stepMs);
   }
 }
+
+/**
+ * Synchronizes the skin-scoped `<style id="gremlin-skin-theme">` element in
+ * `document.head`, removing it when the active skin provides no custom CSS.
+ */
+export function syncSkinThemeStyle(
+  currentEl: HTMLStyleElement | null,
+  themeCss: string,
+): HTMLStyleElement | null {
+  if (themeCss !== "") {
+    const el = currentEl ?? document.createElement("style");
+    if (!currentEl) {
+      el.id = "gremlin-skin-theme";
+      document.head.appendChild(el);
+    }
+    el.textContent = themeCss;
+    return el;
+  }
+  currentEl?.remove();
+  return null;
+}

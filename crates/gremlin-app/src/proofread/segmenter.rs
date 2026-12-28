@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::lexical::SkipReason;
+use crate::proofread::push_trimmed_span;
 
 /// Classification assigned to a paragraph block by the prose-vs-code grader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,18 +280,6 @@ pub fn split_paragraphs(text: &str) -> Vec<(usize, usize)> {
     }
     push_trimmed_span(text, block_start, len, &mut spans);
     spans
-}
-
-fn push_trimmed_span(text: &str, start: usize, end: usize, out: &mut Vec<(usize, usize)>) {
-    if start >= end {
-        return;
-    }
-    let slice = &text[start..end];
-    let trimmed_start = start + (slice.len() - slice.trim_start().len());
-    let trimmed_end = start + slice.trim_end().len();
-    if trimmed_start < trimmed_end {
-        out.push((trimmed_start, trimmed_end));
-    }
 }
 
 const fn is_code_symbol(ch: char) -> bool {

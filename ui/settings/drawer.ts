@@ -54,21 +54,21 @@ export class ConfigDrawer {
   private scrolling = false;
   private readonly bag = new DisposableBag();
   private readonly scrollIdleTimer = new ScopedTimer(this.bag);
-  private aboutOverlayEl!: HTMLElement;
+  private readonly aboutOverlayEl: HTMLElement;
   private aboutTitleEl: HTMLElement | null = null;
   private currentVersion = "";
   private activeCategory: SettingsCategory = "general";
 
-  private generalSection!: GeneralSection;
-  private proofreadSection!: ProofreadSection;
-  private mcpSection!: McpSection;
-  private llmSection!: LlmSection;
-  private ttsSection!: TtsSection;
-  private radioSection!: RadioSection;
-  private weatherSection!: WeatherSection;
-  private themeSection!: ThemeSection;
-  private speedsSection!: SpeedsSection;
-  private logsSection!: LogsSection;
+  private readonly generalSection: GeneralSection;
+  private readonly proofreadSection: ProofreadSection;
+  private readonly mcpSection: McpSection;
+  private readonly llmSection: LlmSection;
+  private readonly ttsSection: TtsSection;
+  private readonly radioSection: RadioSection;
+  private readonly weatherSection: WeatherSection;
+  private readonly themeSection: ThemeSection;
+  private readonly speedsSection: SpeedsSection;
+  private readonly logsSection: LogsSection;
 
   private readonly navButtons = new Map<SettingsCategory, HTMLButtonElement>();
   private readonly categoryPanes = new Map<SettingsCategory, HTMLElement>();
@@ -84,6 +84,17 @@ export class ConfigDrawer {
     this.el = el;
     this.handlers = handlers;
     this.onVersionReady = onVersionReady;
+    this.aboutOverlayEl = this.buildAboutOverlay();
+    this.generalSection = new GeneralSection(this.handlers);
+    this.proofreadSection = new ProofreadSection();
+    this.mcpSection = new McpSection(this.handlers);
+    this.llmSection = new LlmSection(this.handlers);
+    this.ttsSection = new TtsSection(this.handlers);
+    this.radioSection = new RadioSection(this.handlers);
+    this.weatherSection = new WeatherSection(this.handlers);
+    this.themeSection = new ThemeSection(this.handlers);
+    this.speedsSection = new SpeedsSection(this.handlers);
+    this.logsSection = new LogsSection();
     this.render();
   }
 
@@ -236,7 +247,6 @@ export class ConfigDrawer {
 
   private render(): void {
     this.el.innerHTML = "";
-    this.aboutOverlayEl = this.buildAboutOverlay();
 
     void getVersion()
       .then((v) => {
@@ -247,17 +257,6 @@ export class ConfigDrawer {
         this.onVersionReady?.(this.currentVersion);
       })
       .catch((err) => logIpcError("getVersion", err));
-
-    this.generalSection = new GeneralSection(this.handlers);
-    this.proofreadSection = new ProofreadSection(this.handlers);
-    this.mcpSection = new McpSection(this.handlers);
-    this.llmSection = new LlmSection(this.handlers);
-    this.ttsSection = new TtsSection(this.handlers);
-    this.radioSection = new RadioSection(this.handlers);
-    this.weatherSection = new WeatherSection(this.handlers);
-    this.themeSection = new ThemeSection(this.handlers);
-    this.speedsSection = new SpeedsSection(this.handlers);
-    this.logsSection = new LogsSection();
 
     const categories: CategoryDef[] = [
       {
@@ -488,9 +487,9 @@ export class ConfigDrawer {
           "Optional local LLM runtime (MIT), Pandora radio reference (MIT), weather forecasts (CC BY 4.0), and geocoding (ODbL).",
       },
       {
-        name: "Google, Google DeepMind, Agnes AI, ffmpeg & Python Tooling",
+        name: "Agnes AI, ffmpeg & Python Tooling",
         detail:
-          "Gemini & Antigravity engineering tools, 1K B&W mattes, and Pillow / NumPy / OpenCV / scikit-image / Pydantic / Ruff sprite & release tooling.",
+          "1K B&W mattes and Pillow / NumPy / OpenCV / scikit-image / Pydantic / Ruff sprite, dictionary, and release tooling.",
       },
     ];
     for (const entry of credits) {
@@ -511,6 +510,18 @@ export class ConfigDrawer {
       list.appendChild(li);
     }
     card.appendChild(list);
+
+    const aiSection = document.createElement("section");
+    aiSection.className = "about-ai-section";
+    const aiHeading = document.createElement("div");
+    aiHeading.className = "about-ai-heading";
+    aiHeading.textContent = "Google & AI Developer Tooling";
+    const aiBody = document.createElement("p");
+    aiBody.className = "about-ai-body";
+    aiBody.textContent =
+      "Special thanks to Google, Google DeepMind (Antigravity), and the broader AI engineering community—whose models, research, and developer tooling made an ambitious multi-language local-first desktop app possible. A very special thank you to Google's Gemini: without Gemini's steady collaboration across architecture, implementation, and audits, finishing a project of this caliber would not have been possible.";
+    aiSection.append(aiHeading, aiBody);
+    card.appendChild(aiSection);
 
     const footer = document.createElement("div");
     footer.className = "about-footer";

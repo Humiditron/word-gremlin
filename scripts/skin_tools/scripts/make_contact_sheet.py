@@ -44,7 +44,12 @@ from pathlib import Path
 from typing import Any
 
 import cv2
-from _skin_common import atomic_write_text
+from _skin_common import (
+    FRAME_PICKS_FILENAME,
+    STATE_ORDER,
+    atomic_write_text,
+    resolve_state_frame_counts,
+)
 from gemini_video_state import (
     EXTRACTED_STAMP_NAME,
     STATE_SPECS,
@@ -55,17 +60,6 @@ from PIL import Image, ImageDraw, ImageFont
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parents[2]
 
-STATE_ORDER = (
-    "idle",
-    "blink",
-    "sniff",
-    "smug",
-    "thinking",
-    "casting",
-    "fixed",
-    "drag",
-)
-FRAME_PICKS_FILENAME = "frame_picks.json"
 DEFAULT_COLS = 9
 DEFAULT_TILE_WIDTH = 180
 
@@ -89,29 +83,6 @@ class ProcessOptions:
     write_config: bool = True
     render_sheets: bool = True
     style: SheetStyle = SheetStyle()
-
-
-def _resolve_frame_counts(
-    skin_id: str, work_root: Path, states: tuple[str, ...]
-) -> dict[str, int]:
-    skin_json = work_root / "staged" / skin_id / "skin.json"
-    staged_states: dict[str, object] = {}
-    if skin_json.is_file():
-        manifest = json.loads(skin_json.read_text(encoding="utf-8-sig"))
-        raw = manifest.get("states")
-        if isinstance(raw, dict):
-            staged_states = raw
-
-    counts: dict[str, int] = {}
-    for st in states:
-        entry = staged_states.get(st)
-        raw_n = entry.get("frames") if isinstance(entry, dict) else None
-        counts[st] = (
-            int(raw_n)
-            if isinstance(raw_n, int) and raw_n >= 1
-            else int(STATE_SPECS[st]["frames"])
-        )
-    return counts
 
 
 def _load_existing_picks(cfg_path: Path) -> dict[str, list[int]]:
@@ -263,7 +234,9 @@ def process_skin(
             f"FAIL: No canonical <state>_green.mp4 clips found in {vid_dir}"
         )
 
-    counts = _resolve_frame_counts(skin_id, work_root, all_states)
+    counts = resolve_state_frame_counts(
+        skin_id, work_root, all_states, state_specs=STATE_SPECS
+    )
     cfg_path = opts.config_path or (skin_root / FRAME_PICKS_FILENAME)
     existing = _load_existing_picks(cfg_path)
 

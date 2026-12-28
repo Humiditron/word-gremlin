@@ -11,6 +11,7 @@
 */
 
 import { Icons } from "../icons";
+import { fireAndLog } from "../ipc_errors";
 import type {
   GeocodeCandidate,
   GremlinState,
@@ -144,10 +145,15 @@ export interface ConfigHandlers {
   onPositionCommit?: (x: number, y: number) => void;
 }
 
+/**
+ * Builds an always-open settings section container with a styled header.
+ *
+ * @param titleText - Visible section heading.
+ * @param iconEl - Optional leading SVG icon element.
+ * @returns The outer `<details>` element and its content `<body>` container.
+ */
 export function makeCollapsibleSection(
   titleText: string,
-  _defaultOpen: boolean,
-  _onToggle?: () => void,
   iconEl?: SVGSVGElement,
 ): { details: HTMLDetailsElement; body: HTMLDivElement } {
   const details = document.createElement("details");
@@ -181,7 +187,7 @@ export function makeToggle(
   label.className = "web-toggle-label";
   const input = document.createElement("input");
   input.type = "checkbox";
-  input.onchange = () => void onChange(input.checked);
+  input.onchange = () => fireAndLog(onChange(input.checked), `toggle(${labelText})`);
   const span = document.createElement("span");
   span.textContent = labelText;
   label.appendChild(input);

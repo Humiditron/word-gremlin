@@ -108,40 +108,46 @@ describe("snap_solver", () => {
     const child: Rect = { x: 0, y: 0, w: 200, h: 100 };
 
     it("computes all four cardinal edges with cross-axis alignment", () => {
-      assert.deepEqual(resolveSnapBond(anchor, child, "top", 6, undefined, "center"), {
+      assert.deepEqual(resolveSnapBond({ anchor, child, edge: "top", gapPx: 6, align: "center" }), {
         x: 250,
         y: 94,
         detached: false,
       });
-      assert.deepEqual(resolveSnapBond(anchor, child, "bottom", 4, undefined, "end"), {
+      assert.deepEqual(resolveSnapBond({ anchor, child, edge: "bottom", gapPx: 4, align: "end" }), {
         x: 300,
         y: 604,
         detached: false,
       });
-      assert.deepEqual(resolveSnapBond(anchor, child, "left", 0, undefined, "start"), {
+      assert.deepEqual(resolveSnapBond({ anchor, child, edge: "left", gapPx: 0, align: "start" }), {
         x: 0,
         y: 200,
         detached: false,
       });
-      assert.deepEqual(resolveSnapBond(anchor, child, "right", 8, undefined, "center"), {
-        x: 508,
-        y: 350,
-        detached: false,
-      });
+      assert.deepEqual(
+        resolveSnapBond({ anchor, child, edge: "right", gapPx: 8, align: "center" }),
+        { x: 508, y: 350, detached: false },
+      );
     });
 
     it("marks bond detached when workArea clamping forces overlap", () => {
       const workArea: Rect = { x: 0, y: 0, w: 1920, h: 1080 };
       const topAnchor: Rect = { x: 200, y: 40, w: 300, h: 400 };
-      const res = resolveSnapBond(topAnchor, child, "top", 6, workArea, "start");
+      const res = resolveSnapBond({
+        anchor: topAnchor,
+        child,
+        edge: "top",
+        gapPx: 6,
+        workArea,
+        align: "start",
+      });
       assert.equal(res.y, 0);
       assert.equal(res.detached, true);
     });
 
     it("throws RangeError for negative or non-finite gapPx", () => {
-      assert.throws(() => resolveSnapBond(anchor, child, "right", -1), RangeError);
+      assert.throws(() => resolveSnapBond({ anchor, child, edge: "right", gapPx: -1 }), RangeError);
       assert.throws(
-        () => resolveSnapBond(anchor, child, "right", Number.POSITIVE_INFINITY),
+        () => resolveSnapBond({ anchor, child, edge: "right", gapPx: Number.POSITIVE_INFINITY }),
         RangeError,
       );
     });
@@ -165,19 +171,43 @@ describe("snap_solver", () => {
     it("detects flush cardinal bond when perpendicular overlap is positive", () => {
       const anchor: Rect = { x: 100, y: 100, w: 300, h: 400 };
       const rightChild: Rect = { x: 404, y: 150, w: 250, h: 300 };
-      assert.deepEqual(detectSnapBond("chat", anchor, "settings", rightChild), {
-        anchorId: "chat",
-        childId: "settings",
-        edge: "right",
-        gapPx: 4,
-      });
+      assert.deepEqual(
+        detectSnapBond({
+          anchorId: "chat",
+          anchorRect: anchor,
+          childId: "settings",
+          childRect: rightChild,
+        }),
+        {
+          anchorId: "chat",
+          childId: "settings",
+          edge: "right",
+          gapPx: 4,
+        },
+      );
     });
 
     it("returns null when perpendicular overlap is zero or self-bonding", () => {
       const anchor: Rect = { x: 100, y: 100, w: 300, h: 400 };
       const nonOverlapping: Rect = { x: 400, y: 600, w: 200, h: 100 };
-      assert.equal(detectSnapBond("chat", anchor, "settings", nonOverlapping), null);
-      assert.equal(detectSnapBond("chat", anchor, "chat", anchor), null);
+      assert.equal(
+        detectSnapBond({
+          anchorId: "chat",
+          anchorRect: anchor,
+          childId: "settings",
+          childRect: nonOverlapping,
+        }),
+        null,
+      );
+      assert.equal(
+        detectSnapBond({
+          anchorId: "chat",
+          anchorRect: anchor,
+          childId: "chat",
+          childRect: anchor,
+        }),
+        null,
+      );
     });
   });
 
@@ -196,12 +226,12 @@ describe("snap_solver", () => {
       ];
       // Shrink workArea top so bubble cannot fit above chat (y=200 - 120 - 6 = 74 < 100)
       const workArea: Rect = { x: 0, y: 100, w: 1920, h: 980 };
-      const { nextRects, activeBonds, detachedBonds } = propagateResizeBonds(
+      const { nextRects, activeBonds, detachedBonds } = propagateResizeBonds({
         rects,
         bonds,
-        "chat",
+        resizedAnchorId: "chat",
         workArea,
-      );
+      });
       assert.equal(nextRects.settings.x, 450);
       assert.equal(nextRects.bench.x, 704);
       assert.equal(activeBonds.length, 2);
@@ -219,7 +249,13 @@ describe("snap_solver", () => {
     const bonds: SnapBond[] = [{ anchorId: "a", childId: "b", edge: "right", gapPx: 0 }];
 
     it("translates all connected cluster members by (dx, dy) while leaving unbonded windows alone", () => {
-      const { nextRects, activeBonds } = translateCluster(rects, bonds, "b", 25, -10);
+      const { nextRects, activeBonds } = translateCluster({
+        rects,
+        bonds,
+        draggedId: "b",
+        dx: 25,
+        dy: -10,
+      });
       assert.equal(nextRects.a.x, 125);
       assert.equal(nextRects.a.y, 90);
       assert.equal(nextRects.b.x, 325);
@@ -229,7 +265,14 @@ describe("snap_solver", () => {
     });
 
     it("detaches dragged window when detachDragged is true (Alt-drag)", () => {
-      const { nextRects, activeBonds } = translateCluster(rects, bonds, "b", 50, 0, true);
+      const { nextRects, activeBonds } = translateCluster({
+        rects,
+        bonds,
+        draggedId: "b",
+        dx: 50,
+        dy: 0,
+        detachDragged: true,
+      });
       assert.equal(nextRects.a.x, 100);
       assert.equal(nextRects.b.x, 350);
       assert.equal(activeBonds.length, 0);

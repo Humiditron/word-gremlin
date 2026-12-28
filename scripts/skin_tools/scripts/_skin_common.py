@@ -11,12 +11,16 @@
 """Shared utilities for Word Gremlin skin pipeline scripts."""
 
 __all__ = [
+    "FRAME_PICKS_FILENAME",
+    "STATE_ORDER",
     "atomic_write_bytes",
     "atomic_write_text",
     "load_agnes_api_key",
     "load_env_key",
     "load_gemini_api_key",
     "natural_frame_key",
+    "resolve_state_frame_counts",
+    "resolve_states",
     "rgba_to_gif_frame",
 ]
 
@@ -25,13 +29,27 @@ import re
 import sys
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from PIL import Image
 
+STATE_ORDER = (
+    "idle",
+    "blink",
+    "sniff",
+    "smug",
+    "thinking",
+    "casting",
+    "fixed",
+    "drag",
+)
+FRAME_PICKS_FILENAME = "frame_picks.json"
 _NUM_RE = re.compile(r"(\d+)")
 
 
@@ -72,27 +90,15 @@ def atomic_write_text(
     Args:
         path: Destination file path.
         content: Text content to write.
-        newline: Line ending mode forwarded to ``NamedTemporaryFile``.
+        newline: Line ending translation mode matching ``io.TextIOWrapper``.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline=newline,
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(content)
-            tmp_path = Path(tmp.name)
-        os.replace(tmp_path, path)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
+    if newline is None:
+        normalized = content.replace("\n", os.linesep)
+    elif newline == "":
+        normalized = content
+    else:
+        normalized = content.replace("\n", newline)
+    atomic_write_bytes(path, normalized.encode("utf-8"))
 
 
 def natural_frame_key(path: Path) -> tuple[int, str]:
@@ -108,6 +114,48 @@ def natural_frame_key(path: Path) -> tuple[int, str]:
     if match:
         return (int(match.group(1)), path.name)
     return (sys.maxsize, path.name)
+
+
+def resolve_states(
+    source_dir: Path,
+    states_arg: list[str] | None,
+    *,
+    all_states: bool,
+) -> list[str]:
+    """Resolve ordered animation state names from CLI flags or directory scan.
+
+    Args:
+        source_dir: Directory containing per-state frame subdirectories.
+        states_arg: Optional repeatable ``--state`` CLI values (comma-separated).
+        all_states: If ``True``, discover all subdirectories under ``source_dir``.
+
+    Returns:
+        Deduplicated, ordered list of state directory names.
+
+    Raises:
+        FileNotFoundError: If ``all_states`` is ``True`` and no subdirectories exist.
+        ValueError: If neither ``all_states`` nor valid ``states_arg`` values are given.
+    """
+    if all_states:
+        found = sorted(p.name for p in source_dir.iterdir() if p.is_dir())
+        if not found:
+            raise FileNotFoundError(
+                f"FAIL: No state subdirectories found in {source_dir}"
+            )
+        return found
+
+    if not states_arg:
+        raise ValueError("FAIL: Specify at least one --state or pass --all-states.")
+
+    resolved: list[str] = []
+    for entry in states_arg:
+        for item in entry.split(","):
+            name = item.strip()
+            if name and name not in resolved:
+                resolved.append(name)
+    if not resolved:
+        raise ValueError("FAIL: No valid state names parsed from --state.")
+    return resolved
 
 
 def load_env_key(work_root: Path, key_name: str) -> str:
@@ -226,3 +274,46 @@ def rgba_to_gif_frame(
     out.putpalette(full_pal)
     out.info["transparency"] = transparent_index
     return out
+
+
+class _StagedSkinManifest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    states: dict[str, object] = Field(default_factory=dict)
+
+
+def resolve_state_frame_counts(
+    skin_id: str,
+    work_root: Path,
+    states: tuple[str, ...],
+    *,
+    state_specs: Mapping[str, Mapping[str, Any]],
+) -> dict[str, int]:
+    """Resolve per-state frame counts from ``work/staged/<id>/skin.json`` or defaults.
+
+    Args:
+        skin_id: Skin folder name under ``work/src_skin/``.
+        work_root: Path to the repository ``work/`` directory.
+        states: Discovered state names.
+        state_specs: Canonical per-state defaults mapping (``STATE_SPECS``).
+
+    Returns:
+        Mapping of ``state -> target_frame_count``.
+    """
+    skin_json = work_root / "staged" / skin_id / "skin.json"
+    staged_states: dict[str, object] = {}
+    if skin_json.is_file():
+        manifest = _StagedSkinManifest.model_validate_json(
+            skin_json.read_text(encoding="utf-8-sig")
+        )
+        staged_states = manifest.states
+
+    counts: dict[str, int] = {}
+    for st in states:
+        entry = staged_states.get(st)
+        raw_n = entry.get("frames") if isinstance(entry, dict) else None
+        counts[st] = (
+            int(raw_n)
+            if isinstance(raw_n, int) and raw_n >= 1
+            else int(state_specs[st]["frames"])
+        )
+    return counts

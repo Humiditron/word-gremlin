@@ -43,6 +43,7 @@ __all__ = [
     "flatten_rgba_to_png_bytes",
     "main",
     "natural_frame_key",
+    "parse_agnes_image_payload",
     "parse_args",
     "parse_frame_filter",
     "resize_rgba_exact",
@@ -51,27 +52,23 @@ __all__ = [
 import argparse
 import base64
 import io
-import json
 import re
 import shutil
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 from _skin_common import atomic_write_bytes as _atomic_write_bytes
-from _skin_common import natural_frame_key
+from _skin_common import natural_frame_key, resolve_states
 from agnes_bw_matte import (
-    AGNES_ENDPOINT,
     AGNES_MODEL,
     BLACK_PROMPT,
     PreviewSpec,
     build_strip_and_gif,
-    detect_mime,
     load_agnes_api_key,
     parse_agnes_image_payload,
+    post_agnes_edit,
 )
 from alpha_clamp import build_alpha_lut, clamp_image
 from extract import extract_alpha_two_pass
@@ -320,50 +317,8 @@ def call_agnes_multi_edit(
 
     Returns:
         Tuple of ``(output_image_bytes, elapsed_ms)``.
-
-    Raises:
-        ValueError: If ``image_bytes_list`` is empty.
-        RuntimeError: On HTTP failure, unsupported URL scheme, or missing output.
     """
-    if not image_bytes_list:
-        raise ValueError("FAIL: image_bytes_list must contain at least one image.")
-
-    size, ratio, label = options
-    data_uris = [
-        f"data:{detect_mime(raw)};base64,{base64.b64encode(raw).decode('utf-8')}"
-        for raw in image_bytes_list
-    ]
-    payload = json.dumps(
-        {
-            "model": AGNES_MODEL,
-            "prompt": prompt,
-            "size": size,
-            "n": 1,
-            "extra_body": {"ratio": ratio, "image": data_uris},
-        }
-    ).encode("utf-8")
-
-    req = urllib.request.Request(
-        AGNES_ENDPOINT,
-        data=payload,
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "User-Agent": "word-gremlin-pipeline/1.0",
-        },
-    )
-    t0 = time.perf_counter()
-    try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            body = resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")[:500]
-        raise RuntimeError(f"FAIL: {label} HTTP {exc.code}: {err_body}") from exc
-
-    out_bytes = parse_agnes_image_payload(body, label=label)
-    elapsed_ms = round((time.perf_counter() - t0) * 1000)
-    return out_bytes, elapsed_ms
+    return post_agnes_edit(api_key, image_bytes_list, prompt, options=options)
 
 
 def call_banana_multi_edit(
@@ -509,34 +464,6 @@ def _dispatch_edit_call(
     if not creds.agnes_key:
         raise ValueError("FAIL: Missing AGNES_API_KEY for Agnes call.")
     return call_agnes_multi_edit(creds.agnes_key, images, prompt, options=options)
-
-
-def _resolve_states(
-    source_dir: Path,
-    states_arg: list[str] | None,
-    *,
-    all_states: bool,
-) -> list[str]:
-    if all_states:
-        found = sorted(p.name for p in source_dir.iterdir() if p.is_dir())
-        if not found:
-            raise FileNotFoundError(
-                f"FAIL: No state subdirectories found in {source_dir}"
-            )
-        return found
-
-    if not states_arg:
-        raise ValueError("FAIL: Specify at least one --state or pass --all-states.")
-
-    resolved: list[str] = []
-    for entry in states_arg:
-        for item in entry.split(","):
-            name = item.strip()
-            if name and name not in resolved:
-                resolved.append(name)
-    if not resolved:
-        raise ValueError("FAIL: No valid state names parsed from --state.")
-    return resolved
 
 
 def collect_frame_jobs(
@@ -997,7 +924,7 @@ def main(argv: list[str] | None = None) -> int:
         if not ref.is_file():
             raise FileNotFoundError(f"FAIL: Reference image not found: {ref}")
 
-    states = _resolve_states(source_dir, args.state, all_states=args.all_states)
+    states = resolve_states(source_dir, args.state, all_states=args.all_states)
     total_refs = len(ref_paths) + (1 if args.ref_dir is not None else 0)
     config = EditConfig(
         backend=args.backend,
