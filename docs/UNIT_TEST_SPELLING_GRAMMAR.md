@@ -1,4 +1,6 @@
-# *Moon Unit* Test Spelling Grammar
+# Unit Test: Spelling & Grammar
+
+## Paragraph Test Suite
 
 ### 1. Lexical & Phonetic Misspellings
 
@@ -21,7 +23,7 @@ When you seperate the housing using a dedicated opener, keep the tiny
 copper leaves away from magnetic tools to avoid permanent deformation. If
 an unexpected electrical short occured during testing, disconnect the
 cable immediatly and verify the diode orientation with a multimeter.
-Proper acoustic dampening also plays a major role in the overall typing
+Proper acoustic damping also plays a major role in the overall typing
 experience. Placing thin silicone sheets beneath the circuit board
 absorbs hollow reverberations without comprimising the flexible typing
 angle. After mounting the keycaps, spend at least twenty minutes running
@@ -54,7 +56,7 @@ remained an option. A representative from the neighborhood association
 then attempted to illicit a firmer commitment regarding evening noise
 limits, pointing out that many residents live directly above the retail
 strip. Before adjourning, the chairperson reminded everyone that the
-final environmental report would be published next Friday, and urged
+final environmental report would be published next Friday and urged
 attendees to submit they're written feedback before the deadline. Despite
 the tense atmosphere, most participants agreed that a well-executed
 transit hub could eventually bring lasting economic vitality to the
@@ -141,7 +143,7 @@ describe a rhythmic alliteration, a subtle blunder that eagle-eyed
 scholars noticed immediately. When the auctioneer opened the bidding, two
 rival institutions competed fiercely, driving the final price far beyond
 the initial appraisal. Neither bidder seemed deterred by the minor foxing
-along the spine, nor by the missing colophon at the rear of the binding.
+along the spine or by the missing colophon at the rear of the binding.
 After the gavel fell, the winning representative quietly signed the
 transfer ledger and arranged for climate-controlled transport to insure
 the pages remained flat during transit to Zurich. Even in an era of
@@ -153,80 +155,94 @@ irreplaceable place in modern scholarship.
 
 ---
 
-### Answer Key's
+## Paragraph Suite Answer Keys
 
-#### 1. Lexical
-- **Expected Flags:**
-  - `definitly` -> definitely
-  - `scratchyness` -> scratchiness
-  - `seperate` -> separate
-  - `occured` -> occurred
-  - `immediatly` -> immediately
-  - `comprimising` -> compromising
-  - `recieve` -> receive
-- **False-Positive Traps (Must Pass Clean):**
-  - `stabilizer`, `acoustics`, `five-pin`, `keycaps`, `multimeter`,
-    `reverberations`
+### 1. Lexical
 
-#### 2. Contextual
-- **Expected Flags:**
-  - `effect` -> affect
-  - `compliment` -> complement
-  - `principal` -> principle
-  - `stationary` -> stationery
-  - `weather` -> whether
-  - `their` -> there
-  - `illicit` -> elicit
-  - `they're` -> their
-- **False-Positive Traps (Must Pass Clean):**
-  - `riverfront`, `facades`, `storefronts`, `discretionary`, `adjourning`
+* **Expected Flags:**
+* `definitly` -> `definitely`
+* `scratchyness` -> `scratchiness`
+* `seperate` -> `separate`
+* `occured` -> `occurred`
+* `immediatly` -> `immediately`
+* `comprimising` -> `compromising`
+* `recieve` -> `receive`
 
-#### 3. Grammar
-- **Expected Flags:**
-  - `flock ... pass` -> passes
-  - `society ... have been` -> has been
-  - Dangling modifier (`Walking quietly... the distant calls`)
-  - `wetlands is` -> are
-  - `had drove` -> had driven
-  - `assistants was` -> were
-  - Comma splice (`preserve, otherwise`)
-  - `will be distribute` -> distributed
-  - Comma splice (`technicians, therefore`)
-  - `will have compile` -> compiled
-  - `points that helps` -> help
-  - `Sustaining ... require` -> requires
-- **False-Positive Traps (Must Pass Clean):**
-  - `marshlands`, `boardwalk`, `policymakers`,
-    singular `their` (`Each volunteer ... their`)
+* **False-Positive Traps (Must Pass Clean):**
+* `stabilizer`, `acoustics`, `five-pin`, `keycaps`, `multimeter`,
+`reverberations`
 
-#### 4. Code/Prose
-- **Expected Flags:**
-  - `apears` -> appears
-  - `allready` -> already
-  - `recieves` -> receives
-  - `accross` -> across
-- **False-Positive Traps (Must Pass Clean):**
-  - `parse_packet_v2`, `src/net/decoder.rs`, `max_concurrent_streams`,
-    `--release`, `--nocapture`, `/var/log/telemetry/worker_01.jsonl`,
-    `TcpListener`, `127.0.0.1:8080`, `BufferPool::acquire`,
-    `FrameHeader`, `docs/RFC_042_wire_format.md`,
-    `DecodeError::InvalidCrc`, `cargo clippy --all-targets`, `x86_64`,
-    `aarch64`
 
-#### 5. Mixed
-- **Expected Flags:**
-  - `it's` -> its
-  - `embarassing` -> embarrassing
-  - `insure` -> ensure
-  - `allure ... continue` -> continues
-- **False-Positive Traps (Must Pass Clean):**
-  - `antiquarian`, `vitrine`, `mnemonics`, `marginalia`, `quixotic`,
-    `taxonomy`, `chrysanthemum`, `rhododendron`, `provenance`, `codex`,
-    `onomatopoeia`, `foxing`, `colophon`
-	
+### 2. Contextual
+
+* **Expected Flags:**
+* `effect` -> `affect`
+* `compliment` -> `complement`
+* `principal` -> `principle`
+* `stationary` -> `stationery`
+* `weather` -> `whether`
+* `their` -> `there`
+* `illicit` -> `elicit`
+* `they're` -> `their`
+
+* **False-Positive Traps (Must Pass Clean):**
+* `riverfront`, `facades`, `storefronts`, `discretionary`, `adjourning`
+
+
+### 3. Grammar
+
+* **Expected Flags:**
+* `flock ... pass` -> `passes`
+* `society ... have been` -> `has been`
+* Dangling modifier (`Walking quietly... the distant calls`) ->
+`Walking quietly along the wooden boardwalk at dawn, visitors can hear the distant calls`
+* `wetlands is` -> `are`
+* `had drove` -> `had driven`
+* `assistants was` -> `were`
+* Comma splice (`preserve, otherwise`) -> `preserve; otherwise,`
+* `will be distribute` -> `will be distributed`
+* Comma splice (`technicians, therefore`) -> `technicians; therefore,`
+* `will have compile` -> `will have compiled`
+* `points that helps` -> `points that help`
+* `Sustaining ... require` -> `requires`
+
+* **False-Positive Traps (Must Pass Clean):**
+* `marshlands`, `boardwalk`, `policymakers`,
+singular `their` (`Each volunteer ... their`)
+
+
+### 4. Code/Prose
+
+* **Expected Flags:**
+* `apears` -> `appears`
+* `allready` -> `already`
+* `recieves` -> `receives`
+* `accross` -> `across`
+
+* **False-Positive Traps (Must Pass Clean):**
+* `parse_packet_v2`, `src/net/decoder.rs`, `max_concurrent_streams`,
+`--release`, `--nocapture`, `/var/log/telemetry/worker_01.jsonl`,
+`TcpListener`, `127.0.0.1:8080`, `BufferPool::acquire`,
+`FrameHeader`, `docs/RFC_042_wire_format.md`,
+`DecodeError::InvalidCrc`, `cargo clippy --all-targets`, `x86_64`,
+`aarch64`
+
+### 5. Mixed
+
+* **Expected Flags:**
+* `it's` -> `its`
+* `embarassing` -> `embarrassing`
+* `insure` -> `ensure`
+* `allure ... continue` -> `continues`
+
+* **False-Positive Traps (Must Pass Clean):**
+* `antiquarian`, `vitrine`, `mnemonics`, `marginalia`, `quixotic`,
+`taxonomy`, `chrysanthemum`, `rhododendron`, `provenance`, `codex`,
+`onomatopoeia`, `foxing`, `colophon`
+
 ---
 
-### Raw Input List (25 Words)
+## Raw Input List (25 Words)
 
 ```text
 teh
@@ -245,7 +261,7 @@ garantee
 tounge
 rythm
 nauseus
-fisical
+fotograph
 nolidge
 skedule
 wendsday
@@ -257,33 +273,33 @@ priviledge
 
 ```
 
-### Answer Key
+### 25-Word Answer Key
 
-| #   | Jank Input    | Expected Output | Failure Mode                         |
-| --- | ---           | ---             | ---                                  |
-| 1   | `teh`         | `the`           | Adjacent transposition               |
-| 2   | `recieve`     | `receive`       | Vowel transposition (`ie`/`ei`)      |
-| 3   | `definately`  | `definitely`    | Vowel substitution                   |
-| 4   | `seperate`    | `separate`      | Vowel substitution                   |
-| 5   | `occured`     | `occurred`      | Dropped double consonant             |
-| 6   | `neccessary`  | `necessary`     | Extra double consonant               |
-| 7   | `tommorow`    | `tomorrow`      | Shifted double consonant             |
-| 8   | `wierd`       | `weird`         | Vowel transposition (`ie`/`ei`)      |
-| 9   | `thier`       | `their`         | Vowel transposition                  |
-| 10  | `goverment`   | `government`    | Silent consonant omission            |
-| 11  | `enviroment`  | `environment`   | Consonant omission                   |
-| 12  | `independant` | `independent`   | Suffix confusion (`-ant`/`-ent`)     |
-| 13  | `garantee`    | `guarantee`     | Silent vowel omission                |
-| 14  | `tounge`      | `tongue`        | Phonetic transposition               |
-| 15  | `rythm`       | `rhythm`        | Silent consonant omission            |
-| 16  | `nauseus`     | `nauseous`      | Vowel omission                       |
-| 17  | `fisical`     | `physical`      | Phonetic substitution (`ph` → `f`)   |
-| 18  | `nolidge`     | `knowledge`     | Heavy phonetic mangling              |
-| 19  | `skedule`     | `schedule`      | Phonetic substitution (`sch` → `sk`) |
-| 20  | `wendsday`    | `Wednesday`     | Phonetic + transposition + casing    |
-| 21  | `burocracy`   | `bureaucracy`   | Heavy phonetic vowel collapse        |
-| 22  | `comouter`    | `computer`      | Keyboard adjacency (`o` for `p`)     |
-| 23  | `becuz`       | `because`       | Informal phonetic contraction        |
-| 24  | `restaraunt`  | `restaurant`    | Vowel cluster mangling               |
-| 25  | `priviledge`  | `privilege`     | Phonetic consonant insertion         |
+| # | Jank Input | Expected Output | Failure Mode |
+| --- | --- | --- | --- |
+| 1 | `teh` | `the` | Adjacent transposition |
+| 2 | `recieve` | `receive` | Vowel transposition (`ie`/`ei`) |
+| 3 | `definately` | `definitely` | Vowel substitution |
+| 4 | `seperate` | `separate` | Vowel substitution |
+| 5 | `occured` | `occurred` | Dropped double consonant |
+| 6 | `neccessary` | `necessary` | Extra double consonant |
+| 7 | `tommorow` | `tomorrow` | Shifted double consonant |
+| 8 | `wierd` | `weird` | Vowel transposition (`ie`/`ei`) |
+| 9 | `thier` | `their` | Vowel transposition |
+| 10 | `goverment` | `government` | Silent consonant omission |
+| 11 | `enviroment` | `environment` | Consonant omission |
+| 12 | `independant` | `independent` | Suffix confusion (`-ant`/`-ent`) |
+| 13 | `garantee` | `guarantee` | Silent vowel omission |
+| 14 | `tounge` | `tongue` | Phonetic transposition |
+| 15 | `rythm` | `rhythm` | Silent consonant omission |
+| 16 | `nauseus` | `nauseous` | Vowel omission |
+| 17 | `fotograph` | `photograph` | Phonetic substitution (`ph` → `f`) |
+| 18 | `nolidge` | `knowledge` | Heavy phonetic mangling |
+| 19 | `skedule` | `schedule` | Phonetic substitution (`sch` → `sk`) |
+| 20 | `wendsday` | `Wednesday` | Phonetic + transposition + casing |
+| 21 | `burocracy` | `bureaucracy` | Heavy phonetic vowel collapse |
+| 22 | `comouter` | `computer` | Keyboard adjacency (`o` for `p`) |
+| 23 | `becuz` | `because` | Informal phonetic contraction |
+| 24 | `restaraunt` | `restaurant` | Vowel cluster mangling |
+| 25 | `priviledge` | `privilege` | Phonetic consonant insertion |
 
