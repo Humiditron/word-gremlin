@@ -27,6 +27,7 @@ import {
   applyUtf8BytePatches,
   type BlockOverride,
   type BytePatch,
+  type DecisionDownloadProgress,
   type DocPaneMode,
   encodeUtf8,
   type IssueDecision,
@@ -98,6 +99,7 @@ export class ProofreadWidget implements PanelWidget {
   private pass1Running = false;
   private smartRankingRunning = false;
   private smartTogglePending = false;
+  private smartToggleStatusLabel: string | null = null;
   private smartRankSummary: {
     evaluated: number;
     reranked: number;
@@ -534,6 +536,12 @@ export class ProofreadWidget implements PanelWidget {
     );
 
     this.bag.add(
+      await listen<DecisionDownloadProgress>("proofread:model-download-progress", (ev) => {
+        this.handleSmartDownloadProgress(ev.payload);
+      }),
+    );
+
+    this.bag.add(
       await listen<SmartRankUpdate>("proofread:smart-rank-update", (ev) => {
         const u = ev.payload;
         if (u.total > 0) {
@@ -548,6 +556,27 @@ export class ProofreadWidget implements PanelWidget {
         this.handlePass2Chunk(ev.payload);
       }),
     );
+  }
+
+  private handleSmartDownloadProgress(p: DecisionDownloadProgress): void {
+    if (!this.smartTogglePending) {
+      return;
+    }
+    if (p.stage === "verifying") {
+      this.smartToggleStatusLabel = "Verifying Smart Rank...";
+      this.showProgress(null, "Verifying Smart Rank checksums...");
+    } else if (p.stage === "complete") {
+      this.smartToggleStatusLabel = "Loading Smart Rank...";
+      this.showProgress(null, "Loading Smart Rank worker...");
+    } else {
+      const pct = p.total_bytes > 0 ? Math.round(p.percent) : null;
+      const pctSuffix = pct !== null ? ` (${pct}%)` : "";
+      const target = p.file_name !== "" ? p.file_name : p.model_id;
+      this.smartToggleStatusLabel =
+        pct !== null ? `Downloading (${pct}%)...` : "Downloading Smart Rank...";
+      this.showProgress(pct, `Downloading ${target}${pctSuffix}...`);
+    }
+    this.renderSmartRankBadge();
   }
 
   private handlePass2Chunk(chunk: Pass2ChunkEvent): void {
@@ -1429,6 +1458,7 @@ export class ProofreadWidget implements PanelWidget {
     }
     const nextEnabled = !this.config.smart_ranking.enabled;
     this.smartTogglePending = true;
+    this.smartToggleStatusLabel = nextEnabled ? "Loading Smart Rank..." : "Unloading Smart Rank...";
     this.clearError();
     this.renderSmartRankBadge();
     try {
@@ -1437,10 +1467,12 @@ export class ProofreadWidget implements PanelWidget {
       });
       this.config = { ...this.config, smart_ranking: saved };
       this.smartTogglePending = false;
+      this.smartToggleStatusLabel = null;
+      this.hideProgress();
       if (saved.enabled) {
         this.smartRankSummary = null;
         this.renderSmartRankBadge();
-        if (this.report && this.report.issues.length > 0) {
+        if (this.report && this.report.prose_word_count > 0) {
           await this.runSmartRanking(this.report, this.pass1Gate.next());
         }
       } else {
@@ -1452,6 +1484,8 @@ export class ProofreadWidget implements PanelWidget {
       }
     } catch (err) {
       this.smartTogglePending = false;
+      this.smartToggleStatusLabel = null;
+      this.hideProgress();
       this.showError(`Smart Rank toggle failed: ${String(err)}`);
       this.renderSmartRankBadge();
     }
@@ -1468,7 +1502,10 @@ export class ProofreadWidget implements PanelWidget {
       this.smartBadgeEl.className = "wb-pill-toggle wg-busy-inline";
       this.smartBadgeEl.appendChild(Icons.spinner(10));
       this.smartBadgeEl.appendChild(
-        document.createTextNode(enabled ? "Unloading Smart Rank..." : "Loading Smart Rank..."),
+        document.createTextNode(
+          this.smartToggleStatusLabel ??
+            (enabled ? "Unloading Smart Rank..." : "Loading Smart Rank..."),
+        ),
       );
       this.smartBadgeEl.title = "Updating Tier 1.5 Smart Ranking model";
       return;

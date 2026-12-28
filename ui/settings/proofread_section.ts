@@ -57,6 +57,7 @@ export class ProofreadSection {
   private statusEl: HTMLDivElement = document.createElement("div");
   private progressTrackEl: HTMLDivElement = document.createElement("div");
   private progressFillEl: HTMLDivElement = document.createElement("div");
+  private smartBusy = false;
 
   constructor() {
     const { details, body } = makeCollapsibleSection(
@@ -78,17 +79,24 @@ export class ProofreadSection {
         "proofread:model-download-progress",
         (ev) => {
           const p = ev.payload;
-          const pct = p.total_bytes > 0 ? p.percent : null;
-          setProgressBar(this.progressTrackEl, this.progressFillEl, pct);
-          const pctLabel = p.total_bytes > 0 ? ` (${Math.round(p.percent)}%)` : "";
-          setStatusWithSpinner(
-            this.statusEl,
-            `${p.stage}: ${p.file_name}${pctLabel}`,
-            p.stage !== "complete",
-          );
+          const modelLabel =
+            this.models.find((m) => m.id === p.model_id)?.label ??
+            (p.model_id !== "" ? p.model_id : "Smart Ranking model");
+          if (p.stage === "verifying") {
+            setProgressBar(this.progressTrackEl, this.progressFillEl, null);
+            setStatusWithSpinner(this.statusEl, `Verifying ${modelLabel} checksums...`, true);
+            return;
+          }
           if (p.stage === "complete") {
             hideProgressBar(this.progressTrackEl, this.progressFillEl);
+            setStatusWithSpinner(this.statusEl, `Loading ${modelLabel}...`, true);
+            return;
           }
+          const pct = p.total_bytes > 0 ? p.percent : null;
+          setProgressBar(this.progressTrackEl, this.progressFillEl, pct);
+          const target = p.file_name !== "" ? p.file_name : modelLabel;
+          const pctLabel = p.total_bytes > 0 ? ` (${Math.round(p.percent)}%)` : "";
+          setStatusWithSpinner(this.statusEl, `Downloading ${target}${pctLabel}...`, true);
         },
       );
       this.bag.add(unlisten);
@@ -278,6 +286,26 @@ export class ProofreadSection {
       this.modelSelectEl.appendChild(opt);
     }
     this.modelSelectEl.value = this.config.smart_ranking.model_id;
+    this.syncSmartStatusText();
+  }
+
+  private syncSmartStatusText(): void {
+    if (!this.config || this.smartBusy) {
+      return;
+    }
+    const { enabled, model_id } = this.config.smart_ranking;
+    const selected = this.models.find((m) => m.id === model_id);
+    const label = selected?.label ?? model_id;
+    const isDownloaded = selected?.downloaded === true;
+    if (enabled) {
+      this.statusEl.textContent = isDownloaded
+        ? `Loaded ${label} (active).`
+        : `${label} enabled (will download on first run).`;
+      return;
+    }
+    this.statusEl.textContent = isDownloaded
+      ? `Smart Ranking off (${label} ready on disk, 0 B RAM).`
+      : "Smart Ranking off (0 B RAM). Enabling auto-downloads Ettin-68M GEC (INT8).";
   }
 
   private async saveConfig(next: ProofreadConfig): Promise<void> {
@@ -290,17 +318,20 @@ export class ProofreadSection {
   }
 
   private async saveSmartRanking(next: SmartRankingConfig): Promise<void> {
+    const wasEnabled = this.config?.smart_ranking.enabled ?? false;
     const selected = this.models.find((m) => m.id === next.model_id);
+    const label = selected?.label ?? next.model_id;
+    this.smartBusy = true;
     if (!next.enabled) {
-      setStatusWithSpinner(this.statusEl, "Unloading Smart Ranking model...", true);
+      if (wasEnabled) {
+        setStatusWithSpinner(this.statusEl, "Unloading Smart Ranking model...", true);
+      } else {
+        setStatusWithSpinner(this.statusEl, "Saving Smart Ranking preference...", true);
+      }
     } else if (selected?.downloaded === true) {
-      setStatusWithSpinner(this.statusEl, `Loading ${selected.label}...`, true);
+      setStatusWithSpinner(this.statusEl, `Loading ${label}...`, true);
     } else {
-      setStatusWithSpinner(
-        this.statusEl,
-        `Downloading & loading ${selected?.label ?? next.model_id}...`,
-        true,
-      );
+      setStatusWithSpinner(this.statusEl, `Downloading ${label}...`, true);
       setProgressBar(this.progressTrackEl, this.progressFillEl, null);
     }
     this.smartEnabledToggle.disabled = true;
@@ -314,6 +345,7 @@ export class ProofreadSection {
       }
       hideProgressBar(this.progressTrackEl, this.progressFillEl);
       this.models = await invoke<RankerModelStatus[]>("proofread_list_ranker_models");
+      this.smartBusy = false;
       this.syncUi();
       const activeModel = this.models.find((m) => m.id === saved.model_id);
       if (!saved.enabled) {
@@ -323,9 +355,11 @@ export class ProofreadSection {
       }
     } catch (err) {
       hideProgressBar(this.progressTrackEl, this.progressFillEl);
-      this.statusEl.textContent = `Smart Ranking update failed: ${String(err)}`;
+      this.smartBusy = false;
       this.syncUi();
+      this.statusEl.textContent = `Smart Ranking update failed: ${String(err)}`;
     } finally {
+      this.smartBusy = false;
       this.smartEnabledToggle.disabled = false;
       this.modelSelectEl.disabled = false;
     }

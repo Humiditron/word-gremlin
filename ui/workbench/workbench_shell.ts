@@ -250,20 +250,13 @@ export class WorkbenchShell {
       return;
     }
 
-    const reducedMotion = this.prefersReducedMotion();
     const trackChanged = this.trackTicker.setText(trimmed);
-    const shouldScroll = this.trackTicker.isOverflowing && !reducedMotion;
+    const shouldScroll = this.trackTicker.isOverflowing;
 
     this.radioMiniTrackBtn.classList.remove("hidden");
     this.radioMiniTrackBtn.classList.toggle("is-scrolling", shouldScroll);
     this.radioMiniTrackBtn.title = `Now playing: ${trimmed} (hover to pause, click for Radio controls)`;
     this.radioMiniTrackBtn.setAttribute("aria-label", `Now playing: ${trimmed}`);
-
-    if (reducedMotion) {
-      this.trackTickerTimer.clear();
-      this.radioMiniTrackBtn.textContent = trimmed;
-      return;
-    }
 
     if (!trackChanged && this.trackTickerTimer.isActive()) {
       return;
@@ -278,17 +271,13 @@ export class WorkbenchShell {
     this.scheduleTrackTickerTick(delayMs);
   }
 
-  private prefersReducedMotion(): boolean {
-    return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-  }
-
   private renderTrackTickerFrame(): void {
     this.radioMiniTrackBtn.textContent = this.trackTicker.currentFrame();
   }
 
   private scheduleTrackTickerTick(delayMs: number): void {
     this.trackTickerTimer.clear();
-    if (!this.trackTicker.isOverflowing || this.trackTickerPaused || this.prefersReducedMotion()) {
+    if (!this.trackTicker.isOverflowing || this.trackTickerPaused) {
       return;
     }
     this.trackTickerTimer.schedule(delayMs, () => {
@@ -305,11 +294,7 @@ export class WorkbenchShell {
 
   private resumeTrackTicker(): void {
     this.trackTickerPaused = false;
-    if (
-      this.radioMiniTrackBtn.classList.contains("hidden") ||
-      !this.trackTicker.isOverflowing ||
-      this.prefersReducedMotion()
-    ) {
+    if (this.radioMiniTrackBtn.classList.contains("hidden") || !this.trackTicker.isOverflowing) {
       return;
     }
     const delayMs = this.trackTicker.isAtStart
@@ -656,8 +641,6 @@ export class WorkbenchShell {
     radioMiniTrackBtn.className = "wb-status-track hidden";
     this.bag.listen(radioMiniTrackBtn, "mouseenter", () => this.pauseTrackTicker());
     this.bag.listen(radioMiniTrackBtn, "mouseleave", () => this.resumeTrackTicker());
-    this.bag.listen(radioMiniTrackBtn, "focus", () => this.pauseTrackTicker());
-    this.bag.listen(radioMiniTrackBtn, "blur", () => this.resumeTrackTicker());
     radioMiniTrackBtn.onclick = () => {
       this.radioPinned = !this.radioPinned;
       if (this.radioPinned) {

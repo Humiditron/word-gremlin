@@ -461,7 +461,7 @@
 .wb-status-track {
   display: inline-block;
   box-sizing: border-box;
-  max-width: calc(24ch + 16px);
+  max-width: calc(20ch + 20px);
   padding: 0 7px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -474,7 +474,7 @@
 }
 
 .wb-status-track.is-scrolling {
-  width: calc(24ch + 16px);
+  width: calc(20ch + 20px);
   text-overflow: clip;
   background: var(--wb-surface-2);
   border-color: var(--wb-hairline);
@@ -492,13 +492,6 @@
   .wb-status-track.is-scrolling:hover {
     background: var(--wb-surface-3);
     border-color: var(--wb-accent-border);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .wb-status-track.is-scrolling {
-    width: auto;
-    text-overflow: ellipsis;
   }
 }
 

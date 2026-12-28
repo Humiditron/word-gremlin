@@ -10,7 +10,7 @@
 ######################################################
 */
 
-export const DEFAULT_TICKER_WINDOW_CHARS = 24;
+export const DEFAULT_TICKER_WINDOW_CHARS = 20;
 export const DEFAULT_TICKER_SEPARATOR = "   •   ";
 export const TICKER_INITIAL_DWELL_MS = 1400;
 export const TICKER_STEP_MS = 220;
