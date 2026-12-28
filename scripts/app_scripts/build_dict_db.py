@@ -1223,8 +1223,6 @@ def compile_fst(
     fst_path: Path,
     *,
     phonetic_fst_path: Path | None = None,
-    confusables_in: Path | None = None,
-    confusables_fst_path: Path | None = None,
 ) -> int:
     """Invoke the Rust ``build_lexicon_fst`` binary to compile lexical FST indexes.
 
@@ -1233,11 +1231,6 @@ def compile_fst(
         fst_path: Destination path for ``lexicon.fst``.
         phonetic_fst_path: Optional destination path for ``phonetic.fst`` (defaults to
             sibling ``phonetic.fst`` next to ``fst_path``).
-        confusables_in: Optional path to ``confusables.json`` (e.g.
-            ``assets/.cmudict/confusables.json``). When provided and present on disk,
-            also compiles ``confusables.fst``.
-        confusables_fst_path: Optional destination path for ``confusables.fst``
-            (defaults to sibling ``confusables.fst`` next to ``fst_path``).
 
     Returns:
         Exit code returned by Cargo.
@@ -1261,16 +1254,6 @@ def compile_fst(
         "--phonetic-out",
         str(phon_out),
     ]
-    if confusables_in is not None and confusables_in.is_file():
-        conf_out = confusables_fst_path or fst_path.with_name("confusables.fst")
-        cmd.extend(
-            [
-                "--confusables-in",
-                str(confusables_in),
-                "--confusables-out",
-                str(conf_out),
-            ]
-        )
     print(f"Compiling FST: {' '.join(cmd)}")
     return subprocess.run(cmd, cwd=repo_root, timeout=600, check=False).returncode
 
@@ -1279,7 +1262,7 @@ def _build_parser(repo_root: Path) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Build single-source Kaikki SQLite dictionary (dict.db) and compile "
-            "lexicon.fst, phonetic.fst, and optional confusables.fst."
+            "lexicon.fst and phonetic.fst."
         )
     )
     parser.add_argument("--out-dir", type=Path, default=repo_root / "assets")
@@ -1288,15 +1271,6 @@ def _build_parser(repo_root: Path) -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Explicit path to kaikki.org-dictionary-English-words.jsonl(.gz).",
-    )
-    parser.add_argument(
-        "--confusables-in",
-        type=Path,
-        default=None,
-        help=(
-            "Explicit path to confusables.json "
-            "(default: <out-dir>/.cmudict/confusables.json when present)."
-        ),
     )
     parser.add_argument(
         "--min-entries",
@@ -1313,7 +1287,7 @@ def _build_parser(repo_root: Path) -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    """Build ``dict.db`` and optionally compile ``lexicon.fst``, ``phonetic.fst``, and ``confusables.fst``.
+    """Build ``dict.db`` and optionally compile ``lexicon.fst`` and ``phonetic.fst``.
 
     Returns:
         Process exit code (0 on success, non-zero on failure).
@@ -1323,19 +1297,6 @@ def main() -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     db_path = args.out_dir / "dict.db"
     fst_path = args.out_dir / "lexicon.fst"
-    default_confusables = args.out_dir / ".cmudict" / "confusables.json"
-    if args.confusables_in is not None:
-        if not args.confusables_in.is_file():
-            print(
-                f"ALERT: Confusables JSON not found: {args.confusables_in}",
-                file=sys.stderr,
-            )
-            return 1
-        confusables_in: Path | None = args.confusables_in
-    elif default_confusables.is_file():
-        confusables_in = default_confusables
-    else:
-        confusables_in = None
 
     try:
         kaikki_path = find_local_kaikki(args.out_dir, args.kaikki_path)
@@ -1365,7 +1326,7 @@ def main() -> int:
     )
 
     if not args.skip_fst:
-        rc = compile_fst(db_path, fst_path, confusables_in=confusables_in)
+        rc = compile_fst(db_path, fst_path)
         if rc != 0:
             print(
                 f"ALERT: build_lexicon_fst failed with exit code {rc}", file=sys.stderr

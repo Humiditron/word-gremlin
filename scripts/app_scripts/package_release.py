@@ -58,15 +58,13 @@ FRONTEND_INPUT_FILES = (
 )
 MIN_DICT_ZST_BYTES = 10 * 1024 * 1024
 MIN_FST_BYTES = 1 * 1024 * 1024
-MIN_CONFUSABLES_FST_BYTES = 1024
 
 
-def _verify_fst_indexes(dict_dir: Path) -> tuple[float, float, float]:
+def _verify_fst_indexes(dict_dir: Path) -> tuple[float, float]:
     sizes_bytes: list[int] = []
     specs = (
         ("lexicon.fst", MIN_FST_BYTES),
         ("phonetic.fst", MIN_FST_BYTES),
-        ("confusables.fst", MIN_CONFUSABLES_FST_BYTES),
     )
     for name, min_bytes in specs:
         idx_path = dict_dir / name
@@ -84,13 +82,10 @@ def _verify_fst_indexes(dict_dir: Path) -> tuple[float, float, float]:
     return (
         sizes_bytes[0] / (1024 * 1024),
         sizes_bytes[1] / (1024 * 1024),
-        sizes_bytes[2] / 1024,
     )
 
 
-def _verify_dict_sqlite(
-    db_path: Path, *, fst_mb: float, phon_mb: float, conf_kb: float
-) -> None:
+def _verify_dict_sqlite(db_path: Path, *, fst_mb: float, phon_mb: float) -> None:
     with contextlib.closing(sqlite3.connect(db_path)) as conn:
         count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
         lex_count = conn.execute("SELECT COUNT(*) FROM lexicon").fetchone()[0]
@@ -102,13 +97,11 @@ def _verify_dict_sqlite(
     print(
         f"Verified dictionary assets: {count:,} SQLite entries, "
         f"{lex_count:,} lexicon keys, lexicon.fst ({fst_mb:.1f} MB), "
-        f"phonetic.fst ({phon_mb:.1f} MB), confusables.fst ({conf_kb:.1f} KB)"
+        f"phonetic.fst ({phon_mb:.1f} MB)"
     )
 
 
-def _verify_dict_zst(
-    zst_path: Path, *, fst_mb: float, phon_mb: float, conf_kb: float
-) -> None:
+def _verify_dict_zst(zst_path: Path, *, fst_mb: float, phon_mb: float) -> None:
     zst_size = zst_path.stat().st_size
     if zst_size < MIN_DICT_ZST_BYTES:
         raise RuntimeError(
@@ -124,7 +117,7 @@ def _verify_dict_zst(
     print(
         f"Verified pre-compressed dictionary assets: {zst_path.name} "
         f"({zst_mb:.1f} MB), lexicon.fst ({fst_mb:.1f} MB), "
-        f"phonetic.fst ({phon_mb:.1f} MB), confusables.fst ({conf_kb:.1f} KB)"
+        f"phonetic.fst ({phon_mb:.1f} MB)"
     )
 
 
@@ -133,19 +126,19 @@ def verify_dict_assets(dict_dir: Path) -> None:
 
     Args:
         dict_dir: Directory containing ``lexicon.fst``, ``phonetic.fst``,
-            ``confusables.fst``, and ``dict.db`` or ``dict.db.zst``.
+            and ``dict.db`` or ``dict.db.zst``.
 
     Raises:
         RuntimeError: If required files are missing, malformed, or below minimum size/count.
     """
-    fst_mb, phon_mb, conf_kb = _verify_fst_indexes(dict_dir)
+    fst_mb, phon_mb = _verify_fst_indexes(dict_dir)
     db_path = dict_dir / "dict.db"
     if db_path.is_file():
-        _verify_dict_sqlite(db_path, fst_mb=fst_mb, phon_mb=phon_mb, conf_kb=conf_kb)
+        _verify_dict_sqlite(db_path, fst_mb=fst_mb, phon_mb=phon_mb)
         return
     zst_path = dict_dir / "dict.db.zst"
     if zst_path.is_file():
-        _verify_dict_zst(zst_path, fst_mb=fst_mb, phon_mb=phon_mb, conf_kb=conf_kb)
+        _verify_dict_zst(zst_path, fst_mb=fst_mb, phon_mb=phon_mb)
         return
     raise RuntimeError(
         f"Missing {db_path} and {zst_path}. Run: python scripts/app_scripts/build_dict_db.py "
@@ -321,7 +314,6 @@ def _required_release_paths(out_dir: Path, ext: str) -> tuple[Path, ...]:
         data_dir / "dict.db.zst",
         data_dir / "lexicon.fst",
         data_dir / "phonetic.fst",
-        data_dir / "confusables.fst",
         data_dir / "pocket_tts" / "LICENSE-POCKET-TTS.md",
         tts_lang / "english_18m_refl_2026-10" / "tokenizer.model",
         tts_lang / "english_2026-09" / "tokenizer.model",
@@ -544,7 +536,6 @@ def _stage_files(
     shutil.copy2(staged_zst, out_data / "dict.db.zst")
     shutil.copy2(dict_assets_dir / "lexicon.fst", out_data / "lexicon.fst")
     shutil.copy2(dict_assets_dir / "phonetic.fst", out_data / "phonetic.fst")
-    shutil.copy2(dict_assets_dir / "confusables.fst", out_data / "confusables.fst")
 
 
 def _stage_pocket_tts(repo_root: Path, data_dir: Path, out_data: Path) -> None:

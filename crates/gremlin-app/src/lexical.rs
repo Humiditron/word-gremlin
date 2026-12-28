@@ -235,7 +235,6 @@ pub struct LexicalEngine {
     db_conn: Mutex<Option<Connection>>,
     lexicon_fst: Map<Mmap>,
     phonetic_fst: Option<Map<Mmap>>,
-    confusables_fst: Option<Arc<Map<Mmap>>>,
     harper_dict: Arc<MergedDictionary>,
     harper_linter: Mutex<LintGroup>,
     user_words: HashSet<String>,
@@ -338,9 +337,6 @@ impl LexicalEngine {
 
         let phonetic_fst_path = fst_path.with_file_name("phonetic.fst");
         let phonetic_fst = load_optional_fst(&phonetic_fst_path, "phonetic")?;
-        let confusables_fst_path = fst_path.with_file_name("confusables.fst");
-        let confusables_fst =
-            load_optional_fst(&confusables_fst_path, "confusables")?.map(Arc::new);
 
         let zst_path = db_path
             .parent()
@@ -402,7 +398,6 @@ impl LexicalEngine {
             db_conn: Mutex::new(db_conn),
             lexicon_fst,
             phonetic_fst,
-            confusables_fst,
             harper_dict,
             harper_linter: Mutex::new(harper_linter),
             user_words,
@@ -434,12 +429,6 @@ impl LexicalEngine {
             Some(conn) => f(conn).map(Some),
             None => Ok(None),
         }
-    }
-
-    /// Returns a lock-free handle to the optional memory-mapped `confusables.fst` dictionary.
-    #[must_use]
-    pub fn confusables_fst(&self) -> Option<Arc<Map<Mmap>>> {
-        self.confusables_fst.as_ref().map(Arc::clone)
     }
 
     /// Filter out URLs, file paths, JSON, and source code snippets so clipboard noise is ignored.
@@ -1417,29 +1406,6 @@ impl LexicalEngine {
         out
     }
 
-    /// Batch-fetch compact dictionary glosses (`<= 110` chars) for Tier 1.5 contextual reranking.
-    ///
-    /// Uses the pre-indexed `entries.short_gloss` column when present, transparently falling
-    /// back to compact formatting of `entries.pos` + `entries.senses_json` on older `dict.db`
-    /// snapshots.
-    #[must_use]
-    pub fn lookup_short_gloss_batch(&self, words: &[String]) -> HashMap<String, String> {
-        let mut out = HashMap::new();
-        if words.is_empty() {
-            return out;
-        }
-        if let Err(err) = self.with_db_conn(|conn| {
-            populate_short_gloss_from_column(conn, words, &mut out);
-            if out.is_empty() {
-                populate_short_gloss_from_senses(conn, words, &mut out);
-            }
-            Ok(())
-        }) {
-            tracing::warn!(error = %err, "Failed to batch-lookup short dictionary glosses");
-        }
-        out
-    }
-
     fn insert_phonetic_exact(
         phonetic_fst: &Map<Mmap>,
         key: &str,
@@ -1749,94 +1715,6 @@ fn format_senses_text(senses: &[DictSense]) -> String {
     parts.join(" ")
 }
 
-fn format_compact_gloss(pos: &str, senses: &[DictSense]) -> String {
-    const MAX_SHORT_GLOSS_CHARS: usize = 110;
-    let mut snippets: Vec<String> = Vec::with_capacity(2);
-    for sense in senses {
-        let raw = sense.gloss.trim();
-        if raw.is_empty() {
-            continue;
-        }
-        let first_clause = raw.split([';', '.']).next().map_or("", str::trim);
-        if !first_clause.is_empty() && !snippets.iter().any(|s| s == first_clause) {
-            snippets.push(first_clause.to_string());
-        }
-        if snippets.len() >= 2 {
-            break;
-        }
-    }
-    if snippets.is_empty() {
-        return String::new();
-    }
-    let primary_pos = pos.split(',').next().map_or("", str::trim);
-    let body = snippets.join("; ");
-    let combined = if primary_pos.is_empty() {
-        body
-    } else {
-        format!("({primary_pos}) {body}")
-    };
-    if combined.chars().count() > MAX_SHORT_GLOSS_CHARS {
-        let mut truncated: String = combined.chars().take(MAX_SHORT_GLOSS_CHARS - 3).collect();
-        truncated = truncated.trim_end().to_string();
-        truncated.push_str("...");
-        truncated
-    } else {
-        combined
-    }
-}
-
-fn populate_short_gloss_from_column(
-    conn: &Connection,
-    words: &[String],
-    out: &mut HashMap<String, String>,
-) {
-    let Ok(mut stmt) = conn.prepare_cached("SELECT short_gloss FROM entries WHERE word = ?1")
-    else {
-        return;
-    };
-    for word in words {
-        let key = word.trim().to_ascii_lowercase();
-        if key.is_empty() || out.contains_key(&key) {
-            continue;
-        }
-        let Ok(gloss) = stmt.query_row(params![&key], |r| r.get::<_, String>(0)) else {
-            continue;
-        };
-        let trimmed = gloss.trim();
-        if !trimmed.is_empty() {
-            out.insert(key, trimmed.to_string());
-        }
-    }
-}
-
-fn populate_short_gloss_from_senses(
-    conn: &Connection,
-    words: &[String],
-    out: &mut HashMap<String, String>,
-) {
-    let Ok(mut fallback) =
-        conn.prepare_cached("SELECT pos, senses_json FROM entries WHERE word = ?1")
-    else {
-        return;
-    };
-    for word in words {
-        let key = word.trim().to_ascii_lowercase();
-        if key.is_empty() || out.contains_key(&key) {
-            continue;
-        }
-        let Ok((pos, senses_json)) = fallback.query_row(params![&key], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        }) else {
-            continue;
-        };
-        let senses: Vec<DictSense> = serde_json::from_str(&senses_json).unwrap_or_default();
-        let compact = format_compact_gloss(&pos, &senses);
-        if !compact.is_empty() {
-            out.insert(key, compact);
-        }
-    }
-}
-
 fn phonetic_rewrite_variants(word: &str) -> Vec<String> {
     let mut out = Vec::new();
     let rules = [
@@ -1882,35 +1760,6 @@ fn load_optional_fst(path: &Path, label: &str) -> Result<Option<Map<Mmap>>, Lexi
         source,
     })?;
     Ok(Some(map))
-}
-
-const MAX_CONFUSABLE_PARTNERS: usize = 6;
-
-/// Looks up confusable partner words for `lower_word` in a compiled `confusables.fst`
-/// (`"{word}\0{partner}" -> weight`), returning partners ordered by descending weight.
-#[must_use]
-pub fn lookup_confusable_partners(fst: &Map<Mmap>, lower_word: &str) -> Vec<String> {
-    if lower_word.is_empty() {
-        return Vec::new();
-    }
-    let start_key = format!("{lower_word}\0");
-    let end_key = format!("{lower_word}\x01");
-    let mut stream = fst.range().ge(&start_key).lt(&end_key).into_stream();
-    let mut scored: Vec<(String, u64)> = Vec::new();
-    while let Some((key_bytes, weight)) = stream.next() {
-        let Ok(key_str) = std::str::from_utf8(key_bytes) else {
-            continue;
-        };
-        let Some((_, partner)) = key_str.split_once('\0') else {
-            continue;
-        };
-        if !partner.is_empty() && partner != lower_word {
-            scored.push((partner.to_string(), weight));
-        }
-    }
-    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    scored.truncate(MAX_CONFUSABLE_PARTNERS);
-    scored.into_iter().map(|(word, _)| word).collect()
 }
 
 fn index_user_phonetic_word(index: &mut HashMap<String, Vec<String>>, word: &str) {

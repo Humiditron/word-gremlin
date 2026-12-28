@@ -986,7 +986,6 @@ fn build_hotfix_proofread_report(report: &LexicalReport) -> ProofreadReport {
         elapsed_ms: 0,
         prose_word_count: report.original.split_whitespace().count(),
         skipped_block_count: 0,
-        confusable_probes_truncated: false,
     }
 }
 

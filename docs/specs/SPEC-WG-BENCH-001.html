@@ -1,0 +1,1470 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SPEC-WG-BENCH-001 — Word Gremlin Local GEC Public Benchmark Evaluation Protocol &amp; Comparative Reference Baselines</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #f4f5f7;
+    color: #111827;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .page {
+    max-width: 980px;
+    margin: 24px auto;
+    background: #ffffff;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    padding: 36px 44px;
+    box-shadow: 0 2px 10px rgba(17, 24, 39, 0.05);
+  }
+  /* Front Matter Datasheet Header */
+  .doc-banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+    border-bottom: 3px solid #1e3a8a;
+    padding-bottom: 18px;
+    margin-bottom: 22px;
+  }
+  .doc-id-block {
+    flex: 1 1 auto;
+  }
+  .doc-kicker {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: #1e3a8a;
+    text-transform: uppercase;
+    margin: 0 0 6px 0;
+  }
+  h1.doc-title {
+    font-size: 24px;
+    line-height: 1.25;
+    margin: 0 0 8px 0;
+    color: #0f172a;
+    font-weight: 700;
+  }
+  .doc-subtitle {
+    margin: 0;
+    font-size: 13.5px;
+    color: #4b5563;
+  }
+  .status-pill {
+    flex: 0 0 auto;
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 6px 12px;
+    border: 1.5px solid #b45309;
+    background: #fffbeb;
+    color: #92400e;
+    border-radius: 4px;
+    letter-spacing: 0.05em;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .meta-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 1px;
+    background: #d1d5db;
+    border: 1px solid #d1d5db;
+    border-radius: 4px;
+    overflow: hidden;
+    margin-bottom: 20px;
+  }
+  .meta-cell {
+    background: #f8fafc;
+    padding: 8px 12px;
+  }
+  .meta-label {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 10px;
+    font-weight: 700;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-bottom: 2px;
+  }
+  .meta-val {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #0f172a;
+  }
+
+  /* Headings & Sections */
+  h2 {
+    font-size: 17px;
+    font-weight: 700;
+    color: #0f172a;
+    margin: 30px 0 12px 0;
+    padding-bottom: 6px;
+    border-bottom: 1.5px solid #cbd5e1;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .sec-num {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 12px;
+    font-weight: 700;
+    color: #ffffff;
+    background: #1e3a8a;
+    padding: 2px 7px;
+    border-radius: 3px;
+  }
+  h3 {
+    font-size: 14.5px;
+    font-weight: 700;
+    color: #1e293b;
+    margin: 18px 0 8px 0;
+  }
+  p {
+    margin: 0 0 10px 0;
+  }
+  ul, ol {
+    margin: 6px 0 12px 0;
+    padding-left: 22px;
+  }
+  li {
+    margin-bottom: 5px;
+  }
+  code, .mono {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 12.5px;
+    background: #f1f5f9;
+    color: #0f172a;
+    padding: 1px 4px;
+    border-radius: 3px;
+    border: 1px solid #e2e8f0;
+  }
+  .norm {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 11px;
+    font-weight: 700;
+    color: #1e3a8a;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    padding: 0 4px;
+    border-radius: 2px;
+  }
+  .badge-oos {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #991b1b;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    padding: 1px 5px;
+    border-radius: 2px;
+  }
+  .badge-tbd {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #92400e;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    padding: 1px 5px;
+    border-radius: 2px;
+  }
+  .badge-nr {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #475569;
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    padding: 1px 5px;
+    border-radius: 2px;
+  }
+  .badge-int {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #6b21a8;
+    background: #faf5ff;
+    border: 1px solid #e9d5ff;
+    padding: 1px 5px;
+    border-radius: 2px;
+  }
+
+  /* Callouts */
+  .callout {
+    border-left: 4px solid #1e3a8a;
+    background: #f8fafc;
+    padding: 12px 16px;
+    margin: 14px 0;
+    border-radius: 0 4px 4px 0;
+    font-size: 13.5px;
+  }
+  .callout.warn {
+    border-left-color: #b45309;
+    background: #fffbeb;
+  }
+  .callout.note {
+    border-left-color: #0f766e;
+    background: #f0fdfa;
+  }
+  .callout-title {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-bottom: 4px;
+    color: #1e3a8a;
+  }
+  .callout.warn .callout-title { color: #92400e; }
+  .callout.note .callout-title { color: #115e59; }
+
+  /* Equations */
+  .eq-box {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 12px 16px;
+    margin: 10px 0 14px 0;
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 13px;
+    color: #0f172a;
+    overflow-x: auto;
+  }
+  .eq-label {
+    float: right;
+    font-size: 11px;
+    color: #64748b;
+  }
+
+  /* Tables */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 12px 0 18px 0;
+    font-size: 12.5px;
+  }
+  th, td {
+    border: 1px solid #cbd5e1;
+    padding: 7px 10px;
+    text-align: left;
+    vertical-align: top;
+  }
+  th {
+    background: #f1f5f9;
+    color: #0f172a;
+    font-weight: 700;
+    font-size: 11.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  tbody tr:nth-child(even) td {
+    background: #fafbfc;
+  }
+  td.num, th.num {
+    text-align: right;
+    font-family: 'Consolas', 'Courier New', monospace;
+    white-space: nowrap;
+  }
+  .highlight-row td {
+    background: #eff6ff !important;
+    border-top: 1.5px solid #93c5fd;
+    border-bottom: 1.5px solid #93c5fd;
+  }
+
+  /* SVG Diagram Container */
+  .figure {
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    background: #fafbfc;
+    padding: 14px 12px 10px 12px;
+    margin: 16px 0 20px 0;
+    overflow-x: auto;
+  }
+  .figure svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .fig-caption {
+    font-size: 11.5px;
+    color: #475569;
+    margin-top: 8px;
+    border-top: 1px solid #e2e8f0;
+    padding-top: 6px;
+  }
+  .fig-caption strong {
+    font-family: 'Consolas', 'Courier New', monospace;
+    color: #0f172a;
+  }
+
+  /* Code Blocks */
+  pre.code-block {
+    background: #0f172a;
+    color: #e2e8f0;
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 11.8px;
+    line-height: 1.48;
+    padding: 16px 18px;
+    border-radius: 5px;
+    overflow-x: auto;
+    margin: 12px 0 18px 0;
+    border: 1px solid #1e293b;
+  }
+  .c-kw { color: #93c5fd; font-weight: 600; }
+  .c-str { color: #86efac; }
+  .c-num { color: #fcd34d; }
+  .c-cmt { color: #94a3b8; font-style: italic; }
+  .c-fn { color: #f9a8d4; }
+  .c-typ { color: #c4b5fd; }
+
+  /* Key-value two-col grid for cards */
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    margin: 12px 0 16px 0;
+  }
+  .card {
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 12px 14px;
+    background: #fafbfc;
+  }
+  .card h4 {
+    margin: 0 0 6px 0;
+    font-size: 13px;
+    color: #0f172a;
+  }
+  .card p, .card ul {
+    font-size: 12.5px;
+    margin-bottom: 4px;
+  }
+
+  /* Reference List */
+  ol.refs {
+    padding-left: 22px;
+    font-size: 12.2px;
+  }
+  ol.refs li {
+    margin-bottom: 7px;
+    word-break: break-word;
+  }
+  a {
+    color: #1d4ed8;
+    text-decoration: none;
+  }
+  a:hover {
+    text-decoration: underline;
+  }
+
+  /* Footer */
+  .doc-footer {
+    margin-top: 32px;
+    padding-top: 12px;
+    border-top: 1.5px solid #cbd5e1;
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 11px;
+    color: #64748b;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  @media (max-width: 760px) {
+    .page {
+      margin: 0;
+      border-radius: 0;
+      border-left: none;
+      border-right: none;
+      padding: 20px 18px;
+    }
+    .doc-banner {
+      flex-direction: column;
+    }
+    .meta-grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .grid-2 {
+      grid-template-columns: 1fr;
+    }
+  }
+  @media print {
+    body { background: #ffffff; }
+    .page {
+      margin: 0;
+      border: none;
+      box-shadow: none;
+      max-width: 100%;
+      padding: 0;
+    }
+    pre.code-block {
+      background: #f8fafc;
+      color: #0f172a;
+      border: 1px solid #94a3b8;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+<!-- SECTION 1: FRONT MATTER & REVISION BLOCK -->
+<header>
+  <div class="doc-banner">
+    <div class="doc-id-block">
+      <p class="doc-kicker">SPEC-META-001 · FORMAL TECHNICAL SPECIFICATION</p>
+      <h1 class="doc-title">Word Gremlin Local GEC Public Benchmark Evaluation Protocol &amp; Comparative Reference Baselines</h1>
+      <p class="doc-subtitle">Architectural blueprint for reproducible scoring, edit-safety telemetry, CPU runtime characterization, and cross-tier public GEC baseline comparison.</p>
+    </div>
+    <div class="status-pill">STATUS: DRAFT<br>REV 0.1.0</div>
+  </div>
+
+  <div class="meta-grid">
+    <div class="meta-cell">
+      <div class="meta-label">Document ID</div>
+      <div class="meta-val">SPEC-WG-BENCH-001</div>
+    </div>
+    <div class="meta-cell">
+      <div class="meta-label">Version (SemVer)</div>
+      <div class="meta-val">0.1.0</div>
+    </div>
+    <div class="meta-cell">
+      <div class="meta-label">Date</div>
+      <div class="meta-val">2026-12-28</div>
+    </div>
+    <div class="meta-cell">
+      <div class="meta-label">Audience</div>
+      <div class="meta-val">Designers (humiditron)</div>
+    </div>
+    <div class="meta-cell">
+      <div class="meta-label">Parent Blueprints</div>
+      <div class="meta-val">SPEC-WG-GEC-001</div>
+    </div>
+    <div class="meta-cell">
+      <div class="meta-label">Companion Eval</div>
+      <div class="meta-val">SPEC-WG-EVAL-001</div>
+    </div>
+    <div class="meta-cell">
+      <div class="meta-label">Normative Meta</div>
+      <div class="meta-val">SPEC-META-001 v1.1.0</div>
+    </div>
+    <div class="meta-cell">
+      <div class="meta-label">Host Profile</div>
+      <div class="meta-val">Ryzen 5 5600G / Win 11</div>
+    </div>
+  </div>
+
+  <h3>1.1 Preface &amp; Normative Keywords</h3>
+  <p>This specification defines the measurement protocol, data contracts, scoring equations, and verified public reference baselines for evaluating Word Gremlin’s local grammatical error correction (GEC) taggers (<code>ettin_68m_track_a_v2</code> and <code>ettin_68m_v100</code>) against standard English corpora. It is written for <code>humiditron</code> (a designer strong in C and C++, approaching ML tooling as a deterministic signal-processing pipeline). Analogies to C/C++ memory layouts, strict header contracts, and checksum-locked inputs are used where they clarify Python or NLP conventions. This document is an architectural blueprint, not a QA pass/fail gating checklist.</p>
+  <p>Key terms follow RFC-style normative meanings: <span class="norm">MUST</span> / <span class="norm">SHALL</span> denote absolute invariants across every valid run; <span class="norm">MUST NOT</span> denotes an absolute prohibition; <span class="norm">SHOULD</span> marks the recommended default (deviations require documented rationale); <span class="norm">MAY</span> denotes an optional profile variant preserving core invariants. Uncharacterized numbers are marked <span class="badge-tbd">TBD</span> (to be determined on local measurement) or <span class="badge-nr">N/R</span> (not reported in cited primary literature).</p>
+
+  <h3>1.2 Revision History</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Rev</th>
+        <th>Date</th>
+        <th>Author / Role</th>
+        <th>Summary of Change</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="mono">0.1.0</td>
+        <td class="mono">2026-12-28</td>
+        <td>humiditron (Designer)</td>
+        <td>Initial draft defining public corpus locks, ERRANT/M2/GLEU formulas, edit-safety metrics, Ryzen 5 5600G AVX2 measurement protocol, typed reference Python scorer, and verified comparative baselines.</td>
+      </tr>
+    </tbody>
+  </table>
+</header>
+
+<!-- SECTION 2: PLAIN-LANGUAGE SUMMARY & SCOPE -->
+<section id="sec-2">
+  <h2><span class="sec-num">02</span> Plain-Language Summary &amp; Scope</h2>
+  <p>Word Gremlin’s internal validation score (<code>0.8972</code> on synthetic/internal validation splits) tells us how well the 68M-parameter encoder fits its own training distribution, but it cannot tell us how the model stacks up against published grammar checkers on real human text. This protocol defines a locked, repeatable test harness that runs Word Gremlin on four public English benchmarks (CoNLL-2014 Test, BEA-2019 W&amp;I+LOCNESS Dev, JFLEG, and CWEB-G) using the exact same word-splitting rules and scoring formulas used by the research community. Alongside accuracy (<code>F_0.5</code>, which penalizes false edits twice as harshly as missed errors), the harness measures how often the model alters already-correct sentences, whether it corrupts numbers, how fast it runs on your Ryzen 5 5600G CPU, and how much memory it uses. Think of it like a calibrated test bench: every input file is checksummed, every scorer version is pinned, and any number we have not actually measured on your desk stays honestly labeled <code>TBD</code>.</p>
+</section>
+
+<!-- SECTION 3: PRINCIPLES, ASSUMPTIONS & NON-GOALS -->
+<section id="sec-3">
+  <h2><span class="sec-num">03</span> Principles, Assumptions &amp; Non-Goals</h2>
+
+  <div class="grid-2">
+    <div class="card">
+      <h4>Core Architectural Principles</h4>
+      <ul>
+        <li><strong>Deterministic Input Lock:</strong> Evaluation corpora <span class="norm">MUST</span> be frozen by SHA-256 hash and exact tokenizer version before scoring—analogous to pinning a binary struct ABI header in C so two compilers agree on byte offsets.</li>
+        <li><strong>Fail-Loud Parsing:</strong> Any mismatch in sentence line counts, invalid UTF-8 bytes, missing M2 <code>noop</code> markers, or scorer version drift <span class="norm">MUST</span> halt execution with a non-zero exit code and diagnostic message. Silent fallback truncation is prohibited (<span class="norm">MUST NOT</span>).</li>
+        <li><strong>Scorer Transparency:</strong> Every reported <code>F_0.5</code> figure <span class="norm">MUST</span> carry its scorer identity tag (<code>M2Scorer</code> vs <code>ERRANT v2.0.0</code> vs <code>ERRANT v3.0.2</code>) and split name. Unmatched scorers are never placed in the same unlabeled column.</li>
+        <li><strong>Precision-First Safety:</strong> Because Word Gremlin operates directly on user prose, false-positive edit rates on clean sentences (<code>FP_clean</code>) and numeric-token preservation (<code>R_num</code>) <span class="norm">SHALL</span> be reported alongside aggregate <code>F_0.5</code>.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h4>Operating Assumptions</h4>
+      <ul>
+        <li><strong>Host Environment:</strong> Reference CPU timings and peak resident set size (RSS) assume Windows 11 on AMD Ryzen 5 5600G (6 cores / 12 threads, AVX2 enabled, 32 GB DDR4 RAM), CPU-only ONNX Runtime (<code>onnxruntime.dll</code> via <code>pykeio/ort</code> or Python <code>onnxruntime</code>).</li>
+        <li><strong>Single-Sentence Framing:</strong> Public benchmarks evaluate one tokenized sentence per line (<code>max_length &lt;= 128</code> tokens for Ettin nominal inference; longer CoNLL-2014 sentences handled explicitly per Section 5.4).</li>
+        <li><strong>Local Offline Runs:</strong> All benchmark execution runs offline on local disk; no user prose or evaluation text leaves the workstation.</li>
+        <li><strong>Internal Status:</strong> Because public benchmark runs have not yet been executed on <code>ettin_68m_track_a_v2</code> or <code>ettin_68m_v100</code>, all Word Gremlin public cells remain <span class="badge-tbd">TBD</span>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>3.1 Explicit Non-Goals (<span class="badge-oos">OUT-OF-SCOPE</span>)</h3>
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 24%;">Excluded Item</th>
+        <th style="width: 14%;">Status</th>
+        <th>Rationale for Exclusion</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Blind CodaLab submission automation</td>
+        <td><span class="badge-oos">OUT-OF-SCOPE</span></td>
+        <td>The BEA-2019 blind test set (4,477 sentences) does not release public M2 references and requires manual CodaLab upload [1]. Automating external portal submissions couples a local offline harness to third-party web uptime and auth tokens.</td>
+      </tr>
+      <tr>
+        <td>Generative fluency rewriting as primary objective</td>
+        <td><span class="badge-oos">OUT-OF-SCOPE</span></td>
+        <td>Word Gremlin is a minimal-edit sequence tagger designed to fix errors without altering author voice. Fluency benchmarks (JFLEG / GLEU) are included strictly as a secondary reference signal, never as the primary ranking metric.</td>
+      </tr>
+      <tr>
+        <td>Training-data contamination tuning</td>
+        <td><span class="badge-oos">OUT-OF-SCOPE</span></td>
+        <td>Tuning hyperparameters, tag vocabularies, or thresholds directly against CoNLL-2014 Test, JFLEG Test, or CWEB-G Test invalidates the held-out contract. Those sets are read-only measurement fixtures.</td>
+      </tr>
+      <tr>
+        <td>GPU / DirectML / WebGPU benchmark profiles</td>
+        <td><span class="badge-oos">OUT-OF-SCOPE</span></td>
+        <td>Per Word Gremlin’s runtime policy, local GEC inference runs CPU-only via AVX2 to preserve the RX 570’s 4.0 GB VRAM for the optional local LLM sidecar.</td>
+      </tr>
+      <tr>
+        <td>Multi-model ensembling / voting pipelines</td>
+        <td><span class="badge-oos">OUT-OF-SCOPE</span></td>
+        <td>SOTA ensembles combine 5–7 large models [2]. Word Gremlin’s desktop RSS budget forbids running multi-model ensembles; ensemble scores appear in Section 9 only as upper-bound context.</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- SECTION 4: SYSTEM / SIGNAL / DATA-FLOW ARCHITECTURE -->
+<section id="sec-4">
+  <h2><span class="sec-num">04</span> System / Signal / Data-Flow Architecture</h2>
+  <p>The evaluation harness is a strictly linear, six-stage data pipeline with immutable byte boundaries between stages. Each stage consumes a checksummed file or structured record and emits an explicit output artifact—similar to a staged Unix pipe (<code>stdin | stage_n | stdout</code>) with strict C header contracts between modules.</p>
+
+  <div class="figure">
+    <svg viewBox="0 0 920 265" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Word Gremlin GEC Public Benchmark Evaluation Pipeline Diagram">
+      <defs>
+        <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#1e3a8a"/>
+        </marker>
+        <marker id="arrowTeal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+        </marker>
+      </defs>
+
+      <!-- Background Zone -->
+      <rect x="4" y="4" width="912" height="257" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+      <text x="20" y="24" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#64748b">BENCHMARK HARNESS TOPOLOGY — OFFLINE, DETERMINISTIC, CPU-ONLY (AVX2)</text>
+
+      <!-- Stage 1: Public Corpus -->
+      <rect x="18" y="46" width="132" height="128" rx="5" fill="#f8fafc" stroke="#1e3a8a" stroke-width="1.5"/>
+      <rect x="18" y="46" width="132" height="22" rx="4" fill="#1e3a8a"/>
+      <text x="84" y="61" text-anchor="middle" font-family="Consolas, monospace" font-size="10" font-weight="700" fill="#ffffff">1. PUBLIC CORPUS</text>
+      <text x="28" y="86" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="600" fill="#0f172a">· CoNLL-2014 Test</text>
+      <text x="34" y="100" font-family="Consolas, monospace" font-size="9.5" fill="#475569">1,312 sent · 2 ann</text>
+      <text x="28" y="116" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="600" fill="#0f172a">· BEA-2019 Dev</text>
+      <text x="34" y="130" font-family="Consolas, monospace" font-size="9.5" fill="#475569">4,384 sent · M2</text>
+      <text x="28" y="146" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="600" fill="#0f172a">· JFLEG (747 test)</text>
+      <text x="28" y="162" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="600" fill="#0f172a">· CWEB-G (low err)</text>
+
+      <!-- Arrow 1 -> 2 -->
+      <line x1="150" y1="110" x2="178" y2="110" stroke="#1e3a8a" stroke-width="1.6" marker-end="url(#arrowBlue)"/>
+
+      <!-- Stage 2: Preprocessing & Tokenization Lock -->
+      <rect x="180" y="46" width="132" height="128" rx="5" fill="#f8fafc" stroke="#1e3a8a" stroke-width="1.5"/>
+      <rect x="180" y="46" width="132" height="22" rx="4" fill="#1e3a8a"/>
+      <text x="246" y="61" text-anchor="middle" font-family="Consolas, monospace" font-size="10" font-weight="700" fill="#ffffff">2. TOKEN LOCK</text>
+      <text x="190" y="88" font-family="Segoe UI, sans-serif" font-size="10.5" fill="#0f172a">· UTF-8 NFC check</text>
+      <text x="190" y="106" font-family="Segoe UI, sans-serif" font-size="10.5" fill="#0f172a">· SHA-256 manifest</text>
+      <text x="190" y="124" font-family="Segoe UI, sans-serif" font-size="10.5" fill="#0f172a">· Exact corpus tok.</text>
+      <text x="196" y="138" font-family="Consolas, monospace" font-size="9" fill="#475569">(NLTK / spaCy)</text>
+      <text x="190" y="156" font-family="Segoe UI, sans-serif" font-size="10.5" fill="#0f172a">· Line-count lock</text>
+
+      <!-- Arrow 2 -> 3 -->
+      <line x1="312" y1="110" x2="340" y2="110" stroke="#1e3a8a" stroke-width="1.6" marker-end="url(#arrowBlue)"/>
+
+      <!-- Stage 3: System Under Test -->
+      <rect x="342" y="46" width="138" height="128" rx="5" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2"/>
+      <rect x="342" y="46" width="138" height="22" rx="4" fill="#1d4ed8"/>
+      <text x="411" y="61" text-anchor="middle" font-family="Consolas, monospace" font-size="10" font-weight="700" fill="#ffffff">3. SYSTEM (SUT)</text>
+      <text x="352" y="86" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="700" fill="#0f172a">Word Gremlin GEC</text>
+      <text x="352" y="104" font-family="Consolas, monospace" font-size="9.5" fill="#1e3a8a">ettin_68m_track_a_v2</text>
+      <text x="352" y="119" font-family="Consolas, monospace" font-size="9.5" fill="#1e3a8a">ettin_68m_v100</text>
+      <text x="352" y="139" font-family="Segoe UI, sans-serif" font-size="10" fill="#334155">ONNX Runtime (CPU)</text>
+      <text x="352" y="154" font-family="Consolas, monospace" font-size="9.5" fill="#475569">AVX2 · T_max ≤ 128</text>
+      <text x="352" y="167" font-family="Consolas, monospace" font-size="9" fill="#64748b">detok → tag → retok</text>
+
+      <!-- Arrow 3 -> 4 -->
+      <line x1="480" y1="110" x2="508" y2="110" stroke="#1e3a8a" stroke-width="1.6" marker-end="url(#arrowBlue)"/>
+
+      <!-- Stage 4: ERRANT Align & Edit Extraction -->
+      <rect x="510" y="46" width="128" height="128" rx="5" fill="#f8fafc" stroke="#1e3a8a" stroke-width="1.5"/>
+      <rect x="510" y="46" width="128" height="22" rx="4" fill="#1e3a8a"/>
+      <text x="574" y="61" text-anchor="middle" font-family="Consolas, monospace" font-size="10" font-weight="700" fill="#ffffff">4. ALIGN / M2</text>
+      <text x="520" y="88" font-family="Consolas, monospace" font-size="9.5" fill="#0f172a">errant_parallel</text>
+      <text x="520" y="106" font-family="Segoe UI, sans-serif" font-size="10.5" fill="#0f172a">· orig vs hyp files</text>
+      <text x="520" y="124" font-family="Segoe UI, sans-serif" font-size="10.5" fill="#0f172a">· rules merge</text>
+      <text x="520" y="142" font-family="Segoe UI, sans-serif" font-size="10.5" fill="#0f172a">· hyp.m2 output</text>
+      <text x="520" y="160" font-family="Consolas, monospace" font-size="9.5" fill="#475569">noop = -1 -1</text>
+
+      <!-- Arrow 4 -> 5 -->
+      <line x1="638" y1="110" x2="666" y2="110" stroke="#1e3a8a" stroke-width="1.6" marker-end="url(#arrowBlue)"/>
+
+      <!-- Stage 5: Scorers -->
+      <rect x="668" y="46" width="122" height="128" rx="5" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+      <rect x="668" y="46" width="122" height="22" rx="4" fill="#0f766e"/>
+      <text x="729" y="61" text-anchor="middle" font-family="Consolas, monospace" font-size="10" font-weight="700" fill="#ffffff">5. SCORERS</text>
+      <text x="678" y="88" font-family="Consolas, monospace" font-size="9.5" font-weight="700" fill="#0f172a">· ERRANT F0.5</text>
+      <text x="678" y="104" font-family="Consolas, monospace" font-size="9.5" fill="#0f172a">· M2Scorer F0.5</text>
+      <text x="678" y="120" font-family="Consolas, monospace" font-size="9.5" fill="#0f172a">· GLEU (JFLEG)</text>
+      <text x="678" y="136" font-family="Consolas, monospace" font-size="9.5" fill="#0f172a">· FP_clean / R_num</text>
+      <text x="678" y="152" font-family="Consolas, monospace" font-size="9.5" fill="#0f172a">· t_p50 / t_p95</text>
+      <text x="678" y="166" font-family="Consolas, monospace" font-size="9.5" fill="#0f172a">· Peak RSS (MiB)</text>
+
+      <!-- Arrow 5 -> 6 -->
+      <line x1="790" y1="110" x2="812" y2="110" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arrowTeal)"/>
+
+      <!-- Stage 6: Report Artifact -->
+      <rect x="814" y="46" width="90" height="128" rx="5" fill="#f8fafc" stroke="#334155" stroke-width="1.5"/>
+      <rect x="814" y="46" width="90" height="22" rx="4" fill="#334155"/>
+      <text x="859" y="61" text-anchor="middle" font-family="Consolas, monospace" font-size="10" font-weight="700" fill="#ffffff">6. REPORT</text>
+      <text x="823" y="92" font-family="Segoe UI, sans-serif" font-size="10" font-weight="600" fill="#0f172a">Comparative</text>
+      <text x="823" y="106" font-family="Segoe UI, sans-serif" font-size="10" font-weight="600" fill="#0f172a">Artifact</text>
+      <text x="823" y="128" font-family="Consolas, monospace" font-size="9.2" fill="#475569">· report.json</text>
+      <text x="823" y="143" font-family="Consolas, monospace" font-size="9.2" fill="#475569">· report.html</text>
+      <text x="823" y="158" font-family="Consolas, monospace" font-size="9.2" fill="#475569">· sha256.lock</text>
+
+      <!-- Side-channel Telemetry Bus -->
+      <path d="M 411 174 L 411 214 L 729 214 L 729 178" fill="none" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5,3" marker-end="url(#arrowTeal)"/>
+      <rect x="478" y="203" width="184" height="22" rx="3" fill="#ffffff" stroke="#0f766e" stroke-width="1"/>
+      <text x="570" y="218" text-anchor="middle" font-family="Consolas, monospace" font-size="9.5" font-weight="700" fill="#0f766e">TELEMETRY: t_p50, t_p95, Peak RSS</text>
+
+      <!-- Reference M2 Side-channel -->
+      <path d="M 84 174 L 84 238 L 729 238 L 729 178" fill="none" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arrowTeal)"/>
+      <rect x="260" y="227" width="230" height="20" rx="3" fill="#ffffff" stroke="#94a3b8" stroke-width="1"/>
+      <text x="375" y="241" text-anchor="middle" font-family="Consolas, monospace" font-size="9.2" fill="#475569">GOLD REF M2 / 4-REF JFLEG (read-only)</text>
+    </svg>
+    <div class="fig-caption"><strong>Figure 1.</strong> Six-stage offline evaluation pipeline. Solid blue arrows carry sentence-aligned UTF-8 text or M2 edit streams; dashed channels carry read-only gold reference annotations and per-sentence latency/RSS telemetry directly to Stage 5.</div>
+  </div>
+</section>
+
+<!-- SECTION 5: STAGE-BY-STAGE COMPONENT SPECIFICATIONS -->
+<section id="sec-5">
+  <h2><span class="sec-num">05</span> Stage-by-Stage Component Specifications</h2>
+
+  <h3>5.1 Stage 1 — Public Benchmark Corpus Lock</h3>
+  <p>Each evaluation corpus <span class="norm">SHALL</span> be stored read-only with its SHA-256 checksum recorded in the run manifest. Splits are fixed as follows:</p>
+  <ul>
+    <li><strong>CoNLL-2014 Test (<code>nucle14-2a</code>):</strong> 1,312 learner-English sentences with 2 official annotator references and 28 error types, released in M2 format [3].</li>
+    <li><strong>BEA-2019 W&amp;I+LOCNESS Dev (<code>bea-dev</code>):</strong> 4,384 sentences with public M2 annotations across CEFR A–C learner levels plus native LOCNESS essays [1].</li>
+    <li><strong>JFLEG (Test Split):</strong> 747 blind test sentences (of 1,511 total across dev+test), each paired with 4 human fluency-oriented references [4].</li>
+    <li><strong>CWEB-G (Low Error Density):</strong> Website text written by speakers of varying proficiency to stress false-positive restraint in realistic low-error domains [5]. Exact local split line counts are verified at ingest and logged as <span class="badge-tbd">TBD</span> until fetched.</li>
+  </ul>
+
+  <h3>5.2 Stage 2 — M2 Formatting &amp; Exact Tokenization Rules</h3>
+  <p>Scorer drift frequently exceeds model-to-model gains (often 1.5–4.0 <code>F_0.5</code> points) when punctuation spacing or contractions diverge from the reference M2 offsets. Think of M2 offsets like byte-indexed array slices in C: changing tokenization shifts every subsequent index and invalidates comparisons.</p>
+  <div class="eq-box">
+    S This are a sentence .<br>
+    A 1 2|||R:VERB:SVA|||is|||-REQUIRED-|||NONE|||0<br>
+    A 3 3|||M:ADJ|||good|||-REQUIRED-|||NONE|||0<br>
+    A -1 -1|||noop|||-NONE-|||REQUIRED|||-NONE-|||1
+  </div>
+  <ul>
+    <li><strong>Tokenization Lock:</strong> Inputs to <code>M2Scorer</code> and <code>errant_parallel</code> <span class="norm">MUST</span> match the corpus’s native tokenization (NLTK word tokenizer for CoNLL-2014 [6]; spaCy v1 tokenization for BEA-2019 official release [1]). When Word Gremlin receives detokenized prose internally, the harness <span class="norm">SHALL</span> perform <code>detokenize → SUT inference → re-tokenize (locked tokenizer)</code> and record the exact tokenizer package version and hash.</li>
+    <li><strong>No-Op Preservation:</strong> Annotators who judged a sentence error-free <span class="norm">MUST</span> emit <code>A -1 -1|||noop|||-NONE-|||REQUIRED|||-NONE-|||&lt;id&gt;</code>; dropping <code>noop</code> lines corrupts multi-annotator best-match selection [1].</li>
+    <li><strong>Encoding &amp; Line Discipline:</strong> One sentence per line, UTF-8 without BOM, LF (<code>\n</code>) endings. Any mismatch where <code>len(orig) != len(hyp)</code> <span class="norm">MUST</span> abort immediately.</li>
+  </ul>
+
+  <h3>5.3 Stage 3 — System Under Test (Word Gremlin ONNX/CPU)</h3>
+  <p>Candidate models are GECToR-style sequence taggers built on MIT-licensed <code>jhu-clsp/ettin-encoder-68m</code> (68M encoder parameters, ModernBERT 50,368-token vocabulary, trained on 2T+ tokens) [7] with two FP32 linear heads (<code>tag_proj: 512 → 5,000</code>, <code>detect_proj: 512 → 2</code>), exported to ONNX for CPU-only execution via <code>onnxruntime.dll</code>.</p>
+  <ul>
+    <li><strong>Length Envelope:</strong> Nominal input cap is <code>T_max = 128</code> subword tokens. For CoNLL-2014 sentences exceeding 128 tokens, the harness <span class="norm">MUST</span> either pass them through unchanged (preferred safe-edit rule, explicitly logging <code>skipped_long_count</code>) or run with an explicitly labeled <code>T_max = 192</code> profile. Silent truncation is forbidden (<span class="norm">MUST NOT</span>).</li>
+    <li><strong>Deterministic Inference:</strong> Greedy argmax tag decoding with fixed thread count (<code>intra_op_num_threads = 6</code>, <code>inter_op_num_threads = 1</code>, <code>OMP_WAIT_POLICY=PASSIVE</code>), <code>enable_mem_arena = true</code>, and zero stochastic sampling.</li>
+  </ul>
+
+  <h3>5.4 Stage 4 &amp; Stage 5 — Exact Scoring Equations</h3>
+  <p><strong>Corpus-Level ERRANT / M2 Span-Based <code>F_beta</code> (<code>beta = 0.5</code>):</strong> Precision is weighted twice as heavily as recall so unnecessary edits cost more than missed errors. Counts <code>TP</code>, <code>FP</code>, and <code>FN</code> are summed globally across all sentences in the split before division (micro-averaged corpus score):</p>
+  <div class="eq-box">
+    <span class="eq-label">(Eq. 1)</span>
+    P = TP / (TP + FP) &nbsp;&nbsp;&nbsp;&nbsp; R = TP / (TP + FN)
+  </div>
+  <div class="eq-box">
+    <span class="eq-label">(Eq. 2)</span>
+    F_0.5 = ((1 + beta^2) * P * R) / (beta^2 * P + R) = (1.25 * P * R) / (0.25 * P + R)
+  </div>
+  <p>When multiple annotators exist (2 for CoNLL-2014, 5 for BEA-2019 Test), each sentence selects the single annotator edit set that maximizes that sentence’s <code>F_0.5</code> contribution, using ERRANT’s default <code>rules</code> merging strategy [8][9]. Note the version invariant: official BEA-2019 shared-task submissions used <code>ERRANT v2.0.0</code>, whereas Python ≥ 3.7 environments install <code>ERRANT v3.0.2</code>, which can shift scores slightly [9]. The harness <span class="norm">MUST</span> record the exact <code>errant</code> and <code>spacy</code> versions alongside every figure.</p>
+
+  <p><strong>JFLEG Fluency Metric (<code>GLEU</code>):</strong> Proposed by Napoles et al. [10], GLEU adapts BLEU’s clipped n-gram precision (<code>n ∈ {1, 2, 3, 4}</code>) by rewarding n-grams that match the human references <em>and</em> explicitly subtracting a penalty (<code>lambda</code>) for source n-grams that should have been changed (false-negative n-grams) yet remain in the hypothesis:</p>
+  <div class="eq-box">
+    <span class="eq-label">(Eq. 3)</span>
+    GLEU = BP * exp( (1 / N) * sum_{n=1..N} ln( p'_n ) )<br>
+    where p'_n = max( 0, (count_match(H, R) - lambda * count_err(S, H \ R)) / count_total(H) )
+  </div>
+  <p>Here <code>BP = min(1, exp(1 - r / h))</code> is the standard BLEU brevity penalty (<code>h</code> = hypothesis length, <code>r</code> = closest reference length), and <code>N = 4</code>. The reference script invokes the official JFLEG <code>gleu</code> implementation rather than hand-rolling n-gram clipping.</p>
+
+  <p><strong>Edit-Safety Metrics (<code>FP_clean</code> and <code>R_num</code>):</strong> Inspired by reproducible community safety suites [11], the harness evaluates two auxiliary invariants on every M2 corpus:</p>
+  <div class="eq-box">
+    <span class="eq-label">(Eq. 4)</span>
+    FP_clean = |{ i ∈ CleanSet : hyp[i] != orig[i] }| / |CleanSet|
+  </div>
+  <div class="eq-box">
+    <span class="eq-label">(Eq. 5)</span>
+    R_num = |{ i ∈ NumSet : extract_digits(hyp[i]) == extract_digits(orig[i]) }| / |NumSet|
+  </div>
+  <p><code>CleanSet</code> is the subset of sentences where <em>every</em> human annotator recorded <code>noop</code> (no edits). For CoNLL-2014 Test, literature reports 136 dual-<code>noop</code> sentences and 15 sentences containing digits [11]. <code>extract_digits(s)</code> returns the ordered tuple of ASCII digit sequences (<code>\d+</code>) matched in sentence <code>s</code>; any added, dropped, or mutated numeric token counts as a preservation fault.</p>
+
+  <h3>5.5 Stage 5b — Deterministic Hardware &amp; Runtime Measurement Protocol</h3>
+  <ol>
+    <li><strong>Host Isolation:</strong> Close browser tabs and background GPU/LLM daemons (`llama-server`); record Windows 11 build, power plan (High Performance or Balanced fixed), and ambient CPU frequency.</li>
+    <li><strong>Warmup Discard:</strong> Execute <code>N_WARMUP = 50</code> dummy sentences before timing so lazy ONNX graph optimizations and CPU instruction caches stabilize.</li>
+    <li><strong>Single-Sentence Latency:</strong> Measure wall-clock inference via <code>time.perf_counter_ns()</code> (monotonic high-resolution clock, analogous to C++ <code>std::chrono::steady_clock</code>) for <code>batch_size = 1</code> across the full split. Compute nearest-rank percentiles <code>t_p50</code> and <code>t_p95</code> in milliseconds (<code>ms</code>).</li>
+    <li><strong>Memory High-Water Mark:</strong> Sample OS process Peak Working Set / Peak RSS in mebibytes (<code>MiB</code>) after the full evaluation run completes (<code>psutil</code> <code>peak_wset</code> on Windows / <code>ru_maxrss</code> on POSIX).</li>
+  </ol>
+
+  <h3>5.6 Contamination Disclosure Rules</h3>
+  <p>Every comparative table or report artifact generated under this spec <span class="norm">MUST</span> include a binary contamination disclosure tag per model and dataset: <code>HELD-OUT</code> (verified absent from pretraining/fine-tuning/tuning), <code>CONTAMINATED</code> (present in training — e.g., <code>vennify/t5-base-grammar-correction</code> was trained on JFLEG [11][12]), or <code>UNKNOWN</code> (pretraining corpus undisclosed, common for closed LLMs). Contaminated scores <span class="norm">MUST NOT</span> be plotted or ranked as held-out comparisons without an inline footnote.</p>
+</section>
+
+<!-- SECTION 6: CONSOLIDATED PARAMETER, TOLERANCE & RATINGS TABLE -->
+<section id="sec-6">
+  <h2><span class="sec-num">06</span> Consolidated Parameter, Tolerance &amp; Ratings Table</h2>
+  <p>This table is the single source of truth for constants, budgets, and hardware limits. Constant identifiers match the reference implementation in Section 7 verbatim. All SI/IEC units include a preceding space.</p>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Parameter (Symbol)</th>
+        <th>Nominal</th>
+        <th>Min–Max (Unit)</th>
+        <th>Risk if Exceeded</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>BETA_F_SCORE</code> (<code>beta</code>)</td>
+        <td class="mono">0.50</td>
+        <td class="mono">0.50–0.50 (unitless)</td>
+        <td>Deviating breaks comparability with CoNLL-2014 &amp; BEA-2019 published F_0.5 scores.</td>
+      </tr>
+      <tr>
+        <td><code>MAX_INPUT_TOKENS</code> (<code>T_max</code>)</td>
+        <td class="mono">128</td>
+        <td class="mono">64–192 (tokens)</td>
+        <td>&lt; 64 truncates multi-clause sentences; &gt; 192 raises AVX2 quadratic attention latency.</td>
+      </tr>
+      <tr>
+        <td><code>WARMUP_SENTENCES</code> (<code>N_warmup</code>)</td>
+        <td class="mono">50</td>
+        <td class="mono">20–200 (sentences)</td>
+        <td>Cold ONNX kernel init skews <code>t_p50</code> / <code>t_p95</code> upward.</td>
+      </tr>
+      <tr>
+        <td><code>INTRA_OP_THREADS</code></td>
+        <td class="mono">6</td>
+        <td class="mono">1–12 (threads)</td>
+        <td>&gt; 6 physical cores on Ryzen 5 5600G increases SMT cache contention &amp; tail latency.</td>
+      </tr>
+      <tr>
+        <td><code>ONNX_ARTIFACT_SIZE</code></td>
+        <td class="mono"><span class="badge-tbd">TBD</span></td>
+        <td class="mono">50–200 (MB)</td>
+        <td>&gt; 200 MB violates Word Gremlin’s sub-200 MB local GEC footprint target (<code>SPEC-WG-GEC-001</code>).</td>
+      </tr>
+      <tr>
+        <td><code>WG_LATENCY_P50</code> (<code>t_p50</code>)</td>
+        <td class="mono"><span class="badge-tbd">TBD</span></td>
+        <td class="mono">TBD–TBD (ms/sent)</td>
+        <td>Uncharacterized until measured on Ryzen 5 5600G AVX2 CPU profile.</td>
+      </tr>
+      <tr>
+        <td><code>WG_LATENCY_P95</code> (<code>t_p95</code>)</td>
+        <td class="mono"><span class="badge-tbd">TBD</span></td>
+        <td class="mono">TBD–TBD (ms/sent)</td>
+        <td>Tail spikes degrade interactive typing feedback in Proofread Studio.</td>
+      </tr>
+      <tr>
+        <td><code>WG_PEAK_RSS</code></td>
+        <td class="mono"><span class="badge-tbd">TBD</span></td>
+        <td class="mono">TBD–TBD (MiB)</td>
+        <td>Exceeding desktop RAM envelope competes with Tauri WebView and optional LLM sidecar.</td>
+      </tr>
+      <tr>
+        <td><code>FP_CLEAN_WARN_CEIL</code></td>
+        <td class="mono">0.05</td>
+        <td class="mono">0.00–0.15 (ratio)</td>
+        <td>&gt; 5% edits on dual-<code>noop</code> sentences degrades user trust in auto-correction.</td>
+      </tr>
+      <tr>
+        <td><code>NUMERIC_PRES_FLOOR</code> (<code>R_num</code>)</td>
+        <td class="mono">1.00</td>
+        <td class="mono">0.95–1.00 (ratio)</td>
+        <td>Mutating digits corrupts dates, measurements, prices, and version strings.</td>
+      </tr>
+      <tr>
+        <td><code>CONLL14_SENT_COUNT</code></td>
+        <td class="mono">1312</td>
+        <td class="mono">1312–1312 (sentences)</td>
+        <td>Mismatch indicates corrupted download or split drift vs official <code>nucle14-2a</code> [3].</td>
+      </tr>
+      <tr>
+        <td><code>BEA19_DEV_SENT_COUNT</code></td>
+        <td class="mono">4384</td>
+        <td class="mono">4384–4384 (sentences)</td>
+        <td>Mismatch invalidates direct comparison against BEA-2019 dev benchmarks [1].</td>
+      </tr>
+      <tr>
+        <td><code>JFLEG_TEST_SENT_COUNT</code></td>
+        <td class="mono">747</td>
+        <td class="mono">747–747 (sentences)</td>
+        <td>Mismatch indicates dev/test leakage or dropped rows vs Napoles et al. [4].</td>
+      </tr>
+      <tr>
+        <td><code>WG_PUBLIC_F05_CONLL14</code></td>
+        <td class="mono"><span class="badge-tbd">TBD</span></td>
+        <td class="mono">0.000–1.000 (F_0.5)</td>
+        <td>Not yet executed on public CoNLL-2014 M2; internal val <code>0.8972</code> is non-comparable.</td>
+      </tr>
+      <tr>
+        <td><code>WG_PUBLIC_F05_BEA19_DEV</code></td>
+        <td class="mono"><span class="badge-tbd">TBD</span></td>
+        <td class="mono">0.000–1.000 (F_0.5)</td>
+        <td>Not yet executed on public BEA-2019 dev M2.</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- SECTION 7: ANNOTATED REFERENCE IMPLEMENTATION -->
+<section id="sec-7">
+  <h2><span class="sec-num">07</span> Annotated Reference Implementation</h2>
+  <p>The Python 3.12+ module below provides a deterministic, strictly typed evaluation runner that enforces input-length locks, calls <code>errant_parallel</code> and <code>errant_compare</code> (or parses their exact output), computes <code>F_0.5</code>, <code>FP_clean</code>, <code>R_num</code>, and monotonic latency percentiles (<code>t_p50</code>, <code>t_p95</code>). For C/C++ readers: <code>@dataclass(frozen=True)</code> behaves like a read-only <code>const struct</code>, and explicit <code>ValueError</code> / <code>RuntimeError</code> raises mirror returning a non-zero error status rather than silently falling back.</p>
+
+<pre class="code-block"><span class="c-str">"""SPEC-WG-BENCH-001 deterministic GEC evaluation &amp; safety scorer."""</span>
+
+<span class="c-kw">from</span> __future__ <span class="c-kw">import</span> annotations
+
+<span class="c-kw">import</span> dataclasses
+<span class="c-kw">import</span> hashlib
+<span class="c-kw">import</span> json
+<span class="c-kw">import</span> math
+<span class="c-kw">import</span> pathlib
+<span class="c-kw">import</span> re
+<span class="c-kw">import</span> subprocess
+<span class="c-kw">import</span> sys
+<span class="c-kw">import</span> time
+<span class="c-kw">from</span> typing <span class="c-kw">import</span> Sequence
+
+<span class="c-cmt"># Constants matching Section 6 ratings table verbatim</span>
+<span class="c-typ">BETA_F_SCORE</span>: <span class="c-typ">float</span> = <span class="c-num">0.50</span>
+<span class="c-typ">MAX_INPUT_TOKENS</span>: <span class="c-typ">int</span> = <span class="c-num">128</span>
+<span class="c-typ">WARMUP_SENTENCES</span>: <span class="c-typ">int</span> = <span class="c-num">50</span>
+<span class="c-typ">INTRA_OP_THREADS</span>: <span class="c-typ">int</span> = <span class="c-num">6</span>
+<span class="c-typ">FP_CLEAN_WARN_CEIL</span>: <span class="c-typ">float</span> = <span class="c-num">0.05</span>
+<span class="c-typ">NUMERIC_PRES_FLOOR</span>: <span class="c-typ">float</span> = <span class="c-num">1.00</span>
+<span class="c-typ">CONLL14_SENT_COUNT</span>: <span class="c-typ">int</span> = <span class="c-num">1312</span>
+<span class="c-typ">BEA19_DEV_SENT_COUNT</span>: <span class="c-typ">int</span> = <span class="c-num">4384</span>
+<span class="c-typ">JFLEG_TEST_SENT_COUNT</span>: <span class="c-typ">int</span> = <span class="c-num">747</span>
+
+<span class="c-typ">_DIGIT_RE</span> = re.compile(<span class="c-str">r"\d+"</span>)
+<span class="c-typ">_ERRANT_ROW_RE</span> = re.compile(
+    <span class="c-str">r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s*$"</span>
+)
+
+
+<span class="c-kw">@dataclasses.dataclass</span>(frozen=<span class="c-kw">True</span>)
+<span class="c-kw">class</span> <span class="c-typ">BenchmarkMetrics</span>:
+    <span class="c-str">"""Immutable summary struct for a single corpus evaluation run."""</span>
+
+    dataset_name: <span class="c-typ">str</span>
+    orig_sha256: <span class="c-typ">str</span>
+    hyp_sha256: <span class="c-typ">str</span>
+    sentence_count: <span class="c-typ">int</span>
+    tp: <span class="c-typ">int</span>
+    fp: <span class="c-typ">int</span>
+    fn: <span class="c-typ">int</span>
+    precision: <span class="c-typ">float</span>
+    recall: <span class="c-typ">float</span>
+    f_beta: <span class="c-typ">float</span>
+    fp_clean_rate: <span class="c-typ">float</span>
+    clean_count: <span class="c-typ">int</span>
+    numeric_pres_rate: <span class="c-typ">float</span>
+    numeric_count: <span class="c-typ">int</span>
+    latency_p50_ms: <span class="c-typ">float</span> | <span class="c-kw">None</span>
+    latency_p95_ms: <span class="c-typ">float</span> | <span class="c-kw">None</span>
+
+
+<span class="c-kw">def</span> <span class="c-fn">sha256_file</span>(path: pathlib.Path) -&gt; <span class="c-typ">str</span>:
+    <span class="c-str">"""Compute hex SHA-256 digest of a file in fixed 64 KiB blocks."""</span>
+    <span class="c-kw">if not</span> path.is_file():
+        <span class="c-kw">raise</span> <span class="c-typ">FileNotFoundError</span>(<span class="c-str">f"missing required file: {path}"</span>)
+    digest = hashlib.sha256()
+    <span class="c-kw">with</span> path.open(<span class="c-str">"rb"</span>) <span class="c-kw">as</span> handle:
+        <span class="c-kw">while</span> chunk := handle.read(<span class="c-num">65536</span>):
+            digest.update(chunk)
+    <span class="c-kw">return</span> digest.hexdigest()
+
+
+<span class="c-kw">def</span> <span class="c-fn">read_strict_lines</span>(path: pathlib.Path) -&gt; <span class="c-typ">list</span>[<span class="c-typ">str</span>]:
+    <span class="c-str">"""Load UTF-8 lines (no BOM); reject undecodable bytes loudly."""</span>
+    raw = path.read_bytes()
+    <span class="c-kw">if</span> raw.startswith(<span class="c-str">b"\xef\xbb\xbf"</span>):
+        <span class="c-kw">raise</span> <span class="c-typ">ValueError</span>(<span class="c-str">f"UTF-8 BOM rejected in {path}"</span>)
+    text = raw.decode(<span class="c-str">"utf-8"</span>, errors=<span class="c-str">"strict"</span>)
+    lines = text.splitlines()
+    <span class="c-kw">if not</span> lines:
+        <span class="c-kw">raise</span> <span class="c-typ">ValueError</span>(<span class="c-str">f"empty input file: {path}"</span>)
+    <span class="c-kw">return</span> lines
+
+
+<span class="c-kw">def</span> <span class="c-fn">compute_f_beta</span>(tp: <span class="c-typ">int</span>, fp: <span class="c-typ">int</span>, fn: <span class="c-typ">int</span>, beta: <span class="c-typ">float</span> = <span class="c-typ">BETA_F_SCORE</span>) -&gt; <span class="c-typ">tuple</span>[<span class="c-typ">float</span>, <span class="c-typ">float</span>, <span class="c-typ">float</span>]:
+    <span class="c-str">"""Exact corpus-level Precision, Recall, and F_beta (Eq. 1 &amp; Eq. 2)."""</span>
+    <span class="c-kw">if</span> tp &lt; <span class="c-num">0</span> <span class="c-kw">or</span> fp &lt; <span class="c-num">0</span> <span class="c-kw">or</span> fn &lt; <span class="c-num">0</span>:
+        <span class="c-kw">raise</span> <span class="c-typ">ValueError</span>(<span class="c-str">f"negative edit counts invalid: tp={tp}, fp={fp}, fn={fn}"</span>)
+    <span class="c-kw">if</span> beta &lt;= <span class="c-num">0.0</span>:
+        <span class="c-kw">raise</span> <span class="c-typ">ValueError</span>(<span class="c-str">f"beta must be positive, got {beta}"</span>)
+    prec = tp / (tp + fp) <span class="c-kw">if</span> (tp + fp) &gt; <span class="c-num">0</span> <span class="c-kw">else</span> <span class="c-num">0.0</span>
+    rec = tp / (tp + fn) <span class="c-kw">if</span> (tp + fn) &gt; <span class="c-num">0</span> <span class="c-kw">else</span> <span class="c-num">0.0</span>
+    b2 = beta * beta
+    denom = b2 * prec + rec
+    f_val = ((<span class="c-num">1.0</span> + b2) * prec * rec / denom) <span class="c-kw">if</span> denom &gt; <span class="c-num">0.0</span> <span class="c-kw">else</span> <span class="c-num">0.0</span>
+    <span class="c-kw">return</span> prec, rec, f_val
+
+
+<span class="c-kw">def</span> <span class="c-fn">extract_clean_indices_from_m2</span>(ref_m2_path: pathlib.Path) -&gt; <span class="c-typ">list</span>[<span class="c-typ">int</span>]:
+    <span class="c-str">"""Return 0-based sentence indices where EVERY annotator emitted noop."""</span>
+    clean_indices: <span class="c-typ">list</span>[<span class="c-typ">int</span>] = []
+    block: <span class="c-typ">list</span>[<span class="c-typ">str</span>] = []
+    idx = <span class="c-num">0</span>
+
+    <span class="c-kw">def</span> <span class="c-fn">_flush</span>(lines: <span class="c-typ">list</span>[<span class="c-typ">str</span>], sent_idx: <span class="c-typ">int</span>) -&gt; <span class="c-kw">None</span>:
+        ann_lines = [ln <span class="c-kw">for</span> ln <span class="c-kw">in</span> lines <span class="c-kw">if</span> ln.startswith(<span class="c-str">"A "</span>)]
+        <span class="c-kw">if not</span> ann_lines:
+            <span class="c-kw">raise</span> <span class="c-typ">ValueError</span>(<span class="c-str">f"M2 sentence {sent_idx} missing annotation/noop lines"</span>)
+        <span class="c-kw">if</span> all(<span class="c-str">"|||noop|||"</span> <span class="c-kw">in</span> ln <span class="c-kw">or</span> ln.startswith(<span class="c-str">"A -1 -1|||"</span>) <span class="c-kw">for</span> ln <span class="c-kw">in</span> ann_lines):
+            clean_indices.append(sent_idx)
+
+    <span class="c-kw">for</span> line <span class="c-kw">in</span> read_strict_lines(ref_m2_path):
+        <span class="c-kw">if</span> line.startswith(<span class="c-str">"S "</span>) <span class="c-kw">and</span> block:
+            _flush(block, idx)
+            idx += <span class="c-num">1</span>
+            block = [line]
+        <span class="c-kw">elif</span> line.strip():
+            block.append(line)
+    <span class="c-kw">if</span> block:
+        _flush(block, idx)
+    <span class="c-kw">return</span> clean_indices
+
+
+<span class="c-kw">def</span> <span class="c-fn">compute_edit_safety</span>(
+    orig: Sequence[<span class="c-typ">str</span>],
+    hyp: Sequence[<span class="c-typ">str</span>],
+    clean_indices: Sequence[<span class="c-typ">int</span>],
+) -&gt; <span class="c-typ">tuple</span>[<span class="c-typ">float</span>, <span class="c-typ">int</span>, <span class="c-typ">float</span>, <span class="c-typ">int</span>]:
+    <span class="c-str">"""Compute FP_clean (Eq. 4) and numeric preservation R_num (Eq. 5)."""</span>
+    <span class="c-kw">if</span> len(orig) != len(hyp):
+        <span class="c-kw">raise</span> <span class="c-typ">ValueError</span>(<span class="c-str">f"line count mismatch: orig={len(orig)} vs hyp={len(hyp)}"</span>)
+    <span class="c-kw">if not</span> clean_indices:
+        <span class="c-kw">raise</span> <span class="c-typ">ValueError</span>(<span class="c-str">"clean_indices must be non-empty for FP_clean evaluation"</span>)
+
+    clean_changed = <span class="c-num">0</span>
+    <span class="c-kw">for</span> i <span class="c-kw">in</span> clean_indices:
+        <span class="c-kw">if</span> i &lt; <span class="c-num">0</span> <span class="c-kw">or</span> i &gt;= len(orig):
+            <span class="c-kw">raise</span> <span class="c-typ">IndexError</span>(<span class="c-str">f"clean index {i} out of bounds [0, {len(orig)})"</span>)
+        <span class="c-kw">if</span> hyp[i] != orig[i]:
+            clean_changed += <span class="c-num">1</span>
+    fp_clean = clean_changed / len(clean_indices)
+
+    num_total = <span class="c-num">0</span>
+    num_kept = <span class="c-num">0</span>
+    <span class="c-kw">for</span> src, out <span class="c-kw">in</span> zip(orig, hyp, strict=<span class="c-kw">True</span>):
+        src_digits = _DIGIT_RE.findall(src)
+        <span class="c-kw">if</span> src_digits:
+            num_total += <span class="c-num">1</span>
+            <span class="c-kw">if</span> _DIGIT_RE.findall(out) == src_digits:
+                num_kept += <span class="c-num">1</span>
+    r_num = (num_kept / num_total) <span class="c-kw">if</span> num_total &gt; <span class="c-num">0</span> <span class="c-kw">else</span> <span class="c-num">1.0</span>
+    <span class="c-kw">return</span> fp_clean, len(clean_indices), r_num, num_total
+
+
+<span class="c-kw">def</span> <span class="c-fn">nearest_rank_percentile</span>(samples_ms: Sequence[<span class="c-typ">float</span>], pct: <span class="c-typ">float</span>) -&gt; <span class="c-typ">float</span>:
+    <span class="c-str">"""Deterministic nearest-rank percentile (analogous to sorted array index)."""</span>
+    <span class="c-kw">if not</span> samples_ms:
+        <span class="c-kw">raise</span> <span class="c-typ">ValueError</span>(<span class="c-str">"samples_ms must be non-empty"</span>)
+    <span class="c-kw">if not</span> (<span class="c-num">0.0</span> &lt; pct &lt;= <span class="c-num">100.0</span>):
+        <span class="c-kw">raise</span> <span class="c-typ">ValueError</span>(<span class="c-str">f"percentile out of range (0, 100]: {pct}"</span>)
+    ordered = sorted(samples_ms)
+    rank = max(<span class="c-num">1</span>, math.ceil((pct / <span class="c-num">100.0</span>) * len(ordered)))
+    <span class="c-kw">return</span> ordered[rank - <span class="c-num">1</span>]
+
+
+<span class="c-kw">def</span> <span class="c-fn">run_errant_score</span>(
+    orig_path: pathlib.Path,
+    hyp_path: pathlib.Path,
+    ref_m2_path: pathlib.Path,
+    hyp_m2_out: pathlib.Path,
+) -&gt; <span class="c-typ">tuple</span>[<span class="c-typ">int</span>, <span class="c-typ">int</span>, <span class="c-typ">int</span>]:
+    <span class="c-str">"""Invoke errant_parallel + errant_compare and return exact (TP, FP, FN)."""</span>
+    subprocess.run(
+        [
+            <span class="c-str">"errant_parallel"</span>,
+            <span class="c-str">"-orig"</span>, str(orig_path),
+            <span class="c-str">"-cor"</span>, str(hyp_path),
+            <span class="c-str">"-out"</span>, str(hyp_m2_out),
+        ],
+        check=<span class="c-kw">True</span>,
+        capture_output=<span class="c-kw">True</span>,
+        text=<span class="c-kw">True</span>,
+    )
+    proc = subprocess.run(
+        [
+            <span class="c-str">"errant_compare"</span>,
+            <span class="c-str">"-hyp"</span>, str(hyp_m2_out),
+            <span class="c-str">"-ref"</span>, str(ref_m2_path),
+            <span class="c-str">"-b"</span>, str(<span class="c-typ">BETA_F_SCORE</span>),
+        ],
+        check=<span class="c-kw">True</span>,
+        capture_output=<span class="c-kw">True</span>,
+        text=<span class="c-kw">True</span>,
+    )
+    <span class="c-kw">for</span> line <span class="c-kw">in</span> proc.stdout.splitlines():
+        match = _ERRANT_ROW_RE.match(line)
+        <span class="c-kw">if</span> match:
+            <span class="c-kw">return</span> int(match.group(<span class="c-num">1</span>)), int(match.group(<span class="c-num">2</span>)), int(match.group(<span class="c-num">3</span>))
+    <span class="c-kw">raise</span> <span class="c-typ">RuntimeError</span>(<span class="c-str">f"failed to parse errant_compare output:\n{proc.stdout}"</span>)
+
+
+<span class="c-kw">def</span> <span class="c-fn">evaluate_pair</span>(
+    dataset_name: <span class="c-typ">str</span>,
+    orig_path: pathlib.Path,
+    hyp_path: pathlib.Path,
+    ref_m2_path: pathlib.Path,
+    hyp_m2_out: pathlib.Path,
+    expected_count: <span class="c-typ">int</span> | <span class="c-kw">None</span> = <span class="c-kw">None</span>,
+    latencies_ms: Sequence[<span class="c-typ">float</span>] | <span class="c-kw">None</span> = <span class="c-kw">None</span>,
+) -&gt; <span class="c-typ">BenchmarkMetrics</span>:
+    <span class="c-str">"""Run full SPEC-WG-BENCH-001 validation + ERRANT + edit-safety evaluation."""</span>
+    orig_lines = read_strict_lines(orig_path)
+    hyp_lines = read_strict_lines(hyp_path)
+    <span class="c-kw">if</span> len(orig_lines) != len(hyp_lines):
+        <span class="c-kw">raise</span> <span class="c-typ">ValueError</span>(<span class="c-str">f"sentence count mismatch: {len(orig_lines)} != {len(hyp_lines)}"</span>)
+    <span class="c-kw">if</span> expected_count <span class="c-kw">is not None and</span> len(orig_lines) != expected_count:
+        <span class="c-kw">raise</span> <span class="c-typ">ValueError</span>(
+            <span class="c-str">f"{dataset_name} expects {expected_count} lines, got {len(orig_lines)}"</span>
+        )
+
+    tp, fp, fn = run_errant_score(orig_path, hyp_path, ref_m2_path, hyp_m2_out)
+    prec, rec, f_beta = compute_f_beta(tp, fp, fn, <span class="c-typ">BETA_F_SCORE</span>)
+    clean_idx = extract_clean_indices_from_m2(ref_m2_path)
+    fp_clean, clean_n, r_num, num_n = compute_edit_safety(orig_lines, hyp_lines, clean_idx)
+
+    p50 = nearest_rank_percentile(latencies_ms, <span class="c-num">50.0</span>) <span class="c-kw">if</span> latencies_ms <span class="c-kw">else None</span>
+    p95 = nearest_rank_percentile(latencies_ms, <span class="c-num">95.0</span>) <span class="c-kw">if</span> latencies_ms <span class="c-kw">else None</span>
+
+    <span class="c-kw">return</span> <span class="c-typ">BenchmarkMetrics</span>(
+        dataset_name=dataset_name,
+        orig_sha256=sha256_file(orig_path),
+        hyp_sha256=sha256_file(hyp_path),
+        sentence_count=len(orig_lines),
+        tp=tp,
+        fp=fp,
+        fn=fn,
+        precision=round(prec, <span class="c-num">4</span>),
+        recall=round(rec, <span class="c-num">4</span>),
+        f_beta=round(f_beta, <span class="c-num">4</span>),
+        fp_clean_rate=round(fp_clean, <span class="c-num">4</span>),
+        clean_count=clean_n,
+        numeric_pres_rate=round(r_num, <span class="c-num">4</span>),
+        numeric_count=num_n,
+        latency_p50_ms=round(p50, <span class="c-num">2</span>) <span class="c-kw">if</span> p50 <span class="c-kw">is not None else None</span>,
+        latency_p95_ms=round(p95, <span class="c-num">2</span>) <span class="c-kw">if</span> p95 <span class="c-kw">is not None else None</span>,
+    )
+
+
+<span class="c-kw">def</span> <span class="c-fn">_self_test</span>() -&gt; <span class="c-kw">None</span>:
+    <span class="c-str">"""Minimal built-in sanity check invoked via --self-test."""</span>
+    t0 = time.perf_counter_ns()
+    p, r, f05 = compute_f_beta(tp=<span class="c-num">8</span>, fp=<span class="c-num">2</span>, fn=<span class="c-num">4</span>, beta=<span class="c-typ">BETA_F_SCORE</span>)
+    dt_ms = (time.perf_counter_ns() - t0) / <span class="c-num">1_000_000.0</span>
+    <span class="c-kw">assert</span> abs(p - <span class="c-num">0.8</span>) &lt; <span class="c-num">1e-9</span> <span class="c-kw">and</span> abs(r - (<span class="c-num">8</span> / <span class="c-num">12</span>)) &lt; <span class="c-num">1e-9</span>
+    <span class="c-kw">assert</span> abs(f05 - (<span class="c-num">1.25</span> * p * r / (<span class="c-num">0.25</span> * p + r))) &lt; <span class="c-num">1e-9</span>
+    fp_c, n_c, r_num, n_num = compute_edit_safety(
+        [<span class="c-str">"The price is 42 dollars ."</span>, <span class="c-str">"She go home ."</span>],
+        [<span class="c-str">"The price is 42 dollars ."</span>, <span class="c-str">"She goes home ."</span>],
+        clean_indices=[<span class="c-num">0</span>],
+    )
+    <span class="c-kw">assert</span> fp_c == <span class="c-num">0.0</span> <span class="c-kw">and</span> n_c == <span class="c-num">1</span> <span class="c-kw">and</span> r_num == <span class="c-num">1.0</span> <span class="c-kw">and</span> n_num == <span class="c-num">1</span>
+    print(json.dumps({<span class="c-str">"self_test"</span>: <span class="c-str">"ok"</span>, <span class="c-str">"elapsed_ms"</span>: round(dt_ms, <span class="c-num">4</span>)}))
+
+
+<span class="c-kw">if</span> __name__ == <span class="c-str">"__main__"</span>:
+    <span class="c-kw">if</span> len(sys.argv) == <span class="c-num">2</span> <span class="c-kw">and</span> sys.argv[<span class="c-num">1</span>] == <span class="c-str">"--self-test"</span>:
+        _self_test()
+    <span class="c-kw">elif</span> len(sys.argv) == <span class="c-num">6</span>:
+        metrics = evaluate_pair(
+            dataset_name=sys.argv[<span class="c-num">1</span>],
+            orig_path=pathlib.Path(sys.argv[<span class="c-num">2</span>]),
+            hyp_path=pathlib.Path(sys.argv[<span class="c-num">3</span>]),
+            ref_m2_path=pathlib.Path(sys.argv[<span class="c-num">4</span>]),
+            hyp_m2_out=pathlib.Path(sys.argv[<span class="c-num">5</span>]),
+        )
+        print(json.dumps(dataclasses.asdict(metrics), indent=<span class="c-num">2</span>))
+    <span class="c-kw">else</span>:
+        sys.stderr.write(
+            <span class="c-str">"Usage: bench_eval.py --self-test | "</span>
+            <span class="c-str">"&lt;name&gt; &lt;orig.txt&gt; &lt;hyp.txt&gt; &lt;ref.m2&gt; &lt;hyp_out.m2&gt;\n"</span>
+        )
+        sys.exit(<span class="c-num">2</span>)</pre>
+</section>
+
+<!-- SECTION 8: OPERATING ENVELOPE, DESIGN INVARIANTS & FAILURE MODES -->
+<section id="sec-8">
+  <h2><span class="sec-num">08</span> Operating Envelope, Design Invariants &amp; Failure Modes</h2>
+
+  <div class="callout warn">
+    <div class="callout-title">Critical Comparability Warning — Internal Validation vs. Public Human M2</div>
+    Word Gremlin’s internal validation score of <code>0.8972</code> (<span class="badge-int">INTERNAL ONLY</span>) on <code>ettin_68m_track_a_v2</code> <span class="norm">MUST NOT</span> be plotted against or directly compared to CoNLL-2014 Test (<code>0.473–0.728</code>) or BEA-2019 Dev/Test M2 scores. Synthetic/internal validation corpora share the model’s own corruption grammar, vocabulary, and single-reference edit rules, whereas CoNLL-2014 and BEA-2019 contain unscripted human learner errors, multi-annotator ambiguity, and punctuation/determiner conventions across 28+ error types [1][3].
+  </div>
+
+  <h3>8.1 Design Invariants by Construction</h3>
+  <ul>
+    <li><strong>Bijective Sentence Alignment:</strong> Every stage preserves a strict 1-to-1 row count between <code>orig</code>, <code>hyp</code>, and <code>ref.m2</code>. Mismatches raise <code>ValueError</code> immediately.</li>
+    <li><strong>Read-Only Gold Inputs:</strong> The evaluation script never writes into corpus directories; all generated <code>hyp.m2</code> and <code>report.json</code> artifacts land in a separate timestamped output directory.</li>
+    <li><strong>No Silent Truncation:</strong> Sentences longer than <code>MAX_INPUT_TOKENS</code> (128) are passed through unaltered with an explicit counter (<code>skipped_long_count</code>) rather than clipped mid-sentence.</li>
+  </ul>
+
+  <h3>8.2 Failure Modes &amp; Deterministic Handling</h3>
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 24%;">Failure Condition</th>
+        <th style="width: 24%;">Symptom / Drift Risk</th>
+        <th>Deterministic Handling</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Tokenizer mismatch (detok vs NLTK/spaCy)</td>
+        <td>Token spans shift; artificial 1.5–4.0+ pt <code>F_0.5</code> drop from punctuation spacing errors.</td>
+        <td>Record exact tokenizer name + version in manifest; lock corpus tokenization before calling <code>errant_parallel</code>.</td>
+      </tr>
+      <tr>
+        <td><code>ERRANT v2.0.0</code> vs <code>v3.0.2</code> drift</td>
+        <td>Rule-classifier updates shift span counts slightly relative to 2019 shared-task tables [9].</td>
+        <td>Tag every table cell with exact scorer &amp; version (<code>M2Scorer</code>, <code>ERRANT v2.0.0</code>, or <code>ERRANT v3.0.2</code>).</td>
+      </tr>
+      <tr>
+        <td>Missing <code>noop</code> lines in merged M2</td>
+        <td>Inflated false-positive penalties on grammatical sentences [1].</td>
+        <td><code>extract_clean_indices_from_m2()</code> raises <code>ValueError</code> if any sentence block lacks an <code>A </code> / <code>noop</code> line.</td>
+      </tr>
+      <tr>
+        <td>Background CPU/GPU contention</td>
+        <td><code>t_p95</code> spikes &gt; 2× nominal on Ryzen 5 5600G.</td>
+        <td>Log host load note; discard <code>WARMUP_SENTENCES = 50</code> before timing with <code>perf_counter_ns()</code>.</td>
+      </tr>
+      <tr>
+        <td>Unmeasured public numbers</td>
+        <td>Risk of anchoring design choices on placeholder guesses.</td>
+        <td>All unrun Word Gremlin public cells stay explicitly marked <span class="badge-tbd">TBD</span> until local runs execute.</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- SECTION 9: APPENDICES -->
+<section id="sec-9">
+  <h2><span class="sec-num">09</span> Appendices</h2>
+
+  <h3>9.1 Comparative Public Benchmark Reference Table</h3>
+  <p>Every score, parameter count, and license below comes directly from cited primary papers or public model-card evaluation tables retrieved on <code>2026-12-28</code>. Scorer identity is listed per row because <code>M2Scorer</code> and <code>ERRANT v3.0.2</code> are not numerically identical.</p>
+
+  <table>
+    <thead>
+      <tr>
+        <th>System / Model</th>
+        <th>Arch. Tier</th>
+        <th class="num">Params</th>
+        <th>License</th>
+        <th class="num">CoNLL-2014 F_0.5</th>
+        <th class="num">BEA-2019 F_0.5</th>
+        <th class="num">JFLEG GLEU</th>
+        <th>Scorer / Notes</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>harper-core</code> [13]</td>
+        <td>Rule-based (Rust)</td>
+        <td class="num">0</td>
+        <td>Apache-2.0</td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td>Offline deterministic linter; no public M2/GLEU table.</td>
+      </tr>
+      <tr class="highlight-row">
+        <td><strong>Word Gremlin</strong><br><code>ettin_68m_track_a_v2</code></td>
+        <td>GECToR tagger (ONNX/CPU)</td>
+        <td class="num">68M*</td>
+        <td>MIT (base) [7]</td>
+        <td class="num"><span class="badge-tbd">TBD</span></td>
+        <td class="num"><span class="badge-tbd">TBD</span></td>
+        <td class="num"><span class="badge-tbd">TBD</span></td>
+        <td>*Base encoder 68M. Internal val: <code>0.8972</code> (<span class="badge-int">INT ONLY</span>).</td>
+      </tr>
+      <tr>
+        <td><code>Unbabel/gec-t5_small</code> [14]</td>
+        <td>Seq2Seq (T5-small)</td>
+        <td class="num">~60M</td>
+        <td>Apache-2.0</td>
+        <td class="num">60.70</td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td>Paper-reported CoNLL-2014 F_0.5 (<code>arXiv:2106.03830</code>).</td>
+      </tr>
+      <tr>
+        <td><code>vennify/t5-base-grammar-correction</code> [12]</td>
+        <td>Seq2Seq (T5-base)</td>
+        <td class="num">222.9M</td>
+        <td>CC BY-NC-SA 4.0</td>
+        <td class="num">49.5†</td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td class="num">Contam.</td>
+        <td>†ERRANT v3.0.2 cross-score [11]; trained on JFLEG.</td>
+      </tr>
+      <tr>
+        <td><code>altslate/english-grammar-corrector-base</code> [15]</td>
+        <td>Seq2Seq (Flan-T5-base)</td>
+        <td class="num">~250M</td>
+        <td>Apache-2.0</td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td class="num">61.2</td>
+        <td>4-ref GLEU (copy-input baseline = <code>40.2</code>) [15].</td>
+      </tr>
+      <tr>
+        <td><code>grammarly/coedit-large</code> [11][15]</td>
+        <td>Seq2Seq (Flan-T5-large)</td>
+        <td class="num">~770M</td>
+        <td>CC BY-NC 4.0</td>
+        <td class="num">47.3–48.0†</td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td class="num">59.3</td>
+        <td>†ERRANT v3.0.2. <code>FP_clean</code>=19.1% (26/136); <code>R_num</code>=100% (15/15) [11].</td>
+      </tr>
+      <tr>
+        <td><code>arsentev-ai/t5-alt-grammar</code> [11][15]</td>
+        <td>Seq2Seq (Flan-T5-large)</td>
+        <td class="num">783M</td>
+        <td>MIT</td>
+        <td class="num">51.3–51.6†</td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td class="num">58.7 / 59.5‡</td>
+        <td>†ERRANT v3.0.2 (1-pass). ‡1-pass [15] / 3-pass fluency [11].</td>
+      </tr>
+      <tr>
+        <td>GECToR-XLNet (single) [16]</td>
+        <td>Sequence tagger</td>
+        <td class="num">~340M</td>
+        <td>Apache-2.0</td>
+        <td class="num">65.3</td>
+        <td class="num">72.4 (test)</td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td>M2Scorer (CoNLL-2014) · ERRANT (BEA-2019 test).</td>
+      </tr>
+      <tr>
+        <td>GECToR-2024 RoBERTa-L (single) [2]</td>
+        <td>Sequence tagger</td>
+        <td class="num">~355M</td>
+        <td>MIT / Open</td>
+        <td class="num">66.0</td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td>M2Scorer (P=75.0, R=44.7) [2].</td>
+      </tr>
+      <tr>
+        <td>GECToR Ensemble (3 models) [16]</td>
+        <td>BERT+RoBERTa+XLNet</td>
+        <td class="num">~800M+</td>
+        <td>Apache-2.0</td>
+        <td class="num">66.5</td>
+        <td class="num">73.6 (test)</td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td>Upper-bound ensemble reference (BEA-2020) [16].</td>
+      </tr>
+      <tr>
+        <td>Tarnavskyi et al. Ensemble [17]</td>
+        <td>Large Tagger Ensemble</td>
+        <td class="num">Multi-L</td>
+        <td>Research</td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td class="num">76.05 (test)</td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td>Majority-vote span-level ensemble (ACL 2022) [17].</td>
+      </tr>
+      <tr>
+        <td>Pillars of GEC Ensemble (SOTA) [2]</td>
+        <td>7-Model Majority Vote</td>
+        <td class="num">Multi-B</td>
+        <td>Research</td>
+        <td class="num">72.8</td>
+        <td class="num">81.4 (test)</td>
+        <td class="num"><span class="badge-nr">N/R</span></td>
+        <td>M2Scorer (CoNLL-2014) · ERRANT (BEA-2019 test) [2].</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>9.2 CoNLL-2014 F_0.5 Comparative Chart (Model-Size Tiers &amp; Scorer Context)</h3>
+  <div class="figure">
+    <svg viewBox="0 0 880 308" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Horizontal bar chart comparing published CoNLL-2014 F0.5 baselines across model-size tiers">
+      <rect x="4" y="4" width="872" height="300" rx="5" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+      <text x="20" y="25" font-family="Segoe UI, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">Published CoNLL-2014 Test F_0.5 Baselines (0–100 Scale)</text>
+      <text x="20" y="41" font-family="Consolas, monospace" font-size="9.5" fill="#64748b">Bars colored by scorer family — do NOT mix ERRANT v3.0.2 and M2Scorer without noting delta</text>
+
+      <!-- Gridlines: x0 = 285, width = 520 (scale: 5.2 px per F0.5 point? Use 0-80 => 6.5 px/pt) -->
+      <!-- Let x0 = 285, max = 85 => 510px / 85 = 6.0 px per point -->
+      <g stroke="#e2e8f0" stroke-width="1">
+        <line x1="285" y1="54" x2="285" y2="256"/>
+        <line x1="405" y1="54" x2="405" y2="256"/>
+        <line x1="525" y1="54" x2="525" y2="256"/>
+        <line x1="645" y1="54" x2="645" y2="256"/>
+        <line x1="765" y1="54" x2="765" y2="256"/>
+      </g>
+      <g font-family="Consolas, monospace" font-size="10" fill="#64748b" text-anchor="middle">
+        <text x="285" y="270">0</text>
+        <text x="405" y="270">20</text>
+        <text x="525" y="270">40</text>
+        <text x="645" y="270">60</text>
+        <text x="765" y="270">80</text>
+      </g>
+
+      <!-- Row 1: Pillars 2024 Ensemble (72.8, M2Scorer) -->
+      <text x="275" y="72" text-anchor="end" font-family="Segoe UI, sans-serif" font-size="11" font-weight="600" fill="#0f172a">Pillars 2024 7-Model Ens. (Multi-B)</text>
+      <rect x="285" y="59" width="436.8" height="17" rx="2" fill="#1e3a8a"/>
+      <text x="729" y="72" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#1e3a8a">72.8 (M2)</text>
+
+      <!-- Row 2: GECToR Ensemble 2020 (66.5, M2Scorer) -->
+      <text x="275" y="96" text-anchor="end" font-family="Segoe UI, sans-serif" font-size="11" fill="#0f172a">GECToR 2020 3-Model Ens.</text>
+      <rect x="285" y="83" width="399.0" height="17" rx="2" fill="#2563eb"/>
+      <text x="691" y="96" font-family="Consolas, monospace" font-size="10.5" font-weight="600" fill="#1d4ed8">66.5 (M2)</text>
+
+      <!-- Row 3: GECToR-2024 RoBERTa-L (66.0, M2Scorer) -->
+      <text x="275" y="120" text-anchor="end" font-family="Segoe UI, sans-serif" font-size="11" fill="#0f172a">GECToR-2024 RoBERTa-L (~355M)</text>
+      <rect x="285" y="107" width="396.0" height="17" rx="2" fill="#2563eb"/>
+      <text x="688" y="120" font-family="Consolas, monospace" font-size="10.5" font-weight="600" fill="#1d4ed8">66.0 (M2)</text>
+
+      <!-- Row 4: GECToR-XLNet single (65.3, M2Scorer) -->
+      <text x="275" y="144" text-anchor="end" font-family="Segoe UI, sans-serif" font-size="11" fill="#0f172a">GECToR-XLNet single (~340M)</text>
+      <rect x="285" y="131" width="391.8" height="17" rx="2" fill="#3b82f6"/>
+      <text x="684" y="144" font-family="Consolas, monospace" font-size="10.5" font-weight="600" fill="#1d4ed8">65.3 (M2)</text>
+
+      <!-- Row 5: Unbabel/gec-t5_small (60.7, Paper-reported) -->
+      <text x="275" y="168" text-anchor="end" font-family="Segoe UI, sans-serif" font-size="11" fill="#0f172a">Unbabel/gec-t5_small (~60M)</text>
+      <rect x="285" y="155" width="364.2" height="17" rx="2" fill="#0f766e"/>
+      <text x="656" y="168" font-family="Consolas, monospace" font-size="10.5" font-weight="600" fill="#0f766e">60.7 (paper)</text>
+
+      <!-- Row 6: arsentev-ai/t5-alt (51.3, ERRANT v3.0.2) -->
+      <text x="275" y="192" text-anchor="end" font-family="Segoe UI, sans-serif" font-size="11" fill="#0f172a">arsentev-ai/t5-alt (783M)</text>
+      <rect x="285" y="179" width="307.8" height="17" rx="2" fill="#0d9488"/>
+      <text x="600" y="192" font-family="Consolas, monospace" font-size="10.5" font-weight="600" fill="#0f766e">51.3 (ERRANT)</text>
+
+      <!-- Row 7: vennify/t5-base (49.5, ERRANT v3.0.2) -->
+      <text x="275" y="216" text-anchor="end" font-family="Segoe UI, sans-serif" font-size="11" fill="#0f172a">vennify/t5-base (222.9M)</text>
+      <rect x="285" y="203" width="297.0" height="17" rx="2" fill="#14b8a6"/>
+      <text x="589" y="216" font-family="Consolas, monospace" font-size="10.5" font-weight="600" fill="#0f766e">49.5 (ERRANT)</text>
+
+      <!-- Row 8: grammarly/coedit-large (48.0, ERRANT v3.0.2) -->
+      <text x="275" y="240" text-anchor="end" font-family="Segoe UI, sans-serif" font-size="11" fill="#0f172a">grammarly/coedit-large (~770M)</text>
+      <rect x="285" y="227" width="288.0" height="17" rx="2" fill="#14b8a6"/>
+      <text x="580" y="240" font-family="Consolas, monospace" font-size="10.5" font-weight="600" fill="#0f766e">48.0 (ERRANT)</text>
+
+      <!-- Legend -->
+      <g transform="translate(20, 282)" font-family="Segoe UI, sans-serif" font-size="10.5" fill="#334155">
+        <rect x="0" y="2" width="12" height="10" rx="2" fill="#1e3a8a"/>
+        <text x="17" y="11">M2Scorer (Ensemble)</text>
+        <rect x="148" y="2" width="12" height="10" rx="2" fill="#2563eb"/>
+        <text x="165" y="11">M2Scorer (Single)</text>
+        <rect x="280" y="2" width="12" height="10" rx="2" fill="#0f766e"/>
+        <text x="297" y="11">ERRANT v3.0.2 / Seq2Seq</text>
+        <rect x="448" y="2" width="12" height="10" rx="2" fill="#fffbeb" stroke="#b45309" stroke-dasharray="3,2"/>
+        <text x="465" y="11" fill="#92400e">Word Gremlin ettin_68m: TBD on CoNLL-2014 (internal 0.8972 excluded)</text>
+      </g>
+    </svg>
+    <div class="fig-caption"><strong>Figure 2.</strong> Published CoNLL-2014 Test <code>F_0.5</code> reference baselines grouped by scorer family. Word Gremlin is omitted from the bar plot until evaluated on public <code>nucle14-2a</code> M2; its internal validation score (<code>0.8972</code>) is excluded to avoid non-comparable scaling.</div>
+  </div>
+
+  <h3>9.3 Symbol Glossary</h3>
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 22%;">Symbol</th>
+        <th style="width: 18%;">Unit</th>
+        <th>Definition</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td><code>TP</code>, <code>FP</code>, <code>FN</code></td><td class="mono">edits</td><td>True-positive, false-positive, and false-negative span edits summed across the corpus.</td></tr>
+      <tr><td><code>P</code>, <code>R</code>, <code>F_0.5</code></td><td class="mono">ratio [0–1]</td><td>Precision, Recall, and F-score weighting precision 2× over recall (<code>beta = 0.5</code>).</td></tr>
+      <tr><td><code>GLEU</code></td><td class="mono">ratio [0–1]</td><td>Generalized Language Evaluation Understanding metric for fluency edits [10].</td></tr>
+      <tr><td><code>FP_clean</code></td><td class="mono">ratio [0–1]</td><td>Fraction of unanimous-<code>noop</code> sentences modified by the system under test.</td></tr>
+      <tr><td><code>R_num</code></td><td class="mono">ratio [0–1]</td><td>Fraction of digit-bearing sentences whose ordered ASCII numeric tokens are preserved verbatim.</td></tr>
+      <tr><td><code>t_p50</code>, <code>t_p95</code></td><td class="mono">ms/sent</td><td>50th and 95th nearest-rank percentile single-sentence CPU inference latency.</td></tr>
+      <tr><td><code>Peak RSS</code></td><td class="mono">MiB</td><td>OS maximum resident memory (Peak Working Set on Windows 11) during evaluation.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>9.4 Normative References</h3>
+  <ol class="refs">
+    <li>Bryant, C., Felice, M., Andersen, Ø. E., &amp; Briscoe, T. (2019). <em>The BEA-2019 Shared Task on Grammatical Error Correction</em>. BEA 2019. <a href="https://aclanthology.org/W19-4406.pdf">https://aclanthology.org/W19-4406.pdf</a></li>
+    <li>Omelianchuk, K., Liubonko, A., Skurzhanskyi, O., Chernodub, A., Korniienko, O., &amp; Samokhin, I. (2024). <em>Pillars of Grammatical Error Correction: Comprehensive Inspection Of Contemporary Approaches In The Era of Large Language Models</em>. BEA 2024. <a href="https://aclanthology.org/2024.bea-1.3.pdf">https://aclanthology.org/2024.bea-1.3.pdf</a></li>
+    <li>Ng, H. T., Wu, S. M., Briscoe, T., Hadiwinoto, C., Susanto, R. H., &amp; Bryant, C. (2014). <em>The CoNLL-2014 Shared Task on Grammatical Error Correction</em>. CoNLL 2014. <a href="https://aclanthology.org/W14-1701/">https://aclanthology.org/W14-1701/</a></li>
+    <li>Napoles, C., Sakaguchi, K., &amp; Tetreault, J. (2017). <em>JFLEG: A Fluency Corpus and Benchmark for Grammatical Error Correction</em>. EACL 2017. <a href="https://aclanthology.org/E17-2037.pdf">https://aclanthology.org/E17-2037.pdf</a></li>
+    <li>Flachs, S., Lacroix, O., Yannakoudakis, H., Rei, M., &amp; Søgaard, A. (2020). <em>Grammatical Error Correction in Low Error Density Domains: A New Benchmark and Analyses</em>. EMNLP 2020. <a href="https://aclanthology.org/2020.emnlp-main.680/">https://aclanthology.org/2020.emnlp-main.680/</a></li>
+    <li>Dahlmeier, D., &amp; Ng, H. T. (2012). <em>Better Evaluation for Grammatical Error Correction</em> (M2Scorer). NAACL 2012. <a href="https://aclanthology.org/N12-1067/">https://aclanthology.org/N12-1067/</a> · <a href="https://github.com/nusnlp/m2scorer">https://github.com/nusnlp/m2scorer</a></li>
+    <li>Weller, O., Ricci, K., Marone, M., Chaffin, A., Lawrie, D., &amp; Van Durme, B. (2025). <em>Seq vs Seq: An Open Suite of Paired Encoders and Decoders</em> (<code>ettin-encoder-68m</code>, MIT). <a href="https://huggingface.co/jhu-clsp/ettin-encoder-68m">https://huggingface.co/jhu-clsp/ettin-encoder-68m</a> · <a href="https://github.com/jhu-clsp/ettin-encoder-vs-decoder">https://github.com/jhu-clsp/ettin-encoder-vs-decoder</a></li>
+    <li>Bryant, C., Felice, M., &amp; Briscoe, T. (2017). <em>Automatic Annotation and Evaluation of Error Types for Grammatical Error Correction</em> (ERRANT). ACL 2017. <a href="https://aclanthology.org/P17-1074/">https://aclanthology.org/P17-1074/</a></li>
+    <li>Bryant, C. <em>ERRANT v3.0.2 Documentation</em>. GitHub. <a href="https://github.com/chrisjbryant/errant/blob/main/README.md">https://github.com/chrisjbryant/errant/blob/main/README.md</a></li>
+    <li>Napoles, C., Sakaguchi, K., Post, M., &amp; Tetreault, J. (2015). <em>Ground Truth for Grammatical Error Correction Metrics</em> (GLEU). ACL-IJCNLP 2015. <a href="https://aclanthology.org/P15-2097/">https://aclanthology.org/P15-2097/</a></li>
+    <li>Arsentev, E. (2026). <em>arsentev-ai/t5-alternative-grammar-correction</em> (MIT model card, ERRANT v3.0.2 cross-scores, <code>edit_safety.py</code>). <a href="https://huggingface.co/arsentev-ai/t5-alternative-grammar-correction">https://huggingface.co/arsentev-ai/t5-alternative-grammar-correction</a></li>
+    <li><code>vennify/t5-base-grammar-correction</code> (CC BY-NC-SA 4.0, 222.9M, trained on JFLEG) — ONNX mirror metadata: <a href="https://huggingface.co/TonyRaju/vennify-t5-base-grammar-correction-onnx-int8">https://huggingface.co/TonyRaju/vennify-t5-base-grammar-correction-onnx-int8</a></li>
+    <li>Automattic. <em>Harper (<code>harper-core</code>)</em> — Offline Rust grammar checker (Apache-2.0). <a href="https://github.com/automattic/harper">https://github.com/automattic/harper</a></li>
+    <li>Unbabel. <em>gec-t5_small</em> (Apache-2.0, <code>arXiv:2106.03830</code>). <a href="https://huggingface.co/Unbabel/gec-t5_small">https://huggingface.co/Unbabel/gec-t5_small</a></li>
+    <li>Altslate. <em>english-grammar-corrector-base</em> (Apache-2.0 model card, JFLEG/CoNLL cross-scores). <a href="https://huggingface.co/altslate/english-grammar-corrector-base">https://huggingface.co/altslate/english-grammar-corrector-base</a></li>
+    <li>Omelianchuk, K., Atrasevych, V., Chernodub, A., &amp; Skurzhanskyi, O. (2020). <em>GECToR – Grammatical Error Correction: Tag, Not Rewrite</em>. BEA 2020. <a href="https://aclanthology.org/2020.bea-1.16/">https://aclanthology.org/2020.bea-1.16/</a></li>
+    <li>Tarnavskyi, M., Chernodub, A., &amp; Omelianchuk, K. (2022). <em>Ensembling and Knowledge Distilling of Large Sequence Taggers for Grammatical Error Correction</em>. ACL 2022. <a href="https://aclanthology.org/2022.acl-long.266.pdf">https://aclanthology.org/2022.acl-long.266.pdf</a></li>
+  </ol>
+</section>
+
+<footer class="doc-footer">
+  <span>SPEC-WG-BENCH-001 · REV 0.1.0 · DRAFT</span>
+  <span>SPEC-META-001 v1.1.0 · AUDIENCE: DESIGNERS</span>
+  <span>2026-12-28</span>
+</footer>
+
+</div>
+</body>
+</html>

@@ -128,9 +128,6 @@ pub struct ProofreadReport {
     /// Number of paragraph blocks skipped as code/non-prose during Stage 1.
     #[serde(default)]
     pub skipped_block_count: usize,
-    /// `true` when Stage 3c confusable probing hit `MAX_CONFUSABLE_PROBES` and truncated lower-priority candidates.
-    #[serde(default)]
-    pub confusable_probes_truncated: bool,
 }
 
 /// Runtime state for the active Proofread Review session (managed in `AppState` in Phase 3).
@@ -235,6 +232,5 @@ pub fn run_pass1<S: std::hash::BuildHasher>(
         elapsed_ms: t0.elapsed().as_millis() as u64,
         prose_word_count,
         skipped_block_count,
-        confusable_probes_truncated: false,
     })
 }

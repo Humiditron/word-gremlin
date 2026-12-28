@@ -228,7 +228,6 @@ fn eval_single_line(
         elapsed_ms: 0,
         prose_word_count: line.split_whitespace().count(),
         skipped_block_count: 0,
-        confusable_probes_truncated: false,
     };
 
     let t0 = Instant::now();

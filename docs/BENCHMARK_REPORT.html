@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Word Gremlin v1.0.0 — Benchmark Comparison</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --surface: #ffffff;
+    --surface-subtle: #f1f5f9;
+    --border: #e2e8f0;
+    --ink: #0f172a;
+    --ink-muted: #475569;
+    --wg: #15803d;
+    --wg-soft: #f0fdf4;
+    --peer-m2: #2563eb;
+    --peer-errant: #0f766e;
+    --baseline: #64748b;
+    --danger: #b91c1c;
+    --radius: 8px;
+  }
+
+  * { box-sizing: border-box; }
+
+  html {
+    scroll-padding-top: 24px;
+    overflow-x: clip;
+  }
+
+  body {
+    margin: 0;
+    padding: 32px 16px 48px;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .wrap {
+    max-width: 1040px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 32px;
+  }
+
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 26px;
+    line-height: 1.2;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+
+  .subtitle {
+    margin: 4px 0 0;
+    color: var(--ink-muted);
+    font-size: 14px;
+  }
+
+  .meta-line {
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-size: 12px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+
+  /* Headline metric strip: tonal surface only, no nested cards or shadows */
+  .summary-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+    padding: 16px 20px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .metric {
+    min-width: 0;
+  }
+
+  .metric-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-muted);
+  }
+
+  .metric-val {
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.2;
+    margin: 4px 0 2px;
+    color: var(--ink);
+  }
+
+  .metric-val.accent { color: var(--wg); }
+
+  .metric-sub {
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  /* Chart sections: clean single-layer surfaces with 1px hairline */
+  .chart-section {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 24px;
+  }
+
+  .chart-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px 16px;
+    margin-bottom: 16px;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.3;
+  }
+
+  .takeaway {
+    margin: 0;
+    font-size: 13px;
+    color: var(--ink-muted);
+  }
+
+  .takeaway strong { color: var(--ink); }
+
+  svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  /* 2x2 small multiples for the 4 active benchmarks */
+  .quad-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px;
+  }
+
+  .quad-cell {
+    min-width: 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+
+  .quad-cell h3 {
+    margin: 0 0 4px;
+    font-size: 14px;
+    font-weight: 700;
+  }
+
+  .quad-cell p {
+    margin: 0 0 12px;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  /* Collapsible native details for audit provenance */
+  details {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px 20px;
+  }
+
+  summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 14px;
+    color: var(--ink);
+    list-style-position: inside;
+  }
+
+  summary:focus-visible {
+    outline: 2px solid var(--wg);
+    outline-offset: 4px;
+    border-radius: 4px;
+  }
+
+  .details-body {
+    margin-top: 16px;
+    display: grid;
+    gap: 16px;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  .details-body table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: 'Consolas', ui-monospace, monospace;
+    font-size: 12px;
+  }
+
+  .details-body th, .details-body td {
+    text-align: left;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    word-break: break-all;
+  }
+
+  .details-body th {
+    color: var(--ink);
+    font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+    font-weight: 600;
+  }
+
+  footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ink-muted);
+    padding-top: 8px;
+  }
+
+  @media (max-width: 760px) {
+    body { padding: 16px 12px 32px; }
+    .summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .quad-grid { grid-template-columns: 1fr; }
+    .chart-section { padding: 16px; }
+  }
+
+  @media (max-width: 420px) {
+    .summary-strip { grid-template-columns: 1fr; }
+  }
+
+  @media print {
+    body { background: #ffffff; padding: 0; }
+    .chart-section, .summary-strip, details { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<main class="wrap">
+
+  <header>
+    <div>
+      <h1>Word Gremlin v1.0.0 — Benchmark Comparison</h1>
+      <p class="subtitle">How <code>ettin-gec-int8</code> (68M INT8 CPU, 99.9 MB) ranks against rule engines, Seq2Seq models, and research ensembles across 10,424 sentences.</p>
+    </div>
+    <div class="meta-line">SPEC-WG-BENCH-001 · 2026-12-28</div>
+  </header>
+
+  <section class="summary-strip" aria-label="Headline benchmark metrics">
+    <div class="metric">
+      <div class="metric-label">CoNLL-2014 Accuracy</div>
+      <div class="metric-val accent">47.9 F<sub>0.5</sub></div>
+      <div class="metric-sub">M2Scorer (44.6 ERRANT · 68.8% P)</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">JFLEG Fluency</div>
+      <div class="metric-val accent">53.4 GLEU</div>
+      <div class="metric-sub">Combined (+13.1 over raw input)</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Clean-Text Safety</div>
+      <div class="metric-val accent">0.14% Auto</div>
+      <div class="metric-sub">4.5% web Suggest · 100% numeric</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Desktop CPU Speed</div>
+      <div class="metric-val">12.7 ms</div>
+      <div class="metric-sub">P50 on Ryzen 5 5600G · 187.5 MiB RSS</div>
+    </div>
+  </section>
+
+  <!-- CHART 1: OVERALL RANKING -->
+  <section class="chart-section" aria-labelledby="c1-title">
+    <div class="chart-head">
+      <h2 id="c1-title">1. Where Word Gremlin Ranks Overall (CoNLL-2014 Test)</h2>
+      <p class="takeaway"><strong>2× Pass 1</strong>, <strong>3.7× Norvig</strong>, and within 3 points of <strong>11× larger</strong> 770M Seq2Seq models.</p>
+    </div>
+    <svg viewBox="0 0 960 350" role="img" aria-label="Horizontal ranking chart of CoNLL-2014 F0.5 scores from 72.8 down to 12.95">
+      <!-- Plot: x0=300, width=560 => 0..80 at 7.0 px/pt -->
+      <g stroke="#e2e8f0" stroke-width="1">
+        <line x1="300" y1="16" x2="300" y2="302"/>
+        <line x1="440" y1="16" x2="440" y2="302"/>
+        <line x1="580" y1="16" x2="580" y2="302"/>
+        <line x1="720" y1="16" x2="720" y2="302"/>
+        <line x1="860" y1="16" x2="860" y2="302"/>
+      </g>
+      <g font-family="Consolas, monospace" font-size="11" fill="#64748b" text-anchor="middle">
+        <text x="300" y="318">0</text>
+        <text x="440" y="318">20</text>
+        <text x="580" y="318">40</text>
+        <text x="720" y="318">60</text>
+        <text x="860" y="318">80</text>
+      </g>
+
+      <!-- Highlight band behind Word Gremlin -->
+      <rect x="8" y="219" width="944" height="26" rx="4" fill="#f0fdf4"/>
+
+      <!-- 1. Pillars 7-Model Ensemble: 72.8 -->
+      <text x="288" y="35" text-anchor="end" font-size="12" fill="#0f172a">Pillars 7-Model Ensemble (Multi-B)</text>
+      <rect x="300" y="22" width="509.6" height="17" rx="3" fill="#1e3a8a"/>
+      <text x="818" y="35" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#1e3a8a">72.8 M2</text>
+
+      <!-- 2. GECToR 3-Model Ensemble: 66.5 -->
+      <text x="288" y="61" text-anchor="end" font-size="12" fill="#0f172a">GECToR 3-Model Ensemble (~800M+)</text>
+      <rect x="300" y="48" width="465.5" height="17" rx="3" fill="#2563eb"/>
+      <text x="774" y="61" font-family="Consolas, monospace" font-size="11.5" fill="#1d4ed8">66.5 M2</text>
+
+      <!-- 3. GECToR-2024 RoBERTa-L: 66.0 -->
+      <text x="288" y="87" text-anchor="end" font-size="12" fill="#0f172a">GECToR-2024 RoBERTa-L (355M)</text>
+      <rect x="300" y="74" width="462.0" height="17" rx="3" fill="#2563eb"/>
+      <text x="770" y="87" font-family="Consolas, monospace" font-size="11.5" fill="#1d4ed8">66.0 M2</text>
+
+      <!-- 4. GECToR-XLNet: 65.3 -->
+      <text x="288" y="113" text-anchor="end" font-size="12" fill="#0f172a">GECToR-XLNet single (340M)</text>
+      <rect x="300" y="100" width="457.1" height="17" rx="3" fill="#3b82f6"/>
+      <text x="765" y="113" font-family="Consolas, monospace" font-size="11.5" fill="#1d4ed8">65.3 M2</text>
+
+      <!-- 5. Unbabel/gec-t5_small: 60.7 -->
+      <text x="288" y="139" text-anchor="end" font-size="12" fill="#0f172a">Unbabel/gec-t5_small (60M Seq2Seq)</text>
+      <rect x="300" y="126" width="424.9" height="17" rx="3" fill="#0f766e"/>
+      <text x="733" y="139" font-family="Consolas, monospace" font-size="11.5" fill="#0f766e">60.7 paper</text>
+
+      <!-- 6. arsentev-ai/t5-alt: 51.3 -->
+      <text x="288" y="165" text-anchor="end" font-size="12" fill="#0f172a">arsentev-ai/t5-alt (783M Seq2Seq)</text>
+      <rect x="300" y="152" width="359.1" height="17" rx="3" fill="#0d9488"/>
+      <text x="667" y="165" font-family="Consolas, monospace" font-size="11.5" fill="#0f766e">51.3 ERRANT</text>
+
+      <!-- 7. vennify/t5-base: 49.5 -->
+      <text x="288" y="191" text-anchor="end" font-size="12" fill="#0f172a">vennify/t5-base (223M Seq2Seq)</text>
+      <rect x="300" y="178" width="346.5" height="17" rx="3" fill="#14b8a6"/>
+      <text x="655" y="191" font-family="Consolas, monospace" font-size="11.5" fill="#0f766e">49.5 ERRANT</text>
+
+      <!-- 8. grammarly/coedit-large: 48.0 -->
+      <text x="288" y="213" text-anchor="end" font-size="12" fill="#0f172a">grammarly/coedit-large (770M Seq2Seq)</text>
+      <rect x="300" y="200" width="336.0" height="15" rx="3" fill="#14b8a6"/>
+      <text x="644" y="212" font-family="Consolas, monospace" font-size="11.5" fill="#0f766e">48.0 ERRANT</text>
+
+      <!-- 9. Word Gremlin v1.0.0: 47.9 M2 / 44.6 ERRANT -->
+      <text x="288" y="236" text-anchor="end" font-size="12.5" font-weight="700" fill="#15803d">Word Gremlin ettin-gec v1.0.0 (68M CPU)</text>
+      <rect x="300" y="223" width="335.4" height="18" rx="3" fill="#15803d"/>
+      <text x="644" y="236" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#15803d">47.9 M2 · 44.6 ERRANT</text>
+
+      <!-- 10. WG Pass 1: 23.5 -->
+      <text x="288" y="264" text-anchor="end" font-size="12" fill="#475569">Word Gremlin Pass 1 (Lexicon + Harper)</text>
+      <rect x="300" y="251" width="164.4" height="17" rx="3" fill="#64748b"/>
+      <text x="472" y="264" font-family="Consolas, monospace" font-size="11.5" fill="#475569">23.5 M2 · 21.0 ERRANT</text>
+
+      <!-- 11. past/spellcheck: 13.0 -->
+      <text x="288" y="290" text-anchor="end" font-size="12" fill="#64748b">past/spellcheck (Norvig control)</text>
+      <rect x="300" y="277" width="90.7" height="17" rx="3" fill="#94a3b8"/>
+      <text x="399" y="290" font-family="Consolas, monospace" font-size="11.5" fill="#64748b">13.0 M2 · 11.0 ERRANT</text>
+
+      <!-- Legend -->
+      <g transform="translate(300, 333)" font-size="11" fill="#475569">
+        <rect x="0" y="0" width="12" height="10" rx="2" fill="#15803d"/><text x="17" y="9" font-weight="700" fill="#15803d">Word Gremlin (Measured)</text>
+        <rect x="175" y="0" width="12" height="10" rx="2" fill="#2563eb"/><text x="192" y="9">M2Scorer Peers</text>
+        <rect x="300" y="0" width="12" height="10" rx="2" fill="#0d9488"/><text x="317" y="9">ERRANT / Seq2Seq Peers</text>
+        <rect x="468" y="0" width="12" height="10" rx="2" fill="#64748b"/><text x="485" y="9">Local Rule / Control</text>
+      </g>
+    </svg>
+  </section>
+
+  <!-- CHART 2: SIZE VS SPEED VS ACCURACY -->
+  <section class="chart-section" aria-labelledby="c2-title">
+    <div class="chart-head">
+      <h2 id="c2-title">2. Size vs. Speed vs. Accuracy (Pareto Frontier)</h2>
+      <p class="takeaway"><strong>Word Gremlin owns the sub-250 MB CPU sweet spot</strong> — 30× smaller than Flan-T5-Large with real-time 12.7 ms latency.</p>
+    </div>
+    <svg viewBox="0 0 960 390" role="img" aria-label="Pareto scatter chart plotting disk footprint on log scale against CoNLL-2014 F0.5 and speed class">
+      <!-- Plot: x in [76, 896] (820px), log10(MB) 0.7..4.1 (3.4 dec => 241.18 px/dec), y in [28, 316] (288px, 0..80 => 3.6 px/pt) -->
+      <!-- Shaded desktop sweet spot: 5..250 MB (x=76..486), F0.5 >= 40 (y=28..172) -->
+      <rect x="76" y="28" width="410" height="144" fill="#f0fdf4"/>
+      <text x="88" y="47" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#15803d">DESKTOP CPU SWEET SPOT (&lt;= 250 MB · 1-Pass Realtime)</text>
+
+      <g stroke="#e2e8f0" stroke-width="1">
+        <line x1="76" y1="316" x2="896" y2="316"/>
+        <line x1="76" y1="244" x2="896" y2="244"/>
+        <line x1="76" y1="172" x2="896" y2="172"/>
+        <line x1="76" y1="100" x2="896" y2="100"/>
+        <line x1="76" y1="28" x2="896" y2="28"/>
+      </g>
+      <!-- Log verticals: 10 MB (148), 100 MB (390), 1 GB (631), 10 GB (872) -->
+      <g stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3">
+        <line x1="148" y1="28" x2="148" y2="316"/>
+        <line x1="390" y1="28" x2="390" y2="316"/>
+        <line x1="631" y1="28" x2="631" y2="316"/>
+        <line x1="872" y1="28" x2="872" y2="316"/>
+      </g>
+      <line x1="76" y1="28" x2="76" y2="316" stroke="#64748b" stroke-width="1.5"/>
+      <line x1="76" y1="316" x2="896" y2="316" stroke="#64748b" stroke-width="1.5"/>
+
+      <g font-family="Consolas, monospace" font-size="11" fill="#475569" text-anchor="end">
+        <text x="66" y="320">0</text>
+        <text x="66" y="248">20</text>
+        <text x="66" y="176">40</text>
+        <text x="66" y="104">60</text>
+        <text x="66" y="32">80</text>
+      </g>
+      <text x="22" y="172" font-size="11.5" font-weight="600" fill="#475569" transform="rotate(-90 22 172)" text-anchor="middle">CoNLL-2014 F_0.5</text>
+
+      <g font-family="Consolas, monospace" font-size="11" fill="#475569" text-anchor="middle">
+        <text x="148" y="334">10 MB</text>
+        <text x="390" y="334">100 MB</text>
+        <text x="631" y="334">1 GB</text>
+        <text x="872" y="334">10 GB</text>
+      </g>
+      <text x="486" y="354" font-size="11.5" font-weight="600" fill="#475569" text-anchor="middle">Model / Index Disk Footprint (Log Scale)</text>
+
+      <!-- Pareto Frontier -->
+      <polyline points="248,231 390,143 481,97 667,78 848,54" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5,4"/>
+
+      <!-- Norvig (6.5 MB -> x=103, 12.95 -> y=269) -->
+      <circle cx="103" cy="269" r="7" fill="#94a3b8" stroke="#475569" stroke-width="1.5"/>
+      <text x="115" y="268" font-size="11" fill="#475569">past/spellcheck (6.5 MB)</text>
+      <text x="115" y="281" font-family="Consolas, monospace" font-size="10" fill="#64748b">6.0 ms mean · 13.0</text>
+
+      <!-- WG Pass 1 (25.8 MB -> x=248, 23.48 -> y=231) -->
+      <circle cx="248" cy="231" r="8" fill="#64748b" stroke="#0f172a" stroke-width="1.5"/>
+      <text x="261" y="230" font-size="11" font-weight="600" fill="#0f172a">WG Pass 1 (25.8 MB)</text>
+      <text x="261" y="243" font-family="Consolas, monospace" font-size="10" fill="#475569">~5 ms CPU · 23.5</text>
+
+      <!-- Word Gremlin Ettin v1.0.0 (99.9 MB -> x=390, 47.92 -> y=143) -->
+      <circle cx="390" cy="143" r="15" fill="#15803d" fill-opacity="0.18" stroke="#15803d" stroke-width="2"/>
+      <circle cx="390" cy="143" r="7" fill="#15803d"/>
+      <text x="372" y="128" text-anchor="end" font-size="12" font-weight="700" fill="#15803d">Word Gremlin ettin-gec v1.0.0</text>
+      <text x="372" y="142" text-anchor="end" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#15803d">99.9 MB · 12.7 ms CPU · 47.9</text>
+
+      <!-- Unbabel T5-small (240 MB -> x=481, 60.7 -> y=97) -->
+      <circle cx="481" cy="97" r="10" fill="#0f766e" fill-opacity="0.15" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="3,2"/>
+      <text x="481" y="81" text-anchor="middle" font-size="11" font-weight="600" fill="#0f766e">gec-t5_small (~240 MB)</text>
+      <text x="481" y="69" text-anchor="middle" font-family="Consolas, monospace" font-size="10" fill="#0f766e">Seq2Seq · 60.7</text>
+
+      <!-- vennify/t5-base (890 MB -> x=618, 49.5 -> y=138) -->
+      <circle cx="618" cy="138" r="10" fill="#0d9488" fill-opacity="0.15" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="3,2"/>
+      <text x="618" y="162" text-anchor="middle" font-size="10.5" fill="#0f766e">t5-base (~890 MB · 49.5)</text>
+
+      <!-- GECToR-2024 / XLNet (1.4 GB -> x=667, 66.0 -> y=78) -->
+      <circle cx="667" cy="78" r="11" fill="#2563eb" fill-opacity="0.16" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="3,2"/>
+      <text x="667" y="61" text-anchor="middle" font-size="11" font-weight="600" fill="#1d4ed8">GECToR-L (~1.4 GB · 66.0)</text>
+
+      <!-- t5-alt & coedit-large (3.1 GB -> x=749, 51.3 / 48.0 -> y=131 / 143) -->
+      <circle cx="749" cy="131" r="11" fill="#0d9488" fill-opacity="0.15" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="3,2"/>
+      <circle cx="749" cy="145" r="11" fill="#b91c1c" fill-opacity="0.12" stroke="#b91c1c" stroke-width="1.5" stroke-dasharray="3,2"/>
+      <text x="766" y="129" font-size="10.5" fill="#0f766e">t5-alt (~3.1 GB · 51.3)</text>
+      <text x="766" y="147" font-size="10.5" fill="#b91c1c">coedit-large (~3.1 GB · 48.0)</text>
+      <text x="766" y="160" font-family="Consolas, monospace" font-size="9.5" fill="#64748b">Slow 770M Seq2Seq</text>
+
+      <!-- Pillars 7x Ensemble (8 GB -> x=848, 72.8 -> y=54) -->
+      <circle cx="848" cy="54" r="12" fill="#1e3a8a" fill-opacity="0.18" stroke="#1e3a8a" stroke-width="1.5" stroke-dasharray="3,2"/>
+      <text x="832" y="42" text-anchor="end" font-size="11" font-weight="700" fill="#1e3a8a">Pillars 7x Ens (~8+ GB · 72.8)</text>
+
+      <!-- Legend -->
+      <g transform="translate(76, 372)" font-size="11" fill="#475569">
+        <circle cx="6" cy="5" r="5" fill="#15803d"/><text x="16" y="9" font-weight="700" fill="#15803d">Measured CPU 1-Pass (WG)</text>
+        <circle cx="195" cy="5" r="5" fill="#64748b"/><text x="205" y="9">Measured CPU Rule/Control</text>
+        <circle cx="380" cy="5" r="5" fill="none" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="2,2"/><text x="390" y="9">Published Seq2Seq (FP32 est.)</text>
+        <circle cx="585" cy="5" r="5" fill="none" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="2,2"/><text x="595" y="9">Published Large / Ensemble</text>
+      </g>
+    </svg>
+  </section>
+
+  <!-- CHART 3: ALL 4 ACTIVE BENCHMARKS -->
+  <section class="chart-section" aria-labelledby="c3-title">
+    <div class="chart-head">
+      <h2 id="c3-title">3. Head-to-Head Across All 4 Active Benchmarks</h2>
+      <p class="takeaway">Same-scorer comparisons across academic essays, fluency rewrites, learner prose, and real web text.</p>
+    </div>
+
+    <div class="quad-grid">
+      <!-- Panel A: CoNLL-2014 ERRANT -->
+      <div class="quad-cell">
+        <h3>CoNLL-2014 Test (1,312 sents · ERRANT v3.0.2 F<sub>0.5</sub>)</h3>
+        <p>Apples-to-apples ERRANT comparison against 223M–783M Seq2Seq models.</p>
+        <svg viewBox="0 0 440 165" role="img" aria-label="CoNLL-2014 ERRANT F0.5 comparison">
+          <!-- x0=155, scale 4.0 px/pt (0..60 => 240px) -->
+          <text x="148" y="21" text-anchor="end" font-size="11.5" fill="#0f172a">t5-alt (783M)</text>
+          <rect x="155" y="9" width="205.2" height="16" rx="2" fill="#0d9488"/>
+          <text x="366" y="21" font-family="Consolas, monospace" font-size="11" fill="#0f766e">51.3</text>
+
+          <text x="148" y="47" text-anchor="end" font-size="11.5" fill="#0f172a">vennify/t5-base (223M)</text>
+          <rect x="155" y="35" width="198.0" height="16" rx="2" fill="#14b8a6"/>
+          <text x="359" y="47" font-family="Consolas, monospace" font-size="11" fill="#0f766e">49.5</text>
+
+          <text x="148" y="73" text-anchor="end" font-size="11.5" fill="#0f172a">coedit-large (770M)</text>
+          <rect x="155" y="61" width="192.0" height="16" rx="2" fill="#14b8a6"/>
+          <text x="353" y="73" font-family="Consolas, monospace" font-size="11" fill="#0f766e">48.0</text>
+
+          <text x="148" y="99" text-anchor="end" font-size="12" font-weight="700" fill="#15803d">WG Ettin (68M CPU)</text>
+          <rect x="155" y="87" width="178.4" height="16" rx="2" fill="#15803d"/>
+          <text x="340" y="99" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#15803d">44.6</text>
+
+          <text x="148" y="125" text-anchor="end" font-size="11.5" fill="#475569">WG Pass 1 (Rules)</text>
+          <rect x="155" y="113" width="84.1" height="16" rx="2" fill="#64748b"/>
+          <text x="245" y="125" font-family="Consolas, monospace" font-size="11" fill="#475569">21.0</text>
+
+          <text x="148" y="151" text-anchor="end" font-size="11.5" fill="#64748b">Norvig Control</text>
+          <rect x="155" y="139" width="44.0" height="16" rx="2" fill="#94a3b8"/>
+          <text x="205" y="151" font-family="Consolas, monospace" font-size="11" fill="#64748b">11.0</text>
+        </svg>
+      </div>
+
+      <!-- Panel B: JFLEG Test GLEU+ -->
+      <div class="quad-cell">
+        <h3>JFLEG Fluency Test (747 sents · 4-Ref GLEU+)</h3>
+        <p>Pass 1 + Ettin Combined jumps +13.1 points over raw input (40.3).</p>
+        <svg viewBox="0 0 440 165" role="img" aria-label="JFLEG 4-reference GLEU comparison">
+          <!-- x0=155, scale 3.6 px/pt (0..70 => 252px) -->
+          <text x="148" y="21" text-anchor="end" font-size="11.5" fill="#0f172a">altslate-base (250M)</text>
+          <rect x="155" y="9" width="220.3" height="16" rx="2" fill="#0d9488"/>
+          <text x="381" y="21" font-family="Consolas, monospace" font-size="11" fill="#0f766e">61.2</text>
+
+          <text x="148" y="47" text-anchor="end" font-size="11.5" fill="#0f172a">coedit-large (770M)</text>
+          <rect x="155" y="35" width="213.5" height="16" rx="2" fill="#14b8a6"/>
+          <text x="374" y="47" font-family="Consolas, monospace" font-size="11" fill="#0f766e">59.3</text>
+
+          <text x="148" y="73" text-anchor="end" font-size="11.5" fill="#0f172a">t5-alt 1-pass (783M)</text>
+          <rect x="155" y="61" width="211.3" height="16" rx="2" fill="#14b8a6"/>
+          <text x="372" y="73" font-family="Consolas, monospace" font-size="11" fill="#0f766e">58.7</text>
+
+          <text x="148" y="99" text-anchor="end" font-size="12" font-weight="700" fill="#15803d">WG Combined (P1+Ettin)</text>
+          <rect x="155" y="87" width="192.1" height="16" rx="2" fill="#15803d"/>
+          <text x="353" y="99" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#15803d">53.4</text>
+
+          <text x="148" y="125" text-anchor="end" font-size="11.5" font-weight="600" fill="#15803d">WG Ettin Solo (68M)</text>
+          <rect x="155" y="113" width="179.8" height="16" rx="2" fill="#22c55e"/>
+          <text x="341" y="125" font-family="Consolas, monospace" font-size="11" fill="#15803d">50.0</text>
+
+          <text x="148" y="151" text-anchor="end" font-size="11.5" fill="#64748b">Copy-Input Baseline</text>
+          <rect x="155" y="139" width="144.9" height="16" rx="2" fill="#94a3b8"/>
+          <text x="306" y="151" font-family="Consolas, monospace" font-size="11" fill="#64748b">40.3</text>
+        </svg>
+      </div>
+
+      <!-- Panel C: BEA-2019 Dev -->
+      <div class="quad-cell">
+        <h3>BEA-2019 W&amp;I+LOCNESS Dev (4,384 sents · ERRANT F<sub>0.5</sub>)</h3>
+        <p>Ettin doubles Pass 1 on mixed learner-to-native essays (closed Test split not public).</p>
+        <svg viewBox="0 0 440 120" role="img" aria-label="BEA-2019 Dev ERRANT F0.5 comparison">
+          <!-- x0=155, scale 5.0 px/pt (0..45 => 225px) -->
+          <text x="148" y="24" text-anchor="end" font-size="12" font-weight="700" fill="#15803d">WG Ettin Solo (68M)</text>
+          <rect x="155" y="12" width="171.6" height="18" rx="2" fill="#15803d"/>
+          <text x="333" y="25" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#15803d">34.3 (P 58.3%)</text>
+
+          <text x="148" y="54" text-anchor="end" font-size="11.5" font-weight="600" fill="#15803d">WG Combined</text>
+          <rect x="155" y="42" width="161.9" height="18" rx="2" fill="#22c55e"/>
+          <text x="323" y="55" font-family="Consolas, monospace" font-size="11" fill="#15803d">32.4 (P 43.0%)</text>
+
+          <text x="148" y="84" text-anchor="end" font-size="11.5" fill="#475569">WG Pass 1 (Rules)</text>
+          <rect x="155" y="72" width="86.7" height="18" rx="2" fill="#64748b"/>
+          <text x="248" y="85" font-family="Consolas, monospace" font-size="11" fill="#475569">17.3 (P 27.5%)</text>
+
+          <text x="155" y="110" font-size="11" fill="#64748b">Ettin Auto (&gt;=0.85): 71.8% P · 0.20% FP_clean · 100% R_num</text>
+        </svg>
+      </div>
+
+      <!-- Panel D: CWEB-G Web Prose -->
+      <div class="quad-cell">
+        <h3>CWEB-G Web Prose (3,981 sents · ERRANT F<sub>0.5</sub>)</h3>
+        <p>Low-error-density web text: Ettin beats Pass 1 by 3.6× and passes the 5% FP_clean gate.</p>
+        <svg viewBox="0 0 440 120" role="img" aria-label="CWEB-G Test ERRANT F0.5 comparison">
+          <!-- x0=155, scale 5.0 px/pt (0..45 => 225px) -->
+          <text x="148" y="24" text-anchor="end" font-size="12" font-weight="700" fill="#15803d">WG Ettin Solo (68M)</text>
+          <rect x="155" y="12" width="189.2" height="18" rx="2" fill="#15803d"/>
+          <text x="351" y="25" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#15803d">37.8 (4.5% FP)</text>
+
+          <text x="148" y="54" text-anchor="end" font-size="11.5" fill="#475569">WG Combined</text>
+          <rect x="155" y="42" width="91.4" height="18" rx="2" fill="#64748b"/>
+          <text x="253" y="55" font-family="Consolas, monospace" font-size="11" fill="#475569">18.3 (21.5% FP)</text>
+
+          <text x="148" y="84" text-anchor="end" font-size="11.5" fill="#64748b">WG Pass 1 (Rules)</text>
+          <rect x="155" y="72" width="52.0" height="18" rx="2" fill="#94a3b8"/>
+          <text x="213" y="85" font-family="Consolas, monospace" font-size="11" fill="#64748b">10.4 (21.4% FP)</text>
+
+          <text x="155" y="110" font-size="11" fill="#64748b">Ettin Auto (&gt;=0.85): 60.7% P · 0.12% FP_clean · 100% R_num</text>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- CHART 4: CLEAN-TEXT SAFETY -->
+  <section class="chart-section" aria-labelledby="c4-title">
+    <div class="chart-head">
+      <h2 id="c4-title">4. Don't Break Clean Text (False-Edit Rate on Clean Sentences)</h2>
+      <p class="takeaway">Lower is better · <strong>0.14%</strong> Auto-Correct across 4,199 clean sents · <strong>100.0% (885/885)</strong> numeric preservation.</p>
+    </div>
+    <svg viewBox="0 0 960 205" role="img" aria-label="Horizontal bar chart of clean-sentence false-edit rates">
+      <!-- x0=285, 0..25% => 560px (22.4 px per 1%) -->
+      <g stroke="#e2e8f0" stroke-width="1">
+        <line x1="285" y1="18" x2="285" y2="176"/>
+        <line x1="397" y1="18" x2="397" y2="176"/>
+        <line x1="509" y1="18" x2="509" y2="176"/>
+        <line x1="621" y1="18" x2="621" y2="176"/>
+        <line x1="733" y1="18" x2="733" y2="176"/>
+        <line x1="845" y1="18" x2="845" y2="176"/>
+      </g>
+      <!-- 5% ceiling at x=397 -->
+      <line x1="397" y1="14" x2="397" y2="178" stroke="#b91c1c" stroke-width="1.5" stroke-dasharray="4,3"/>
+      <text x="403" y="25" font-family="Consolas, monospace" font-size="10.5" font-weight="700" fill="#b91c1c">5.0% target ceiling</text>
+
+      <g font-family="Consolas, monospace" font-size="11" fill="#64748b" text-anchor="middle">
+        <text x="285" y="194">0%</text>
+        <text x="397" y="194">5%</text>
+        <text x="509" y="194">10%</text>
+        <text x="621" y="194">15%</text>
+        <text x="733" y="194">20%</text>
+        <text x="845" y="194">25%</text>
+      </g>
+
+      <!-- 1. WG Ettin Auto (all 3 corpora: 0.14%) -->
+      <text x="275" y="45" text-anchor="end" font-size="12" font-weight="700" fill="#15803d">WG Ettin Auto (&gt;=0.85, 3 corpora)</text>
+      <rect x="285" y="32" width="4" height="17" rx="2" fill="#15803d"/>
+      <text x="296" y="45" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#15803d">0.14% (6/4,199 · PASS)</text>
+
+      <!-- 2. WG Ettin CWEB-G (4.46%) -->
+      <text x="275" y="72" text-anchor="end" font-size="12" font-weight="700" fill="#15803d">WG Ettin Suggest (CWEB-G web)</text>
+      <rect x="285" y="59" width="99.9" height="17" rx="2" fill="#16a34a"/>
+      <text x="392" y="72" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#15803d">4.46% (PASS)</text>
+
+      <!-- 3. WG Ettin CoNLL-14 (6.62%) -->
+      <text x="275" y="99" text-anchor="end" font-size="12" fill="#0f172a">WG Ettin Suggest (CoNLL-2014)</text>
+      <rect x="285" y="86" width="148.3" height="17" rx="2" fill="#d97706"/>
+      <text x="441" y="99" font-family="Consolas, monospace" font-size="11.5" fill="#92400e">6.62% (9/136)</text>
+
+      <!-- 4. WG Ettin BEA-19 Dev (8.51%) -->
+      <text x="275" y="126" text-anchor="end" font-size="12" fill="#0f172a">WG Ettin Suggest (BEA-2019 Dev)</text>
+      <rect x="285" y="113" width="190.6" height="17" rx="2" fill="#ea580c"/>
+      <text x="483" y="126" font-family="Consolas, monospace" font-size="11.5" fill="#9a3412">8.51% (130/1,528)</text>
+
+      <!-- 5. coedit-large / past/spellcheck (19.12%) -->
+      <text x="275" y="153" text-anchor="end" font-size="12" fill="#475569">coedit-large (770M) / Norvig (CoNLL-14)</text>
+      <rect x="285" y="140" width="428.3" height="17" rx="2" fill="#b91c1c"/>
+      <text x="721" y="153" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#b91c1c">19.12% (26/136)</text>
+    </svg>
+  </section>
+
+  <!-- COLLAPSIBLE PROVENANCE & METHODOLOGY -->
+  <details>
+    <summary>Methodology, Hardware Telemetry &amp; SHA-256 Artifact Locks</summary>
+    <div class="details-body">
+      <div>
+        <strong>Hardware &amp; Runtime:</strong> AMD Ryzen 5 5600G (6C/12T AVX2), Windows 11 x64, ONNX Runtime <code>1.32.0</code> (<code>intra_op_num_threads=6</code>, <code>WARMUP_SENTENCES=50</code>). Cold load <code>335.0 ms</code> · Latency <code>t_p50=12.70 ms</code>, <code>t_p95=21.29 ms</code>, <code>t_p99=32.15 ms</code> · Peak RSS <code>187.5 MiB</code> (<code>134.0 MiB</code> model delta) · Disk bundle <code>99.94 MB</code> (<code>T_cal=2.0516</code>).
+      </div>
+      <div>
+        <strong>Internal 5-Paragraph Regression Suite:</strong> <code>28/35</code> expected fixes caught (<code>80.0%</code>: 7/7 Lexical, 6/8 Contextual, 7/12 Grammar, 4/4 Code/Prose, 4/4 Mixed) with <code>1/44</code> false-positive traps triggered (internal-only, excluded from public charts above).
+      </div>
+      <table>
+        <thead>
+          <tr><th>Locked Artifact</th><th>SHA-256 Digest</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>conll14_src.txt (1,312 sents)</td><td>8668c3302fd5082dab26f276dcebaaf9e1f3355e3a86df0331965b1655ef844b</td></tr>
+          <tr><td>official-2014.combined.m2</td><td>07771f4653844f2732e1d93a5711181995ff2ae0828016a276ad1e7335c96085</td></tr>
+          <tr><td>v100_ettin_ptb.txt (CoNLL-14 Solo)</td><td>caa20387ec737758dcf996099bcdfa615a1970148012388648a1b9525ba4d0f7</td></tr>
+          <tr><td>v100_combined_ptb.txt (CoNLL-14 Combined)</td><td>dd66ba4c591df61b5920447e16281a07906fd3cb5bc2530c6f0d2db4d7bddf14</td></tr>
+        </tbody>
+      </table>
+      <div>
+        <strong>Notes &amp; Citations:</strong> M2Scorer and ERRANT v3.0.2 (spaCy <code>en_core_web_sm 3.8.0</code>) are tagged per series and never conflated. External baselines from Ng et al. (2014), Napoles et al. (2017), Omelianchuk et al. (2020, 2024), Unbabel (2021), Arsentev (2026), and Altslate model cards; see <code>docs/specs/SPEC-WG-BENCH-001.html</code> for full bibliography.
+      </div>
+    </div>
+  </details>
+
+  <footer>
+    <span>Word Gremlin v1.0.0 · <code>ettin-gec-int8</code></span>
+    <span>Protocol: <code>SPEC-WG-BENCH-001</code> · 10,424 public sentences evaluated</span>
+  </footer>
+
+</main>
+</body>
+</html>

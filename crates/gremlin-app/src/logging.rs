@@ -103,29 +103,6 @@ impl Write for SizeCappedLogWriter {
     }
 }
 
-/// Removes any legacy unbounded daily `word-gremlin.log.YYYY-MM-DD` files beyond the 2 most recent.
-fn prune_legacy_daily_logs(logs_dir: &Path) {
-    let Ok(entries) = fs::read_dir(logs_dir) else {
-        return;
-    };
-    let mut dated: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("word-gremlin.log.") && n != "word-gremlin.log.1")
-        })
-        .collect();
-    dated.sort();
-    while dated.len() > 2 {
-        if let Some(oldest) = dated.first() {
-            let _ = fs::remove_file(oldest);
-        }
-        dated.remove(0);
-    }
-}
-
 /// Initializes `tracing` with a size-capped (`5 MiB`) rotating file appender under `.word-gremlin/logs/`
 /// and a stderr layer, respecting `RUST_LOG` (defaulting to `word_gremlin=info,warn`).
 ///
@@ -136,29 +113,27 @@ pub fn init_tracing() -> Option<WorkerGuard> {
         .unwrap_or_else(|_| EnvFilter::new("word_gremlin=info,warn"));
     let logs_dir = resolve_data_dir().join("logs");
 
-    if fs::create_dir_all(&logs_dir).is_ok() {
-        prune_legacy_daily_logs(&logs_dir);
-        if let Ok(writer) =
+    if fs::create_dir_all(&logs_dir).is_ok()
+        && let Ok(writer) =
             SizeCappedLogWriter::open(logs_dir.join("word-gremlin.log"), MAX_LOG_BYTES)
-        {
-            let (non_blocking, guard) = tracing_appender::non_blocking(writer);
-            let file_layer = fmt::layer()
-                .with_writer(non_blocking)
-                .with_ansi(false)
-                .with_target(true);
-            let stderr_layer = fmt::layer().with_writer(std::io::stderr).with_target(true);
+    {
+        let (non_blocking, guard) = tracing_appender::non_blocking(writer);
+        let file_layer = fmt::layer()
+            .with_writer(non_blocking)
+            .with_ansi(false)
+            .with_target(true);
+        let stderr_layer = fmt::layer().with_writer(std::io::stderr).with_target(true);
 
-            if tracing_subscriber::registry()
-                .with(filter)
-                .with(file_layer)
-                .with(stderr_layer)
-                .try_init()
-                .is_ok()
-            {
-                return Some(guard);
-            }
-            return None;
+        if tracing_subscriber::registry()
+            .with(filter)
+            .with(file_layer)
+            .with(stderr_layer)
+            .try_init()
+            .is_ok()
+        {
+            return Some(guard);
         }
+        return None;
     }
 
     let stderr_layer = fmt::layer().with_writer(std::io::stderr).with_target(true);

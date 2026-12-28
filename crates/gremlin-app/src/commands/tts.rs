@@ -187,11 +187,7 @@ fn resolve_skin_voice_bundle(
     let mut voice_params = persona.and_then(|p| p.voice_params);
     let (custom_voices, extra_voice_options) = collect_skin_voice_sources(mgr);
 
-    let mut effective_voice = tts_cfg.resolve_voice(&active_skin, skin_default_voice.as_deref());
-    // Backward compatibility: older configs may store the bare skin id for an expressive skin.
-    if active_has_expressive && effective_voice.eq_ignore_ascii_case(&active_skin) {
-        effective_voice = format!("{active_skin}:hq");
-    }
+    let effective_voice = tts_cfg.resolve_voice(&active_skin, skin_default_voice.as_deref());
 
     let owner_skin = voice_owner_skin_id(mgr, &effective_voice);
     let owner_voice_params = owner_skin

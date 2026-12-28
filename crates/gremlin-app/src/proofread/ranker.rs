@@ -82,8 +82,8 @@ impl Default for SmartRankingConfig {
     }
 }
 
-/// Incremental progress payload emitted on `proofread:smart-rank-update`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Incremental progress update emitted on `proofread:smart-rank-update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SmartRankUpdate {
     /// Active cascade stage (`"gec_pass"`).
     pub stage: String,
@@ -93,14 +93,6 @@ pub struct SmartRankUpdate {
     pub total: usize,
     /// Updated block ID.
     pub block_id: Option<usize>,
-    /// Newly resolved block classification when applicable.
-    pub resolved_kind: Option<ParagraphKind>,
-    /// Updated issue ID when an existing issue was refined.
-    pub issue_id: Option<usize>,
-    /// Newly ordered candidate alternatives when refined.
-    pub reranked_alternatives: Option<Vec<String>>,
-    /// Calibrated confidence of the winning edit.
-    pub confidence: Option<f32>,
 }
 
 /// Pluggable Tier 1.5 Ettin GEC inference contract (production sidecar or test mock).
@@ -322,10 +314,6 @@ where
             completed: step + 1,
             total,
             block_id: Some(block_id),
-            resolved_kind: None,
-            issue_id: None,
-            reranked_alternatives: None,
-            confidence: None,
         });
     }
 
@@ -335,7 +323,6 @@ where
     for (idx, issue) in report.issues.iter_mut().enumerate() {
         issue.id = idx;
     }
-    report.confusable_probes_truncated = false;
     Ok(applied)
 }
 
@@ -846,7 +833,6 @@ mod tests {
             elapsed_ms: 0,
             prose_word_count: 5,
             skipped_block_count: 0,
-            confusable_probes_truncated: false,
         };
 
         let backend = MockGecBackend {
@@ -905,7 +891,6 @@ mod tests {
             elapsed_ms: 0,
             prose_word_count: 4,
             skipped_block_count: 0,
-            confusable_probes_truncated: false,
         };
         let backend = MockGecBackend {
             edits: vec![GecEditProposal {

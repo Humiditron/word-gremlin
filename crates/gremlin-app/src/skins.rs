@@ -12,7 +12,7 @@
 
 //! Mascot `.wgs` skin archive discovery, strict validation, and URI routing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -657,30 +657,6 @@ impl SkinManager {
             .insert(skin_id.to_string(), Some(pack.clone()));
         Ok(Some(pack))
     }
-
-    /// Lists all unique skin voice names bundled inside discovered `.wgs` archives.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Retained for skin-voice discovery tests; runtime enumerates expressive + legacy voices via list_skins"
-        )
-    )]
-    #[must_use]
-    pub fn discover_all_skin_voices(&mut self) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        for skin_id in self.list_skins() {
-            let has_voice = self
-                .open_archive(&skin_id)
-                .is_ok_and(|arch| arch.has_entry("voice.safetensors"));
-            if has_voice && seen.insert(skin_id.to_ascii_lowercase()) {
-                out.push(skin_id);
-            }
-        }
-        out.sort_by_key(|a| a.to_ascii_lowercase());
-        out
-    }
 }
 
 #[cfg(test)]
@@ -936,8 +912,6 @@ mod tests {
         assert_eq!(preview.idle_frames, 2);
         assert!(preview.idle_frame_url.contains("/beta/frames/idle/000.png"));
 
-        let voices = mgr.discover_all_skin_voices();
-        assert_eq!(voices, vec!["alpha".to_string()]);
         let vbytes = mgr
             .load_skin_voice_bytes("alpha")
             .expect("voice bytes")

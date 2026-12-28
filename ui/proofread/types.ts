@@ -111,10 +111,6 @@ export interface SmartRankUpdate {
   completed: number;
   total: number;
   block_id: number | null;
-  resolved_kind: ParagraphKind | null;
-  issue_id: number | null;
-  reranked_alternatives: string[] | null;
-  confidence: number | null;
 }
 
 export interface RankerModelStatus {
