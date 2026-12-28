@@ -23,6 +23,7 @@ __all__ = [
 ]
 
 import argparse
+import json
 import shutil
 import sys
 import zipfile
@@ -79,6 +80,15 @@ class SHA256SumsManifest(BaseModel):
 
     version: str = Field(min_length=1)
     track: str = ""
+    files: dict[str, BundleFileChecksum] = Field(min_length=1)
+
+
+class V1ReleaseManifest(BaseModel):
+    """Parsed ``manifest.json`` from ``SPEC-WG-GEC-V1-001`` release archives."""
+
+    model_config = ConfigDict(frozen=True)
+
+    release_version: str = Field(min_length=1)
     files: dict[str, BundleFileChecksum] = Field(min_length=1)
 
 
@@ -155,11 +165,61 @@ def verify_bundle_sha256sums(bundle_dir: Path) -> SHA256SumsManifest:
     return manifest
 
 
+def _write_v1_zip_members(zf: zipfile.ZipFile, zip_path: Path, dst_dir: Path) -> None:
+    v1_required = (
+        "ettin_gec_int8.onnx",
+        "tokenizer.json",
+        "tag_vocab.json",
+        "calibration.json",
+        "manifest.json",
+    )
+    names = set(zf.namelist())
+    missing = [req for req in v1_required if req not in names]
+    if missing:
+        raise FileNotFoundError(
+            f"Archive {zip_path} is missing required v1 files: {', '.join(missing)}"
+        )
+    try:
+        manifest = V1ReleaseManifest.model_validate_json(
+            zf.read("manifest.json").decode("utf-8")
+        )
+    except ValidationError as exc:
+        raise ValueError(f"Malformed manifest.json in {zip_path}: {exc}") from exc
+
+    v1_map = (
+        ("ettin_gec_int8.onnx", "ettin_gec_int8.onnx"),
+        ("tokenizer.json", "tokenizer.json"),
+        ("tag_vocab.json", "tag_vocab.json"),
+        ("calibration.json", "calibration_lock.json"),
+    )
+    sums_files: dict[str, dict[str, object]] = {}
+    for src_name, dst_name in v1_map:
+        entry = manifest.files.get(src_name)
+        if entry is None:
+            raise ValueError(
+                f"manifest.json in {zip_path} omits required file '{src_name}'"
+            )
+        (dst_dir / dst_name).write_bytes(zf.read(src_name))
+        sums_files[dst_name] = {"bytes": entry.bytes, "sha256": entry.sha256}
+
+    sums_payload = {
+        "version": manifest.release_version,
+        "track": "track_a_commercial",
+        "files": sums_files,
+    }
+    (dst_dir / "SHA256SUMS.json").write_text(
+        json.dumps(sums_payload, indent=2) + "\n", encoding="utf-8"
+    )
+
+
 def _write_zip_members(
     zip_path: Path, dst_dir: Path, required_files: tuple[str, ...]
 ) -> None:
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = set(zf.namelist())
+        if "SHA256SUMS.json" not in names and "manifest.json" in names:
+            _write_v1_zip_members(zf, zip_path, dst_dir)
+            return
         missing = [req for req in required_files if req not in names]
         if missing:
             raise FileNotFoundError(

@@ -52,9 +52,9 @@ Zero-shot evaluation on the official **CoNLL-2014** test set (`official-2014.com
 | Engine | Precision | Recall | `F0.5` | Edits / Lines | P50 Latency | P95 Latency |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | Control: [`past/spellcheck`](https://github.com/past/spellcheck) *(Norvig Bayes, 29k vocab)* | `0.2053` | `0.0523` | `0.1295` | `573` / `414` | `0.01 ms` | `35.85 ms` |
-| Word Gremlin Pass 1 *(`lexicon.fst` + `harper-core`, zero ONNX)* | `0.4233` | `0.0845` | `0.2348` | `415` / `313` | `6.50 ms` | `22.98 ms` |
-| `ettin-gec-int8` Only *(1-pass `wg-gec-worker.exe`, CPU)* | **`0.7038`** | `0.1037` | `0.3262` | `302` / `275` | `15.70 ms` | `27.91 ms` |
-| **Word Gremlin Combined** *(Pass 1 + Ettin Arbitration)* | `0.5872` | **`0.1326`** | **`0.3484`** | `485` / `376` | `~22.2 ms` | `~50.9 ms` |
+| Word Gremlin Pass 1 *(`lexicon.fst` + `harper-core`, zero ONNX)* | `0.4233` | `0.0845` | `0.2348` | `415` / `313` | `5.08 ms` | `19.21 ms` |
+| `ettin-gec-int8` `v1.0.0` Only *(1-pass `wg-gec-worker.exe`, CPU)* | **`0.6875`** | `0.2167` | `0.4792` | `680` / `539` | `11.58 ms` | `21.23 ms` |
+| **Word Gremlin Combined `v1.0.0`** *(Pass 1 + Ettin Arbitration)* | `0.6404` | **`0.2390`** | **`0.4793`** | `849` / `618` | `~16.7 ms` | `~40.4 ms` |
 
 ## Privacy & Data Handling
 
