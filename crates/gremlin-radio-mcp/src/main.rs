@@ -363,7 +363,7 @@ impl DaemonEngine {
             return self.play_default_station();
         }
         self.state.active = true;
-        self.state.paused = if toggle { !self.state.paused } else { false };
+        self.state.paused = toggle && !self.state.paused;
         self.state.playing = !self.state.paused;
         self.save_state();
         Ok(())
