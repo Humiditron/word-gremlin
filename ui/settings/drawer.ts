@@ -465,14 +465,6 @@ export class ConfigDrawer {
           "Offline English grammar (Apache-2.0), FST indexes (Unlicense/MIT), embedded SQLite (MIT), and Wiktionary corpus (CC BY-SA 4.0).",
       },
       {
-        name: "CMUdict (Carnegie Mellon University Speech Group)",
-        detail: "Pronunciation dictionary powering the homophone confusables FST (BSD-2-Clause) — ",
-        link: {
-          label: "github.com/cmusphinx/cmudict",
-          href: "https://github.com/cmusphinx/cmudict",
-        },
-      },
-      {
         name: "Ettin-68M (JHU CLSP), pyke ort & ONNX Runtime",
         detail: "Opt-in Stage 3 neural grammar & spelling correction (MIT) — ",
         link: {
