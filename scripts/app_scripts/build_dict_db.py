@@ -371,32 +371,7 @@ CURATED_OVERRIDES = [
     ),
 ]
 
-EntryRow = tuple[str, str, str, str, str, str, str, str]
-
-_MAX_SHORT_GLOSS_CHARS = 110
-
-
-def _build_short_gloss(pos: str, senses: list[dict[str, Any]]) -> str:
-    """Build a compact ``(pos) gloss 1; gloss 2`` summary for Tier 1.5 prompts."""
-    snippets: list[str] = []
-    for sense in senses:
-        raw = str(sense.get("gloss", "")).strip()
-        if not raw:
-            continue
-        first_clause = raw.split(";")[0].split(".")[0].strip()
-        if first_clause and first_clause not in snippets:
-            snippets.append(first_clause)
-        if len(snippets) >= 2:
-            break
-    if not snippets:
-        return ""
-    primary_pos = pos.split(",")[0].strip()
-    body = "; ".join(snippets)
-    combined = f"({primary_pos}) {body}" if primary_pos else body
-    if len(combined) > _MAX_SHORT_GLOSS_CHARS:
-        return combined[: _MAX_SHORT_GLOSS_CHARS - 3].rstrip() + "..."
-    return combined
-
+EntryRow = tuple[str, str, str, str, str, str, str]
 
 LexiconRow = tuple[str, str, int, int, str, int]
 
@@ -946,7 +921,6 @@ def _materialize_entry_rows(entries_agg: dict[str, list[Any]]) -> list[EntryRow]
                 ensure_ascii=False,
             ),
             etym,
-            _build_short_gloss(", ".join(pos_list) if pos_list else "entry", senses),
         )
         for word, (
             pos_list,
@@ -987,8 +961,7 @@ def _create_dict_tables(cur: sqlite3.Cursor) -> None:
             hyphenation TEXT NOT NULL,
             senses_json TEXT NOT NULL,
             thesaurus_json TEXT NOT NULL,
-            etymology TEXT NOT NULL,
-            short_gloss TEXT NOT NULL DEFAULT ''
+            etymology TEXT NOT NULL
         ) WITHOUT ROWID
         """
     )
@@ -1014,7 +987,6 @@ def _insert_curated_overrides(cur: sqlite3.Cursor) -> None:
             json.dumps(senses, separators=(",", ":"), ensure_ascii=False),
             json.dumps(thes, separators=(",", ":"), ensure_ascii=False),
             etym,
-            _build_short_gloss(pos, senses),
         )
         for (w, pos, ipa, hyph, senses, thes, etym, _pm, _wt) in CURATED_OVERRIDES
     ]
@@ -1034,8 +1006,8 @@ def _insert_curated_overrides(cur: sqlite3.Cursor) -> None:
     ]
     cur.executemany(
         "INSERT OR REPLACE INTO entries "
-        "(word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology, short_gloss) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "(word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
         curated_entries,
     )
     cur.executemany(
@@ -1065,8 +1037,8 @@ def _write_sqlite_db(
         )
         cur.executemany(
             "INSERT INTO entries "
-            "(word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology, short_gloss) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "(word, pos, ipa, hyphenation, senses_json, thesaurus_json, etymology) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             entry_rows,
         )
         _insert_curated_overrides(cur)
