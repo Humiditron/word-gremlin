@@ -12,7 +12,7 @@
 
 //! Held-out calibration and regression benchmark harness for the 4-stage
 //! spellchecking cascade (`lexicon.fst` / `phonetic.fst` -> Early-Exit Margin Gate ->
-//! Tier 1.5 glossed context ranking -> Stage 4 log-space fusion & 3-tier authorization).
+//! Tier 1.5 Ettin-68M GEC edit-tagger -> Stage 4 guardrailed merge & authorization).
 //!
 //! Enforces four hard pass/fail quality gates on every test run:
 //! - Stage 1 Recall@5 >= 95% on non-word & phonetic typos

@@ -59,7 +59,6 @@ export interface ProofreadReport {
   elapsed_ms: number;
   prose_word_count: number;
   skipped_block_count?: number;
-  confusable_probes_truncated?: boolean;
 }
 
 export interface ProofreadPass1Response {
@@ -89,8 +88,6 @@ export interface SmartRankingConfig {
   enabled: boolean;
   model_id: string;
   automate_threshold: number;
-  rank_code_vs_prose: boolean;
-  rank_selection_pills: boolean;
   rank_hotfix: boolean;
 }
 

@@ -423,6 +423,7 @@ async function loadInitialMainState(ctx: {
   themeController: ThemeColorController;
   setSkinScales: (scales: Record<string, number>) => void;
   setThemeColor: (tc: ThemeColorSettings) => void;
+  setSavedMascotPos: (pos: { x: number; y: number } | null) => void;
   applyLoadedSkin: (skin: LoadedSkin, preservePos: boolean) => Promise<void>;
   reanchorBubble: () => void;
 }): Promise<void> {
@@ -451,6 +452,7 @@ async function loadInitialMainState(ctx: {
     await ctx.applyLoadedSkin(skin, false);
 
     if (savedPos) {
+      ctx.setSavedMascotPos(savedPos);
       ctx.animator.setOrigin(savedPos.x, savedPos.y);
     } else {
       ctx.animator.setBottomCenter(Math.round(window.innerWidth / 2), window.innerHeight - 16);
@@ -721,6 +723,17 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  let savedMascotPos: { x: number; y: number } | null = null;
+  const setSavedMascotPos = (pos: { x: number; y: number } | null): void => {
+    savedMascotPos = pos;
+  };
+  const handleViewportResize = (): void => {
+    if (savedMascotPos && window.innerWidth > 0 && window.innerHeight > 0) {
+      animator.setOrigin(savedMascotPos.x, savedMascotPos.y);
+    }
+    reanchorBubble();
+  };
+
   canvas.addEventListener("contextmenu", (ev: MouseEvent) => {
     ev.preventDefault();
     emitToPanels({ type: "mascot-toggle-chat" });
@@ -732,10 +745,11 @@ async function bootstrap(): Promise<void> {
       syncHitRegions();
       if (!dragging) {
         const [ox, oy] = animator.getOrigin();
-        emitToPanels({ type: "mascot-origin", x: Math.round(ox), y: Math.round(oy) });
+        savedMascotPos = { x: Math.round(ox), y: Math.round(oy) };
+        emitToPanels({ type: "mascot-origin", x: savedMascotPos.x, y: savedMascotPos.y });
         void invoke("save_mascot_position", {
-          x: Math.round(ox),
-          y: Math.round(oy),
+          x: savedMascotPos.x,
+          y: savedMascotPos.y,
         }).catch((err) => logIpcError("save_mascot_position", err));
       }
     },
@@ -751,7 +765,7 @@ async function bootstrap(): Promise<void> {
   resizeObserver.observe(bubbleEl);
   bag.add(() => resizeObserver.disconnect());
   bag.add(() => themeController.dispose());
-  bag.listen(window, "resize", reanchorBubble);
+  bag.listen(window, "resize", handleViewportResize);
   window.addEventListener("beforeunload", () => bag.dispose(), { once: true });
 
   bubbleResize = wireBubbleResize(bubbleEl, bubble, syncHitRegions);
@@ -766,6 +780,7 @@ async function bootstrap(): Promise<void> {
       skinScales = s;
     },
     setThemeColor: () => {},
+    setSavedMascotPos,
     applyLoadedSkin,
     reanchorBubble,
   });

@@ -306,14 +306,11 @@ def test_pack_ranker_model_zip_rejects_tamper_truncation_and_traversal(
 
 
 def test_fetch_ranker_assets_syncs_models(tmp_path: Path) -> None:
-    """Verify staged Ettin GEC release_v*.zip syncs cleanly and prunes legacy DistilBERT."""
+    """Verify staged Ettin GEC release_v*.zip syncs cleanly into assets/ranker_models."""
     fetch_mod = _load_script(
         "scripts/app_scripts/fetch_ranker_assets.py", "wg_fetch_ranker_assets"
     )
     ranker_dir = tmp_path / "assets" / "ranker_models"
-    legacy_dir = ranker_dir / "distilbert-mlm-int8"
-    legacy_dir.mkdir(parents=True)
-    (legacy_dir / "model.onnx").write_bytes(b"legacy")
 
     stage_root = tmp_path / "assets" / ".ettin_gec"
     stage_root.mkdir(parents=True)
@@ -351,7 +348,6 @@ def test_fetch_ranker_assets_syncs_models(tmp_path: Path) -> None:
         "tag_vocab.json",
         "tokenizer.json",
     ]
-    assert not legacy_dir.exists()
 
     # Corrupt sidecar checksum must fail loudly.
     (stage_root / "release_v0.3.0.zip.sha256").write_text(

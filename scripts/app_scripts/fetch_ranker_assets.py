@@ -41,7 +41,6 @@ ETTIN_GEC_REQUIRED_FILES: tuple[str, ...] = (
     "calibration_lock.json",
     "SHA256SUMS.json",
 )
-LEGACY_MODEL_IDS: tuple[str, ...] = ("distilbert-mlm-int8",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,13 +292,6 @@ def _sync_single_model(src_root: Path, dst_root: Path, spec: RepoModelSpec) -> b
     return False
 
 
-def _prune_legacy_models(dst_root: Path) -> None:
-    for legacy_id in LEGACY_MODEL_IDS:
-        legacy_dir = dst_root / legacy_id
-        if legacy_dir.is_dir():
-            shutil.rmtree(legacy_dir)
-
-
 def sync_ranker_models(src_root: Path, dst_root: Path) -> list[str]:
     """Sync and SHA-256-verify staged Ettin GEC model bundles from ``src_root`` into ``dst_root``.
 
@@ -317,14 +309,11 @@ def sync_ranker_models(src_root: Path, dst_root: Path) -> list[str]:
         return []
 
     dst_root.mkdir(parents=True, exist_ok=True)
-    synced = [
+    return [
         spec.model_id
         for spec in REPO_MODEL_SPECS
         if _sync_single_model(src_root, dst_root, spec)
     ]
-    if synced:
-        _prune_legacy_models(dst_root)
-    return synced
 
 
 def _build_parser() -> argparse.ArgumentParser:

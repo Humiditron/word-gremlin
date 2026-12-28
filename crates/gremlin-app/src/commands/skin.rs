@@ -162,7 +162,9 @@ pub async fn save_mascot_position(
         cfg.mascot_position = Some(MascotPosition { x, y });
         cfg.clone()
     };
-    snapshot.save_debounced();
+    snapshot
+        .save()
+        .map_err(|err| format!("Failed saving mascot position: {err}"))?;
     Ok(())
 }
 
@@ -206,7 +208,9 @@ pub async fn save_panel_position(
             .insert(panel_id, MascotPosition { x, y });
         cfg.clone()
     };
-    snapshot.save_debounced();
+    snapshot
+        .save()
+        .map_err(|err| format!("Failed saving mascot position: {err}"))?;
     Ok(())
 }
 

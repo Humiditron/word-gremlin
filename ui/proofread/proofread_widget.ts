@@ -797,6 +797,7 @@ export class ProofreadWidget implements PanelWidget {
       return;
     }
     this.pass1Running = true;
+    this.smartRankSummary = null;
     this.ctx?.setBusy(true);
     this.render();
 
@@ -824,7 +825,7 @@ export class ProofreadWidget implements PanelWidget {
       this.pass1Running = false;
       this.render();
 
-      if (this.config?.smart_ranking.enabled === true && res.report.issues.length > 0) {
+      if (this.config?.smart_ranking.enabled === true && res.report.prose_word_count > 0) {
         await this.runSmartRanking(res.report, reqId);
       }
     } catch (err) {
@@ -1524,9 +1525,7 @@ export class ProofreadWidget implements PanelWidget {
       const skipped = this.report.skipped_block_count ?? 0;
       const skipSuffix =
         skipped > 0 ? ` • ${skipped} code ${skipped === 1 ? "block" : "blocks"} skipped` : "";
-      const truncSuffix =
-        this.report.confusable_probes_truncated === true ? " • confusable scan capped" : "";
-      this.telemetryEl.textContent = `Tier 1 • ${this.report.elapsed_ms} ms • ${this.report.issues.length} issues • ${this.report.prose_word_count} words${skipSuffix}${truncSuffix}`;
+      this.telemetryEl.textContent = `Tier 1 • ${this.report.elapsed_ms} ms • ${this.report.issues.length} issues • ${this.report.prose_word_count} words${skipSuffix}`;
     } else {
       this.telemetryEl.className = "wg-pr-telemetry";
       this.telemetryEl.textContent = "Ready";

@@ -55,15 +55,10 @@ pub enum RankerError {
 #[serde(rename_all = "snake_case")]
 pub enum RankerModelKind {
     /// Single-pass `Ettin-68M` Selective-INT8 `GECToR` edit-tagger (`ettin-gec-int8`).
-    #[serde(alias = "masked_lm", alias = "custom_masked_lm")]
     EttinGec,
 }
 
 const fn default_rank_hotfix() -> bool {
-    true
-}
-
-const fn default_rank_selection_pills() -> bool {
     true
 }
 
@@ -76,12 +71,6 @@ pub struct SmartRankingConfig {
     pub model_id: String,
     /// Calibrated confidence threshold override for `auto_correct` (nominal `0.85`).
     pub automate_threshold: f32,
-    /// Deprecated legacy `DistilBERT` field kept for backward config deserialization.
-    #[serde(default)]
-    pub rank_code_vs_prose: bool,
-    /// Deprecated legacy `DistilBERT` field kept for backward config deserialization.
-    #[serde(default = "default_rank_selection_pills")]
-    pub rank_selection_pills: bool,
     /// Whether to automatically run Stage 1.5 Ettin GEC on multi-word Hot-Fix clips.
     #[serde(default = "default_rank_hotfix")]
     pub rank_hotfix: bool,
@@ -829,8 +818,6 @@ mod tests {
             enabled: true,
             model_id: "ettin-gec-int8".to_string(),
             automate_threshold: 0.85,
-            rank_code_vs_prose: false,
-            rank_selection_pills: true,
             rank_hotfix: true,
         }
     }

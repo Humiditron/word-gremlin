@@ -904,7 +904,7 @@ mod tests {
         assert!(model_dir_for(tmp.path(), "").is_err());
         assert!(model_dir_for(tmp.path(), "ettin-gec-int8").is_ok());
         assert_eq!(
-            normalize_ranker_model_id("distilbert-mlm-int8"),
+            normalize_ranker_model_id("unknown-model"),
             DEFAULT_DECISION_MODEL_ID
         );
     }

@@ -60,8 +60,10 @@ pub struct ClipboardFindingEvent {
 /// Result of inspecting a newly copied clipboard text payload.
 #[derive(Debug, Clone)]
 pub enum ClipboardPollOutcome {
-    /// Short text (`<= auto_escalate_words`) handled by the Quick-Fix bubble.
+    /// Short text (`<= auto_escalate_words`) with Tier 1 issues or `DoubleCopy` handled by Quick-Fix bubble.
     Bubble(Box<LexicalReport>),
+    /// Multi-word prose with 0 Tier 1 issues queued for Tier 1.5 Ettin-68M GEC Hot-Fix inspection.
+    BubbleCandidate(Box<LexicalReport>),
     /// Long prose/mixed text (`> auto_escalate_words`) escalated to the Proofread Review dialog.
     EscalateProofread(String),
 }
@@ -357,6 +359,11 @@ impl ClipboardSentinel {
         if !report.issues.is_empty() || action == CopyAction::DoubleCopy {
             return Ok(Some(ClipboardPollOutcome::Bubble(Box::new(report))));
         }
+        if report.tier_used == 2 && policy.rank_hotfix {
+            return Ok(Some(ClipboardPollOutcome::BubbleCandidate(Box::new(
+                report,
+            ))));
+        }
 
         Ok(None)
     }
@@ -371,6 +378,8 @@ pub struct ClipboardEscalationPolicy {
     pub word_limit: usize,
     /// Prose-vs-code grader thresholds used before auto-promoting.
     pub grader_cfg: GraderConfig,
+    /// Run Tier 1.5 Ettin-68M GEC on multi-word Hot-Fix clips even when Tier 1 finds 0 issues.
+    pub rank_hotfix: bool,
 }
 
 /// Returns the prefix of `text` containing at most `max_words` whitespace-delimited words.
@@ -408,12 +417,15 @@ fn read_proofread_escalation_settings(app: &AppHandle) -> ClipboardEscalationPol
                 code_threshold: cfg.proofread.code_threshold,
                 prose_threshold: cfg.proofread.prose_threshold,
             },
+            rank_hotfix: cfg.proofread.smart_ranking.enabled
+                && cfg.proofread.smart_ranking.rank_hotfix,
         };
     }
     ClipboardEscalationPolicy {
         auto_promote: true,
         word_limit: 100,
         grader_cfg: GraderConfig::default(),
+        rank_hotfix: false,
     }
 }
 
@@ -425,6 +437,17 @@ fn dispatch_clipboard_outcome(app: &AppHandle, outcome: ClipboardPollOutcome) {
                 "gremlin://lexical-finding",
                 ClipboardFindingEvent { report: *report },
             ) {
+                tracing::warn!(error = %err, "Failed emitting lexical-finding event");
+            }
+        }
+        ClipboardPollOutcome::BubbleCandidate(mut report) => {
+            rerank_hotfix_report(app, &mut report);
+            if !report.issues.is_empty()
+                && let Err(err) = app.emit(
+                    "gremlin://lexical-finding",
+                    ClipboardFindingEvent { report: *report },
+                )
+            {
                 tracing::warn!(error = %err, "Failed emitting lexical-finding event");
             }
         }
