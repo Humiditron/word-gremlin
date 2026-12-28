@@ -311,6 +311,7 @@ def _required_release_paths(out_dir: Path, ext: str) -> tuple[Path, ...]:
         out_dir / "mcp_servers.default.json",
         out_dir / "LICENSE",
         out_dir / "THIRD_PARTY_NOTICES.md",
+        out_dir / "BENCHMARK_REPORT.html",
         data_dir / "dict.db.zst",
         data_dir / "lexicon.fst",
         data_dir / "phonetic.fst",
@@ -521,6 +522,9 @@ def _stage_files(
         src = repo_root / cfg_file
         if src.is_file():
             shutil.copy2(src, out_dir / cfg_file)
+    bench_report = repo_root / "docs" / "BENCHMARK_REPORT.html"
+    if bench_report.is_file():
+        shutil.copy2(bench_report, out_dir / "BENCHMARK_REPORT.html")
 
     out_skins = out_dir / "skins"
     out_skins.mkdir(parents=True, exist_ok=True)
