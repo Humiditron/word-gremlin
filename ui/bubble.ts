@@ -176,8 +176,6 @@ export class DiffBubble {
     });
   }
 
-  public setOffset(_dx: number, _dy: number): void {}
-
   public isDragging(): boolean {
     return this.dragging;
   }

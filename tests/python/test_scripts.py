@@ -493,9 +493,7 @@ def test_pack_wgs_rejects_malformed_manifest_via_pydantic(tmp_path: Path) -> Non
     bad_skin = tmp_path / "bad_skin"
     bad_skin.mkdir()
     (bad_skin / "manifest.json").write_text(
-        json.dumps(
-            {"id": "bad", "fps": 999, "states": {}, "anchors": {}, "persona": {}}
-        ),
+        json.dumps({"id": "bad", "fps": 999, "states": {}, "persona": {}}),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="Invalid skin manifest"):

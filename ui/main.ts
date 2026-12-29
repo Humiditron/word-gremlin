@@ -695,7 +695,6 @@ async function bootstrap(): Promise<void> {
     scaleOverride?: number,
   ) => {
     const prevAnchor = animator.getBottomCenter();
-    bubble.setOffset(...skin.manifest.anchors.bubble_offset);
     themeStyleEl = syncSkinThemeStyle(themeStyleEl, skin.theme_css);
     const scale = scaleOverride ?? skinScales[skin.manifest.id] ?? 1.0;
     skinScales[skin.manifest.id] = scale;

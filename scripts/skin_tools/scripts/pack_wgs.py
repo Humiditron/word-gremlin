@@ -115,7 +115,6 @@ class SkinManifestInput(BaseModel):
     author: str | None = None
     fps: int = Field(default=8, ge=1, le=60)
     states: dict[str, Any]
-    anchors: dict[str, Any]
     persona: dict[str, Any]
 
 
@@ -1003,7 +1002,6 @@ def pack_wgs(
         "expressive_voice_bundled": bool(expressive_assets),
         "theme_path": "theme.css" if theme_bytes is not None else None,
         "states": normalized_states,
-        "anchors": parsed_manifest.anchors,
         "persona": parsed_manifest.persona,
         "hitbox_rects": hitbox_rects,
     }

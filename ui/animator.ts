@@ -307,8 +307,10 @@ export class SpriteAnimator {
     }
     this.applyCanvasScale();
 
-    const [ox, oy] = skin.manifest.anchors.mascot_origin;
-    this.setOrigin(ox, oy);
+    const [dw, dh] = this.getDisplaySize();
+    const defaultX = Math.max(16, window.innerWidth - dw - 24);
+    const defaultY = Math.max(16, window.innerHeight - dh - 24);
+    this.setOrigin(defaultX, defaultY);
 
     this.setState("idle");
     this.start();

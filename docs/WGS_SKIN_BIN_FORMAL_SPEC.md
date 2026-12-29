@@ -105,11 +105,6 @@ Starting at toc_offset, the TOC contains entry_count packed records with no inte
     "fixed":    { "frames": 5, "loop": false, "next": "idle", "pattern": "frames/fixed/{index:03}.png" },
     "drag":     { "frames": 2, "loop": true,  "pattern": "frames/drag/{index:03}.png" }
   },
-  "anchors": {
-    "mascot_origin": [320, 400],
-    "bubble_offset": [-260, -90],
-    "chat_offset": [-300, -380]
-  },
   "persona": {
     "system_prompt": "...",
     "voice": "sourCherry",

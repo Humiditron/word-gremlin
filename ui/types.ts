@@ -38,11 +38,6 @@ export interface SkinManifest {
   expressive_voice_bundled?: boolean;
   theme_path?: string | null;
   states: Record<string, SkinStateConfig>;
-  anchors: {
-    mascot_origin: [number, number];
-    bubble_offset: [number, number];
-    chat_offset: [number, number];
-  };
   persona: {
     system_prompt: string;
     voice?: string | null;

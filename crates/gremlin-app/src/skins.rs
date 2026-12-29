@@ -91,13 +91,6 @@ pub struct SkinStateConfig {
     pub pattern: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SkinAnchors {
-    pub mascot_origin: [i32; 2],
-    pub bubble_offset: [i32; 2],
-    pub chat_offset: [i32; 2],
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SkinVoiceParams {
     #[serde(default)]
@@ -169,7 +162,6 @@ pub struct SkinManifest {
     #[serde(default)]
     pub theme_path: Option<String>,
     pub states: HashMap<String, SkinStateConfig>,
-    pub anchors: SkinAnchors,
     pub persona: SkinPersona,
     /// Optional Frame-1 alpha-silhouette hitbox strips normalized to `[0.0, 1.0]` as `[x, y, w, h]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -803,11 +795,6 @@ mod tests {
             expressive_voice_bundled: false,
             theme_path: Some("theme.css".to_string()),
             states,
-            anchors: SkinAnchors {
-                mascot_origin: [16, 16],
-                bubble_offset: [0, -20],
-                chat_offset: [20, 0],
-            },
             persona: SkinPersona {
                 system_prompt: "You are a helpful test mascot.".to_string(),
                 voice: include_voice.then(|| skin_id.to_string()),
@@ -987,7 +974,6 @@ mod tests {
                 "voice_bundled": false,
                 "expressive_voice_bundled": true,
                 "states": states,
-                "anchors": { "mascot_origin": [0, 0], "bubble_offset": [0, 0], "chat_offset": [0, 0] },
                 "persona": { "system_prompt": "test" },
             });
             let anchor_sha = if bad_sha {
@@ -1119,11 +1105,6 @@ mod tests {
             expressive_voice_bundled: false,
             theme_path: None,
             states: states.clone(),
-            anchors: SkinAnchors {
-                mascot_origin: [0, 0],
-                bubble_offset: [0, 0],
-                chat_offset: [0, 0],
-            },
             persona: SkinPersona {
                 system_prompt: "test".to_string(),
                 voice: None,
