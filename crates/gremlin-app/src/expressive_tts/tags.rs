@@ -226,21 +226,23 @@ pub fn strip_spoken_markdown(raw: &str) -> String {
     out
 }
 
-/// Honorifics, titles, and pre-nominal abbreviations that precede a name or noun
+/// Honorifics, titles, months, and pre-nominal abbreviations that precede a name or noun
 /// and never terminate a sentence (matched case-insensitively).
 const ALWAYS_NON_TERMINAL_ABBREVS: &[&str] = &[
-    "dr.", "mr.", "mrs.", "ms.", "mx.", "prof.", "rev.", "fr.", "st.", "hon.", "pres.", "gov.",
-    "sen.", "rep.", "gen.", "col.", "maj.", "capt.", "lt.", "sgt.", "cpl.", "pvt.", "adm.",
-    "cmdr.", "supt.", "dept.", "univ.", "assoc.", "est.", "fig.", "no.", "vol.", "ch.", "pp.",
-    "ed.", "vs.", "e.g.", "i.e.", "cf.", "ca.", "approx.",
+    "dr.", "mr.", "mrs.", "ms.", "mx.", "prof.", "rev.", "fr.", "st.", "mt.", "hon.", "pres.",
+    "gov.", "sen.", "rep.", "gen.", "col.", "maj.", "capt.", "lt.", "sgt.", "cpl.", "pvt.", "adm.",
+    "cmdr.", "supt.", "dept.", "univ.", "assoc.", "est.", "fig.", "no.", "nos.", "vol.", "ch.",
+    "sec.", "pg.", "pp.", "ed.", "vs.", "e.g.", "i.e.", "cf.", "ca.", "al.", "approx.", "u.s.",
+    "u.s.a.", "u.k.", "ph.d.", "jan.", "feb.", "mar.", "apr.", "jun.", "jul.", "aug.", "sep.",
+    "sept.", "oct.", "nov.", "dec.",
 ];
 
 /// Post-nominal credentials, suffixes, and general abbreviations that do not end a
 /// sentence when followed by a continuation (lowercase word or comma/conjunction).
 const CONTINUATION_ABBREVS: &[&str] = &[
-    "m.d.", "md.", "d.d.s.", "dds.", "ph.d.", "phd.", "d.o.", "r.n.", "rn.", "b.s.", "m.s.",
-    "b.a.", "m.a.", "j.d.", "jd.", "ll.b.", "ll.m.", "esq.", "c.p.a.", "cpa.", "jr.", "sr.",
-    "inc.", "ltd.", "llc.", "corp.", "co.", "etc.", "a.m.", "p.m.", "u.s.", "u.s.a.", "u.k.",
+    "m.d.", "md.", "d.d.s.", "dds.", "phd.", "d.o.", "r.n.", "rn.", "b.s.", "m.s.", "b.a.", "m.a.",
+    "j.d.", "jd.", "ll.b.", "ll.m.", "esq.", "c.p.a.", "cpa.", "jr.", "sr.", "inc.", "ltd.",
+    "llc.", "corp.", "co.", "etc.", "a.m.", "p.m.",
 ];
 
 /// Returns `true` when `left` ends with an abbreviation or single-letter initial that

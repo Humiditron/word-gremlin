@@ -180,12 +180,14 @@ fn ensure_terminal_punctuation(text: &str) -> String {
     }
 }
 
-/// Abbreviations that precede a name, credential, or example and should not split a sentence.
+/// Abbreviations that precede a name, credential, month, or example and should not split a sentence.
 const TITLES: &[&str] = &[
-    "mr.", "mrs.", "ms.", "mx.", "dr.", "prof.", "rev.", "fr.", "st.", "hon.", "pres.", "gov.",
-    "sen.", "rep.", "gen.", "col.", "maj.", "capt.", "lt.", "sgt.", "md.", "m.d.", "dds.",
-    "d.d.s.", "phd.", "ph.d.", "jr.", "sr.", "esq.", "vs.", "etc.", "e.g.", "i.e.", "fig.", "no.",
-    "vol.", "ch.",
+    "mr.", "mrs.", "ms.", "mx.", "dr.", "prof.", "rev.", "fr.", "st.", "mt.", "hon.", "pres.",
+    "gov.", "sen.", "rep.", "gen.", "col.", "maj.", "capt.", "lt.", "sgt.", "cmdr.", "adm.",
+    "dept.", "approx.", "est.", "cf.", "al.", "md.", "m.d.", "dds.", "d.d.s.", "phd.", "ph.d.",
+    "jr.", "sr.", "esq.", "vs.", "etc.", "e.g.", "i.e.", "u.s.", "u.k.", "fig.", "no.", "nos.",
+    "vol.", "pg.", "pp.", "ch.", "sec.", "jan.", "feb.", "mar.", "apr.", "jun.", "jul.", "aug.",
+    "sep.", "sept.", "oct.", "nov.", "dec.",
 ];
 
 /// Whether the punctuation right before `segment_start_idx` does not end a sentence or clause: it
