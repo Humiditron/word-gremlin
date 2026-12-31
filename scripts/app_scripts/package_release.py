@@ -309,6 +309,7 @@ def _required_release_paths(out_dir: Path, ext: str) -> tuple[Path, ...]:
         out_dir / f"wg-gec-worker{ext}",
         out_dir / "config.default.json",
         out_dir / "mcp_servers.default.json",
+        out_dir / "models.default.json",
         out_dir / "LICENSE",
         out_dir / "THIRD_PARTY_NOTICES.md",
         out_dir / "BENCHMARK_REPORT.html",
@@ -515,6 +516,7 @@ def _stage_files(
     )
     for cfg_file in (
         "mcp_servers.default.json",
+        "models.default.json",
         "README.md",
         "LICENSE",
         "THIRD_PARTY_NOTICES.md",

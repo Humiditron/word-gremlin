@@ -1,6 +1,6 @@
 # Word Gremlin Configuration, Models & Tuning Guide
 
-Default settings live in the immutable [`config.default.json`](../config.default.json) baseline, while runtime changes auto-save as sparse overrides to `.word-gremlin/config.user.json` (with a UTC `saved_at` timestamp). Built-in stdio MCP tool servers live in [`mcp_servers.default.json`](../mcp_servers.default.json), while user-added servers are saved to `.word-gremlin/mcp_servers.user.json`. Word Gremlin enforces a strict **zero-fallback** policy for required assets: missing or malformed `config.default.json`, `dict.db` (`dict.db.zst` in portable builds), `lexicon.fst`, or active local `.gguf` / `llama-server` binaries raise an explicit error banner instead of failing silently.
+Default settings live in the immutable [`config.default.json`](../config.default.json) baseline, while runtime changes auto-save as sparse overrides to `.word-gremlin/config.user.json` (with a UTC `saved_at` timestamp). Built-in stdio MCP tool servers live in [`mcp_servers.default.json`](../mcp_servers.default.json), while user-added servers are saved to `.word-gremlin/mcp_servers.user.json`. Built-in local GGUF model profiles live in [`models.default.json`](../models.default.json), while external/custom models can be registered in `.word-gremlin/models.user.json`. Word Gremlin enforces a strict **zero-fallback** policy for required assets: missing or malformed `config.default.json`, `dict.db` (`dict.db.zst` in portable builds), `lexicon.fst`, or active local `.gguf` / `llama-server` binaries raise an explicit error banner instead of failing silently.
 
 ## 1. File Locations & Resolution Order
 
@@ -9,7 +9,7 @@ Default settings live in the immutable [`config.default.json`](../config.default
    - Development builds walk up from the working directory or executable path to locate `config.default.json`, `skins/`, or `assets/skins/`.
 2. **Data & Dev Asset Directories (`resolve_data_dir`, `resolve_dict_db_path`, `resolve_lexicon_fst_path`, `resolve_skins_dirs`):**
    - Uses `<repo_root>/.word-gremlin` if present; otherwise falls back to `%USERPROFILE%\.word-gremlin` (Windows) or `$HOME/.word-gremlin`.
-   - Stores `config.user.json`, `mcp_servers.user.json`, `badges/` (atomic `weather.json` and external badges), `models/`, `backends/`, `mcp_tool_calls.log`, `logs/` (`5 MiB` size-capped rotating `tracing` logs), and `mcp_servers.runtime.json`.
+   - Stores `config.user.json`, `mcp_servers.user.json`, `models.user.json`, `badges/` (atomic `weather.json` and external badges), `models/`, `backends/`, `mcp_tool_calls.log`, `logs/` (`5 MiB` size-capped rotating `tracing` logs), and `mcp_servers.runtime.json`.
    - In local repo dev, `dict.db`, `lexicon.fst`, `pocket_tts/`, and tracked `skins/*.wgs` resolve from `<repo_root>/assets/` when not present under `.word-gremlin/` or top-level `skins/`.
 3. **Runtime MCP Materialization:**
    - Reads `mcp.config_path` (default `mcp_servers.default.json`), filters out `mcp.disabled_servers`, resolves `${USER_DATA_DIR}` and `gremlin-mcp-tools`, appends `--allow-web` when `mcp.allow_web` is `true`, and writes `.word-gremlin/mcp_servers.runtime.json`.
@@ -23,9 +23,9 @@ Default settings live in the immutable [`config.default.json`](../config.default
 | `active_skin` | `string` | `"gremlin"` | Skin archive ID under `assets/skins/` (`skins/<id>.wgs` in portable releases: `"gremlin"`, `"sourCherry"`, `"kitty"`, `"cybernetic"`). |
 | `mascot_position` | `{ x, y } \| null` | `null` | Saved mascot coordinates (`null` centers near bottom edge on first launch). |
 | `panel_positions` | `Record<string, { x, y }>` | `{}` | Saved coordinates for `"config"`, `"bubble"`, and `"chat"` panels. |
-| `theme_color` | `object` | `{ hue_cycle: false, cycle_seconds: 20, ... }` | HSV theme cycling & custom override (`hue_cycle`, `custom_enabled`, `hue`, `saturation`, `value`, `cycle_seconds`). |
+| `theme_color` | `object` | `{ hue_cycle: false, cycle_seconds: 60, ... }` | HSV theme cycling & custom override (`hue_cycle`, `custom_enabled`, `hue`, `saturation`, `value`, `cycle_seconds`). |
 | `state_fps` | `Record<string, number>` | `{ idle: 4, blink: 8, ... }` | Per-animation-state frame rate (`1`–`24` fps across `idle`, `blink`, `sniff`, `thinking`, `fixed`, `smug`, `casting`, `drag`). |
-| `skin_scales` | `Record<string, number>` | `{ gremlin: 0.2, sourCherry: 0.3, kitty: 0.32, cybernetic: 0.35 }` | Per-skin display scale multiplier (`0.1`–`3.0`). |
+| `skin_scales` | `Record<string, number>` | `{ gremlin: 0.18, sourCherry: 0.26, kitty: 0.33, cybernetic: 0.28 }` | Per-skin display scale multiplier (`0.1`–`3.0`). |
 | `hotkey` | `string` | `"CommandOrControl+Shift+Space"` | Global hotkey to toggle the Chat / HUD drawer. |
 | `accept_hotkey` | `string` | `"CommandOrControl+Shift+A"` | Global hotkey to accept the active diff-bubble suggestion. |
 | `hotkeys_enabled` | `bool` | `true` | Registers global keyboard shortcuts (`hotkey`, `accept_hotkey`, `proofread.hotkey`); toggleable from the system tray. |
@@ -144,7 +144,43 @@ Manage built-in (`gremlin_tools`, `radio`) and user-installed stdio MCP servers 
 }
 ```
 
-## 4. Environment Variables
+## 4. `models.default.json` & `.word-gremlin/models.user.json` Schema
+
+Word Gremlin loads the local GGUF dropdown in **Settings → Models & LLM** from the shipped [`models.default.json`](../models.default.json) baseline and merges any custom entries from `.word-gremlin/models.user.json` (matching `key` or `filename` overrides a built-in entry; new entries are appended). Any `.gguf` file dropped directly into `.word-gremlin/models/` is also auto-discovered.
+
+### External Model Template (`.word-gremlin/models.user.json`)
+
+Create `.word-gremlin/models.user.json` using the template below to register external Hugging Face GGUFs (for one-click **Download** + **Use** in Settings) or local-only GGUFs (omit `url` when the file already lives in `.word-gremlin/models/`):
+
+```json
+{
+  "models": [
+    {
+      "key": "Phi-4-mini-instruct-Q4_K_M.gguf",
+      "label": "Phi-4 Mini Instruct (Q4_K_M)",
+      "filename": "Phi-4-mini-instruct-Q4_K_M.gguf",
+      "size_hint": "~2.5 GB",
+      "ctx_size": 8192,
+      "n_gpu_layers": 0,
+      "url": "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf"
+    }
+  ]
+}
+```
+
+| Field | Required | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `filename` | **Yes** | — | Exact `.gguf` basename saved under `llm.models_dir` (no `/`, `\`, or `..`). |
+| `url` | No | `""` | Direct `https://` download URL (e.g., Hugging Face `/resolve/main/...`). Leave empty for local-only `.gguf` files already on disk. |
+| `key` | No | `filename` | Unique selector identifier (no `/`, `\`, or `..`). |
+| `label` | No | `filename` | Display name shown in the **Settings → Models & LLM** dropdown. |
+| `size_hint` | No | `"custom"` | Human-readable size badge shown next to `label` (e.g., `"~2.5 GB"`). |
+| `ctx_size` | No | `8192` | Advisory context window size metadata for the profile. |
+| `n_gpu_layers` | No | `0` | Advisory GPU layer hint metadata (runtime GPU offload follows `llm.active_backend`). |
+
+> **Validation:** Malformed JSON, non-`.gguf` filenames, path separators (`/` or `\` or `..`), or non-`https://` URLs raise an explicit error instead of failing silently.
+
+## 5. Environment Variables
 
 | Variable | Purpose |
 | :--- | :--- |
@@ -160,7 +196,7 @@ Manage built-in (`gremlin_tools`, `radio`) and user-installed stdio MCP servers 
 | `RUST_LOG` | Sets log filter level for `word-gremlin` (default `word_gremlin=info,warn`) and `gremlin-radio-mcp` (default `gremlin_radio_mcp=info,warn`). |
 | `WG_BUILD_DATE` | Optional compile-time override for the Settings version pill build string (defaults to `v<version>`). |
 
-## 5. Remote Provider API Keys, Supported Models & Tuning
+## 6. Remote Provider API Keys, Supported Models & Tuning
 
 Word Gremlin checks each provider's environment variable first, then falls back to the inline key saved in **Settings → LLM & Models**.
 
@@ -184,6 +220,7 @@ Word Gremlin checks each provider's environment variable first, then falls back 
 | Local Model | Quant | Size | Context | Good For |
 | :--- | :--- | :--- | :--- | :--- |
 | `Qwen3.5-4B-Q3_K_M.gguf` | `Q3_K_M` | ~2.1 GB | 8192 | Highest-quality 4 GB Vulkan GPU chat & MCP tool calling |
+| `Phi-4-mini-instruct-Q4_K_M.gguf` | `Q4_K_M` | ~2.5 GB | 8192 | Strong 3.8B instruction following, reasoning & structured edits (`unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M`) |
 | `Qwen3.5-2B-Q4_K_M.gguf` | `Q4_K_M` | ~1.2 GB | 8192 | Balanced default for both CPU-only and 4 GB GPU tool calling |
 | `LFM3-1.7B-QAD-Q4_0.gguf` | `Q4_0` | ~1.0 GB | 8192 | Fast hybrid conv+attention agent & quick fixes |
 | `Qwen3.5-0.8B-Q6_K.gguf` | `Q6_K` | ~0.6 GB | 8192 | Ultra-fast / low-RAM CPU-only tier |

@@ -2,6 +2,16 @@
 
 All notable changes to **Word Gremlin** are documented in this file.
 
+## [1.0.1] - 2026-12-30
+
+### Added
+- **`Phi-4-mini-instruct-Q4_K_M.gguf` Local Model Profile (`models.default.json`, `crates/gremlin-app/src/sidecar/installer.rs`, `README.md`, `docs/CONFIGURATION.md`):** Added `unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M` (`~2.5 GB`, `8192` ctx) to the curated local GGUF dropdown for one-click download and activation in **Settings → Models & LLM**.
+- **External Local Model JSON Catalog (`models.default.json`, `.word-gremlin/models.user.json`, `crates/gremlin-app/src/sidecar/installer.rs`, `scripts/app_scripts/package_release.py`, `docs/CONFIGURATION.md`):** Added a root `models.default.json` baseline (packaged in portable releases) and `.word-gremlin/models.user.json` user override/extension catalog with strict `.gguf` filename, path-safety, and `https://` URL validation, documented with a copy-paste template in `docs/CONFIGURATION.md`.
+
+### Changed
+- **Left-Aligned Local `Port` Input (`ui/settings/llm_section.ts`, `ui/styles.css`):** Aligned the local `llama-server` **Port** input flush on the left next to its label (`.config-row-left`) to match `Backend`, `Model`, and `Extra Args`, and updated the custom GGUF status hint to reference `.word-gremlin/models.user.json`.
+- **Configuration Guide Default Sync (`docs/CONFIGURATION.md`):** Synced `theme_color.cycle_seconds` (`60`) and `skin_scales` table defaults with `config.default.json`.
+
 ## [1.0.0] - 2026-12-28
 
 ### Added

@@ -190,7 +190,7 @@ export class LlmSection {
 
     this.modelStatusEl = document.createElement("div");
     this.modelStatusEl.className = "config-status-text";
-    this.modelStatusEl.textContent = "Edit config.default.json for custom GGUFs.";
+    this.modelStatusEl.textContent = "Add custom GGUFs in .word-gremlin/models.user.json.";
     const modelBar = makeProgressBar();
     this.modelProgressTrackEl = modelBar.trackEl;
     this.modelProgressFillEl = modelBar.fillEl;
@@ -208,7 +208,7 @@ export class LlmSection {
 
   private buildLocalPortRow(): HTMLDivElement {
     const portRow = document.createElement("div");
-    portRow.className = "config-row";
+    portRow.className = "config-row config-row-left";
     const portLbl = document.createElement("span");
     portLbl.textContent = "Port";
     this.portInput = document.createElement("input");

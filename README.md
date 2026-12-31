@@ -111,6 +111,7 @@ Every binary or model checkpoint that Word Gremlin can download at runtime comes
 | Microsoft ONNX Runtime (`onnxruntime.dll`, Win x64 CPU) | Opt-in Smart Ranking | <https://github.com/microsoft/onnxruntime> (GitHub Releases) |
 | `llama.cpp` (`llama-server`, Win x64 Vulkan / CPU) | Settings → LLM & Models | <https://github.com/ggml-org/llama.cpp/releases> |
 | `Qwen3.5-4B-Q3_K_M.gguf` | Settings → LLM & Models | <https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q3_K_M.gguf> |
+| `Phi-4-mini-instruct-Q4_K_M.gguf` | Settings → LLM & Models | <https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf> |
 | `Qwen3.5-2B-Q4_K_M.gguf` | Settings → LLM & Models | <https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf> |
 | `LFM3-1.7B-QAD-Q4_0.gguf` | Settings → LLM & Models | <https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf> |
 | `Qwen3.5-0.8B-Q6_K.gguf` | Settings → LLM & Models | <https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q6_K.gguf> |
@@ -127,7 +128,7 @@ Each document owns a single concern to avoid redundant copies:
 
 * **Onboarding & Troubleshooting (`REM-SPEC-001`):** [docs/REMEDIAL.md](docs/REMEDIAL.md) · [docs/REMEDIAL.html](docs/REMEDIAL.html) (plain-English Windows setup, controls, defaults, and troubleshooting)
 * **Architecture & Repo Layout:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/decisions/](docs/decisions/) (ADRs) · [docs/ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md)
-* **Configuration & Defaults:** [`config.default.json`](config.default.json) · [`mcp_servers.default.json`](mcp_servers.default.json) · [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
+* **Configuration & Defaults:** [`config.default.json`](config.default.json) · [`mcp_servers.default.json`](mcp_servers.default.json) · [`models.default.json`](models.default.json) · [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
 * **Skin Pipeline & Specs:** [docs/HOW_TO_FILET_MIGNON.md](docs/HOW_TO_FILET_MIGNON.md) · [scripts/skin_tools/README.md](scripts/skin_tools/README.md) · [docs/WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [docs/specs/SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [docs/specs/SPEC-WG-BENCH-001.md](docs/specs/SPEC-WG-BENCH-001.md) · [docs/specs/SPEC-WG-CALIB-001.md](docs/specs/SPEC-WG-CALIB-001.md) · [docs/specs/SPEC-WG-PROOF-001.md](docs/specs/SPEC-WG-PROOF-001.md) · [docs/specs/SPEC-WG-GEC-001.md](docs/specs/SPEC-WG-GEC-001.md) · [docs/specs/SPEC-WG-GEC-DATA-001.md](docs/specs/SPEC-WG-GEC-DATA-001.md) · [docs/specs/SPEC-WG-GEC-IMPL-001.md](docs/specs/SPEC-WG-GEC-IMPL-001.md) · [docs/specs/SPEC-WG-LINUX-001.md](docs/specs/SPEC-WG-LINUX-001.md) · [docs/specs/SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md)
 * **Verification Gates & Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md#required-local-gates) · [AGENTS.md](AGENTS.md)
 * **Release History:** [RELEASE_NOTES.md](RELEASE_NOTES.md) · [CHANGELOG.md](CHANGELOG.md)

@@ -54,6 +54,40 @@ pub struct ModelProfileStatus {
     pub source: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CatalogModelProfile {
+    key: String,
+    label: String,
+    n_gpu_layers: u32,
+    ctx_size: u32,
+    filename: String,
+    size_hint: String,
+    url: String,
+    source: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelCatalogFile {
+    models: Vec<CatalogModelEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CatalogModelEntry {
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    filename: String,
+    #[serde(default)]
+    size_hint: Option<String>,
+    #[serde(default)]
+    ctx_size: Option<u32>,
+    #[serde(default)]
+    n_gpu_layers: Option<u32>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct BackendPreset {
     pub name: &'static str,
@@ -177,6 +211,17 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
     },
     ModelProfile {
         num: 2,
+        key: "Phi-4-mini-instruct-Q4_K_M.gguf",
+        label: "Phi-4 Mini Instruct (Q4_K_M)",
+        backend: "",
+        n_gpu_layers: 0,
+        ctx_size: 8192,
+        filename: "Phi-4-mini-instruct-Q4_K_M.gguf",
+        size_hint: "~2.5 GB",
+        url: "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf",
+    },
+    ModelProfile {
+        num: 3,
         key: "Qwen3.5-2B-Q4_K_M.gguf",
         label: "Qwen3.5 2B (Q4_K_M)",
         backend: "",
@@ -187,7 +232,7 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         url: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
     },
     ModelProfile {
-        num: 3,
+        num: 4,
         key: "LFM3-1.7B-QAD-Q4_0.gguf",
         label: "LFM3 1.7B QAD (Q4_0)",
         backend: "",
@@ -198,7 +243,7 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf",
     },
     ModelProfile {
-        num: 4,
+        num: 5,
         key: "Qwen3.5-0.8B-Q6_K.gguf",
         label: "Qwen3.5 0.8B (Q6_K)",
         backend: "",
@@ -209,6 +254,137 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         url: "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q6_K.gguf",
     },
 ];
+
+const DEFAULT_MODELS_CATALOG_FILE: &str = "models.default.json";
+const USER_MODELS_CATALOG_FILE: &str = "models.user.json";
+const DEFAULT_CATALOG_CTX_SIZE: u32 = 8192;
+
+fn has_unsafe_path_chars(value: &str) -> bool {
+    value.is_empty() || value.contains('/') || value.contains('\\') || value.contains("..")
+}
+
+fn parse_catalog_file(
+    path: &Path,
+    source_label: &str,
+) -> Result<Vec<CatalogModelProfile>, SidecarError> {
+    let raw = fs::read_to_string(path).map_err(|source| SidecarError::Io {
+        context: format!("Failed to read model catalog {}", path.display()),
+        source,
+    })?;
+    let parsed: ModelCatalogFile = serde_json::from_str(&raw).map_err(|e| {
+        SidecarError::Json(format!(
+            "Invalid model catalog JSON {}: {e}",
+            path.display()
+        ))
+    })?;
+    let mut out = Vec::with_capacity(parsed.models.len());
+    for entry in parsed.models {
+        let filename = entry.filename.trim().to_string();
+        let is_gguf = Path::new(&filename)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+        if has_unsafe_path_chars(&filename) || !is_gguf {
+            return Err(SidecarError::InvalidInput(format!(
+                "Invalid GGUF filename '{}' in {}",
+                entry.filename,
+                path.display()
+            )));
+        }
+        let key = entry
+            .key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&filename)
+            .to_string();
+        if has_unsafe_path_chars(&key) {
+            return Err(SidecarError::InvalidInput(format!(
+                "Invalid model key '{}' in {}",
+                key,
+                path.display()
+            )));
+        }
+        let url = entry.url.unwrap_or_default().trim().to_string();
+        if !url.is_empty() && !url.starts_with("https://") {
+            return Err(SidecarError::InvalidInput(format!(
+                "Model '{}' in {} must use an https:// URL (got '{}')",
+                key,
+                path.display(),
+                url
+            )));
+        }
+        let label = entry
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&filename)
+            .to_string();
+        let size_hint = entry
+            .size_hint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("custom")
+            .to_string();
+        out.push(CatalogModelProfile {
+            key,
+            label,
+            n_gpu_layers: entry.n_gpu_layers.unwrap_or(0),
+            ctx_size: entry.ctx_size.unwrap_or(DEFAULT_CATALOG_CTX_SIZE),
+            filename,
+            size_hint,
+            url,
+            source: source_label.to_string(),
+        });
+    }
+    Ok(out)
+}
+
+fn load_model_catalog_from_paths(
+    default_path: &Path,
+    user_path: &Path,
+) -> Result<Vec<CatalogModelProfile>, SidecarError> {
+    let mut catalog = if default_path.is_file() {
+        parse_catalog_file(default_path, "baked_in")?
+    } else {
+        MODEL_PROFILES
+            .iter()
+            .map(|p| CatalogModelProfile {
+                key: p.key.to_string(),
+                label: p.label.to_string(),
+                n_gpu_layers: p.n_gpu_layers,
+                ctx_size: p.ctx_size,
+                filename: p.filename.to_string(),
+                size_hint: p.size_hint.to_string(),
+                url: p.url.to_string(),
+                source: "baked_in".to_string(),
+            })
+            .collect()
+    };
+
+    if user_path.is_file() {
+        for user_entry in parse_catalog_file(user_path, "user_catalog")? {
+            if let Some(existing) = catalog.iter_mut().find(|existing| {
+                existing.key.eq_ignore_ascii_case(&user_entry.key)
+                    || existing.filename.eq_ignore_ascii_case(&user_entry.filename)
+            }) {
+                *existing = user_entry;
+            } else {
+                catalog.push(user_entry);
+            }
+        }
+    }
+
+    Ok(catalog)
+}
+
+fn load_model_catalog() -> Result<Vec<CatalogModelProfile>, SidecarError> {
+    let default_path = resolve_repo_root().join(DEFAULT_MODELS_CATALOG_FILE);
+    let user_path = resolve_data_dir().join(USER_MODELS_CATALOG_FILE);
+    load_model_catalog_from_paths(&default_path, &user_path)
+}
 
 pub fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), SidecarError> {
     let file = File::open(zip_path).map_err(|source| SidecarError::Io {
@@ -277,7 +453,10 @@ fn find_llama_server_exe(dest_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn collect_disk_gguf_models(models_dir: &Path) -> Vec<(String, u64)> {
+fn collect_disk_gguf_models(
+    models_dir: &Path,
+    catalog: &[CatalogModelProfile],
+) -> Vec<(String, u64)> {
     let Ok(entries) = fs::read_dir(models_dir) else {
         return Vec::new();
     };
@@ -296,7 +475,7 @@ fn collect_disk_gguf_models(models_dir: &Path) -> Vec<(String, u64)> {
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
         if !is_gguf
-            || MODEL_PROFILES
+            || catalog
                 .iter()
                 .any(|p| p.filename.eq_ignore_ascii_case(&filename))
         {
@@ -408,31 +587,32 @@ impl SidecarSupervisor {
     /// Returns an error if reading the sidecar configuration fails.
     pub fn list_model_profiles(&self) -> Result<Vec<ModelProfileStatus>, SidecarError> {
         let cfg = self.config_snapshot()?;
+        let catalog = load_model_catalog()?;
         let models_dir = cfg.llm.resolved_models_dir();
         let active_backend = cfg.llm.active_backend.clone();
-        let mut list: Vec<ModelProfileStatus> = MODEL_PROFILES
+        let mut list: Vec<ModelProfileStatus> = catalog
             .iter()
             .map(|p| {
-                let path = models_dir.join(p.filename);
+                let path = models_dir.join(&p.filename);
                 let downloaded = validate_gguf_file(&path).is_ok();
                 let active = cfg.llm.model_filename == p.filename;
                 ModelProfileStatus {
-                    key: p.key.to_string(),
-                    label: p.label.to_string(),
+                    key: p.key.clone(),
+                    label: p.label.clone(),
                     backend: active_backend.clone(),
                     n_gpu_layers: p.n_gpu_layers,
                     ctx_size: p.ctx_size,
-                    filename: p.filename.to_string(),
-                    size_hint: p.size_hint.to_string(),
+                    filename: p.filename.clone(),
+                    size_hint: p.size_hint.clone(),
                     downloaded,
                     active,
-                    source: "baked_in".to_string(),
+                    source: p.source.clone(),
                 }
             })
             .collect();
 
         if models_dir.is_dir() {
-            for (filename, size_bytes) in collect_disk_gguf_models(&models_dir) {
+            for (filename, size_bytes) in collect_disk_gguf_models(&models_dir, &catalog) {
                 let size_hint = format_model_size_hint(size_bytes);
                 let active = cfg.llm.model_filename == filename;
                 list.push(ModelProfileStatus {
@@ -481,19 +661,16 @@ impl SidecarSupervisor {
         app: &AppHandle,
     ) -> Result<String, SidecarError> {
         let clean_key = model_key.trim();
-        if clean_key.is_empty()
-            || clean_key.contains('/')
-            || clean_key.contains('\\')
-            || clean_key.contains("..")
-        {
+        if has_unsafe_path_chars(clean_key) {
             return Err(SidecarError::InvalidInput(format!(
                 "Invalid model identifier '{model_key}'"
             )));
         }
 
         let cfg = self.config_snapshot()?;
+        let catalog = load_model_catalog()?;
         let models_dir = cfg.llm.resolved_models_dir();
-        let profile_opt = MODEL_PROFILES
+        let profile_opt = catalog
             .iter()
             .find(|p| p.key == clean_key || p.filename == clean_key);
 
@@ -511,7 +688,7 @@ impl SidecarSupervisor {
                 return Ok(clean_key.to_string());
             }
             return Err(SidecarError::NotFound(format!(
-                "Model '{clean_key}' is not a baked-in model and was not found in {}",
+                "Model '{clean_key}' is not in models.default.json / models.user.json and was not found in {}",
                 models_dir.display()
             )));
         };
@@ -523,7 +700,7 @@ impl SidecarSupervisor {
                 source,
             })?;
 
-        let dest = models_dir.join(profile.filename);
+        let dest = models_dir.join(&profile.filename);
         let dest_check = dest.clone();
         let already_valid =
             tokio::task::spawn_blocking(move || validate_gguf_file(&dest_check).is_ok())
@@ -531,8 +708,16 @@ impl SidecarSupervisor {
                 .unwrap_or(false);
         if already_valid {
             let bytes = tokio::fs::metadata(&dest).await.map_or(0, |m| m.len());
-            emit_model_download_done(app, profile.key, profile.filename, bytes, None);
-            return Ok(profile.filename.to_string());
+            emit_model_download_done(app, &profile.key, &profile.filename, bytes, None);
+            return Ok(profile.filename.clone());
+        }
+
+        if profile.url.is_empty() {
+            return Err(SidecarError::NotFound(format!(
+                "Model '{}' has no download URL and was not found in {}",
+                profile.filename,
+                models_dir.display()
+            )));
         }
 
         let part = dest.with_extension("gguf.part");
@@ -541,8 +726,14 @@ impl SidecarSupervisor {
         verify_and_finalize_gguf(&part, &dest).await?;
         part_guard.defuse();
 
-        emit_model_download_done(app, profile.key, profile.filename, downloaded, total_bytes);
-        Ok(profile.filename.to_string())
+        emit_model_download_done(
+            app,
+            &profile.key,
+            &profile.filename,
+            downloaded,
+            total_bytes,
+        );
+        Ok(profile.filename.clone())
     }
 
     async fn download_and_extract_backend_asset(
@@ -757,7 +948,7 @@ fn emit_model_download_done(
 }
 
 async fn stream_gguf_to_part(
-    profile: &ModelProfile,
+    profile: &CatalogModelProfile,
     part: &Path,
     app: &AppHandle,
 ) -> Result<(u64, Option<u64>), SidecarError> {
@@ -767,7 +958,7 @@ async fn stream_gguf_to_part(
         .build()
         .map_err(|e| SidecarError::Http(format!("Failed to create download client: {e}")))?;
     let mut resp = dl_client
-        .get(profile.url)
+        .get(&profile.url)
         .header("User-Agent", "word-gremlin/0.1")
         .send()
         .await
@@ -812,8 +1003,8 @@ async fn stream_gguf_to_part(
             let _ = app.emit(
                 "gremlin://model-download-progress",
                 ModelDownloadProgress {
-                    key: profile.key.to_string(),
-                    filename: profile.filename.to_string(),
+                    key: profile.key.clone(),
+                    filename: profile.filename.clone(),
                     downloaded_bytes: downloaded,
                     total_bytes,
                     percent,
@@ -935,5 +1126,96 @@ mod tests {
             part.is_file(),
             "dropping defused PartFileGuard should preserve .part file"
         );
+    }
+
+    #[test]
+    fn model_profiles_includes_phi4_mini_instruct() {
+        let phi4 = MODEL_PROFILES
+            .iter()
+            .find(|p| p.filename == "Phi-4-mini-instruct-Q4_K_M.gguf")
+            .expect("Phi-4-mini-instruct-Q4_K_M.gguf should be in MODEL_PROFILES");
+        assert_eq!(
+            phi4.url,
+            "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf"
+        );
+    }
+
+    #[test]
+    fn load_model_catalog_merges_default_and_user_overrides() {
+        let dir = TempDir::new().expect("tempdir");
+        let default_path = dir.path().join("models.default.json");
+        let user_path = dir.path().join("models.user.json");
+        let base_url = MODEL_PROFILES[0].url;
+        let ext_url = MODEL_PROFILES[1].url;
+        let default_json = serde_json::json!({
+            "models": [
+                {
+                    "filename": "Base-1B.gguf",
+                    "label": "Base 1B",
+                    "size_hint": "~0.8 GB",
+                    "url": base_url
+                }
+            ]
+        });
+        let user_json = serde_json::json!({
+            "models": [
+                {
+                    "filename": "Base-1B.gguf",
+                    "label": "Base 1B Custom",
+                    "url": base_url
+                },
+                {
+                    "filename": "External-7B-Q4_K_M.gguf",
+                    "label": "External 7B (Q4_K_M)",
+                    "size_hint": "~4.4 GB",
+                    "url": ext_url
+                }
+            ]
+        });
+        fs::write(&default_path, default_json.to_string()).expect("write default catalog");
+        fs::write(&user_path, user_json.to_string()).expect("write user catalog");
+
+        let merged =
+            load_model_catalog_from_paths(&default_path, &user_path).expect("merge catalog");
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].label, "Base 1B Custom");
+        assert_eq!(merged[0].source, "user_catalog");
+        assert_eq!(merged[1].filename, "External-7B-Q4_K_M.gguf");
+        assert_eq!(merged[1].ctx_size, DEFAULT_CATALOG_CTX_SIZE);
+        assert_eq!(merged[1].source, "user_catalog");
+    }
+
+    #[test]
+    fn load_model_catalog_rejects_unsafe_entries_and_bad_json() {
+        let dir = TempDir::new().expect("tempdir");
+        let missing_default = dir.path().join("missing.json");
+        let bad_filename = dir.path().join("bad_name.json");
+        fs::write(
+            &bad_filename,
+            r#"{"models": [{"filename": "../evil.gguf"}]}"#,
+        )
+        .expect("write bad_name");
+        assert!(matches!(
+            load_model_catalog_from_paths(&missing_default, &bad_filename),
+            Err(SidecarError::InvalidInput(_))
+        ));
+
+        let insecure_url = MODEL_PROFILES[0].url.replacen("https://", "http://", 1);
+        let bad_url = dir.path().join("bad_url.json");
+        let bad_url_json = serde_json::json!({
+            "models": [{"filename": "ok.gguf", "url": insecure_url}]
+        });
+        fs::write(&bad_url, bad_url_json.to_string()).expect("write bad_url");
+        assert!(matches!(
+            load_model_catalog_from_paths(&missing_default, &bad_url),
+            Err(SidecarError::InvalidInput(_))
+        ));
+
+        let bad_json = dir.path().join("bad.json");
+        fs::write(&bad_json, "{not valid json").expect("write bad json");
+        assert!(matches!(
+            load_model_catalog_from_paths(&missing_default, &bad_json),
+            Err(SidecarError::Json(_))
+        ));
     }
 }
