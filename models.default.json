@@ -19,6 +19,15 @@
       "url": "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf"
     },
     {
+      "key": "Spark-X2.6-4B-Q4_K_M.gguf",
+      "label": "Spark-X2.6 4B (Q4_K_M)",
+      "filename": "Spark-X2.6-4B-Q4_K_M.gguf",
+      "size_hint": "~3.5 GB",
+      "ctx_size": 8192,
+      "n_gpu_layers": 0,
+      "url": "https://huggingface.co/XHToken/Spark-X2.6-4B-GGUF/resolve/main/Spark-X2.6-4B-Q4_K_M.gguf"
+    },
+    {
       "key": "Qwen3.5-2B-Q4_K_M.gguf",
       "label": "Qwen3.5 2B (Q4_K_M)",
       "filename": "Qwen3.5-2B-Q4_K_M.gguf",

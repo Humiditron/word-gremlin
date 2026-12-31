@@ -221,6 +221,7 @@ Word Gremlin checks each provider's environment variable first, then falls back 
 | :--- | :--- | :--- | :--- | :--- |
 | `Qwen3.5-4B-Q3_K_M.gguf` | `Q3_K_M` | ~2.1 GB | 8192 | Highest-quality 4 GB Vulkan GPU chat & MCP tool calling |
 | `Phi-4-mini-instruct-Q4_K_M.gguf` | `Q4_K_M` | ~2.5 GB | 8192 | Strong 3.8B instruction following, reasoning & structured edits (`unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M`) |
+| `Spark-X2.6-4B-Q4_K_M.gguf` | `Q4_K_M` | ~3.5 GB | 8192 | High-capability 4B on-device agent, coding & tool-calling model (`XHToken/Spark-X2.6-4B-GGUF:Q4_K_M`) |
 | `Qwen3.5-2B-Q4_K_M.gguf` | `Q4_K_M` | ~1.2 GB | 8192 | Balanced default for both CPU-only and 4 GB GPU tool calling |
 | `LFM3-1.7B-QAD-Q4_0.gguf` | `Q4_0` | ~1.0 GB | 8192 | Fast hybrid conv+attention agent & quick fixes |
 | `Qwen3.5-0.8B-Q6_K.gguf` | `Q6_K` | ~0.6 GB | 8192 | Ultra-fast / low-RAM CPU-only tier |

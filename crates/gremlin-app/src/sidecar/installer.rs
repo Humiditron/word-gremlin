@@ -222,6 +222,17 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
     },
     ModelProfile {
         num: 3,
+        key: "Spark-X2.6-4B-Q4_K_M.gguf",
+        label: "Spark-X2.6 4B (Q4_K_M)",
+        backend: "",
+        n_gpu_layers: 0,
+        ctx_size: 8192,
+        filename: "Spark-X2.6-4B-Q4_K_M.gguf",
+        size_hint: "~3.5 GB",
+        url: "https://huggingface.co/XHToken/Spark-X2.6-4B-GGUF/resolve/main/Spark-X2.6-4B-Q4_K_M.gguf",
+    },
+    ModelProfile {
+        num: 4,
         key: "Qwen3.5-2B-Q4_K_M.gguf",
         label: "Qwen3.5 2B (Q4_K_M)",
         backend: "",
@@ -232,7 +243,7 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         url: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
     },
     ModelProfile {
-        num: 4,
+        num: 5,
         key: "LFM3-1.7B-QAD-Q4_0.gguf",
         label: "LFM3 1.7B QAD (Q4_0)",
         backend: "",
@@ -243,7 +254,7 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf",
     },
     ModelProfile {
-        num: 5,
+        num: 6,
         key: "Qwen3.5-0.8B-Q6_K.gguf",
         label: "Qwen3.5 0.8B (Q6_K)",
         backend: "",
@@ -1129,7 +1140,7 @@ mod tests {
     }
 
     #[test]
-    fn model_profiles_includes_phi4_mini_instruct() {
+    fn model_profiles_includes_phi4_and_spark_x26() {
         let phi4 = MODEL_PROFILES
             .iter()
             .find(|p| p.filename == "Phi-4-mini-instruct-Q4_K_M.gguf")
@@ -1137,6 +1148,14 @@ mod tests {
         assert_eq!(
             phi4.url,
             "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf"
+        );
+        let spark = MODEL_PROFILES
+            .iter()
+            .find(|p| p.filename == "Spark-X2.6-4B-Q4_K_M.gguf")
+            .expect("Spark-X2.6-4B-Q4_K_M.gguf should be in MODEL_PROFILES");
+        assert_eq!(
+            spark.url,
+            "https://huggingface.co/XHToken/Spark-X2.6-4B-GGUF/resolve/main/Spark-X2.6-4B-Q4_K_M.gguf"
         );
     }
 

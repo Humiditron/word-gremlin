@@ -5,7 +5,7 @@ All notable changes to **Word Gremlin** are documented in this file.
 ## [1.0.1] - 2026-12-30
 
 ### Added
-- **`Phi-4-mini-instruct-Q4_K_M.gguf` Local Model Profile (`models.default.json`, `crates/gremlin-app/src/sidecar/installer.rs`, `README.md`, `docs/CONFIGURATION.md`):** Added `unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M` (`~2.5 GB`, `8192` ctx) to the curated local GGUF dropdown for one-click download and activation in **Settings → Models & LLM**.
+- **New Built-In Local Model Profiles (`models.default.json`, `crates/gremlin-app/src/sidecar/installer.rs`, `README.md`, `docs/CONFIGURATION.md`):** Added `unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M` (`Phi-4-mini-instruct-Q4_K_M.gguf`, `~2.5 GB`) and `XHToken/Spark-X2.6-4B-GGUF:Q4_K_M` (`Spark-X2.6-4B-Q4_K_M.gguf`, `~3.5 GB`) to the curated local GGUF dropdown for one-click download and activation in **Settings → Models & LLM**.
 - **External Local Model JSON Catalog (`models.default.json`, `.word-gremlin/models.user.json`, `crates/gremlin-app/src/sidecar/installer.rs`, `scripts/app_scripts/package_release.py`, `docs/CONFIGURATION.md`):** Added a root `models.default.json` baseline (packaged in portable releases) and `.word-gremlin/models.user.json` user override/extension catalog with strict `.gguf` filename, path-safety, and `https://` URL validation, documented with a copy-paste template in `docs/CONFIGURATION.md`.
 
 ### Changed

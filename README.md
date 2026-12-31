@@ -112,6 +112,7 @@ Every binary or model checkpoint that Word Gremlin can download at runtime comes
 | `llama.cpp` (`llama-server`, Win x64 Vulkan / CPU) | Settings → LLM & Models | <https://github.com/ggml-org/llama.cpp/releases> |
 | `Qwen3.5-4B-Q3_K_M.gguf` | Settings → LLM & Models | <https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q3_K_M.gguf> |
 | `Phi-4-mini-instruct-Q4_K_M.gguf` | Settings → LLM & Models | <https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf> |
+| `Spark-X2.6-4B-Q4_K_M.gguf` | Settings → LLM & Models | <https://huggingface.co/XHToken/Spark-X2.6-4B-GGUF/resolve/main/Spark-X2.6-4B-Q4_K_M.gguf> |
 | `Qwen3.5-2B-Q4_K_M.gguf` | Settings → LLM & Models | <https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf> |
 | `LFM3-1.7B-QAD-Q4_0.gguf` | Settings → LLM & Models | <https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf> |
 | `Qwen3.5-0.8B-Q6_K.gguf` | Settings → LLM & Models | <https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q6_K.gguf> |
