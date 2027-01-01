@@ -6,9 +6,10 @@ For exhaustive technical changes, see [`CHANGELOG.md`](CHANGELOG.md#102---2027-0
 
 ## New
 
-- **Soli-Bench Klondike Qualification Suite:** Deterministic Klondike Turn-1 benchmark in the Workbench **Bench** tab with a theme-matched cyber video-poker table, neon wireframe cards, local-only `LocalLlm` gating, 3-tier anti-loop move filtering, loop/guardrail telemetry (`Loop / Guard` metric), and a clickable scrollable **RAW TURN LOG** viewer.
-- **Installed `llama.cpp` Version Display:** Shows the installed `llama.cpp` release tag (`bNNNN`) next to each local backend in **Settings → Models & LLM** (automatically persisted on install/update and probed once for existing binaries).
+- **Soli-Bench Klondike Qualification Suite:** Deterministic Klondike Turn-1 benchmark in the Workbench **Bench** tab with a theme-matched cyber video-poker table, neon wireframe cards, local-only `LocalLlm` gating, 3-tier anti-loop + deadlocked stock-cycle detection, illegal-move retry feedback, loop/guardrail telemetry (`Loop / Guard` metric), and a clickable scrollable **RAW TURN LOG** viewer.
+- **Installed `llama.cpp` Version Display:** Shows the installed `llama.cpp` release tag (`bNNNN`) next to each local backend in **Settings → Models & LLM** (automatically persisted on install/update and probed once with a bounded timeout for existing binaries).
 - **Idle-Unload Toggles:** Optional toggles to keep `wg-gec-worker` (`Unload GEC worker when idle (300s)`) and `llama-server` warm in memory instead of auto-unloading after inactivity.
+- **Hardened Agent Tool Calling & Third-Party MCP Template:** Structured `## Tool Calling Protocol` system prompt, `<tool_call>` XML fallback routing for local GGUFs, local tool-call temperature capping (`<= 0.3`), and a copy-paste third-party MCP server template + compatibility contract in [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md#3-mcp_serversdefaultjson--word-gremlinmcp_serversuserjson-schema).
 
 ## Improved
 

@@ -34,6 +34,15 @@ const MAX_CHAT_TOOL_TURNS: usize = 4;
 /// so verbose tool payloads cannot overflow local `llama-server` `n_ctx`.
 const MAX_TOOL_OUTPUT_CHARS: usize = 6_000;
 
+/// Structured tool-calling protocol appended to the system prompt whenever MCP tools are active.
+const TOOL_CALL_SYSTEM_TEMPLATE: &str = "\n\n## Tool Calling Protocol\n\
+- Use the native `tool_calls` mechanism whenever one of the tools below can answer or act on the user's request.\n\
+- Never fabricate tool results, narrate fake calls, or paste raw `<tool_call>` tags or JSON tool payloads into plain-text replies.\n\
+- Call only tools listed below using the exact tool name and valid JSON arguments matching each tool's schema (never pass placeholder strings like \"word\" or \"query\").\n\
+- Do not repeat an identical tool call; once a tool returns its result, synthesize a direct, concise answer.\n\
+- If no tool is needed, answer directly without calling any tool.\n\n\
+Available MCP tools:";
+
 #[derive(Clone, Copy)]
 struct ChatTurnOptions {
     allow_tools: bool,
@@ -243,14 +252,22 @@ impl SidecarSupervisor {
             self.touch_activity();
 
             let msg = &val["choices"][0]["message"];
-            let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
+            let (tool_calls, used_fallback_parser) = extract_tool_calls(msg, &tool_routes);
 
             if tool_calls.is_empty() {
                 return self.finalize_chat_reply(&val, prompt, opts, loop_state);
             }
 
             loop_state.used_mcp_tools = true;
-            loop_state.messages.push(msg.clone());
+            if used_fallback_parser {
+                loop_state.messages.push(json!({
+                    "role": "assistant",
+                    "content": Value::Null,
+                    "tool_calls": tool_calls
+                }));
+            } else {
+                loop_state.messages.push(msg.clone());
+            }
             self.execute_llm_tool_calls(&tool_calls, &tool_routes, turn, &mut loop_state)
                 .await?;
         }
@@ -336,7 +353,7 @@ impl SidecarSupervisor {
                 .join("\n");
             let _ = write!(
                 full_system_prompt,
-                "\n\nAvailable MCP tools (call them when helpful):\n{tool_list}"
+                "{TOOL_CALL_SYSTEM_TEMPLATE}\n{tool_list}"
             );
         }
         if opts.expressive_prosody {
@@ -610,13 +627,18 @@ fn build_chat_turn_body(
         payload
     } else {
         let model_lc = cfg.llm.model_filename.to_ascii_lowercase();
+        let local_temp = if tools_schema.is_some() {
+            cfg.llm.temperature.clamp(0.0, 0.3)
+        } else {
+            cfg.llm.temperature.clamp(0.0, 2.0)
+        };
         let mut payload = json!({
             "model": cfg.llm.model_filename,
             "messages": messages,
             "max_tokens": opts.max_tokens,
-            "temperature": 0.7,
-            "top_p": 0.9,
-            "top_k": 40,
+            "temperature": local_temp,
+            "top_p": cfg.llm.top_p,
+            "top_k": cfg.llm.top_k,
             "repeat_penalty": local_model_repeat_penalty(&model_lc),
         });
         if opts.bench_mode || should_disable_local_thinking(&model_lc, opts.allow_tools) {
@@ -893,6 +915,71 @@ fn extract_message_content(msg: &Value) -> String {
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => String::new(),
     };
     strip_think_blocks(&raw)
+}
+
+/// Extracts tool calls from an OpenAI/llama.cpp assistant message, preferring native
+/// `message.tool_calls` and falling back to `<tool_call>{...}</tool_call>` blocks embedded
+/// in `message.content` when the tool name matches an active route.
+fn extract_tool_calls(
+    msg: &Value,
+    tool_routes: &HashMap<String, (String, Vec<String>)>,
+) -> (Vec<Value>, bool) {
+    if let Some(native) = msg["tool_calls"].as_array()
+        && !native.is_empty()
+    {
+        return (native.clone(), false);
+    }
+    if tool_routes.is_empty() {
+        return (Vec::new(), false);
+    }
+    let content = extract_message_content(msg);
+    let fallback = parse_inline_tool_calls(&content, tool_routes);
+    let used_fallback = !fallback.is_empty();
+    (fallback, used_fallback)
+}
+
+fn parse_inline_tool_calls(
+    content: &str,
+    tool_routes: &HashMap<String, (String, Vec<String>)>,
+) -> Vec<Value> {
+    const OPEN: &str = "<tool_call>";
+    const CLOSE: &str = "</tool_call>";
+    let mut calls = Vec::new();
+    let mut rest = content;
+    while let Some(start) = rest.find(OPEN) {
+        let Some(after_open) = rest.get(start + OPEN.len()..) else {
+            break;
+        };
+        let Some(end) = after_open.find(CLOSE) else {
+            break;
+        };
+        let Some(block) = after_open.get(..end).map(str::trim) else {
+            break;
+        };
+        if let Ok(parsed) = serde_json::from_str::<Value>(block)
+            && let Some(name) = parsed.get("name").and_then(Value::as_str)
+            && tool_routes.contains_key(name)
+        {
+            let args = parsed
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let args_str = match args {
+                Value::String(s) => s,
+                other => other.to_string(),
+            };
+            calls.push(json!({
+                "id": format!("call_inline_{}", calls.len() + 1),
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": args_str
+                }
+            }));
+        }
+        rest = after_open.get(end + CLOSE.len()..).unwrap_or("");
+    }
+    calls
 }
 
 fn strip_any_prefix<'a>(lower: &str, trimmed: &'a str, prefixes: &[&str]) -> Option<&'a str> {
@@ -1444,5 +1531,58 @@ mod tests {
             mcp.invocations.lock().expect("lock").as_slice(),
             &["routed:dict_lookup"]
         );
+    }
+
+    #[tokio::test]
+    async fn chat_completion_parses_inline_xml_tool_call_fallback() {
+        let llm = Arc::new(MockLlmTransport::with_posts(vec![
+            Ok(LlmHttpResponse {
+                status: reqwest::StatusCode::OK,
+                body: json!({
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "<tool_call>{\"name\": \"dict_lookup\", \"arguments\": {\"word\": \"gremlin\"}}</tool_call>"
+                        }
+                    }]
+                })
+                .to_string(),
+                retry_after: None,
+            }),
+            Ok(LlmHttpResponse {
+                status: reqwest::StatusCode::OK,
+                body: json!({
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "A gremlin is a mischievous sprite."
+                        }
+                    }]
+                })
+                .to_string(),
+                retry_after: None,
+            }),
+        ]));
+        let mcp = Arc::new(MockMcpExecutor::with_dict_tool(
+            "gremlin: mischievous sprite",
+        ));
+        let sup = SidecarSupervisor::with_transports(
+            remote_test_config(),
+            Arc::clone(&llm) as Arc<dyn LlmTransport>,
+            Arc::clone(&mcp) as Arc<dyn McpExecutor>,
+        );
+
+        let reply = sup
+            .chat_completion("Tell me about gremlin", "sys", false)
+            .await
+            .expect("chat_completion ok");
+        assert!(reply.used_mcp_tools);
+        assert_eq!(reply.tool_calls.len(), 1);
+        assert_eq!(reply.content, "A gremlin is a mischievous sprite.");
+        let sent_bodies = llm.post_bodies.lock().expect("lock");
+        let first_sys = sent_bodies[0]["messages"][0]["content"]
+            .as_str()
+            .unwrap_or("");
+        assert!(first_sys.contains("## Tool Calling Protocol"));
     }
 }

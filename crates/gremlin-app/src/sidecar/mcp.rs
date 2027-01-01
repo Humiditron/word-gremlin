@@ -902,12 +902,17 @@ fn discover_all_mcp_tools_sync(
             let desc = t["description"].as_str().unwrap_or("").to_string();
             routes.insert(tname.to_string(), (cmd.to_string(), args.clone()));
             summaries.push((tname.to_string(), desc.clone()));
+            let parameters = if t["inputSchema"].is_object() {
+                t["inputSchema"].clone()
+            } else {
+                json!({ "type": "object", "properties": {} })
+            };
             openai_tools.push(json!({
                 "type": "function",
                 "function": {
                     "name": tname,
                     "description": desc,
-                    "parameters": t["inputSchema"].clone()
+                    "parameters": parameters
                 }
             }));
         }

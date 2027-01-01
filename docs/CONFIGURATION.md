@@ -42,8 +42,9 @@ Default settings live in the immutable [`config.default.json`](../config.default
 | `llm.host` | `string` | `"127.0.0.1"` | Bind host for local `llama-server`. |
 | `llm.port` | `number` | `8088` | Bind port for local `llama-server`. |
 | `llm.ctx_size` | `number` | `8192` | Context window size passed to `llama-server`. |
-| `llm.idle_unload_seconds` | `number` | `300` | Idle TTL (seconds) before `llama-server` is unloaded. |
-| `llm.temperature` | `number` | `0.3` | Local sampling temperature (`0.0`–`2.0`). |
+| `llm.idle_unload_seconds` | `number` | `300` | Idle TTL (seconds) before `llama-server` is unloaded when `llm.idle_unload_enabled` is `true`. |
+| `llm.idle_unload_enabled` | `bool` | `true` | Auto-unloads `llama-server` after `llm.idle_unload_seconds` of inactivity (`false` keeps the local model warm). |
+| `llm.temperature` | `number` | `0.3` | Local sampling temperature (`0.0`–`2.0`; capped at `<= 0.3` whenever MCP tools are attached). |
 | `llm.top_k` | `number` | `40` | Local Top-K sampling cutoff (`1`–`200`). |
 | `llm.top_p` | `number` | `0.9` | Local nucleus sampling `top_p` (`0.05`–`1.0`). |
 | `llm.max_tokens` | `number` | `2048` | Local max completion tokens (`64`–`8192`). |
@@ -52,7 +53,7 @@ Default settings live in the immutable [`config.default.json`](../config.default
 | `llm.model_filename` | `string` | `"Qwen3.5-2B-Q4_K_M.gguf"` | Exact `.gguf` filename inside `llm.models_dir`. |
 | `llm.models_dir` | `string` | `".word-gremlin/models"` | Directory containing local `.gguf` models. |
 | `llm.active_backend` | `string` | `"vulkan"` | Key into `llm.backends` (`vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, `openvino`). |
-| `llm.backends` | `Record<string, { server_exe, n_gpu_layers }>` | `vulkan`, `cpu` | Executable path and GPU layer count per backend. |
+| `llm.backends` | `Record<string, { server_exe, n_gpu_layers, version? }>` | `vulkan`, `cpu` | Executable path, GPU layer count, and optional persisted `llama.cpp` release tag (`bNNNN`) per backend. |
 
 ### `mcp` Section
 
@@ -109,6 +110,8 @@ Default settings live in the immutable [`config.default.json`](../config.default
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
+| `proofread.enabled` | `bool` | `true` | Master toggle for Proofread Studio and clipboard grammar/spellchecking. |
+| `proofread.auto_escalate_enabled` | `bool` | `true` | Automatically opens Proofread Studio when copied text exceeds `proofread.auto_escalate_words`. |
 | `proofread.auto_escalate_words` | `int` | `100` | Clipboard word-count threshold (`> 100 words`) that opens the Proofread Review Dialog instead of the quick-fix bubble (`0` disables auto-escalation). |
 | `proofread.hotkey` | `string` | `"CommandOrControl+Shift+P"` | Global shortcut to open the Proofread Review Dialog. |
 | `proofread.prose_threshold` | `number` | `0.60` | Upper hysteresis threshold (`P_prose >= 0.60`) classifying a paragraph as prose. |
@@ -124,10 +127,11 @@ Default settings live in the immutable [`config.default.json`](../config.default
 | `proofread.smart_ranking.rank_code_vs_prose` | `bool` | `false` | Deprecated legacy flag retained for config compatibility; Stage 0 deterministic segmentation is authoritative. |
 | `proofread.smart_ranking.rank_selection_pills` | `bool` | `true` | Deprecated legacy flag retained for config compatibility; Ettin-68M runs single-pass paragraph tagging. |
 | `proofread.smart_ranking.rank_hotfix` | `bool` | `true` | Automatically runs Tier 1.5 Ettin-68M GEC on multi-word Hot-Fix clipboard clips. |
+| `proofread.smart_ranking.idle_unload_enabled` | `bool` | `true` | Auto-unloads `wg-gec-worker` after `300s` of inactivity (`false` keeps the worker warm in memory). |
 
-## 3. `mcp_servers.default.json` Schema
+## 3. `mcp_servers.default.json` & `.word-gremlin/mcp_servers.user.json` Schema
 
-Manage built-in (`gremlin_tools`, `radio`) and user-installed stdio MCP servers via **Settings → MCP Tools Manager** or by editing `mcp_servers.default.json`:
+Manage built-in (`gremlin_tools`, `radio`) and user-installed stdio MCP servers via **Settings → MCP Tools Manager** or by editing `mcp_servers.default.json` (shipped baseline) and `.word-gremlin/mcp_servers.user.json` (persistent user overrides; matching server keys override built-in entries, new keys are appended):
 
 ```json
 {
@@ -143,6 +147,39 @@ Manage built-in (`gremlin_tools`, `radio`) and user-installed stdio MCP servers 
   }
 }
 ```
+
+### Third-Party MCP Server Template (`.word-gremlin/mcp_servers.user.json`)
+
+Create `.word-gremlin/mcp_servers.user.json` using the template below to register an external stdio MCP server:
+
+```json
+{
+  "mcpServers": {
+    "my_custom_tools": {
+      "command": "C:\\Tools\\my-mcp-server\\my-mcp-server.exe",
+      "args": ["--data-dir", "${USER_DATA_DIR}", "--read-only"]
+    }
+  }
+}
+```
+
+| Field | Required | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `mcpServers.<id>` | **Yes** | — | Unique server key used by `mcp.disabled_servers` and **Settings → MCP Tools Manager**. |
+| `command` | **Yes** | — | Executable path or command on `PATH` for the stdio MCP server process. |
+| `args` | No | `[]` | Array of CLI arguments passed verbatim to `command`. Any element equal to `"${USER_DATA_DIR}"` is substituted with the active `.word-gremlin` data directory at runtime. |
+
+### Third-Party Tool Compatibility Contract
+
+Every enabled tool returned by a third-party server's `tools/list` response is automatically injected into both the OpenAI `tools` JSON array and the `## Tool Calling Protocol` section of the agent's system prompt. To work reliably across local `llama-server --jinja` GGUFs and remote providers:
+
+- **Transport:** Implement line-delimited JSON-RPC 2.0 over `stdin`/`stdout` (`initialize`, `tools/list`, `tools/call`), writing diagnostics only to `stderr`.
+- **Unique Bare Tool Names:** `tool_routes` is a flat map keyed by `name`. Give every tool a distinct, snake_case `name` (e.g., `acme_search` instead of `search`) so two servers do not overwrite each other.
+- **Concise Descriptions & Valid `inputSchema`:** Provide a crisp one-sentence `description` and a JSON Schema object (`type: "object"`, `properties`, `required`) in `inputSchema`. Missing or non-object `inputSchema` values are normalized to `{"type": "object", "properties": {}}`.
+- **Bounded Outputs & Deduplication:** Keep `tools/call` responses concise—outputs are truncated at `6,000` characters per call (`MAX_TOOL_OUTPUT_CHARS`) to protect local `n_ctx`, chat loops cap at `4` tool turns (`MAX_CHAT_TOOL_TURNS`), and identical `(name, arguments)` retries within the same turn are short-circuited.
+- **Local Model Execution:** Whenever MCP tools are attached, local `llama-server` calls cap `temperature` at `<= 0.3` and accept both native `message.tool_calls` and fallback `<tool_call>{"name": "...", "arguments": {...}}</tool_call>` blocks for registered `tool_routes`.
+
+> **Tip:** For 2B–4B local models, disable unused third-party servers or individual tools in **Settings → MCP Tools Manager** (`mcp.disabled_servers` / `mcp.disabled_tools`) to keep prompt token overhead low and tool selection accurate.
 
 ## 4. `models.default.json` & `.word-gremlin/models.user.json` Schema
 

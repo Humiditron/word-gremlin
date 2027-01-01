@@ -1,6 +1,6 @@
 # Word Gremlin Architecture Specification
 
-**Status:** Production Baseline (`1.0.0`)  
+**Status:** Production Baseline (`1.0.2`)  
 **Target Hardware:** CPU-Only or Entry GPU (`x86_64` Windows primary; Linux/macOS release matchers), 4 GB – 8 GB System RAM  
 
 ## 1. Architectural Vision & Hard Constraints
@@ -12,7 +12,7 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
 2. **Hard Determinism on the Fast Path:** Passive clipboard inspection and single-word lookups run strictly through deterministic engines (memory-mapped `fst` `lexicon.fst` + persistent SQLite `dict.db` + `harper-core`) in `< 15 ms` with zero LLM or MCP calls.
 3. **Strict Memory & I/O Bounds:**
    * **Idle / Deterministic-Only Mode:** `< 65 MB` total RSS RAM (`llama-server` unloaded).
-   * **4 GB – 8 GB Hardware Profiles:** Lazy-loaded `llama-server` with idle TTL reaping (`idle_unload_seconds`) and Win32 Job Object binding (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so child processes never survive an unexpected host exit.
+   * **4 GB – 8 GB Hardware Profiles:** Lazy-loaded `llama-server` with configurable idle TTL reaping (`idle_unload_enabled`, `idle_unload_seconds`) and Win32 Job Object binding (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so child processes never survive an unexpected host exit.
    * **Bounded Reads & Archives:** `.wgs` Zstd decompression is capped at `64 MiB` with `entry_mmap_slice` bounds checks; log tails use bounded `read_tail_lines`; HTTP installer/sidecar reads enforce explicit timeouts and body caps with RAII `.part` cleanup.
 4. **WebView & IPC Hardening:** `crates/gremlin-app/tauri.conf.json` enforces `withGlobalTauri: false` and an explicit Content Security Policy (CSP). Frontend `invoke()` targets are validated against Rust `generate_handler![]` by `npm run check:ipc` (`scripts/app_scripts/check_ipc_commands.mjs`), and frontend listeners/timers/observers tear down deterministically via `DisposableBag` (`ui/lifecycle.ts`).
 5. **Truthful Health & Validation Checks:** Startup diagnostics verify binary presence, SQLite schema integrity, GGUF magic bytes, and `llama-server` `/health` readiness without silent fallbacks.
@@ -22,22 +22,24 @@ Word Gremlin is a local, deterministic-first desktop mascot and writing co-pilot
 * **Frontend (`ui/` — Vanilla TypeScript + HTML5 Canvas + CSS, Vite 8 / Rolldown):**
   * **Two-Window Shell:**
     * `index.html` + `main.ts`: Transparent, always-on-top mascot overlay with decoupled OS-level cursor hit-testing (`gremlin-mouse-hook` signaling `gremlin-hittest`), `animator.ts` (exact-interval sprite sheet state machine), and `bubble.ts` diff/dictionary popover.
-    * `panels.html` + `panels.ts` + `ui/workbench/` (`workbench_shell.ts`, `workbench.css`): Single unified floating Workbench hosting Chat (`chat.ts` lazy-loaded `markdown-it-ts` LLM + MCP trace drawer with weather pill & attached top-expanding forecast hood), Proofread Studio (`ui/proofread/*`), Bench (`ui/settings/bench_widget.ts`), and Settings (`ui/settings/*`), coordinated by `ui/windowing/` (`hit_sync.ts`, `snap_solver.ts`, `resize_controller.ts`, `widget.ts`) for coalesced hit-region synchronization, magnetic edge snapping, persistent `SnapBond` clusters, and directional resizing.
-  * **Shared Utilities:** `audio_utils.ts` (`decodeBase64ToArrayBuffer`, `ensureResumedAudioContext`, `stopAudioSources`), `default_config.ts`, `lifecycle.ts` (`DisposableBag`, `LatestRequestGate`, `ScopedTimer`), `ipc_errors.ts` (`logIpcError`, `fireAndLog`, `optionalIpc`), `icons.ts` (monochrome inline SVGs + `blocks-shuffle-3` `.wg-spinner`), `theme_color.ts` (`ThemeColorController` + `syncSkinThemeStyle`: HSV hue cycling, border glow, window transparency, and `--gremlin-*` CSS vars), `types.ts` (consolidated IPC/event contracts), `ui/proofread/*` (`proofread_widget.ts`, `doc_pane.ts`, `triage_pane.ts`, `keyboard.ts`, `types.ts`), and modular `ui/settings/*` (`drawer.ts`, `bench_widget.ts`, `general_section.ts`, `proofread_section.ts`, `mcp_section.ts`, `llm_section.ts`, `radio_section.ts`, `tts_section.ts`, `weather_section.ts`, `theme_section.ts`, `speeds_section.ts`, `logs_section.ts`).
+    * `panels.html` + `panels.ts` + `ui/workbench/` (`workbench_shell.ts`, `workbench.css`): Single unified floating Workbench hosting Chat (`chat.ts` lazy-loaded `markdown-it-ts` LLM + MCP trace drawer with weather pill & attached top-expanding forecast hood), Proofread Studio (`ui/proofread/*`), Bench (`ui/settings/bench_widget.ts` + `ui/soli_bench/*`), and Settings (`ui/settings/*`), coordinated by `ui/windowing/` (`hit_sync.ts`, `snap_solver.ts`, `resize_controller.ts`, `widget.ts`) for coalesced hit-region synchronization, magnetic edge snapping, persistent `SnapBond` clusters, and directional resizing.
+  * **Shared Utilities:** `audio_utils.ts` (`decodeBase64ToArrayBuffer`, `ensureResumedAudioContext`, `stopAudioSources`), `default_config.ts`, `lifecycle.ts` (`DisposableBag`, `LatestRequestGate`, `ScopedTimer`), `ipc_errors.ts` (`logIpcError`, `fireAndLog`, `optionalIpc`), `icons.ts` (monochrome inline SVGs + `blocks-shuffle-3` `.wg-spinner`), `theme_color.ts` (`ThemeColorController`, `perceptualHueStepScale`, `syncSkinThemeStyle`: 30 Hz HSV hue cycling with yellow-band pacing, border glow, window transparency, and `--gremlin-*` CSS vars), `types.ts` (consolidated IPC/event contracts), `ui/proofread/*` (`proofread_widget.ts`, `doc_pane.ts`, `triage_pane.ts`, `keyboard.ts`, `types.ts`), `ui/soli_bench/*` (`soli_bench_view.ts`, `soli_bench.css`, `types.ts`), and modular `ui/settings/*` (`drawer.ts`, `bench_widget.ts`, `general_section.ts`, `proofread_section.ts`, `mcp_section.ts`, `llm_section.ts`, `radio_section.ts`, `tts_section.ts`, `weather_section.ts`, `theme_section.ts`, `speeds_section.ts`, `logs_section.ts`).
 * **Core Daemon (`crates/gremlin-app/src/` — Rust Edition 2024, MSRV 1.92+ + Tauri v2):**
   * `main.rs`: Tauri app bootstrap, managed `AppState`, global shortcuts (`Ctrl+Shift+Space` chat, `Ctrl+Shift+P` proofread), startup `.wgb` orphan crash-recovery polling, and structured lifecycle cleanup (a `tokio::task::JoinSet` supervisor owns background loops `run_weather_refresh_loop` and `run_idle_reaper`, logs unexpected panics, and aborts all tasks cleanly on exit).
   * `logging.rs`: Structured `tracing` logs with `5 MiB` size-capped rotation (`.log` → `.log.1`, closing the active handle before rename on Windows) and bounded `read_tail_lines` under `.word-gremlin/logs/`.
   * `part_file.rs`: Shared RAII `PartFileGuard` template for atomic `.part` download/extraction cleanup across sidecar, ONNX ranker, and Pocket TTS installers.
   * `job_object.rs`: Windows Job Object guard (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) binding `llama-server`, `wg-gec-worker`, and `gremlin-radio-mcp` child processes.
-  * `commands/*`: Modular Tauri IPC handlers (`skin.rs`, `lexical.rs`, `proofread.rs`, `llm.rs`, `mcp.rs`, `tts.rs`, `radio.rs`, `bench.rs`, `weather.rs`), offloading blocking disk/process calls onto `tokio::task::spawn_blocking`.
+  * `commands/*`: Modular Tauri IPC handlers (`skin.rs`, `lexical.rs`, `proofread.rs`, `llm.rs`, `mcp.rs`, `tts.rs`, `radio.rs`, `bench.rs`, `soli_bench.rs`, `weather.rs`), offloading blocking disk/process calls onto `tokio::task::spawn_blocking`.
   * `phonetic.rs`: Double-Metaphone encoder and staggered ANSI QWERTY-weighted OSA edit distance (`qwerty_osa_distance`).
   * `lexical.rs`: Persistent `Mutex<Connection>` SQLite handle (`dict.db`, auto-inflated from `dict.db.zst`) + memory-mapped `fst` (`lexicon.fst` and Double-Metaphone `phonetic.fst`) + `harper-core` powering Stage 1 candidate generation.
   * `lib.rs`: Thin library root re-exporting `config`, `lexical`, `part_file`, `phonetic`, and `proofread` so integration tests (`crates/gremlin-app/tests/proofread_eval.rs`) exercise the public offline proofread engine independently of `main.rs`.
   * `proofread/*`: Document proofing engine (`mod.rs`, `segmenter.rs`, `gate.rs`, `gec_text.rs`, `gec_worker.rs`, `ranker.rs`, `ranker_installer.rs`, `pass2.rs`, `wgb.rs`) providing format-agnostic prose-vs-code grading, Stage 1 normalization & `<PROTECTED>` span masking, Stage 2 Early-Exit Margin Gate, opt-in Stage 3 out-of-process Ettin-68M `GECToR` sidecar (`wg-gec-worker`, `0 B` retained when off or idle), Stage 4 calibrated `AutoCorrect`/`Suggest` routing with `R_edit <= 0.25` and Ettin arbitration (`suppress_uncorroborated_tier1_grammar`), paragraph-gated Tier 2 LLM chunking, and session-scoped `.wgb` atomic backup staging & crash recovery.
   * `clipboard.rs`: Clipboard listener with noise/code filter, auto-escalation to the Proofread Review Dialog (`> 100 words`), unconditional Win32 foreground focus restoration on Accept, and optional `Ctrl+V` auto-paste.
   * `skins.rs` + `wgs.rs`: Hot-reloadable `.wgs` v1 skin archive loader (`assets/skins/*.wgs` in dev, `skins/*.wgs` in portable builds) over `wgs://` serving zstd-compressed PNG frames, `theme.css`, `manifest.json`, and 64-byte-aligned raw safetensors voice buffers via `memmap2`.
-  * `sidecar/*`: Modular LLM & MCP supervisor (`mod.rs`, `process.rs`, `installer.rs`, `mcp.rs`, `chat.rs`) with persistent `McpSessionPool`, 5-turn multi-tool chat loop, dynamic system-prompt tool & prosody injection, and cross-platform `llama.cpp` installer.
+  * `sidecar/*`: Modular LLM & MCP supervisor (`mod.rs`, `process.rs`, `installer.rs`, `mcp.rs`, `chat.rs`) with persistent `McpSessionPool`, 5-turn multi-tool chat loop, dynamic `## Tool Calling Protocol` & prosody prompt injection, native + `<tool_call>` XML fallback routing, local tool-call temperature capping (`<= 0.3`), and cross-platform `llama.cpp` installer.
   * `tts.rs` + `pocket_tts/` + `expressive_tts/`: In-process Kyutai Pocket TTS v4.0 using GGUF-only (`q8_0` / `q4_0`) checkpoints fetched on demand on startup/selection (`18m-refl` LT + `100m-v2` HQ expressive prosody), universal 10-slot `SPEC-DSP-ORCH-001` studio mastering, 32-slot skin-only character FX (`Proto-VOX #3`), and pipelined sentence streaming.
+* **Soli-Bench Qualification Crate (`crates/soli-bench/`):**
+  * Compartmentalized deterministic Klondike Turn-1 LLM benchmark (`engine.rs`, `agent.rs`, `runner.rs`, `seeds.rs`, `sidecar.rs`; `#![forbid(unsafe_code)]`, `#![deny(clippy::indexing_slicing)]`) with 3-tier anti-loop move filtering, deadlocked stock-cycle detection (`Stuck` vs. `CycleAbort`), illegal-move retry feedback, and bit-exact `trace.jsonl` replay (`SPEC-WG-SOL-001`).
 * **Built-in MCP Server (`crates/gremlin-mcp-tools/`):**
   * Rust stdio binary exposing `dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, plus `--allow-web`-gated `web_dict_lookup`, `wiki_lookup`, `geocode_place`, `get_current_weather`, and `get_forecast` (`weather.rs` backed by MET Norway `api.met.no` + OpenStreetMap Nominatim).
 * **Pure-Rust Pandora Radio MCP (`crates/gremlin-radio-mcp/`) & State Watcher (`crates/gremlin-app/src/badges.rs`):**
@@ -66,6 +68,7 @@ word-gremlin/
 ├── deny.toml
 ├── eslint.config.mjs
 ├── mcp_servers.default.json
+├── models.default.json
 ├── package.json
 ├── pyproject.toml
 ├── rustfmt.toml
@@ -102,6 +105,7 @@ word-gremlin/
 │   ├── gremlin-mcp-tools/
 │   ├── gremlin-protocol/
 │   ├── gremlin-radio-mcp/
+│   ├── soli-bench/
 │   └── wg-gec-worker/
 ├── docs/
 │   ├── ARCHITECTURE.md
@@ -122,6 +126,7 @@ word-gremlin/
 │       ├── SPEC-WG-GEC-IMPL-001.md
 │       ├── SPEC-WG-LINUX-001.md
 │       ├── SPEC-WG-PROOF-001.md
+│       ├── SPEC-WG-SOL-001
 │       └── SPEC-WORK-001.md
 ├── scripts/
 │   ├── app_scripts/
@@ -187,6 +192,10 @@ word-gremlin/
     │   ├── keyboard.ts
     │   ├── proofread_widget.ts
     │   ├── triage_pane.ts
+    │   └── types.ts
+    ├── soli_bench/
+    │   ├── soli_bench.css
+    │   ├── soli_bench_view.ts
     │   └── types.ts
     ├── windowing/
     │   ├── hit_sync.ts

@@ -16,7 +16,7 @@ A local-first desktop spellcheck co-pilot and pixel-art mascot built with **Taur
 * [llama.cpp Prebuilt Releases (`llama-server` — CPU / Vulkan / CUDA / ROCm / SYCL / OpenVINO)](https://github.com/ggml-org/llama.cpp/releases)
 * [Kyutai Pocket TTS Models (Hugging Face)](https://huggingface.co/kyutai/pocket-tts)
 * [OpenRouter (Free / Remote LLM Provider)](https://openrouter.ai/)
-* Docs: [REMEDIAL.md](docs/REMEDIAL.md) · [REMEDIAL.html](docs/REMEDIAL.html) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [SPEC-WG-PROOF-001.md](docs/specs/SPEC-WG-PROOF-001.md) · [SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md) · [ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md) · [AGENTS.md](AGENTS.md)
+* Docs: [REMEDIAL.md](docs/REMEDIAL.md) · [REMEDIAL.html](docs/REMEDIAL.html) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CONFIGURATION.md](docs/CONFIGURATION.md) · [WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [SPEC-WG-PROOF-001.md](docs/specs/SPEC-WG-PROOF-001.md) · [SPEC-WG-SOL-001](docs/specs/SPEC-WG-SOL-001) · [SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md) · [ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md) · [AGENTS.md](AGENTS.md)
 * Skin Authoring Tools: [scripts/skin_tools/README.md](scripts/skin_tools/README.md)
 
 ## Capabilities
@@ -25,25 +25,27 @@ Word Gremlin runs **local-first** with zero telemetry (see [docs/ARCHITECTURE.md
 
 1. **Tier 1 — Four-Stage Spellchecking & Instant Lookup (`< 2 ms`, Zero AI by Default):**
    - Memory-mapped `fst` indexes (`lexicon.fst` and Double-Metaphone `phonetic.fst`), staggered ANSI QWERTY-weighted OSA edit distance, split-word recovery, and a persistent SQLite dictionary (`dict.db`, auto-inflated from `dict.db.zst` in portable releases) built from [Kaikki.org](https://kaikki.org/) English Wiktionary data (CC BY-SA 4.0) with a `user_dictionary` table.
-   - Stage 2 Early-Exit Margin Gate bypasses neural inference on clear single-edit typos; optional Stage 3 Ettin-68M `GECToR` grammar & spelling correction (`proofread.smart_ranking.enabled`, isolated `wg-gec-worker` sidecar with `0 B` retained when off or idle) routes calibrated edits into `AutoCorrect` / `Suggest` decisions.
+   - Stage 2 Early-Exit Margin Gate bypasses neural inference on clear single-edit typos; optional Stage 3 Ettin-68M `GECToR` grammar & spelling correction (`proofread.smart_ranking.enabled`, isolated `wg-gec-worker` sidecar with `0 B` retained when off or idle, plus opt-out idle-unload toggle) routes calibrated edits into `AutoCorrect` / `Suggest` decisions.
 2. **Tier 2 — Offline Grammar & Proofread Studio (`Ctrl+Shift+P`):**
    - `harper-core` offline English grammar and spelling engine with a format-agnostic prose-vs-code confidence grader that skips URLs, file paths, JSON, and source code.
    - Unified floating Workbench (`Edit` / `Diff` / `Preview`, Triage Deck with inline Custom Write-In, Pocket TTS Read Aloud, `.wgb` atomic crash recovery, clipboard auto-escalation `> 100 words`, and cancellable paragraph-gated LLM Deep Pass).
 3. **Tier 3 — Lazy Local LLM or Remote Provider + Dynamic MCP Tool Calling:**
-   - **Local Sidecar (`llama-server`):** Starts on demand (`127.0.0.1:8088`) and automatically unloads after `idle_unload_seconds` (default `300s`). Supports in-app installation of `vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, and `openvino` backends from `ggml-org/llama.cpp` releases (Windows primary, with Linux/macOS asset matching).
+   - **Local Sidecar (`llama-server`):** Starts on demand (`127.0.0.1:8088`) with optional idle unload (`idle_unload_enabled`, default `300s`). Supports in-app installation of `vulkan`, `cpu`, `cuda-12.4`, `cuda-13.5`, `rocm`, `sycl`, and `openvino` backends from `ggml-org/llama.cpp` releases with installed `b*` build version badges.
    - **Remote Providers:** OpenAI-compatible routing for `openrouter`, `agnes`, and `gemini` (Google AI Studio) with live `/v1/models` browsing and per-model parameter intelligence.
-   - **LLM Sampling & Thinking Controls:** Tune `temperature`, `top_k`, `top_p`, `max_tokens`, and local reasoning (**Think** toggle + **Budget** slider) directly in **Settings → LLM & Models**.
+   - **LLM Sampling & Thinking Controls:** Tune `temperature`, `top_k`, `top_p`, `max_tokens`, and local reasoning (**Think** toggle + **Budget** slider) directly in **Settings → LLM & Models** (local tool-calling turns cap temperature at `<= 0.3`).
 4. **Two-Section MCP Tools Manager (`Settings → MCP Tools Manager`):**
    - **Section A — Built-in Tools (`gremlin_tools`):** Toggle `mcp.enabled`, `allow_web`, and individual built-in tools (`dict_lookup`, `user_dict_add`, `notes_append`, `notes_search`, plus web-gated `web_dict_lookup`, `wiki_lookup`, `geocode_place`, `get_current_weather`, and `get_forecast`).
-   - **Section B — User MCP Servers:** Select from configured servers in `mcp_servers.default.json`, inspect discovered `tools/list` schemas asynchronously, toggle servers or individual tools on/off, and add/remove custom stdio MCP servers.
-   - Enabled tools are injected dynamically into the active skin's system prompt at chat time, backed by persistent `McpSessionPool` stdio sessions.
-5. **Offline Neural TTS (Kyutai Pocket TTS v4.0 GGUF + Expressive Prosody & Studio Audio FX):**
+   - **Section B — User MCP Servers:** Configure built-in (`mcp_servers.default.json`) and third-party (`.word-gremlin/mcp_servers.user.json`) stdio MCP servers, inspect discovered `tools/list` schemas asynchronously, and toggle servers or individual tools on/off (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#3-mcp_serversdefaultjson--word-gremlinmcp_serversuserjson-schema) for the third-party template and compatibility contract).
+   - Enabled tools are injected dynamically into the active skin's system prompt under `## Tool Calling Protocol` with native `tool_calls` and `<tool_call>` XML fallback routing, backed by persistent `McpSessionPool` stdio sessions.
+5. **Unified Bench Sidebar & Soli-Bench (`Bench` Tab):**
+   - Six built-in evaluation suites (`TTS Suite`, `Q8 vs Q4`, `LLM Bench`, `E2E`, `Ranker`, and **Soli-Bench** — deterministic Klondike Turn-1 local LLM qualification with live neon table canvas, anti-loop/deadlock detection, and trace replay).
+6. **Offline Neural TTS (Kyutai Pocket TTS v4.0 GGUF + Expressive Prosody & Studio Audio FX):**
    - In-process CPU synthesis using GGUF-only (`Q8_0` / `Q4_0`) checkpoints for both `18m-refl` (`LT`) and expressive `100m-v2` (`HQ`) voice packs, fetched on demand on startup/selection into `.word-gremlin/pocket_tts/` with pipelined sentence streaming over Tauri `Channel` into a gapless Web Audio `AudioContext` queue.
    - Includes **Auto-speak**, universal 10-slot studio mastering presets (`SPEC-DSP-ORCH-001`), skin-only character FX (`Proto-VOX #3` on `cybernetic.wgs`), and runtime voice controls (**Speed** `0.5×–2.0×`, **Temperature**, **Decode Steps**, **Noise Clamp**, **EOS Threshold**).
-6. **Theme-Synced Overlay, `.wgs` v1 Skins, Weather Pill & Live HSV Hue Cycling:**
+7. **Theme-Synced Overlay, `.wgs` v1 Skins, Weather Pill & Live HSV Hue Cycling:**
    - Skins are distributed as single-file, memory-mapped `.wgs` v1 archives (`assets/skins/*.wgs`) served over the `wgs://` custom protocol with strict header, alignment, and CRC-32 validation.
    - Optional **MET Norway** weather pill displays monochrome SVG icons, an attached top-expanding 3-day forecast hood, and automatic startup + 15-minute background refresh.
-   - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 60`) and customizable in **Settings → Theme & Colors**.
+   - All UI panels and controls bind to `--gremlin-*` theme CSS variables, with optional **HSV Hue Cycle** (`cycle_seconds: 60`, 30 Hz sub-degree stepping with perceptual yellow-band pacing) and customizable in **Settings → Theme & Colors**.
 
 ## Proofread Benchmarks (CoNLL-2014)
 
@@ -81,7 +83,7 @@ Ensure **Rust 1.92+** (Edition 2024: `cargo`, `rustc`), **Node.js 24 LTS** (`npm
    cargo build --workspace
    ```
 4. **Configure Local LLM or Remote Provider (In-App):**
-   Open **Settings → LLM & Models** to install a `llama.cpp` backend and download a GGUF model, or select **OpenRouter / Agnes AI / Google Gemini** and enter your API key (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#5-remote-provider-api-keys-supported-models--tuning) for key setup).
+   Open **Settings → LLM & Models** to install a `llama.cpp` backend and download a GGUF model, or select **OpenRouter / Agnes AI / Google Gemini** and enter your API key (see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#6-remote-provider-api-keys-supported-models--tuning) for key setup).
 
 ## Running & Packaging
 
@@ -130,7 +132,7 @@ Each document owns a single concern to avoid redundant copies:
 * **Onboarding & Troubleshooting (`REM-SPEC-001`):** [docs/REMEDIAL.md](docs/REMEDIAL.md) · [docs/REMEDIAL.html](docs/REMEDIAL.html) (plain-English Windows setup, controls, defaults, and troubleshooting)
 * **Architecture & Repo Layout:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/decisions/](docs/decisions/) (ADRs) · [docs/ISSUE_PATTERNS.md](docs/ISSUE_PATTERNS.md)
 * **Configuration & Defaults:** [`config.default.json`](config.default.json) · [`mcp_servers.default.json`](mcp_servers.default.json) · [`models.default.json`](models.default.json) · [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
-* **Skin Pipeline & Specs:** [docs/HOW_TO_FILET_MIGNON.md](docs/HOW_TO_FILET_MIGNON.md) · [scripts/skin_tools/README.md](scripts/skin_tools/README.md) · [docs/WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [docs/specs/SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [docs/specs/SPEC-WG-BENCH-001.md](docs/specs/SPEC-WG-BENCH-001.md) · [docs/specs/SPEC-WG-CALIB-001.md](docs/specs/SPEC-WG-CALIB-001.md) · [docs/specs/SPEC-WG-PROOF-001.md](docs/specs/SPEC-WG-PROOF-001.md) · [docs/specs/SPEC-WG-GEC-001.md](docs/specs/SPEC-WG-GEC-001.md) · [docs/specs/SPEC-WG-GEC-DATA-001.md](docs/specs/SPEC-WG-GEC-DATA-001.md) · [docs/specs/SPEC-WG-GEC-IMPL-001.md](docs/specs/SPEC-WG-GEC-IMPL-001.md) · [docs/specs/SPEC-WG-LINUX-001.md](docs/specs/SPEC-WG-LINUX-001.md) · [docs/specs/SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md)
+* **Skin Pipeline & Specs:** [docs/HOW_TO_FILET_MIGNON.md](docs/HOW_TO_FILET_MIGNON.md) · [scripts/skin_tools/README.md](scripts/skin_tools/README.md) · [docs/WGS_SKIN_BIN_FORMAL_SPEC.md](docs/WGS_SKIN_BIN_FORMAL_SPEC.md) · [docs/specs/SPEC-REPO-001.md](docs/specs/SPEC-REPO-001.md) · [docs/specs/SPEC-WG-BENCH-001.md](docs/specs/SPEC-WG-BENCH-001.md) · [docs/specs/SPEC-WG-CALIB-001.md](docs/specs/SPEC-WG-CALIB-001.md) · [docs/specs/SPEC-WG-PROOF-001.md](docs/specs/SPEC-WG-PROOF-001.md) · [docs/specs/SPEC-WG-SOL-001](docs/specs/SPEC-WG-SOL-001) · [docs/specs/SPEC-WG-GEC-001.md](docs/specs/SPEC-WG-GEC-001.md) · [docs/specs/SPEC-WG-GEC-DATA-001.md](docs/specs/SPEC-WG-GEC-DATA-001.md) · [docs/specs/SPEC-WG-GEC-IMPL-001.md](docs/specs/SPEC-WG-GEC-IMPL-001.md) · [docs/specs/SPEC-WG-LINUX-001.md](docs/specs/SPEC-WG-LINUX-001.md) · [docs/specs/SPEC-WORK-001.md](docs/specs/SPEC-WORK-001.md)
 * **Verification Gates & Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md#required-local-gates) · [AGENTS.md](AGENTS.md)
 * **Release History:** [RELEASE_NOTES.md](RELEASE_NOTES.md) · [CHANGELOG.md](CHANGELOG.md)
 
