@@ -53,6 +53,7 @@ export class ProofreadSection {
 
   private smartEnabledToggle: HTMLInputElement = document.createElement("input");
   private hotfixRankToggle: HTMLInputElement = document.createElement("input");
+  private gecIdleUnloadToggle: HTMLInputElement = document.createElement("input");
   private modelSelectEl: HTMLSelectElement = document.createElement("select");
   private statusEl: HTMLDivElement = document.createElement("div");
   private progressTrackEl: HTMLDivElement = document.createElement("div");
@@ -217,6 +218,20 @@ export class ProofreadSection {
         smart_ranking: { ...this.config.smart_ranking, rank_hotfix: val },
       });
     });
+    this.gecIdleUnloadToggle = makeToggle(body, "Unload GEC worker when idle (300s)", (val) => {
+      if (!this.config) {
+        return;
+      }
+      void this.saveConfig({
+        ...this.config,
+        smart_ranking: { ...this.config.smart_ranking, idle_unload_enabled: val },
+      });
+    });
+    const gecIdleLabel = this.gecIdleUnloadToggle.closest("label");
+    if (gecIdleLabel) {
+      gecIdleLabel.title =
+        "When checked, wg-gec-worker exits after 300 s idle (0 B RAM). Uncheck to keep Ettin-68M warm in RAM (~250-450 MiB, 0 MiB VRAM) with zero cold-start delay.";
+    }
 
     const modelRow = document.createElement("div");
     modelRow.className = "config-row";
@@ -267,6 +282,7 @@ export class ProofreadSection {
     this.pollWgbToggle.disabled = !on;
     this.smartEnabledToggle.disabled = !on;
     this.hotfixRankToggle.disabled = !on || !this.config.smart_ranking.enabled;
+    this.gecIdleUnloadToggle.disabled = !on || !this.config.smart_ranking.enabled;
     this.modelSelectEl.disabled = !on;
     this.escalateSlider.value = String(this.config.auto_escalate_words);
     this.escalateValEl.textContent = `${this.config.auto_escalate_words} w`;
@@ -276,6 +292,7 @@ export class ProofreadSection {
     this.pollWgbToggle.checked = this.config.poll_wgb_on_startup;
     this.smartEnabledToggle.checked = this.config.smart_ranking.enabled;
     this.hotfixRankToggle.checked = this.config.smart_ranking.rank_hotfix;
+    this.gecIdleUnloadToggle.checked = this.config.smart_ranking.idle_unload_enabled;
 
     this.modelSelectEl.innerHTML = "";
     for (const m of this.models) {

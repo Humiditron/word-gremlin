@@ -218,8 +218,14 @@ pub fn proofread_save_settings(
         cfg.save_debounced();
         (cfg.proofread.clone(), changed)
     };
-    if should_unload && let Ok(mut session) = state.proofread.lock() {
-        session.ranker_runtime.unload();
+    if let Ok(mut session) = state.proofread.lock() {
+        if should_unload {
+            session.ranker_runtime.unload();
+        } else {
+            session
+                .ranker_runtime
+                .set_idle_unload_enabled(saved.smart_ranking.idle_unload_enabled);
+        }
     }
     if shortcut_changed {
         sync_app_shortcuts(&app);
@@ -333,7 +339,12 @@ where
         .map_err(|_| "ProofreadSessionState lock poisoned".to_string())?;
     session
         .ranker_runtime
-        .load_from_dir(&run.sr_cfg.model_id, run.kind, run.model_dir)
+        .load_from_dir(
+            &run.sr_cfg.model_id,
+            run.kind,
+            run.model_dir,
+            run.sr_cfg.idle_unload_enabled,
+        )
         .map_err(|err| err.to_string())?;
     let Some(backend) = session.ranker_runtime.backend() else {
         return Err("Ranker runtime failed to initialize".to_string());
@@ -499,6 +510,7 @@ pub async fn proofread_set_smart_ranking(
         }
     }
 
+    let idle_unload_enabled = saved.idle_unload_enabled;
     let proofread = Arc::clone(&state.proofread);
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         let mut session = proofread
@@ -519,7 +531,7 @@ pub async fn proofread_set_smart_ranking(
         }
         session
             .ranker_runtime
-            .load_from_dir(&model_id, kind, &dir)
+            .load_from_dir(&model_id, kind, &dir, idle_unload_enabled)
             .map_err(|err| format!("Failed to load ranker model '{model_id}': {err}"))?;
         tracing::info!(%model_id, "Loaded Tier 1.5 ranker model");
         Ok(())

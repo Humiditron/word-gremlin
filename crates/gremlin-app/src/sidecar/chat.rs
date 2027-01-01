@@ -27,6 +27,13 @@ use crate::sidecar::{
     SidecarSupervisor, ToolCallRecord, log_tool_call, make_tool_record,
 };
 
+/// Maximum number of tool-calling turns before forcing a final plain-text answer.
+const MAX_CHAT_TOOL_TURNS: usize = 4;
+
+/// Maximum characters retained from a single MCP tool output inside the chat loop
+/// so verbose tool payloads cannot overflow local `llama-server` `n_ctx`.
+const MAX_TOOL_OUTPUT_CHARS: usize = 6_000;
+
 #[derive(Clone, Copy)]
 struct ChatTurnOptions {
     allow_tools: bool,
@@ -37,6 +44,8 @@ struct ChatTurnOptions {
 
 struct ToolLoopState {
     used_mcp_tools: bool,
+    force_final_answer: bool,
+    seen_calls: HashSet<(String, String)>,
     recorded_calls: Vec<ToolCallRecord>,
     messages: Vec<Value>,
 }
@@ -203,6 +212,8 @@ impl SidecarSupervisor {
 
         let mut loop_state = ToolLoopState {
             used_mcp_tools: false,
+            force_final_answer: false,
+            seen_calls: HashSet::new(),
             recorded_calls: Vec::new(),
             messages: self.build_initial_chat_messages(
                 &cfg,
@@ -216,9 +227,11 @@ impl SidecarSupervisor {
         let empty_headers = HashMap::new();
         let extra_headers = remote_cfg.map_or(&empty_headers, |(_, r)| &r.extra_headers);
 
-        for turn in 0..5 {
+        for turn in 0..=MAX_CHAT_TOOL_TURNS {
             tracing::debug!(turn, "Starting LLM chat turn");
-            let turn_tools = (turn < 4 && has_tools).then_some(&tools_schema);
+            let turn_tools =
+                (turn < MAX_CHAT_TOOL_TURNS && !loop_state.force_final_answer && has_tools)
+                    .then_some(&tools_schema);
             let body =
                 build_chat_turn_body(&cfg, remote_cfg, &loop_state.messages, opts, turn_tools);
 
@@ -414,6 +427,22 @@ impl SidecarSupervisor {
             let parsed_args = parse_tool_call_arguments(fn_name, &tc["function"]["arguments"])?;
             validate_tool_call_args(fn_name, &parsed_args)?;
 
+            let call_key = (fn_name.to_string(), parsed_args.to_string());
+            if !loop_state.seen_calls.insert(call_key) {
+                tracing::warn!(
+                    tool = fn_name,
+                    turn,
+                    "Short-circuiting duplicate MCP tool call"
+                );
+                loop_state.force_final_answer = true;
+                loop_state.messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": "Duplicate tool call skipped: you already called this tool with identical arguments. Use the earlier result and provide your final answer now."
+                }));
+                continue;
+            }
+
             let (cmd, args) = tool_routes.get(fn_name).ok_or_else(|| {
                 SidecarError::Mcp(format!(
                     "LLM requested unknown or disabled MCP tool '{fn_name}'"
@@ -439,10 +468,11 @@ impl SidecarSupervisor {
             );
             log_tool_call(&rec);
             loop_state.recorded_calls.push(rec);
-            let tool_output = match res {
+            let raw_output = match res {
                 Ok(out) => out,
                 Err(err_msg) => format!("Tool error: {err_msg}"),
             };
+            let tool_output = truncate_tool_output(&raw_output, MAX_TOOL_OUTPUT_CHARS);
             loop_state.messages.push(json!({
                 "role": "tool",
                 "tool_call_id": call_id,
@@ -546,6 +576,19 @@ fn append_bounded_history(
             messages.push(json!({ "role": "assistant", "content": stripped }));
         }
     }
+}
+
+/// Caps a single MCP tool output to `max_chars` Unicode scalar values so verbose
+/// tool payloads cannot overflow local `n_ctx` mid-loop.
+fn truncate_tool_output(raw: &str, max_chars: usize) -> String {
+    let total = raw.chars().count();
+    if total <= max_chars {
+        return raw.to_string();
+    }
+    let mut out: String = raw.chars().take(max_chars).collect();
+    let omitted = total - max_chars;
+    let _ = write!(out, "\n...[truncated {omitted} chars to fit context]");
+    out
 }
 
 fn build_chat_turn_body(
@@ -1348,5 +1391,58 @@ mod tests {
         assert_eq!(models.len(), 2);
         assert_eq!(models[0].id, "openrouter/free");
         assert_eq!(models[1].id, "meta-llama/llama-3:free");
+    }
+
+    #[test]
+    fn truncate_tool_output_respects_utf8_boundaries_and_caps_length() {
+        assert_eq!(truncate_tool_output("short", 10), "short");
+        let multibyte = "é".repeat(12);
+        let capped = truncate_tool_output(&multibyte, 5);
+        assert!(capped.starts_with("ééééé\n...[truncated 7 chars"));
+    }
+
+    #[tokio::test]
+    async fn chat_completion_short_circuits_duplicate_tool_calls_and_truncates_output() {
+        let tool_call_reply = json!({
+            "model": "test-model",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "dict_lookup",
+                            "arguments": "{\"word\":\"gremlin\"}"
+                        }
+                    }]
+                }
+            }]
+        });
+        let llm = Arc::new(MockLlmTransport::with_posts(vec![
+            Ok(ok_json_response(tool_call_reply.clone())),
+            Ok(ok_json_response(tool_call_reply)),
+            Ok(ok_json_response(json!({
+                "model": "test-model",
+                "choices": [{"message": {"content": "Final answer after dedupe."}}]
+            }))),
+        ]));
+        let huge_result = "x".repeat(MAX_TOOL_OUTPUT_CHARS + 500);
+        let mcp = Arc::new(MockMcpExecutor::with_dict_tool(&huge_result));
+        let sup = SidecarSupervisor::with_transports(
+            remote_test_config(),
+            Arc::clone(&llm) as Arc<dyn LlmTransport>,
+            Arc::clone(&mcp) as Arc<dyn McpExecutor>,
+        );
+
+        let reply = sup
+            .chat_completion("Tell me about gremlin using the dictionary", "sys", false)
+            .await
+            .expect("chat_completion ok");
+        assert_eq!(reply.content, "Final answer after dedupe.");
+        assert_eq!(
+            mcp.invocations.lock().expect("lock").as_slice(),
+            &["routed:dict_lookup"]
+        );
     }
 }

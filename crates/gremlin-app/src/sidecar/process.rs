@@ -491,6 +491,13 @@ impl SidecarSupervisor {
 
     /// Terminates the `llama-server` child and idle MCP sessions if they have been idle for at least `ttl`.
     pub fn reap_if_idle(&self, ttl: Duration) -> bool {
+        let idle_unload_enabled = self
+            .config
+            .lock()
+            .is_ok_and(|cfg| cfg.llm.idle_unload_enabled);
+        if !idle_unload_enabled {
+            return false;
+        }
         let victim = self.state.lock().ok().and_then(|mut guard| {
             let is_idle = guard
                 .as_ref()

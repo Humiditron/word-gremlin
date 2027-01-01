@@ -2,6 +2,21 @@
 
 All notable changes to **Word Gremlin** are documented in this file.
 
+## [1.0.2] - 2027-01-01
+
+### Added
+- **Soli-Bench Klondike Qualification Suite (`crates/soli-bench/*`, `crates/gremlin-app/src/commands/soli_bench.rs`, `ui/soli_bench/*`, `docs/specs/SPEC-WG-SOL-001`):** Added a deterministic Klondike Turn-1 benchmark crate and Workbench UI featuring a theme-matched cyber video-poker felt and neon wireframe cards, local-only `LocalLlm` gating (`llm.provider == "local"`), 3-tier anti-loop and partial-stack pruning (`EngineState::non_repeating_legal_moves`), loop/guardrail telemetry (`Loop / Guard` scorecard tile and inline `[REPEAT - DO NOT LOOP]` warning), and a clickable scrollable **RAW TURN LOG** panel.
+- **Installed `llama.cpp` Build Version Display (`crates/gremlin-app/src/{config.rs,commands/llm.rs}`, `ui/settings/llm_section.ts`, `ui/types.ts`):** Persists the installed `llama.cpp` GitHub release tag (`bNNNN`) on install/update and runs a cached `llama-server --version` probe for pre-existing binaries, displaying the build version alongside each backend in **Settings → Models & LLM**.
+- **Sidecar & GEC Worker Idle-Unload Controls (`crates/gremlin-app/src/{config.rs,proofread/ranker.rs,proofread/gec_worker.rs,sidecar/process.rs}`, `crates/gremlin-protocol/src/gec.rs`, `crates/wg-gec-worker/src/main.rs`, `ui/settings/{proofread_section,llm_section}.ts`, `config.default.json`):** Added opt-out idle-unload toggles for both `wg-gec-worker` (`smart_ranking.idle_unload_enabled`, updating timeout in-place without reloading) and `llama-server` (`llm.idle_unload_enabled`) to keep models warm when desired.
+
+### Changed
+- **Bench Sidebar Consolidation (`ui/settings/bench_widget.ts`, `ui/panels.ts`, `ui/workbench/workbench.css`):** Moved all six benchmark suites (`TTS Suite`, `Q8 vs Q4`, `LLM Bench`, `E2E`, `Ranker`, and `Soli-Bench`) directly into the `BENCH` inner sidebar under the single `Bench` rail icon.
+- **Perceptually Smoothed Hue Cycle (`ui/theme_color.ts`, `tests/theme_color.test.ts`):** Removed integer hue rounding in `deriveThemePalette`, moved theme and border-glow cycling to 30 Hz sub-degree stepping, and added harmonic-mean-normalized yellow-band (`~45°–75°`) pacing (`perceptualHueStepScale`) for smooth orange → yellow → lime transitions while preserving exact `cycle_seconds` duration.
+- **Workspace Version Bumper Coverage (`scripts/app_scripts/bump_version.py`):** Added `crates/wg-gec-worker/Cargo.toml` and `crates/soli-bench/Cargo.toml` to `VERSION_FILES`.
+
+### Fixed
+- **Local `llama-server` Chat & Benchmark Stability (`crates/gremlin-app/src/sidecar/chat.rs`, `crates/gremlin-app/src/commands/bench.rs`):** Improved local LLM streaming/chat handling and benchmark execution reliability.
+
 ## [1.0.1] - 2026-12-30
 
 ### Added

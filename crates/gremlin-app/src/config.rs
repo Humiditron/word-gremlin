@@ -428,6 +428,8 @@ impl Default for ThemeColorConfig {
 pub struct ServerBackendConfig {
     pub server_exe: String,
     pub n_gpu_layers: u32,
+    #[serde(default)]
+    pub version: String,
 }
 
 fn default_llm_provider() -> String {
@@ -456,6 +458,10 @@ fn default_llm_reasoning_budget() -> u32 {
 
 fn default_llm_thinking_enabled() -> bool {
     default_section("/llm/thinking_enabled")
+}
+
+const fn default_llm_idle_unload_enabled() -> bool {
+    true
 }
 
 fn default_openai_base_url() -> String {
@@ -557,6 +563,8 @@ pub struct LlmConfig {
     pub extra_args: String,
     pub ctx_size: u32,
     pub idle_unload_seconds: IdleSeconds,
+    #[serde(default = "default_llm_idle_unload_enabled")]
+    pub idle_unload_enabled: bool,
     #[serde(default = "default_llm_temperature")]
     pub temperature: f32,
     #[serde(default = "default_llm_top_k")]

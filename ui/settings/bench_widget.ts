@@ -19,6 +19,7 @@ import {
 import { Icons } from "../icons";
 import { logIpcError } from "../ipc_errors";
 import { DisposableBag, ScopedTimer } from "../lifecycle";
+import { SoliBenchView } from "../soli_bench/soli_bench_view";
 import type { PanelWidget, WindowHostContext } from "../windowing/widget";
 import { setStatusWithSpinner } from "./ui_helpers";
 
@@ -54,6 +55,58 @@ interface BenchSummary {
 }
 
 type BenchSuite = "tts" | "tts-ab" | "llm" | "e2e" | "ranker";
+
+interface BenchSuiteMeta {
+  suite: BenchSuite;
+  navLabel: string;
+  title: string;
+  subtitle: string;
+  runLabel: string;
+  hasAudioOption: boolean;
+}
+
+const RUNTIME_SUITES: readonly BenchSuiteMeta[] = [
+  {
+    suite: "tts",
+    navLabel: "TTS Suite",
+    title: "TTS Suite",
+    subtitle: "Cold, Warm, and Neutral synthesis passes on the active quant.",
+    runLabel: "Run TTS Suite",
+    hasAudioOption: true,
+  },
+  {
+    suite: "tts-ab",
+    navLabel: "Q8 vs Q4",
+    title: "Q8 vs Q4",
+    subtitle: "Compare Q8_0 and Q4_0 voice quants side-by-side (expressive skins).",
+    runLabel: "Run Q8 vs Q4",
+    hasAudioOption: true,
+  },
+  {
+    suite: "llm",
+    navLabel: "LLM Bench",
+    title: "LLM Bench",
+    subtitle: "Exact llama.cpp prompt/decode timings and prosody tag check.",
+    runLabel: "Run LLM Bench",
+    hasAudioOption: false,
+  },
+  {
+    suite: "e2e",
+    navLabel: "E2E",
+    title: "End-to-End (LLM -> TTS)",
+    subtitle: "Combined local LLM generation to TTS audio latency benchmark.",
+    runLabel: "Run E2E",
+    hasAudioOption: true,
+  },
+  {
+    suite: "ranker",
+    navLabel: "Ranker",
+    title: "GEC Ranker",
+    subtitle: "Benchmark the active Tier 1.5 Ettin-68M GEC sidecar.",
+    runLabel: "Run Ranker",
+    hasAudioOption: false,
+  },
+];
 
 function benchIcon(svg: SVGSVGElement): SVGSVGElement {
   svg.classList.add("bench-icon");
@@ -95,6 +148,9 @@ export class BenchWidget implements PanelWidget {
   private stopBtn: HTMLButtonElement = document.createElement("button");
   private copyBtn: HTMLButtonElement = document.createElement("button");
   private running = false;
+  private activeSuite: BenchSuite = "tts";
+  private soliView: SoliBenchView | null = null;
+  private soliMounted = false;
 
   private mdEnvLines: string[] = [];
   private mdHeaders: string[] = [];
@@ -120,6 +176,11 @@ export class BenchWidget implements PanelWidget {
 
   public async dispose(): Promise<void> {
     this.lifecycle.dispose();
+    if (this.soliView) {
+      await this.soliView.dispose();
+      this.soliView = null;
+      this.soliMounted = false;
+    }
     if (this.running) {
       await this.stop();
     } else {
@@ -145,39 +206,91 @@ export class BenchWidget implements PanelWidget {
   private build(): HTMLElement {
     const card = document.createElement("div");
     card.className = "wg-bench-root";
+    const layout = document.createElement("div");
+    layout.className = "wb-settings-layout";
 
+    const sidebar = document.createElement("aside");
+    sidebar.className = "wb-settings-nav";
+    sidebar.setAttribute("aria-label", "Bench categories");
+    const navHeading = document.createElement("div");
+    navHeading.className = "wb-settings-nav-title";
+    navHeading.textContent = "Bench";
+    sidebar.appendChild(navHeading);
+
+    const initialMeta = RUNTIME_SUITES[0];
+    const runtimePane = document.createElement("div");
+    runtimePane.className = "wb-settings-pane";
+    const {
+      headerEl: runtimeHeader,
+      titleEl: runtimeTitle,
+      subEl: runtimeSub,
+    } = this.buildPaneHeader(initialMeta?.title ?? "TTS Suite", initialMeta?.subtitle ?? "");
+    runtimePane.appendChild(runtimeHeader);
+
+    const soliPane = document.createElement("div");
+    soliPane.className = "wb-settings-pane hidden";
+    const { headerEl: soliHeader } = this.buildPaneHeader(
+      "Soli-Bench",
+      "Deterministic Klondike Turn-1 qualification suite for local LLMs.",
+    );
+    const soliHost = document.createElement("div");
+    soliPane.append(soliHeader, soliHost);
+
+    const { runBtn, optRow } = this.buildRuntimeControls(
+      runtimePane,
+      initialMeta?.runLabel ?? "Run TTS Suite",
+    );
+    this.buildRuntimeOutputBody(runtimePane);
+    this.buildSidebarNav({
+      sidebar,
+      runtimePane,
+      soliPane,
+      soliHost,
+      runtimeTitle,
+      runtimeSub,
+      runBtn,
+      optRow,
+    });
+
+    const contentWrap = document.createElement("div");
+    contentWrap.className = "wb-settings-content";
+    const scrollBody = document.createElement("div");
+    scrollBody.className = "wb-settings-scroll";
+    scrollBody.append(runtimePane, soliPane);
+    contentWrap.appendChild(scrollBody);
+    layout.append(sidebar, contentWrap);
+    card.appendChild(layout);
+    return card;
+  }
+
+  private buildPaneHeader(
+    title: string,
+    subtitle: string,
+  ): { headerEl: HTMLElement; titleEl: HTMLElement; subEl: HTMLElement } {
+    const headerEl = document.createElement("div");
+    headerEl.className = "wb-settings-pane-header";
+    const titleEl = document.createElement("h2");
+    titleEl.className = "wb-view-title";
+    titleEl.textContent = title;
+    const subEl = document.createElement("p");
+    subEl.className = "wb-view-subtitle";
+    subEl.textContent = subtitle;
+    headerEl.append(titleEl, subEl);
+    return { headerEl, titleEl, subEl };
+  }
+
+  private buildRuntimeControls(
+    runtimePane: HTMLElement,
+    initialRunLabel: string,
+  ): { runBtn: HTMLButtonElement; optRow: HTMLLabelElement } {
     const controls = document.createElement("div");
     controls.className = "bench-controls";
-    const addRun = (
-      makeIcon: () => SVGSVGElement,
-      label: string,
-      tip: string,
-      suite: BenchSuite,
-    ) => {
-      const btn = makeIconButton(makeIcon, label, tip, () => void this.runSuite(suite));
-      this.runButtons.push(btn);
-      controls.appendChild(btn);
-    };
-    addRun(
-      () => Icons.wave(12),
-      "TTS Suite",
-      "Cold, Warm, and Neutral passes on active quant",
-      "tts",
-    );
-    addRun(
-      () => Icons.scale(12),
-      "Q8 vs Q4",
-      "Compare Q8_0 and Q4_0 side-by-side (expressive skins)",
-      "tts-ab",
-    );
-    addRun(() => Icons.cpu(12), "LLM Bench", "Exact llama.cpp timings + prosody tag check", "llm");
-    addRun(() => Icons.play(11), "E2E", "Combined LLM -> TTS prompt-to-audio benchmark", "e2e");
-    addRun(
-      () => Icons.scale(12),
-      "Ranker",
-      "Benchmark active Tier 1.5 Ettin-68M GEC sidecar",
-      "ranker",
-    );
+    const runBtn = document.createElement("button");
+    runBtn.type = "button";
+    runBtn.className = "wg-btn wg-btn-primary";
+    runBtn.textContent = initialRunLabel;
+    runBtn.onclick = () => void this.runSuite(this.activeSuite);
+    this.runButtons.push(runBtn);
 
     this.stopBtn = makeIconButton(
       () => Icons.stop(11),
@@ -188,8 +301,7 @@ export class BenchWidget implements PanelWidget {
       },
     );
     this.stopBtn.disabled = true;
-    controls.appendChild(this.stopBtn);
-    card.appendChild(controls);
+    controls.append(runBtn, this.stopBtn);
 
     const optRow = document.createElement("label");
     optRow.className = "bench-opt-row";
@@ -198,20 +310,78 @@ export class BenchWidget implements PanelWidget {
     this.playAudioCb.checked = true;
     const optSpan = document.createElement("span");
     optSpan.textContent = "Play audio live during TTS / E2E";
-    optRow.appendChild(this.playAudioCb);
-    optRow.appendChild(optSpan);
-    card.appendChild(optRow);
+    optRow.append(this.playAudioCb, optSpan);
 
+    runtimePane.append(controls, optRow);
+    return { runBtn, optRow };
+  }
+
+  private buildSidebarNav(opts: {
+    sidebar: HTMLElement;
+    runtimePane: HTMLElement;
+    soliPane: HTMLElement;
+    soliHost: HTMLElement;
+    runtimeTitle: HTMLElement;
+    runtimeSub: HTMLElement;
+    runBtn: HTMLButtonElement;
+    optRow: HTMLElement;
+  }): void {
+    const navBtns: HTMLButtonElement[] = [];
+    const setActiveNav = (activeBtn: HTMLButtonElement): void => {
+      for (const b of navBtns) {
+        b.classList.toggle("active", b === activeBtn);
+      }
+    };
+
+    for (const meta of RUNTIME_SUITES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className =
+        meta.suite === this.activeSuite ? "wb-settings-nav-btn active" : "wb-settings-nav-btn";
+      btn.textContent = meta.navLabel;
+      btn.onclick = () => {
+        this.activeSuite = meta.suite;
+        setActiveNav(btn);
+        opts.runtimePane.classList.remove("hidden");
+        opts.soliPane.classList.add("hidden");
+        opts.runtimeTitle.textContent = meta.title;
+        opts.runtimeSub.textContent = meta.subtitle;
+        opts.runBtn.textContent = meta.runLabel;
+        opts.optRow.classList.toggle("hidden", !meta.hasAudioOption);
+      };
+      navBtns.push(btn);
+      opts.sidebar.appendChild(btn);
+    }
+
+    const soliTabBtn = document.createElement("button");
+    soliTabBtn.type = "button";
+    soliTabBtn.className = "wb-settings-nav-btn";
+    soliTabBtn.textContent = "Soli-Bench";
+    soliTabBtn.onclick = () => {
+      setActiveNav(soliTabBtn);
+      opts.soliPane.classList.remove("hidden");
+      opts.runtimePane.classList.add("hidden");
+      if (!this.soliMounted) {
+        this.soliMounted = true;
+        this.soliView = new SoliBenchView((busy) => this.ctx?.setBusy(busy));
+        this.soliView.mount(opts.soliHost);
+      } else {
+        void this.soliView?.refreshProviderGate();
+      }
+    };
+    navBtns.push(soliTabBtn);
+    opts.sidebar.appendChild(soliTabBtn);
+  }
+
+  private buildRuntimeOutputBody(runtimePane: HTMLElement): void {
     this.envEl = document.createElement("div");
     this.envEl.className = "bench-env hidden";
-    card.appendChild(this.envEl);
 
     this.statusEl = document.createElement("div");
     this.statusEl.className = "bench-status";
     this.statusEl.setAttribute("role", "status");
     this.statusEl.setAttribute("aria-live", "polite");
-    this.statusEl.textContent = "Ready. Choose a suite above to measure live local latency.";
-    card.appendChild(this.statusEl);
+    this.statusEl.textContent = "Ready. Click Run above to measure live local latency.";
 
     this.progressWrapEl = document.createElement("div");
     this.progressWrapEl.className = "wg-progress hidden";
@@ -221,15 +391,11 @@ export class BenchWidget implements PanelWidget {
     this.progressFillEl.className = "wg-progress-fill indeterminate";
     progressTrack.appendChild(this.progressFillEl);
     this.progressWrapEl.appendChild(progressTrack);
-    card.appendChild(this.progressWrapEl);
 
     this.tableWrapEl = document.createElement("div");
     this.tableWrapEl.className = "bench-results";
-    card.appendChild(this.tableWrapEl);
-
     this.detailsEl = document.createElement("div");
     this.detailsEl.className = "bench-details";
-    card.appendChild(this.detailsEl);
 
     const footer = document.createElement("div");
     footer.className = "about-footer";
@@ -246,12 +412,16 @@ export class BenchWidget implements PanelWidget {
     clearBtn.className = "wg-btn wg-btn-ghost";
     clearBtn.textContent = "Clear";
     clearBtn.onclick = () => this.resetView();
+    footer.append(this.copyBtn, clearBtn);
 
-    footer.appendChild(this.copyBtn);
-    footer.appendChild(clearBtn);
-    card.appendChild(footer);
-
-    return card;
+    runtimePane.append(
+      this.envEl,
+      this.statusEl,
+      this.progressWrapEl,
+      this.tableWrapEl,
+      this.detailsEl,
+      footer,
+    );
   }
 
   private resetView(): void {

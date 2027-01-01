@@ -85,10 +85,9 @@ fn parse_args() -> Result<CliArgs, WorkerError> {
                 let val = args.next().ok_or_else(|| {
                     WorkerError::Args("--idle-timeout-sec requires an integer".to_string())
                 })?;
-                idle_timeout_sec = val
-                    .parse::<u64>()
-                    .map_err(|err| WorkerError::Args(format!("invalid --idle-timeout-sec: {err}")))?
-                    .max(1);
+                idle_timeout_sec = val.parse::<u64>().map_err(|err| {
+                    WorkerError::Args(format!("invalid --idle-timeout-sec: {err}"))
+                })?;
             }
             "--intra-threads" => {
                 let val = args.next().ok_or_else(|| {
@@ -553,9 +552,14 @@ fn run_worker() -> Result<(), WorkerError> {
     let (tx, rx) = mpsc::channel::<Result<Option<GecWorkerRequest>, String>>();
     thread::spawn(move || stdin_reader_loop(&tx));
 
-    let idle_timeout = Duration::from_secs(args.idle_timeout_sec);
+    let mut idle_timeout =
+        (args.idle_timeout_sec > 0).then(|| Duration::from_secs(args.idle_timeout_sec));
     loop {
-        match rx.recv_timeout(idle_timeout) {
+        let next_frame = match idle_timeout {
+            Some(timeout) => rx.recv_timeout(timeout),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match next_frame {
             Ok(Ok(Some(req))) => {
                 if req.shutdown {
                     let ack = GecWorkerResponse {
@@ -567,7 +571,17 @@ fn run_worker() -> Result<(), WorkerError> {
                     let _ = write_frame(&mut writer, &ack);
                     return Ok(());
                 }
-                let resp = engine.handle_request(&req);
+                let resp = if let Some(new_sec) = req.set_idle_timeout_sec {
+                    idle_timeout = (new_sec > 0).then(|| Duration::from_secs(new_sec));
+                    GecWorkerResponse {
+                        id: req.id,
+                        elapsed_ms: 0.0,
+                        edits: Vec::new(),
+                        error: None,
+                    }
+                } else {
+                    engine.handle_request(&req)
+                };
                 if write_frame(&mut writer, &resp).is_err() {
                     return Ok(());
                 }

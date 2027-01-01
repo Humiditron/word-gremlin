@@ -201,6 +201,7 @@ impl GecWorkerClient {
             max_passes: 1,
             max_tokens,
             shutdown: false,
+            set_idle_timeout_sec: None,
         };
 
         let Some(writer) = self.stdin.as_mut() else {
@@ -229,6 +230,27 @@ impl GecWorkerClient {
         }
     }
 
+    /// Updates the worker's idle auto-exit timeout in-place without reloading the model.
+    pub fn set_idle_timeout_sec(&mut self, idle_timeout_sec: u64) {
+        let req_id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let Some(writer) = self.stdin.as_mut() else {
+            return;
+        };
+        let req = GecWorkerRequest {
+            id: req_id,
+            text: String::new(),
+            words: None,
+            max_passes: 1,
+            max_tokens: None,
+            shutdown: false,
+            set_idle_timeout_sec: Some(idle_timeout_sec),
+        };
+        if write_frame(writer, &req).is_ok() {
+            let _ = self.rx.recv_timeout(Duration::from_millis(250));
+        }
+    }
+
     /// Requests a graceful shutdown and reaps the child process cleanly.
     pub fn shutdown(&mut self) {
         if let Some(mut writer) = self.stdin.take() {
@@ -239,6 +261,7 @@ impl GecWorkerClient {
                 max_passes: 1,
                 max_tokens: None,
                 shutdown: true,
+                set_idle_timeout_sec: None,
             };
             let _ = write_frame(&mut writer, &req);
             drop(writer);
@@ -274,12 +297,18 @@ pub struct GecPredictOptions<'a> {
 /// Lazy-spawning, crash-resilient host supervisor for `wg-gec-worker`.
 ///
 /// Retains `0 B` of ONNX memory while unloaded or after the worker exits on idle timeout.
-#[derive(Default)]
 pub struct GecWorkerSupervisor {
     client: Option<GecWorkerClient>,
     model_dir: Option<PathBuf>,
     ort_dll: Option<PathBuf>,
+    idle_timeout_sec: u64,
     cooldown_until: Option<Instant>,
+}
+
+impl Default for GecWorkerSupervisor {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl GecWorkerSupervisor {
@@ -290,6 +319,7 @@ impl GecWorkerSupervisor {
             client: None,
             model_dir: None,
             ort_dll: None,
+            idle_timeout_sec: DEFAULT_IDLE_UNLOAD_SEC,
             cooldown_until: None,
         }
     }
@@ -312,7 +342,7 @@ impl GecWorkerSupervisor {
         self.client.as_ref().map(GecWorkerClient::cold_load_ms)
     }
 
-    /// Ensures `wg-gec-worker` is running for `model_dir`, spawning it if idle or unloaded.
+    /// Ensures `wg-gec-worker` is running for `model_dir` with `idle_timeout_sec` (`0` disables idle unload).
     ///
     /// # Errors
     ///
@@ -321,6 +351,7 @@ impl GecWorkerSupervisor {
         &mut self,
         model_dir: &Path,
         ort_dll: Option<&Path>,
+        idle_timeout_sec: u64,
     ) -> Result<(), GecWorkerError> {
         if let Some(until) = self.cooldown_until {
             if Instant::now() < until {
@@ -330,7 +361,8 @@ impl GecWorkerSupervisor {
         }
 
         let same_dir = self.model_dir.as_deref() == Some(model_dir);
-        if same_dir && self.is_running() {
+        let same_idle = self.idle_timeout_sec == idle_timeout_sec;
+        if same_dir && same_idle && self.is_running() {
             return Ok(());
         }
 
@@ -338,11 +370,12 @@ impl GecWorkerSupervisor {
         let client = GecWorkerClient::spawn(
             model_dir,
             ort_dll,
-            DEFAULT_IDLE_UNLOAD_SEC,
+            idle_timeout_sec,
             DEFAULT_INTRA_OP_THREADS,
         )?;
         self.model_dir = Some(model_dir.to_path_buf());
         self.ort_dll = ort_dll.map(Path::to_path_buf);
+        self.idle_timeout_sec = idle_timeout_sec;
         self.client = Some(client);
         Ok(())
     }
@@ -360,7 +393,7 @@ impl GecWorkerSupervisor {
         text: &str,
         opts: GecPredictOptions<'_>,
     ) -> Result<GecWorkerResponse, GecWorkerError> {
-        self.ensure_started(opts.model_dir, opts.ort_dll)?;
+        self.ensure_started(opts.model_dir, opts.ort_dll, self.idle_timeout_sec)?;
         let deadline = opts
             .timeout
             .unwrap_or(Duration::from_millis(DEFAULT_INFERENCE_TIMEOUT_MS));
@@ -378,6 +411,16 @@ impl GecWorkerSupervisor {
                 }
                 Err(err)
             }
+        }
+    }
+
+    /// Updates the idle timeout for future spawns and any currently running worker without reloading.
+    pub fn set_idle_timeout_sec(&mut self, idle_timeout_sec: u64) {
+        self.idle_timeout_sec = idle_timeout_sec;
+        if self.is_running()
+            && let Some(client) = self.client.as_mut()
+        {
+            client.set_idle_timeout_sec(idle_timeout_sec);
         }
     }
 

@@ -1,28 +1,23 @@
-# Word Gremlin v1.0.0 Release Notes
+# Word Gremlin v1.0.2 Release Notes
 
-**Word Gremlin v1.0.0** is the first major release, introducing the **Four-Stage Spellchecking & Context-Aware Ranking Pipeline**, **Proofread Studio** inside the unified floating **Workbench Shell** (`Ctrl+Shift+P`), unified zero-emoji profile-themed UI chrome, turnkey release and CI asset automation, and a full-stack 18-pillar code audit across Rust, TypeScript, Python, and PowerShell.
+**Word Gremlin v1.0.2** introduces the **Soli-Bench** deterministic Klondike LLM qualification suite, consolidates all six benchmark suites into the **Bench** sidebar, surfaces installed `llama.cpp` build versions, adds opt-out idle-unload toggles for `llama-server` and `wg-gec-worker`, and smooths out hue cycling across the yellow band.
 
-For exhaustive technical changes, see [`CHANGELOG.md`](CHANGELOG.md#100---2026-12-28).
+For exhaustive technical changes, see [`CHANGELOG.md`](CHANGELOG.md#102---2027-01-01).
 
 ## New
 
-- **Four-Stage Spellchecking & Opt-In Context Ranking:** Combines Double-Metaphone phonetic indexing (`phonetic.fst`), staggered ANSI QWERTY-weighted OSA edit distance, split-word recovery (`alot` → `a lot`), `entries.short_gloss` dictionary definitions, a Stage 2 Early-Exit Margin Gate, optional Stage 3 glossed ONNX context ranking (`proofread.smart_ranking.enabled`, `0 B` retained when off), and Stage 4 log-space score fusion (`AutoCorrect` / `Suggest` / `Retain`).
-- **Proofread Studio & Unified Workbench Shell (`Ctrl+Shift+P`):** Consolidates Chat, Proofread Studio (`Edit` / `Diff` / `Preview`, Triage Deck with inline Custom Write-In, Pocket TTS Read Aloud, drag-and-drop, Save As, Apply & Save / Apply & Copy), Bench, and Settings into a single floating Workbench with format-agnostic prose-vs-code grading, cancellable paragraph-gated LLM Deep Pass, clipboard auto-escalation (`> 250 chars`), and `.wgb` atomic crash recovery.
-- **Profile-Themed Chrome & Busy-State Feedback:** Standardized monochrome SVG controls, profile-bound `--gremlin-*` buttons/progress bars, inline Custom Write-In in the quick-fix bubble, and the `blocks-shuffle-3` animated SVG spinner.
+- **Soli-Bench Klondike Qualification Suite:** Deterministic Klondike Turn-1 benchmark in the Workbench **Bench** tab with a theme-matched cyber video-poker table, neon wireframe cards, local-only `LocalLlm` gating, 3-tier anti-loop move filtering, loop/guardrail telemetry (`Loop / Guard` metric), and a clickable scrollable **RAW TURN LOG** viewer.
+- **Installed `llama.cpp` Version Display:** Shows the installed `llama.cpp` release tag (`bNNNN`) next to each local backend in **Settings → Models & LLM** (automatically persisted on install/update and probed once for existing binaries).
+- **Idle-Unload Toggles:** Optional toggles to keep `wg-gec-worker` (`Unload GEC worker when idle (300s)`) and `llama-server` warm in memory instead of auto-unloading after inactivity.
 
 ## Improved
 
-- **Full-Stack Quality, Concurrency & Lifecycle Hardening:** Completed strict-plus TypeScript/Vite 8, Rust Edition 2024 (`PartFileGuard` RAII downloads, `JoinSet` async task supervision, explicit Clippy ratchets), and Python 3.14 / PowerShell (`_app_common.py`, `_skin_common.py`, Pydantic v2 manifest boundaries) audits with zero lint or type-check errors.
-- **Turnkey CI Asset & Release Automation:** `upload_ci_assets.ps1 -Pack -IfChanged` (with optional `-SyncRankerModels`) now backs both `cut_release.ps1` and `.githooks/pre-push` as a single checksum-gated asset pipeline.
-
-## Upgrade Notes
-
-- **Static `assets-v1` Bundles:** CI releases now consume chunked archives (`lexical.zip`, `pocket_tts_bundle.zip`, `skins.zip`, optional `ranker_models.zip`, and `assets.sha256`). See [CONTRIBUTING.md](CONTRIBUTING.md#from-scratch-asset-build--release-workflow) for the turnkey sync and release commands.
-- **Smart Ranking Default:** Stage 3 ONNX context ranking is strictly opt-in (`proofread.smart_ranking.enabled: false` by default) and retains zero memory when disabled.
+- **Unified Bench Sidebar:** All six suites (`TTS Suite`, `Q8 vs Q4`, `LLM Bench`, `E2E`, `Ranker`, and `Soli-Bench`) are now directly selectable in the **BENCH** sidebar under the single **Bench** rail icon.
+- **Smooth Yellow-Band Hue Cycling:** Theme and border-glow cycling now run at 30 Hz with fractional hue interpolation and harmonic-mean-normalized yellow-band pacing (`~45°–75°`), eliminating coarse stepping across orange, yellow, and lime while keeping exact `cycle_seconds` timing.
 
 ## Supported Artifacts
 
-- **Portable Windows Release:** Built via `python scripts/app_scripts/package_release.py --zip` or `.github/workflows/release.yml` (`release/WordGremlin-v1.0.0-Portable.zip` + `.sha256` sidecar).
+- **Portable Windows Release:** Built via `python scripts/app_scripts/package_release.py --zip` or `.github/workflows/release.yml` (`release/WordGremlin-v1.0.2-Portable.zip` + `.sha256` sidecar).
 
 ## Contributors
 - **Humiditron**

@@ -19,5 +19,6 @@ pub mod mcp;
 pub mod proofread;
 pub mod radio;
 pub mod skin;
+pub mod soli_bench;
 pub mod tts;
 pub mod weather;

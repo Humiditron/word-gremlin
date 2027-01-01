@@ -1,0 +1,390 @@
+# Word Gremlin Solitaire Qualification Bench — Formal Implementation Specification
+
+## 1. Front Matter & Revision Block
+
+| Field | Value | Field | Value |
+| --- | --- | --- | --- |
+| **Document ID** | `SPEC-WG-SOL-001` | **Meta-Standard** | `SPEC-META-001` (v1.1.0) |
+| **Version (SemVer)** | `0.1.0` | **Status** | `DRAFT` |
+| **Effective Date** | `2026-12-31` | **Author / Designer** | `humiditron` |
+| **Parent Specification** | `SPEC-SOL-BENCH-001` (v0.1.0) | **Intended Audience** | Designers |
+
+### 1.1 Preface & Normative Keywords
+
+This specification defines the Rust workspace architecture, `llama.cpp` sidecar lifecycle, Tauri v2 IPC streaming protocol, stateless TypeScript graphical viewer contract, and phased build plan for embedding **SPEC-SOL-BENCH-001** inside **Word Gremlin** as a click-to-run LLM qualification bench. All uncalibrated runtime limits are disclosed honestly as `TBD`.
+
+* `MUST` / `SHALL` — Absolute architectural invariant across every valid build and execution run.
+* `MUST NOT` — Absolute prohibition across all runtime states and IPC boundaries.
+* `SHOULD` — Recommended default; deviations require documented rationale in the workspace manifest.
+* `MAY` — Optional profile variant preserving all core invariants.
+
+### 1.2 Revision History
+
+| Rev | Date | Author | Summary |
+| --- | --- | --- | --- |
+| `0.1.0` | `2026-12-31` | `humiditron` | Initial Rust + Tauri v2 + TypeScript integration blueprint and phased build plan. |
+
+---
+
+## 2. Plain-Language Summary & Scope
+
+The **Word Gremlin Solitaire Qualification Bench** embeds the deterministic Klondike evaluation engine (`SPEC-SOL-BENCH-001`) directly into Word Gremlin's Rust backend so designers can launch a model evaluation from the TypeScript UI with a single click. Both local GGUF models (via a managed `llama-server` sidecar) and remote API-based LLMs communicate through one OpenAI-compatible HTTP adapter, while every turn's board state and regret telemetry stream over a typed Tauri v2 IPC channel into a live graphical table viewer. Because the Rust engine owns 100 % of card transitions and rule validation, the TypeScript UI remains a pure stateless renderer that uses the exact same code path for both live runs and historical `trace.jsonl` replays. On completion, the bench evaluates the aggregate `summary.json` metrics against a strict `QualificationPolicy` and records an immutable `QUALIFIED` or `REJECTED` verdict alongside the archived trace bundle.
+
+* **In-Scope:** Cargo workspace crate decomposition, managed `llama-server` sidecar lifecycle, unified OpenAI-compatible `Agent` trait, Tauri v2 command and `Channel<BenchEvent>` streaming contract, stateless TypeScript viewer/scrubber boundary, qualification verdict persistence, and 4-phase implementation sequence.
+* **Out-of-Scope:** Re-specifying Klondike rules, Zobrist hashing math, or Monte Carlo regret formulas (inherited verbatim from `SPEC-SOL-BENCH-001`).
+
+---
+
+## 3. Principles, Assumptions & Non-Goals
+
+### 3.1 Core Architectural Constraints
+
+* **Single Source of Rules (`sol-core`):** All Klondike state transitions, SplitMix64 dealing, and `PublicObservation` projections `MUST` execute exclusively inside the Rust `sol-core` crate. TypeScript `MUST NOT` implement card movement or legality rules.
+
+* **Halt-on-Error Propagation:** Every Rust boundary `MUST` return typed `Result<T, BenchError>` values carrying canonical fault codes (`ERR_AGENT_TIMEOUT`, `ERR_ILLEGAL_MOVE`, `ERR_SIDECAR_START`, etc.). The harness `MUST NOT` substitute random moves, coerce malformed JSON, or fall back to an unqualified model on error.
+
+* **Process-Isolated Local Inference:** Local GGUF evaluation `MUST` run `llama-server` as a managed child process rather than linking `llama.cpp` via in-process FFI, ensuring deterministic timeout termination and clean VRAM release.
+* **Event-Sourced Single Rendering Path:** Live viewing and historical replay `MUST` emit identical `TurnSnapshot` payloads so the TypeScript viewer maintains zero divergent state machines.
+
+### 3.2 Operating Assumptions
+
+* Word Gremlin runs on **Tauri v2** (Rust Edition 2024 backend, TypeScript frontend).
+* A prebuilt Vulkan-enabled `llama-server` binary is available on the host (targeting the reference Windows 11 / Ryzen 5 5600G / RX 570 `4 GB` / `32 GB` DDR4 profile from `SPEC-SOL-BENCH-001`).
+
+* Local and remote LLM endpoints implement `/v1/chat/completions` with deterministic decoding parameters (`temperature = 0.0`).
+
+### 3.3 Explicit Non-Goals
+
+* **OUT-OF-SCOPE — In-Process `llama.cpp` Rust FFI (`llama-cpp-2`):** CMake + MSVC + Vulkan SDK cross-compilation inside Tauri adds high build fragility and shares the host address space, preventing hard process-level timeout termination and separate `RSS_peak` accounting.
+* **OUT-OF-SCOPE — TypeScript Rule Engine:** Duplicating Klondike transitions in TypeScript risks silent rule divergence between the bench grader and the graphical viewer.
+* **OUT-OF-SCOPE — Unmanaged External Servers:** Relying on a user to manually start and stop `llama-server` breaks one-click reproducibility and leaks VRAM across aborted runs.
+
+---
+
+## 4. System & Data-Flow Architecture
+
+```text
++-----------------------------------------------------------------------------+
+| Word Gremlin TypeScript UI (Stateless Renderer + Boundary Schema Parser)    |
+|  [Launcher Bar] -> invoke("start_sol_bench", cfg, Channel<BenchEvent>)      |
+|  [Live Table & Scrubber]  <-- BenchEvent::Turn / GameEnd / Summary / Error  |
+|  [Qualification Scorecard] <-- QUALIFIED | REJECTED + Failing Metric List   |
++-------------------------------------+---------------------------------------+
+                                      | Tauri v2 IPC (Command + Channel)
++-------------------------------------v---------------------------------------+
+| src-tauri (Word Gremlin Rust Backend)                                       |
+|  - Manages RunRegistry (CancellationToken per run_id)                       |
+|  - Spawns tokio::task::spawn_blocking + rayon worker pool                   |
+|  - Links workspace crates: sol-core, sol-solver, sol-agents                 |
+|  - Evaluates QualificationPolicy -> writes ~/.word-gremlin/qualifications/  |
++---------+---------------------------------------+---------------------------+
+          |                                       |
+          | HTTP/1.1 localhost (127.0.0.1:port)   | HTTPS (OpenAI-compat API)
+          v                                       v
++-----------------------+               +-----------------------+
+| Managed llama-server  |               | Remote API Endpoint   |
+| (Vulkan RX 570 4 GB)  |               | (Frontier / Hosted)   |
+| kill_on_drop(true)    |               | Bearer auth header    |
++-----------------------+               +-----------------------+
+
+```
+
+---
+
+## 5. Stage-by-Stage Component Specifications
+
+### Stage 5.1: Cargo Workspace Topology
+
+The workspace `MUST` separate pure game logic, compute-heavy search, network/inference adapters, and Tauri IPC glue into distinct crates:
+
+| Crate | Dependencies | Responsibility | Stage Invariant |
+| --- | --- | --- | --- |
+| `sol-core` | `serde`, `thiserror` | `EngineState`, `PublicObservation`, SplitMix64 dealing, legal move enumeration, canonical grammar parser | Zero I/O, zero network, zero `unsafe`; 52-card bijection preserved on every transition |
+| `sol-solver` | `sol-core`, `rayon`, `sha2` | Offline open-hand pre-solver (per-seed Zobrist TT `64 to 256 MiB`) and closed-hand MC regret oracle | Per-seed `slice::fill(0)` reset before every seed; zero cross-seed table state |
+| `sol-agents` | `sol-core`, `reqwest`, `tokio`, `sysinfo` | `Agent` trait, `OpenAiCompatAgent`, `LlamaServerGuard`, classical baselines (`Random`, `Greedy`, `McRollout`) | Strict `MOVE_TIMEOUT_MS` enforcement; `LlamaServerGuard` terminates child process on `Drop` |
+| `sol-bench-cli` | `sol-core`, `sol-solver`, `sol-agents` | Headless CLI for offline corpus curation (`N = 50 / 250 / 1000`) and CI/terminal runs | Produces identical `trace.jsonl` + `summary.json` schema as `src-tauri` |
+| `src-tauri` | `sol-core`, `sol-solver`, `sol-agents`, `tauri` | Tauri v2 commands, `Channel<BenchEvent>` streaming, `QualificationPolicy` evaluation, artifact storage | Never blocks the main UI thread; propagates all errors as typed `BenchError` |
+
+### Stage 5.2: Unified `Agent` Trait & Managed `llama-server` Sidecar
+
+* **Interface Contract:**
+```rust
+pub trait Agent: Send + Sync {
+    fn select_move(
+        &self,
+        obs: &PublicObservation,
+        legal_moves: Option<&[Move]>, // None on Track A; Some(L(S_t)) on Track B/C
+        timeout_ms: u64,
+    ) -> Result<AgentResponse, BenchError>;
+}
+
+```
+
+* **Local Sidecar Lifecycle (`LlamaServerGuard`):**
+1. Bind an ephemeral loopback port on `127.0.0.1:0` (or pick a free port in `[49152, 65535]`).
+2. Spawn `llama-server --model <gguf_path> --host 127.0.0.1 --port <port> --n-gpu-layers <n_gpu_layers> --ctx-size <ctx_size> --seed <seed>` with `kill_on_drop(true)`.
+3. Poll `GET /health` every `100 ms` up to `SIDECAR_STARTUP_TIMEOUT_MS`. If `/health` does not return HTTP `200`, kill the process and return `Err(BenchError::SidecarStartTimeout)`.
+4. Sample the child PID's physical memory via `sysinfo` during the run to record `RSS_peak` (`MiB`) and record exact `n_gpu_layers` in `summary.json`.
+
+* **Remote API Adapter:** Uses the identical `OpenAiCompatAgent` struct with `base_url`, `api_key`, and `model_id`, omitting `LlamaServerGuard` (`RSS_peak` recorded as `null` for remote inference).
+
+### Stage 5.3: Tauri v2 Command & `Channel<BenchEvent>` Wire Contract
+
+Three Tauri commands expose the full bench and replay surface:
+
+1. `start_sol_bench(cfg: BenchConfig, on_event: Channel<BenchEvent>) -> Result<String, BenchError>` — Validates `cfg`, registers a `CancellationToken` keyed by `run_id`, spawns the worker task, and returns `run_id` immediately.
+2. `cancel_sol_bench(run_id: String) -> Result<(), BenchError>` — Triggers the run's `CancellationToken`, halts evaluation after the active HTTP request aborts, drops `LlamaServerGuard`, and emits `BenchEvent::Cancelled`.
+3. `replay_sol_trace(trace_path: PathBuf) -> Result<Vec<TurnSnapshot>, BenchError>` — Parses a saved `trace.jsonl`, initializes `sol_core::init_engine_state(seed_u64)`, replays each move, and returns the ordered `TurnSnapshot` array.
+
+`BenchEvent` serializes as a tagged JSON union (`#[serde(tag = "type", rename_all = "snake_case")]`):
+
+* `turn` — `{ run_id, seed_u64, turn, proposed_move, is_legal, mc_regret, latency_ms, public_board, open_board }`
+* `game_end` — `{ run_id, seed_u64, seed_index, seed_total, terminal_status, turns, foundation_cards }`
+* `summary` — `{ run_id, verdict, failed_rules, metrics, artifact_dir }`
+* `fatal_error` — `{ run_id, code, detail }`
+* `cancelled` — `{ run_id, completed_seeds }`
+
+> **Zero-Leakage Invariant:** `open_board` is included in `BenchEvent::Turn` *solely* for the human designer's Post-Move Inspection toggle in the viewer; `Agent::select_move` receives only `PublicObservation` (`public_board`) and never sees `EngineState`.
+> 
+> 
+
+### Stage 5.4: TypeScript Stateless Viewer & Replay Boundary
+
+* **Boundary Parsing:** Incoming `Channel<BenchEvent>` payloads `MUST` be parsed at the TypeScript boundary (Valibot or Zod discriminated union) before touching UI state. Unknown or malformed frames halt the viewer state machine with an explicit boundary error.
+* **Three-Panel UI:**
+1. **Launcher Bar:** Endpoint selector (local GGUF path + `n_gpu_layers`, or saved API profile), Track (`A` / `B`), and Corpus (`smoke-50`, `standard-250`, or single-seed debug).
+
+
+2. **Live Table & Scrubber:** Renders `7` tableau columns, `4` foundations, stock count, and waste pile from `TurnSnapshot`. Provides turn scrubbing, a **Public / Open-Hand** visibility toggle, and visual markers on `is_legal == false`, `mc_regret >= REGRET_WARN_THRESHOLD`, and `CYCLE_ABORT`.
+
+3. **Qualification Scorecard:** Displays `QUALIFIED` or `REJECTED`, lists every metric (`WR`, `IMR`, `CSR`, `Δ_bar`, `FPS`, `t_p95`, `RSS_peak`) against its configured threshold, and links directly to saved `trace.jsonl` files for replay.
+
+### Stage 5.5: Qualification Evaluation Contract & Artifact Persistence
+
+When a run completes all `N` seeds without fatal error, the backend evaluates `QualificationPolicy` against `summary.json`:
+
+$$\text{QUALIFIED} \iff (WR \ge WR_{\min}) \land (IMR \le IMR_{\max}) \land (CSR \le CSR_{\max}) \land (\bar{\Delta} \le \Delta_{\max}) \land (t_{p95} \le T_{p95,\max})$$
+
+Every violated inequality is appended to `failed_rules: Vec<String>`. If `failed_rules` is non-empty, `verdict` `MUST` be `REJECTED`. Artifacts persist under:
+
+```text
+<app_data_dir>/word-gremlin/qualifications/<model_sha256_prefix>/<run_id>/
+├── trace.jsonl
+├── summary.json
+└── verdict.json
+
+```
+
+### Stage 5.6: Phased Implementation Plan
+
+| Phase | Target Crates | Concrete Deliverables | Verification Invariant |
+| --- | --- | --- | --- |
+| **Phase 1: Core Engine** | `sol-core` | SplitMix64 deck deal, `EngineState`, `PublicObservation`, move parser/validator, cycle detector | Unit tests prove 52-card bijection on all legal transitions and bit-identical `PublicObservation` under hidden-card permutation |
+| **Phase 2: Solver & Corpus** | `sol-solver`, `sol-bench-cli` | Open-hand DFS/A* with per-seed Zobrist TT (`slice::fill(0)`), `rayon` closed-hand MC oracle, SHA-256 locked `smoke-50` & `standard-250` corpora | Empirical calibration locks `TURN_CAP_MAX`, `MC_ROLLOUT_K`, and Shallow/Medium/Deep tertiles on reference host |
+| **Phase 3: Agents & Sidecar** | `sol-agents`, `sol-bench-cli` | `Agent` trait, `OpenAiCompatAgent`, `LlamaServerGuard`, `Random` / `Greedy` / `McRollout` baselines | Run `smoke-50` against `Greedy` and one local `0.8B–4B` GGUF via `llama-server`; verify zero orphaned child processes on timeout/cancel |
+| **Phase 4: Tauri & Viewer** | `src-tauri`, TypeScript UI | `start_sol_bench`, `cancel_sol_bench`, `replay_sol_trace`, `Channel<BenchEvent>` stream, 3-panel viewer + scrubber + qualification badge | Click-to-run live game renders smoothly; reloading archived `trace.jsonl` reproduces board states bit-for-bit; `QUALIFIED`/`REJECTED` persists cleanly |
+
+---
+
+## 6. Consolidated Parameter, Tolerance & Ratings Table
+
+All constants in `sol-core`, `sol-agents`, and `src-tauri` `MUST` match the symbols and ranges below verbatim. Inherited game constants (`DECK_SIZE = 52`, `TABLEAU_COLS = 7`, `FOUNDATION_PILES = 4`, `TT_SIZE_MIB = 128`, `TT_MAX_LOAD = 0.70`, `CYCLE_REPEAT_LIMIT = 3`, `MAX_ILLEGAL_RETRIES = 3`, `MOVE_TIMEOUT_MS = 30000`) are bound to `SPEC-SOL-BENCH-001` §6.
+
+| Parameter (Symbol) | Nominal | Min–Max (Unit) | Risk if Exceeded / Violated |
+| --- | --- | --- | --- |
+| Sidecar Startup Timeout (`SIDECAR_STARTUP_TIMEOUT_MS`) | `15000` | `3000 to 60000 ms` | Premature failure loading `4B` GGUF onto Vulkan RX 570, or hung UI wait |
+| Sidecar Health Poll Interval (`SIDECAR_POLL_INTERVAL_MS`) | `100` | `50 to 500 ms` | Excessive loopback churn or sluggish launch responsiveness |
+| IPC Channel Buffer Cap (`IPC_EVENT_BACKLOG_MAX`) | `256` | `32 to 2048 events` | Unbounded memory growth if WebView stalls during high-speed baseline runs |
+| Regret Highlight Threshold (`REGRET_WARN_THRESHOLD`) | `0.10` | `0.01 to 0.50 ratio` | Visual noise in viewer scrubber or missed high-regret blunders |
+| Local Context Window (`LOCAL_CTX_TOKENS`) | `4096` | `1024 to 8192 tokens` | `< 1024`: prompt truncation; `> 8192`: KV cache exceeds `4 GB` RX 570 VRAM |
+| Min Qualification Win Rate (`QUAL_MIN_WIN_RATE`) | `TBD` | `0.00 to 1.00 ratio` | Uncalibrated gate rejects viable models or admits weak models |
+| Max Illegal Move Rate (`QUAL_MAX_ILLEGAL_RATE`) | `0.02` | `0.00 to 0.10 ratio` | Unreliable tool/grammar compliance leaks into Word Gremlin workflows |
+| Max Cycle Stagnation Rate (`QUAL_MAX_CYCLE_RATE`) | `0.10` | `0.00 to 0.25 ratio` | Agent loops stall interactive desktop sessions |
+| Max Mean MC Regret (`QUAL_MAX_MC_REGRET`) | `TBD` | `0.00 to 0.50 ratio` | Calibrate against `Greedy` baseline on `standard-250` before locking |
+| Max P95 Move Latency (`QUAL_MAX_P95_LATENCY_MS`) | `5000` | `500 to 30000 ms` | Interactive Word Gremlin UX stalls beyond acceptable response envelope |
+
+---
+
+## 7. Annotated Reference Implementation
+
+The runnable Rust module below defines the Tauri boundary types, fault enum, and qualification evaluator matching Section 6 constants verbatim. Out-of-range metrics or policy thresholds halt immediately via `Err(BenchError::InvalidParameter)`.
+
+```rust
+//! SPEC-WG-SOL-001 Reference Contract: Boundary Types & Qualification Evaluator.
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+// Section 6 Consolidated Constants (verbatim match)
+pub const SIDECAR_STARTUP_TIMEOUT_MS: u64 = 15_000;
+pub const SIDECAR_POLL_INTERVAL_MS: u64 = 100;
+pub const REGRET_WARN_THRESHOLD: f64 = 0.10;
+pub const LOCAL_CTX_TOKENS: u32 = 4_096;
+pub const QUAL_MAX_ILLEGAL_RATE: f64 = 0.02;
+pub const QUAL_MAX_CYCLE_RATE: f64 = 0.10;
+pub const QUAL_MAX_P95_LATENCY_MS: u64 = 5_000;
+
+#[derive(Debug, Error, Serialize)]
+#[serde(tag = "code", content = "detail")]
+pub enum BenchError {
+    #[error("ERR_INVALID_PARAMETER: {0}")]
+    InvalidParameter(String),
+    #[error("ERR_SIDECAR_START_TIMEOUT: llama-server failed health check within {0} ms")]
+    SidecarStartTimeout(u64),
+    #[error("ERR_AGENT_TIMEOUT: move exceeded {0} ms")]
+    AgentTimeout(u64),
+    #[error("ERR_ILLEGAL_MOVE: {0}")]
+    IllegalMove(String),
+    #[error("ERR_RUN_CANCELLED: run {0} halted by operator")]
+    RunCancelled(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum QualificationVerdict {
+    Qualified,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct QualificationPolicy {
+    pub min_win_rate: f64,
+    pub max_illegal_rate: f64,
+    pub max_cycle_rate: f64,
+    pub max_mc_regret: f64,
+    pub max_p95_latency_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct AggregateMetrics {
+    pub win_rate: f64,
+    pub illegal_move_rate: f64,
+    pub cycle_stagnation_rate: f64,
+    pub mean_mc_regret: f64,
+    pub latency_p95_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QualificationReport {
+    pub verdict: QualificationVerdict,
+    pub failed_rules: Vec<String>,
+}
+
+fn validate_unit_interval(name: &str, value: f64) -> Result<(), BenchError> {
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        return Err(BenchError::InvalidParameter(format!(
+            "{name} must be finite and within [0.0, 1.0], got {value}"
+        )));
+    }
+    Ok(())
+}
+
+/// Evaluate aggregate run metrics against a QualificationPolicy with zero silent fallbacks.
+pub fn evaluate_qualification(
+    policy: &QualificationPolicy,
+    metrics: &AggregateMetrics,
+) -> Result<QualificationReport, BenchError> {
+    validate_unit_interval("policy.min_win_rate", policy.min_win_rate)?;
+    validate_unit_interval("policy.max_illegal_rate", policy.max_illegal_rate)?;
+    validate_unit_interval("policy.max_cycle_rate", policy.max_cycle_rate)?;
+    validate_unit_interval("policy.max_mc_regret", policy.max_mc_regret)?;
+
+    validate_unit_interval("metrics.win_rate", metrics.win_rate)?;
+    validate_unit_interval("metrics.illegal_move_rate", metrics.illegal_move_rate)?;
+    validate_unit_interval("metrics.cycle_stagnation_rate", metrics.cycle_stagnation_rate)?;
+    validate_unit_interval("metrics.mean_mc_regret", metrics.mean_mc_regret)?;
+
+    let mut failed_rules = Vec::new();
+
+    if metrics.win_rate < policy.min_win_rate {
+        failed_rules.push(format!(
+            "win_rate {:.4} < min {:.4}",
+            metrics.win_rate, policy.min_win_rate
+        ));
+    }
+    if metrics.illegal_move_rate > policy.max_illegal_rate {
+        failed_rules.push(format!(
+            "illegal_move_rate {:.4} > max {:.4}",
+            metrics.illegal_move_rate, policy.max_illegal_rate
+        ));
+    }
+    if metrics.cycle_stagnation_rate > policy.max_cycle_rate {
+        failed_rules.push(format!(
+            "cycle_stagnation_rate {:.4} > max {:.4}",
+            metrics.cycle_stagnation_rate, policy.max_cycle_rate
+        ));
+    }
+    if metrics.mean_mc_regret > policy.max_mc_regret {
+        failed_rules.push(format!(
+            "mean_mc_regret {:.4} > max {:.4}",
+            metrics.mean_mc_regret, policy.max_mc_regret
+        ));
+    }
+    if metrics.latency_p95_ms > policy.max_p95_latency_ms {
+        failed_rules.push(format!(
+            "latency_p95_ms {} ms > max {} ms",
+            metrics.latency_p95_ms, policy.max_p95_latency_ms
+        ));
+    }
+
+    let verdict = if failed_rules.is_empty() {
+        QualificationVerdict::Qualified
+    } else {
+        QualificationVerdict::Rejected
+    };
+
+    Ok(QualificationReport {
+        verdict,
+        failed_rules,
+    })
+}
+
+```
+
+---
+
+## 8. Operating Envelope, Design Invariants & Failure Modes
+
+### 8.1 Design Invariants (By Construction)
+
+* **Zero Orphaned Sidecars:** `LlamaServerGuard` wraps `tokio::process::Child` with `kill_on_drop(true)`. Any panic, cancellation, or window close drops the guard and terminates `llama-server`.
+* **Non-Blocking UI:** The Tauri main thread never runs `sol-solver` or synchronous HTTP calls; all compute and network I/O run on background Tokio/Rayon executors.
+* **Bit-Exact Replay:** `replay_sol_trace` uses the exact same `sol-core` state machine as `start_sol_bench`, guaranteeing identical board projections for live and archived runs.
+
+### 8.2 Behavior Near Rated Limits (Derating Zone)
+
+* **High-Speed Classical Baselines (`Random`, `Greedy`):** Running `N = 250` games in Rust can emit `> 10,000` turns per second, saturating the WebView IPC bridge. When `agent_type` is a classical baseline (or headless batch mode), the runner `SHOULD` throttle `BenchEvent::Turn` emissions to `<= 30 Hz` (or emit `game_end` only) while still writing every turn to `trace.jsonl`.
+* **RX 570 (`4 GB` VRAM) Pressure:** Quantized `3B–4B` GGUFs with `LOCAL_CTX_TOKENS > 4096` spill KV cache or layers to system RAM, raising `t_p95`. The harness records actual `n_gpu_layers` and `RSS_peak` rather than masking latency spikes.
+
+### 8.3 Deterministic Fault Codes & Recovery
+
+| Fault Code | Trigger | Deterministic Action |
+| --- | --- | --- |
+| `ERR_SIDECAR_START_TIMEOUT` | `llama-server` `/health` fails within `SIDECAR_STARTUP_TIMEOUT_MS` | Kill child PID, emit `BenchEvent::FatalError`, abort run |
+| `ERR_AGENT_TIMEOUT` | Single move exceeds `MOVE_TIMEOUT_MS` | Abort episode with `TIMEOUT`, log to `trace.jsonl`, never substitute a fallback move |
+| `ERR_BOUNDARY_PARSE` | TypeScript receives malformed `BenchEvent` JSON | Halt viewer state machine, display raw payload + schema error |
+| `ERR_RUN_CANCELLED` | Operator clicks Cancel (`cancel_sol_bench`) | Flip `CancellationToken`, terminate sidecar if owned, flush partial `trace.jsonl`, emit `Cancelled` |
+
+### 8.4 Honest `TBD` Disclosures
+
+* `QUAL_MIN_WIN_RATE` and `QUAL_MAX_MC_REGRET` remain `TBD` until Phase 2 generates the `standard-250` corpus and Phase 3 characterizes the `Greedy` and `Closed-Hand MC` baseline floors on the reference host.
+
+* Exact prompt template and sliding history window `W_hist` for Track A/B remain `TBD` pending Phase 3 iteration against `0.8B–4B` local GGUFs.
+
+---
+
+## 9. Appendices
+
+### 9.1 Symbol Glossary
+
+* `WR` — Solvable-seed win rate (`0.00 to 1.00 ratio`).
+* `IMR` — Illegal move proposal rate (`0.00 to 1.00 ratio`).
+* `CSR` — Cycle / loop stagnation abort rate (`0.00 to 1.00 ratio`).
+* `Δ_bar` — Mean closed-hand expected win-rate regret (`0.00 to 1.00 ratio`).
+* `t_p95` — 95th-percentile per-move wall-clock latency (`ms`).
+* `RSS_peak` — Peak physical resident set size of the managed inference process (`MiB`).
+
+### 9.2 Normative References
+
+* `SPEC-META-001` (v1.1.0) — Formal Specification Blueprint Standard.
+* `SPEC-SOL-BENCH-001` (v0.1.0) — Klondike Solitaire Model Evaluation Suite.

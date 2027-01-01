@@ -24,6 +24,7 @@ import {
   hideProgressBar,
   makeCollapsibleSection,
   makeProgressBar,
+  makeToggle,
   makeTuningSliderRow,
   setProgressBar,
   setStatusWithSpinner,
@@ -40,6 +41,7 @@ export class LlmSection {
   private modelBtnEl: HTMLButtonElement = document.createElement("button");
   private portInput: HTMLInputElement = document.createElement("input");
   private extraArgsInput: HTMLInputElement = document.createElement("input");
+  private idleUnloadToggle: HTMLInputElement = document.createElement("input");
   private modelStatusEl: HTMLDivElement = document.createElement("div");
   private modelProgressTrackEl: HTMLDivElement = document.createElement("div");
   private modelProgressFillEl: HTMLDivElement = document.createElement("div");
@@ -195,14 +197,18 @@ export class LlmSection {
     this.modelProgressTrackEl = modelBar.trackEl;
     this.modelProgressFillEl = modelBar.fillEl;
 
-    this.localPanelEl.append(
-      backendRow,
-      modelRow,
-      portRow,
-      extraArgsRow,
-      this.modelStatusEl,
-      this.modelProgressTrackEl,
+    this.localPanelEl.append(backendRow, modelRow, portRow, extraArgsRow);
+    this.idleUnloadToggle = makeToggle(
+      this.localPanelEl,
+      "Unload local LLM when idle (300s)",
+      () => void this.saveLlmConfig(),
     );
+    const idleLabel = this.idleUnloadToggle.closest("label");
+    if (idleLabel) {
+      idleLabel.title =
+        "When checked, llama-server unloads after idle timeout to free RAM/VRAM. Uncheck to keep the local LLM resident with zero reload latency.";
+    }
+    this.localPanelEl.append(this.modelStatusEl, this.modelProgressTrackEl);
     return this.localPanelEl;
   }
 
@@ -468,22 +474,31 @@ export class LlmSection {
     llmSec.appendChild(this.tuningNoteEl);
   }
 
+  private formatBackendOption(b: LlmSettings["backends"][number]): { text: string; title: string } {
+    const kind = b.n_gpu_layers > 0 ? "GPU" : "CPU";
+    const ver = b.version?.trim() ?? "";
+    let statusTag = "unavailable";
+    if (b.available) {
+      statusTag = ver !== "" ? ver : "installed";
+    } else if (b.installable === true) {
+      statusTag = "download";
+    }
+    const verPrefix = ver !== "" ? `version=${ver}, ` : "";
+    const title =
+      b.server_exe !== ""
+        ? `${b.server_exe} (${verPrefix}n_gpu_layers=${b.n_gpu_layers})`
+        : `Not installed — click Install to fetch latest llama.cpp ${b.name} release`;
+    return { text: `${b.name} (${kind}, ${statusTag})`, title };
+  }
+
   private populateBackendSelect(settings: LlmSettings): void {
     this.backendSelectEl.innerHTML = "";
     for (const b of settings.backends ?? []) {
       const opt = document.createElement("option");
+      const { text, title } = this.formatBackendOption(b);
       opt.value = b.name;
-      const kind = b.n_gpu_layers > 0 ? "GPU" : "CPU";
-      const statusTag = b.available
-        ? "installed"
-        : b.installable === true
-          ? "download"
-          : "unavailable";
-      opt.textContent = `${b.name} (${kind}, ${statusTag})`;
-      opt.title =
-        b.server_exe !== ""
-          ? `${b.server_exe} (n_gpu_layers=${b.n_gpu_layers})`
-          : `Not installed — click Install to fetch latest llama.cpp ${b.name} release`;
+      opt.textContent = text;
+      opt.title = title;
       this.backendSelectEl.appendChild(opt);
     }
     if (settings.active_backend !== "") {
@@ -499,6 +514,7 @@ export class LlmSection {
     this.providerSelectEl.value = activeProvider;
     this.portInput.value = String(settings.port ?? 8088);
     this.extraArgsInput.value = settings.extra_args ?? "";
+    this.idleUnloadToggle.checked = settings.idle_unload_enabled ?? true;
     this.populateBackendSelect(settings);
     this.populateRemoteInputs(activeProvider);
     this.populateSamplingInputs(activeProvider);
@@ -608,11 +624,37 @@ export class LlmSection {
     this.syncThinkingState();
   }
 
+  private localModelSupportsThinking(): boolean {
+    const raw = (
+      this.llmSettings?.active_model_filename ??
+      this.modelSelectEl.value ??
+      ""
+    ).toLowerCase();
+    if (raw === "") {
+      return true;
+    }
+    return (
+      raw.includes("qwen3") ||
+      raw.includes("qwq") ||
+      raw.includes("deepseek-r1") ||
+      raw.includes("r1-distill") ||
+      raw.includes("reason") ||
+      raw.includes("think")
+    );
+  }
+
   private syncThinkingState(): void {
-    const enabled = this.thinkingInput.checked;
-    this.reasoningSlider.disabled = !enabled;
-    this.reasoningRowEl.classList.toggle("config-section-busy", !enabled);
-    this.reasoningRowEl.setAttribute("aria-disabled", enabled ? "false" : "true");
+    const supported = this.localModelSupportsThinking();
+    this.thinkingInput.disabled = !supported;
+    this.thinkingRowEl.classList.toggle("config-section-busy", !supported);
+    this.thinkingRowEl.setAttribute("aria-disabled", supported ? "false" : "true");
+    this.thinkingRowEl.title = supported
+      ? "Enable local chain-of-thought reasoning tokens"
+      : "Not supported by this local model (requires a reasoning model such as Qwen3/Qwen3.5 or DeepSeek-R1)";
+    const budgetActive = supported && this.thinkingInput.checked;
+    this.reasoningSlider.disabled = !budgetActive;
+    this.reasoningRowEl.classList.toggle("config-section-busy", !budgetActive);
+    this.reasoningRowEl.setAttribute("aria-disabled", budgetActive ? "false" : "true");
   }
 
   private applyModelDefaultsIfPresent(modelId: string): void {
@@ -670,6 +712,9 @@ export class LlmSection {
   }
 
   private formatLocalThinkingLabel(): string {
+    if (!this.localModelSupportsThinking()) {
+      return "N/A (unsupported by model)";
+    }
     if (!this.thinkingInput?.checked) {
       return "Off";
     }
@@ -851,7 +896,12 @@ export class LlmSection {
           ? this.backendSelectEl.value
           : (this.llmSettings?.active_backend ?? ""),
       ...(localPort !== undefined ? { port: localPort } : {}),
-      ...(provider === "local" ? { extraArgs: this.extraArgsInput.value.trim() } : {}),
+      ...(provider === "local"
+        ? {
+            extraArgs: this.extraArgsInput.value.trim(),
+            idleUnloadEnabled: this.idleUnloadToggle.checked,
+          }
+        : {}),
       temperature: Number(this.tempSlider.value),
       topK: Math.round(Number(this.topkSlider.value)),
       topP: Number(this.toppSlider.value),

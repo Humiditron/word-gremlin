@@ -19,6 +19,7 @@ import {
   deriveThemePalette,
   glowHueToHex,
   hsvToHex,
+  perceptualHueStepScale,
   ThemeColorController,
 } from "../ui/theme_color.ts";
 
@@ -55,6 +56,29 @@ describe("theme_color", () => {
       const clamped = deriveThemePalette(200, 78, 0);
       const floor = deriveThemePalette(200, 78, 20);
       assert.deepEqual(clamped, floor);
+    });
+
+    it("preserves fractional hue precision across the yellow band", () => {
+      const p0 = deriveThemePalette(60.0, 78, 90);
+      const pMid = deriveThemePalette(60.4, 78, 90);
+      assert.notEqual(p0.accent, pMid.accent);
+      assert.equal(pMid.accent, hsvToHex(60.4, 78, 90));
+    });
+  });
+
+  describe("perceptualHueStepScale", () => {
+    it("slows angular velocity in the yellow band while preserving full-cycle time", () => {
+      const yellowScale = perceptualHueStepScale(60);
+      const blueScale = perceptualHueStepScale(240);
+      assert.ok(yellowScale < blueScale * 0.6);
+      assert.equal(perceptualHueStepScale(-300), yellowScale);
+      assert.equal(perceptualHueStepScale(420), yellowScale);
+
+      let totalDurationRatio = 0;
+      for (let deg = 0; deg < 360; deg += 1) {
+        totalDurationRatio += 1 / perceptualHueStepScale(deg);
+      }
+      assert.ok(Math.abs(totalDurationRatio / 360 - 1) < 1e-6);
     });
   });
 

@@ -13,7 +13,11 @@
 //! Tauri IPC commands for LLM chat, sidecar control, and model downloads.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -41,6 +45,7 @@ pub struct LocalBackendDto {
     pub name: String,
     pub server_exe: String,
     pub n_gpu_layers: u32,
+    pub version: String,
     pub available: bool,
     pub installable: bool,
     pub configured: bool,
@@ -54,6 +59,7 @@ pub struct LlmSettingsDto {
     pub active_model_filename: String,
     pub port: u16,
     pub extra_args: String,
+    pub idle_unload_enabled: bool,
     pub temperature: f32,
     pub top_k: u32,
     pub top_p: f32,
@@ -80,6 +86,88 @@ fn build_remote_dto(remote: &config::OpenAiConfig) -> RemoteProviderDto {
     }
 }
 
+fn backend_version_cache() -> &'static Mutex<HashMap<PathBuf, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn invalidate_backend_version_cache(exe_path: &Path) {
+    if let Ok(mut guard) = backend_version_cache().lock() {
+        guard.remove(exe_path);
+    }
+}
+
+fn resolve_backend_version(saved_version: &str, exe_path: &Path) -> String {
+    let trimmed = saved_version.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    if let Ok(guard) = backend_version_cache().lock()
+        && let Some(cached) = guard.get(exe_path)
+    {
+        return cached.clone();
+    }
+    let probed = probe_llama_server_version(exe_path).unwrap_or_default();
+    if let Ok(mut guard) = backend_version_cache().lock() {
+        guard.insert(exe_path.to_path_buf(), probed.clone());
+    }
+    probed
+}
+
+const VERSION_PROBE_TIMEOUT_MS: u64 = 3_000;
+const VERSION_PROBE_POLL_MS: u64 = 20;
+
+fn probe_llama_server_version(exe_path: &Path) -> Option<String> {
+    let mut cmd = Command::new(exe_path);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_millis(VERSION_PROBE_TIMEOUT_MS);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(VERSION_PROBE_POLL_MS));
+            }
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let output = child.wait_with_output().ok()?;
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    parse_llama_version_output(&combined)
+}
+
+fn parse_llama_version_output(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(idx) = lower.find("version:") {
+            let after = line.get(idx + "version:".len()..)?.trim();
+            let token = after.split_whitespace().next()?;
+            let digits = token.trim_start_matches('b');
+            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                return Some(format!("b{digits}"));
+            }
+        }
+    }
+    None
+}
+
 /// Builds a frontend-ready [`LlmSettingsDto`] snapshot from `cfg`, including environment-key status and available local backends.
 #[must_use]
 pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
@@ -96,11 +184,18 @@ pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
         .iter()
         .map(|(name, b)| {
             let resolved = config::resolve_server_exe_path(&b.server_exe);
+            let available = !b.server_exe.trim().is_empty() && resolved.is_file();
+            let version = if available {
+                resolve_backend_version(&b.version, &resolved)
+            } else {
+                b.version.clone()
+            };
             LocalBackendDto {
                 name: name.clone(),
                 server_exe: b.server_exe.clone(),
                 n_gpu_layers: b.n_gpu_layers,
-                available: !b.server_exe.trim().is_empty() && resolved.is_file(),
+                version,
+                available,
                 installable: sidecar::BACKEND_PRESETS.iter().any(|p| p.name == name),
                 configured: true,
             }
@@ -112,6 +207,7 @@ pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
                 name: preset.name.to_string(),
                 server_exe: String::new(),
                 n_gpu_layers: preset.n_gpu_layers,
+                version: String::new(),
                 available: false,
                 installable: true,
                 configured: false,
@@ -135,6 +231,7 @@ pub fn build_llm_settings_dto(cfg: &AppConfig) -> LlmSettingsDto {
         active_model_filename: cfg.llm.model_filename.clone(),
         port: cfg.llm.port.get(),
         extra_args: cfg.llm.extra_args.clone(),
+        idle_unload_enabled: cfg.llm.idle_unload_enabled,
         temperature: cfg.llm.temperature,
         top_k: cfg.llm.top_k,
         top_p: cfg.llm.top_p,
@@ -224,6 +321,7 @@ pub struct SaveLlmSettingsRequest {
     pub active_backend: Option<String>,
     pub port: Option<u16>,
     pub extra_args: Option<String>,
+    pub idle_unload_enabled: Option<bool>,
     pub temperature: Option<f32>,
     pub top_k: Option<u32>,
     pub top_p: Option<f32>,
@@ -250,6 +348,7 @@ pub async fn save_llm_settings(
         active_backend,
         port,
         extra_args,
+        idle_unload_enabled,
         temperature,
         top_k,
         top_p,
@@ -296,6 +395,9 @@ pub async fn save_llm_settings(
             .map_err(|_| "Config lock poisoned".to_string())?;
         cfg.llm.provider.clone_from(&clean_provider);
         apply_active_backend(&mut cfg, active_backend.as_deref())?;
+        if let Some(enabled) = idle_unload_enabled {
+            cfg.llm.idle_unload_enabled = enabled;
+        }
         if let Some(remote) = cfg.llm.remote_config_mut(&clean_provider) {
             apply_remote_llm_settings(remote, &base_url, &model, &api_key, sampling);
         } else {
@@ -491,11 +593,12 @@ pub async fn install_llama_backend(
     backend_name: String,
 ) -> Result<LlmSettingsDto, String> {
     let clean_name = backend_name.trim().to_string();
-    let (server_exe, n_gpu_layers, _tag) = state
+    let (server_exe, n_gpu_layers, tag) = state
         .sidecar
         .install_llama_backend(&clean_name, &app)
         .await
         .map_err(|e| e.to_string())?;
+    invalidate_backend_version_cache(&config::resolve_server_exe_path(&server_exe));
     let updated = {
         let mut cfg = state
             .config
@@ -506,6 +609,7 @@ pub async fn install_llama_backend(
             config::ServerBackendConfig {
                 server_exe,
                 n_gpu_layers,
+                version: tag,
             },
         );
         cfg.llm.active_backend = clean_name;

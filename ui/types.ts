@@ -136,6 +136,7 @@ export interface LocalBackendInfo {
   name: string;
   server_exe: string;
   n_gpu_layers: number;
+  version?: string;
   available: boolean;
   installable?: boolean;
   configured?: boolean;
@@ -148,6 +149,7 @@ export interface LlmSettings {
   active_model_filename: string;
   port: number;
   extra_args: string;
+  idle_unload_enabled: boolean;
   temperature: number;
   top_k: number;
   top_p: number;
@@ -165,6 +167,7 @@ export interface SaveLlmSettingsParams {
   activeBackend?: string;
   port?: number;
   extraArgs?: string;
+  idleUnloadEnabled?: boolean;
   temperature?: number;
   topK?: number;
   topP?: number;

@@ -64,6 +64,10 @@ const fn default_rank_hotfix() -> bool {
     true
 }
 
+const fn default_idle_unload_enabled() -> bool {
+    true
+}
+
 /// User-facing configuration for Tier 1.5 Smart Ranking (`Ettin-68M` GEC).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SmartRankingConfig {
@@ -76,6 +80,9 @@ pub struct SmartRankingConfig {
     /// Whether to automatically run Stage 1.5 Ettin GEC on multi-word Hot-Fix clips.
     #[serde(default = "default_rank_hotfix")]
     pub rank_hotfix: bool,
+    /// Whether `wg-gec-worker` auto-exits after `300 s` of inactivity (`false` keeps it warm in RAM).
+    #[serde(default = "default_idle_unload_enabled")]
+    pub idle_unload_enabled: bool,
 }
 
 impl Default for SmartRankingConfig {
@@ -129,14 +136,23 @@ impl WorkerGecBackend {
     /// # Errors
     ///
     /// Returns [`RankerError`] if bundle checksums fail or `wg-gec-worker` fails to start.
-    pub fn load(model_id: &str, model_dir: &Path) -> Result<Self, RankerError> {
+    pub fn load(
+        model_id: &str,
+        model_dir: &Path,
+        idle_unload_enabled: bool,
+    ) -> Result<Self, RankerError> {
         gremlin_protocol::gec::verify_bundle_checksums(model_dir)
             .map_err(|err| RankerError::ModelMissing(err.to_string()))?;
 
+        let idle_timeout_sec = if idle_unload_enabled {
+            gremlin_protocol::gec::DEFAULT_IDLE_UNLOAD_SEC
+        } else {
+            0
+        };
         let ort_dll = resolve_onnx_runtime_dll_path();
         let mut supervisor = GecWorkerSupervisor::new();
         supervisor
-            .ensure_started(model_dir, ort_dll.as_deref())
+            .ensure_started(model_dir, ort_dll.as_deref(), idle_timeout_sec)
             .map_err(|err| RankerError::Worker(err.to_string()))?;
 
         Ok(Self {
@@ -145,6 +161,18 @@ impl WorkerGecBackend {
             ort_dll,
             supervisor: Mutex::new(supervisor),
         })
+    }
+
+    /// Updates the idle auto-exit timeout in-place without restarting or reloading the worker.
+    pub fn set_idle_unload_enabled(&self, enabled: bool) {
+        let idle_timeout_sec = if enabled {
+            gremlin_protocol::gec::DEFAULT_IDLE_UNLOAD_SEC
+        } else {
+            0
+        };
+        if let Ok(mut sup) = self.supervisor.lock() {
+            sup.set_idle_timeout_sec(idle_timeout_sec);
+        }
     }
 
     /// Terminates the underlying `wg-gec-worker` child process cleanly.
@@ -219,12 +247,13 @@ impl RankerRuntime {
         model_id: &str,
         _kind: RankerModelKind,
         model_dir: &Path,
+        idle_unload_enabled: bool,
     ) -> Result<(), RankerError> {
         if self.loaded_model_id() == Some(model_id) {
             return Ok(());
         }
         self.unload();
-        let loaded = WorkerGecBackend::load(model_id, model_dir)?;
+        let loaded = WorkerGecBackend::load(model_id, model_dir, idle_unload_enabled)?;
         self.backend = Some(loaded);
         Ok(())
     }
@@ -233,6 +262,13 @@ impl RankerRuntime {
     #[must_use]
     pub fn backend(&self) -> Option<&dyn GecBackend> {
         self.backend.as_ref().map(|b| b as &dyn GecBackend)
+    }
+
+    /// Updates the idle unload setting on an active worker in-place without reloading.
+    pub fn set_idle_unload_enabled(&self, enabled: bool) {
+        if let Some(backend) = self.backend.as_ref() {
+            backend.set_idle_unload_enabled(enabled);
+        }
     }
 
     /// Terminates `wg-gec-worker` and drops the backend handle (`0 B` retained).
@@ -796,6 +832,7 @@ mod tests {
             model_id: "ettin-gec-int8".to_string(),
             automate_threshold: 0.85,
             rank_hotfix: true,
+            idle_unload_enabled: true,
         }
     }
 

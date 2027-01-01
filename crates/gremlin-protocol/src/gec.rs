@@ -129,6 +129,9 @@ pub struct GecWorkerRequest {
     /// When `true`, instructs the worker to exit cleanly with status `0`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub shutdown: bool,
+    /// Optional live idle-timeout update in seconds (`0` disables idle auto-exit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_idle_timeout_sec: Option<u64>,
 }
 
 #[expect(
@@ -435,6 +438,7 @@ mod tests {
             max_passes: 1,
             max_tokens: Some(128),
             shutdown: false,
+            set_idle_timeout_sec: None,
         };
         let mut buf = Vec::new();
         assert!(write_frame(&mut buf, &req).is_ok());

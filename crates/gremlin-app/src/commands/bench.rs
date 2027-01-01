@@ -1221,7 +1221,7 @@ fn run_ranker_passes(
     session.ranker_runtime.unload();
     session
         .ranker_runtime
-        .load_from_dir(target.model_id, target.kind, target.model_dir)
+        .load_from_dir(target.model_id, target.kind, target.model_dir, true)
         .map_err(|err| err.to_string())?;
     let load_ms = load_t0.elapsed().as_millis() as u64;
 

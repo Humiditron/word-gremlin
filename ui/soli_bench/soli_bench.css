@@ -1,0 +1,485 @@
+/*
+######################################################
+||                                                  ||
+||  File:       soli_bench.css                      ||
+||  Abstract:   Isolated Soli-Bench viewer styles.  ||
+||  Date:       12/31/2026                          ||
+||  Author:     Humiditron and Gemini               ||
+||                                                  ||
+######################################################
+*/
+
+.bench-subtabs {
+  display: flex;
+  gap: 6px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.bench-subtab-btn {
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.bench-subtab-btn.active {
+  background: rgba(96, 165, 250, 0.22);
+  border-color: rgba(96, 165, 250, 0.65);
+}
+
+.soli-root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.soli-launcher {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.soli-select,
+.soli-seed-input {
+  padding: 4px 8px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 23, 42, 0.72);
+  color: inherit;
+}
+
+.soli-seed-input {
+  width: 96px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.soli-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 24px;
+}
+
+.soli-player-badge {
+  flex-shrink: 0;
+  max-width: 260px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: color-mix(in srgb, var(--gremlin-accent, #a855f7) 20%, transparent);
+  border: 1px solid color-mix(in srgb, var(--gremlin-accent, #a855f7) 55%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.soli-status {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  opacity: 0.9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.soli-status.error {
+  color: #f87171;
+}
+
+.soli-table {
+  --soli-neon: var(--wb-glow-color, var(--gremlin-accent, #a855f7));
+  background:
+    repeating-linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.018) 0px,
+      rgba(255, 255, 255, 0.018) 2px,
+      transparent 2px,
+      transparent 6px
+    ),
+    radial-gradient(
+      ellipse at 50% 22%,
+      color-mix(in srgb, var(--gremlin-accent, #a855f7) 20%, var(--gremlin-bg, #121016)) 0%,
+      color-mix(in srgb, var(--gremlin-accent, #a855f7) 8%, #0c0713) 68%,
+      #090510 100%
+    );
+  border: 1.5px solid color-mix(in srgb, var(--soli-neon) 78%, #ffffff);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--soli-neon) 32%, transparent),
+    0 0 14px color-mix(in srgb, var(--soli-neon) 28%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--soli-neon) 22%, transparent),
+    inset 0 0 28px rgba(0, 0, 0, 0.55);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 360px;
+  box-sizing: border-box;
+  overflow: hidden;
+  user-select: none;
+}
+
+.soli-top-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  height: 94px;
+  flex-shrink: 0;
+}
+
+.soli-tableau-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  align-items: start;
+}
+
+.soli-pile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.soli-pile-label {
+  font-size: 10px;
+  color: color-mix(in srgb, var(--gremlin-fg, #f4f1f8) 78%, var(--gremlin-accent, #a855f7));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.soli-card {
+  width: 100%;
+  max-width: 58px;
+  height: 76px;
+  border-radius: 6px;
+  border: 1.5px solid color-mix(in srgb, var(--soli-neon, #a855f7) 36%, #eef6ff);
+  background: color-mix(in srgb, var(--gremlin-bg, #121016) 84%, #06030d);
+  color: #7dd3fc;
+  text-shadow: 0 0 6px rgba(56, 189, 248, 0.72);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 4px 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  font-size: 12px;
+  box-shadow:
+    0 0 6px color-mix(in srgb, var(--soli-neon, #a855f7) 40%, transparent),
+    inset 0 0 6px color-mix(in srgb, var(--soli-neon, #a855f7) 18%, transparent),
+    0 3px 8px rgba(0, 0, 0, 0.7);
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.soli-card.red {
+  color: #ff5db1;
+  text-shadow: 0 0 6px rgba(244, 114, 182, 0.8);
+  border-color: color-mix(in srgb, #ff5db1 42%, #fff0f7);
+  box-shadow:
+    0 0 6px rgba(244, 114, 182, 0.36),
+    inset 0 0 6px rgba(244, 114, 182, 0.16),
+    0 3px 8px rgba(0, 0, 0, 0.7);
+}
+
+.soli-card.back {
+  background: repeating-linear-gradient(
+    45deg,
+    color-mix(in srgb, var(--gremlin-accent, #a855f7) 22%, #080410),
+    color-mix(in srgb, var(--gremlin-accent, #a855f7) 22%, #080410) 4px,
+    color-mix(in srgb, var(--gremlin-accent, #a855f7) 38%, #080410) 4px,
+    color-mix(in srgb, var(--gremlin-accent, #a855f7) 38%, #080410) 8px
+  );
+  border-color: color-mix(in srgb, var(--soli-neon, #a855f7) 75%, #ffffff);
+  color: color-mix(in srgb, var(--gremlin-fg, #f4f1f8) 92%, #ffffff);
+  text-shadow: 0 0 6px color-mix(in srgb, var(--soli-neon, #a855f7) 65%, transparent);
+  justify-content: center;
+  align-items: center;
+}
+
+.soli-card.open-hidden {
+  background: color-mix(in srgb, var(--gremlin-bg, #121016) 76%, #04020a);
+  border: 1px dashed color-mix(in srgb, var(--soli-neon, #a855f7) 55%, #94a3b8);
+  box-shadow: inset 0 0 6px rgba(0, 0, 0, 0.55);
+  opacity: 0.78;
+}
+
+.soli-card.empty {
+  background: color-mix(in srgb, var(--gremlin-bg, #121016) 72%, #000000);
+  border: 1px dashed color-mix(in srgb, var(--soli-neon, #a855f7) 48%, transparent);
+  color: color-mix(in srgb, var(--soli-neon, #a855f7) 68%, var(--gremlin-fg, #f4f1f8));
+  justify-content: center;
+  align-items: center;
+  box-shadow: inset 0 0 10px color-mix(in srgb, var(--soli-neon, #a855f7) 10%, transparent);
+}
+
+.soli-card-center {
+  text-align: center;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.soli-tableau-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.soli-tableau-col .soli-card + .soli-card {
+  margin-top: -56px;
+}
+
+.soli-tableau-col .soli-card.back + .soli-card,
+.soli-tableau-col .soli-card.open-hidden + .soli-card {
+  margin-top: -64px;
+}
+
+.soli-scrubber {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  height: 38px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.soli-scrubber input[type="range"] {
+  flex: 1;
+  min-width: 90px;
+}
+
+.soli-scrub-label {
+  width: 58px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.soli-move-pill {
+  width: 176px;
+  flex-shrink: 0;
+  text-align: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: color-mix(in srgb, var(--gremlin-accent, #a855f7) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--gremlin-accent, #a855f7) 52%, transparent);
+}
+
+.soli-move-pill.illegal {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(239, 68, 68, 0.7);
+  color: #fecaca;
+}
+
+.soli-scorecard {
+  padding: 10px;
+  min-height: 122px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.soli-scorecard-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.soli-scorecard-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.soli-verdict {
+  width: 84px;
+  text-align: center;
+  flex-shrink: 0;
+  padding: 2px 0;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: help;
+}
+
+.soli-verdict.idle {
+  background: rgba(148, 163, 184, 0.18);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #cbd5e1;
+}
+
+.soli-verdict.qualified {
+  background: rgba(34, 197, 94, 0.22);
+  border: 1px solid rgba(34, 197, 94, 0.65);
+  color: #86efac;
+}
+
+.soli-verdict.rejected {
+  background: rgba(239, 68, 68, 0.22);
+  border: 1px solid rgba(239, 68, 68, 0.65);
+  color: #fca5a5;
+}
+
+.soli-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.soli-metric-box {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.2);
+  font-size: 11px;
+  cursor: help;
+}
+
+.soli-metric-label {
+  opacity: 0.85;
+  text-decoration: underline dotted rgba(255, 255, 255, 0.35);
+  text-underline-offset: 2px;
+}
+
+.soli-metric-val {
+  font-size: 13px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.soli-failed-rules {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 11px;
+  color: #fca5a5;
+}
+
+.soli-games-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 18px;
+}
+
+.soli-game-chip {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  cursor: help;
+}
+
+.soli-game-chip.won {
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
+}
+
+.soli-game-chip.cycle {
+  background: rgba(245, 158, 11, 0.24);
+  color: #fde68a;
+}
+
+.soli-log-panel {
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.soli-log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: color-mix(in srgb, var(--gremlin-fg, #f4f1f8) 76%, var(--gremlin-accent, #a855f7));
+  background: rgba(0, 0, 0, 0.25);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.soli-log-box {
+  height: 132px;
+  overflow-y: auto;
+  padding: 4px;
+  background: rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  box-sizing: border-box;
+}
+
+.soli-log-empty {
+  padding: 8px 6px;
+  font-size: 11px;
+  opacity: 0.65;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.soli-log-line {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: color-mix(in srgb, var(--gremlin-fg, #f4f1f8) 88%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: pre;
+  cursor: pointer;
+}
+
+.soli-log-line:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.soli-log-line.active {
+  background: color-mix(in srgb, var(--gremlin-accent, #a855f7) 20%, transparent);
+  border-color: color-mix(in srgb, var(--gremlin-accent, #a855f7) 52%, transparent);
+}
+
+.soli-log-line.illegal {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+}

@@ -70,7 +70,7 @@ export function deriveThemePalette(
   saturation: number,
   value: number,
 ): DerivedThemePalette {
-  const h = ((Math.round(hue) % 360) + 360) % 360;
+  const h = ((hue % 360) + 360) % 360;
   const sRatio = clamp(saturation, 0, 100) / 78;
   const vRatio = clamp(value, 20, 100) / 90;
 
@@ -151,17 +151,54 @@ export interface ThemeColorControllerOptions {
   onLiveHue?: (hue: number) => void;
 }
 
+const CYCLE_FRAME_MS = 33;
+const YELLOW_BAND_CENTER_DEG = 60;
+const YELLOW_BAND_WIDTH_DEG = 24;
+const YELLOW_BAND_SLOWDOWN = 0.52;
+
+function rawPerceptualHueScale(hueDeg: number): number {
+  const wrapped = ((hueDeg % 360) + 360) % 360;
+  const rawDelta = Math.abs(wrapped - YELLOW_BAND_CENTER_DEG);
+  const dist = Math.min(rawDelta, 360 - rawDelta);
+  const ratio = dist / YELLOW_BAND_WIDTH_DEG;
+  return 1 - YELLOW_BAND_SLOWDOWN * Math.exp(-(ratio * ratio));
+}
+
+/**
+ * Harmonic-mean normalization factor so slowing down through the narrow yellow
+ * perceptual band preserves the exact full-wheel `cycle_seconds` duration.
+ */
+const PERCEPTUAL_SCALE_NORM = (() => {
+  let invSum = 0;
+  for (let deg = 0; deg < 360; deg += 1) {
+    invSum += 1 / rawPerceptualHueScale(deg);
+  }
+  return invSum / 360;
+})();
+
+/**
+ * Returns the angular-velocity multiplier at `hueDeg` that eases movement
+ * through HSV's perceptually compressed yellow band (~45°–75°) while keeping
+ * total 360° cycle time unchanged.
+ *
+ * @param hueDeg - Current HSV hue angle in degrees.
+ * @returns Normalized step-size multiplier (> 0).
+ */
+export function perceptualHueStepScale(hueDeg: number): number {
+  return rawPerceptualHueScale(hueDeg) * PERCEPTUAL_SCALE_NORM;
+}
+
 function computeCycleTiming(
   rawCycleSeconds: number,
   fallbackSeconds: number,
 ): {
   stepMs: number;
-  hueStep: number;
+  baseHueStep: number;
 } {
   const cycleSecs = clamp(rawCycleSeconds > 0 ? rawCycleSeconds : fallbackSeconds, 10, 600);
-  const stepMs = Math.max(50, Math.round((cycleSecs * 1000) / 360));
-  const hueStep = Math.max(1, Math.round((360 * stepMs) / (cycleSecs * 1000)));
-  return { stepMs, hueStep };
+  const stepMs = CYCLE_FRAME_MS;
+  const baseHueStep = (360 * stepMs) / (cycleSecs * 1000);
+  return { stepMs, baseHueStep };
 }
 
 /**
@@ -204,20 +241,26 @@ export class ThemeColorController {
 
   private applyThemeVars(settings: ThemeColorSettings): void {
     if (settings.hue_cycle) {
-      const { stepMs, hueStep } = computeCycleTiming(
+      const { stepMs, baseHueStep } = computeCycleTiming(
         settings.cycle_seconds,
         DEFAULT_THEME_COLOR_SETTINGS.cycle_seconds,
       );
-      this.liveCycleHue = ((Math.round(settings.hue) % 360) + 360) % 360;
+      this.liveCycleHue = ((settings.hue % 360) + 360) % 360;
       applyThemeColorVars(this.liveCycleHue, settings.saturation, settings.value);
-      this.onLiveHue?.(this.liveCycleHue);
+      let lastReportedHue = Math.round(this.liveCycleHue) % 360;
+      this.onLiveHue?.(lastReportedHue);
       this.hueCycleTimer = globalThis.setInterval(() => {
         if (this.shouldSkipTick()) {
           return;
         }
-        this.liveCycleHue = (this.liveCycleHue + hueStep) % 360;
+        const step = baseHueStep * perceptualHueStepScale(this.liveCycleHue);
+        this.liveCycleHue = (this.liveCycleHue + step) % 360;
         applyThemeColorVars(this.liveCycleHue, settings.saturation, settings.value);
-        this.onLiveHue?.(this.liveCycleHue);
+        const roundedHue = Math.round(this.liveCycleHue) % 360;
+        if (roundedHue !== lastReportedHue) {
+          lastReportedHue = roundedHue;
+          this.onLiveHue?.(roundedHue);
+        }
       }, stepMs);
       return;
     }
@@ -242,11 +285,11 @@ export class ThemeColorController {
       });
       return;
     }
-    const { stepMs, hueStep } = computeCycleTiming(
+    const { stepMs, baseHueStep } = computeCycleTiming(
       settings.cycle_seconds,
       DEFAULT_THEME_COLOR_SETTINGS.border_glow_cycle_seconds,
     );
-    this.liveGlowHue = ((Math.round(settings.border_glow_hue) % 360) + 360) % 360;
+    this.liveGlowHue = ((settings.border_glow_hue % 360) + 360) % 360;
     applyWindowEffects({
       borderGlowEnabled: true,
       borderGlowColor: glowHueToHex(this.liveGlowHue),
@@ -258,7 +301,8 @@ export class ThemeColorController {
       if (this.shouldSkipTick()) {
         return;
       }
-      this.liveGlowHue = (this.liveGlowHue + hueStep) % 360;
+      const step = baseHueStep * perceptualHueStepScale(this.liveGlowHue);
+      this.liveGlowHue = (this.liveGlowHue + step) % 360;
       applyWindowEffects({
         borderGlowEnabled: true,
         borderGlowColor: glowHueToHex(this.liveGlowHue),

@@ -89,6 +89,7 @@ export interface SmartRankingConfig {
   model_id: string;
   automate_threshold: number;
   rank_hotfix: boolean;
+  idle_unload_enabled: boolean;
 }
 
 export interface ProofreadConfig {

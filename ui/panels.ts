@@ -398,6 +398,7 @@ function createLlmAndMcpHandlers(
           activeBackend: params.activeBackend ?? null,
           port: params.port ?? null,
           extraArgs: params.extraArgs ?? null,
+          idleUnloadEnabled: params.idleUnloadEnabled ?? null,
           temperature: params.temperature ?? null,
           topK: params.topK ?? null,
           topP: params.topP ?? null,

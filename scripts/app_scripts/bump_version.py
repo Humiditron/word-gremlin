@@ -43,6 +43,8 @@ VERSION_FILES = (
     Path("crates/gremlin-protocol/Cargo.toml"),
     Path("crates/gremlin-mcp-tools/Cargo.toml"),
     Path("crates/gremlin-radio-mcp/Cargo.toml"),
+    Path("crates/wg-gec-worker/Cargo.toml"),
+    Path("crates/soli-bench/Cargo.toml"),
 )
 
 

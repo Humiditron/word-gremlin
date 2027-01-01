@@ -1,6 +1,6 @@
 [package]
 name = "word-gremlin"
-version = "1.0.1"
+version = "1.0.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -23,6 +23,7 @@ ptts = { git = "https://github.com/Humiditron/xn-ptts", branch = "main", default
 xn = "0.2.16"
 anyhow = "1"
 gremlin-protocol = { path = "../gremlin-protocol" }
+soli-bench = { path = "../soli-bench" }
 notify = "7"
 thiserror = "2"
 tracing = "0.1"
