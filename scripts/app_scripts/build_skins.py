@@ -24,11 +24,7 @@ Discovers every skin under ``work/src_skin/<skin_id>/`` that contains
   6. Pack & verify ``assets/skins/<skin>.wgs`` via ``pack_wgs.py --preset``
      (ephemeral paired-cell affine CIELAB normalizer + 12-bit RGB444 Bayer dither)
 
-Also discovers staged-only skins under ``work/staged/<skin_id>/`` (such as
-``kitty``, which have ``skin.json`` + ``sprites/`` but no source videos) and
-runs step 6 directly so theme/manifest edits repack cleanly.
-
-Run with zero arguments to build all video-backed and staged-only skins::
+Run with zero arguments to build all video-backed skins::
 
     .\\.venv\\Scripts\\python.exe scripts\\app_scripts\\build_skins.py
 """
@@ -46,7 +42,6 @@ __all__ = [
     "SkinScaleRow",
     "clamp_exports_tree",
     "compute_skin_scale_summary",
-    "discover_staged_only_skins",
     "discover_video_skins",
     "extract_skin_videos",
     "load_frame_picks",
@@ -204,58 +199,6 @@ def discover_video_skins(
                 f"FAIL: No canonical <state>_green.mp4 clips in {vid_dir}"
             )
     return found
-
-
-def _has_staged_skin(work_root: Path, skin_id: str) -> bool:
-    staged_dir = work_root / "staged" / skin_id
-    return (staged_dir / "skin.json").is_file() and (staged_dir / "sprites").is_dir()
-
-
-def discover_staged_only_skins(
-    work_root: Path,
-    *,
-    exclude: set[str] | None = None,
-) -> list[str]:
-    """Return sorted skin IDs under ``work/staged/`` that have no source videos.
-
-    Args:
-        work_root: Path to the repository ``work/`` directory.
-        exclude: Optional set of video-backed skin IDs to omit.
-
-    Returns:
-        Sorted list of staged-only skin directory names ready to pack.
-    """
-    staged_root = work_root / "staged"
-    if not staged_root.is_dir():
-        return []
-    excluded = exclude or set()
-    return sorted(
-        p.name
-        for p in staged_root.iterdir()
-        if p.is_dir() and p.name not in excluded and _has_staged_skin(work_root, p.name)
-    )
-
-
-def _discover_requested_skins(
-    work_root: Path,
-    requested: list[str],
-) -> tuple[list[str], list[str]]:
-    video_skins: list[str] = []
-    staged_only: list[str] = []
-    for skin_id in dict.fromkeys(requested):
-        vid_dir = work_root / "src_skin" / skin_id / "videos"
-        if vid_dir.is_dir() and any(
-            (vid_dir / f"{st}_green.mp4").is_file() for st in STATE_ORDER
-        ):
-            video_skins.append(skin_id)
-        elif _has_staged_skin(work_root, skin_id):
-            staged_only.append(skin_id)
-        else:
-            raise FileNotFoundError(
-                f"FAIL: Skin '{skin_id}' has neither videos in {vid_dir} "
-                f"nor staged assets in {work_root / 'staged' / skin_id}"
-            )
-    return video_skins, staged_only
 
 
 class _FramePicksRoot(RootModel[dict[str, object]]):
@@ -834,34 +777,22 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         target_height=args.target_height,
     )
-    if args.skin:
-        skins, staged_only = _discover_requested_skins(config.work_root, args.skin)
-    else:
-        src_skin_dir = config.work_root / "src_skin"
-        skins = discover_video_skins(config.work_root) if src_skin_dir.is_dir() else []
-        staged_only = discover_staged_only_skins(config.work_root, exclude=set(skins))
-
-    if not skins and not staged_only:
-        print("No video-backed or staged skins found under work/. Nothing to do.")
+    skins = discover_video_skins(config.work_root, requested=args.skin)
+    if not skins:
+        print("No video-backed skins found under work/src_skin/. Nothing to do.")
         return 0
 
     plans = [plan_skin_build(s, config) for s in skins]
-    if plans:
-        total_calls = sum(p.pending_api_calls for p in plans)
-        print(f"Discovered {len(plans)} video-backed skin(s): {', '.join(skins)}")
-        for p in plans:
-            print(
-                f"  - {p.skin_id:12s}: {len(p.states)} states, {p.total_frames} frames | "
-                f"extract={len(p.states_to_extract)} state(s) | "
-                f"Agnes pending={p.pending_matte_frames}f ({p.pending_api_calls} calls "
-                f"@ {config.agnes_size})"
-            )
-        print(f"Total pending Agnes API calls: {total_calls} (@ {config.agnes_size})")
-    if staged_only:
+    total_calls = sum(p.pending_api_calls for p in plans)
+    print(f"Discovered {len(plans)} video-backed skin(s): {', '.join(skins)}")
+    for p in plans:
         print(
-            f"Discovered {len(staged_only)} staged-only skin(s) (pack only): "
-            f"{', '.join(staged_only)}"
+            f"  - {p.skin_id:12s}: {len(p.states)} states, {p.total_frames} frames | "
+            f"extract={len(p.states_to_extract)} state(s) | "
+            f"Agnes pending={p.pending_matte_frames}f ({p.pending_api_calls} calls "
+            f"@ {config.agnes_size})"
         )
+    print(f"Total pending Agnes API calls: {total_calls} (@ {config.agnes_size})")
 
     if config.dry_run:
         print("DRY RUN: No files modified and zero API calls issued.")
@@ -869,15 +800,11 @@ def main(argv: list[str] | None = None) -> int:
 
     for plan in plans:
         _build_one_skin(plan, config)
-    for skin in staged_only:
-        print(f"\n=== Packing staged-only skin: {skin} ===")
-        _pack_staged_skin(skin, config)
-    built_ids = [p.skin_id for p in plans] + list(staged_only)
+    built_ids = [p.skin_id for p in plans]
     _print_skin_scale_summary(
         config.work_root, built_ids, target_height=config.target_height
     )
-    total_built = len(built_ids)
-    print(f"\nPASS: Completed skin pipeline for {total_built} skin(s).")
+    print(f"\nPASS: Completed skin pipeline for {len(built_ids)} skin(s).")
     return 0
 
 

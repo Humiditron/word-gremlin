@@ -95,7 +95,7 @@ work/                                          # [GITIGNORED] Local production w
 │   │   ├── gif/                               # Animated state previews (<state>.gif)
 │   │   └── png/                               # State strips (<state>_strip.png) & contact sheets (<state>_contact_sheet.png)
 │   └── exports/<state>/                       # Auto-aligned, autocropped, clamped, undithered 1..N.png
-├── staged/<skin_id>/                          # Pack-ready master (zero scratch allowed; kitty grandfathered)
+├── staged/<skin_id>/                          # Pack-ready master (zero scratch allowed)
 │   ├── skin.json                              # Behavioral metadata, anchors, persona, state transitions (no sizes/counts)
 │   ├── theme.css                              # --gremlin-* CSS tokens
 │   ├── voice/                                 # Staged from pocket-steer (*.safetensors, voice_manifest.json)
@@ -141,11 +141,11 @@ release/                                       # [GITIGNORED] CI asset bundles &
 
 ### 4.6 Stage 4 — Staging Handoff (`src_skin` -> `staged`)
 - **When:** Automatically mirrored by `build_skins.py` (or copied manually after surgical edits).
-- **Where:** Mirror `work/src_skin/<id>/exports/` -> `work/staged/<id>/sprites/` alongside `skin.json`, `theme.css`, and `voice/`. Grandfathered skins without video clips (`kitty`) remain directly in `work/staged/<id>/`.
+- **Where:** Mirror `work/src_skin/<id>/exports/` -> `work/staged/<id>/sprites/` alongside `skin.json`, `theme.css`, and `voice/`.
 - **Optional Visual QA:** Run `test_skin_pipeline.py <id> --skip-alpha-clamp --presets 00_norm_only,03b_chan_16_b8 --skip-wgs` to inspect normalized vs. Bayer proofs in `work/ab_tests/<id>/`.
 
 ### 4.7 Stage 5 — Single-Command `.wgs` Pack & Verify (`pack_wgs.py`)
-- **When:** Automatically executed by `build_skins.py` (or standalone for grandfathered skins).
+- **When:** Automatically executed by `build_skins.py` (or standalone via `pack_wgs.py`).
 - **Where:** Reads `work/staged/<id>/`, runs paired-cell affine `normalize_sprites.py` + `bayer_dither.py` (`03b_chan_16_b8.json`) inside an OS `tempfile.TemporaryDirectory()`, writes directly to `assets/skins/<id>.wgs`, and removes the temp dir automatically.
 - **Command:**
   ```powershell

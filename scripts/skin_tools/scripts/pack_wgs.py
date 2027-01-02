@@ -336,6 +336,9 @@ def _validate_voice_manifest(manifest: dict[str, Any], label: str) -> None:
         raise ValueError(f"{label}: missing required 'anchor'")
     if hybrid_mode in ("nudge-only", "dual-hybrid") and "head_b" not in files:
         raise ValueError(f"{label}: requires 'head_b' for hybrid_mode='{hybrid_mode}'")
+    fallback = manifest.get("fallback_18m")
+    if not isinstance(fallback, dict) or not fallback.get("filename"):
+        raise ValueError(f"{label}: missing required 'fallback_18m' entry")
 
 
 def _verify_blob_digest(raw: bytes, meta: dict[str, Any], label: str) -> None:
@@ -635,14 +638,14 @@ def inject_voice_pack_into_wgs(
     Returns:
         Summary dictionary containing skin metadata and archive byte counts.
     """
-    verify_wgs(input_wgs)
+    verify_wgs(input_wgs, require_expressive_voice=False)
     old_flags, old_assets = read_wgs_entries(input_wgs)
     voice_assets = load_verified_voice_pack(voice_pack)
 
     manifest_raw: bytes | None = None
     kept_assets: list[AssetTuple] = []
     for vpath, kind, raw, allow_compress in old_assets:
-        if vpath.startswith("voice/"):
+        if vpath.startswith("voice/") or vpath == "voice.safetensors":
             continue
         if vpath == "manifest.json":
             manifest_raw = raw
@@ -652,6 +655,7 @@ def inject_voice_pack_into_wgs(
     if manifest_raw is None:
         raise ValueError(f"{input_wgs}: missing manifest.json")
     manifest = json.loads(manifest_raw.decode("utf-8"))
+    manifest["voice_bundled"] = False
     manifest["expressive_voice_bundled"] = True
     new_manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
 
@@ -663,7 +667,7 @@ def inject_voice_pack_into_wgs(
     tmp_out = output_wgs.with_suffix(output_wgs.suffix + ".tmp")
     entry_count, raw_total, file_size = write_wgs_archive(
         tmp_out,
-        old_flags | FLAG_HAS_EXPRESSIVE_VOICE,
+        (old_flags & ~FLAG_HAS_VOICE) | FLAG_HAS_EXPRESSIVE_VOICE,
         new_assets,
         codec_name=codec_name,
     )
@@ -676,39 +680,6 @@ def inject_voice_pack_into_wgs(
         "raw_bytes": raw_total,
         "wgs_bytes": file_size,
     }
-
-
-def resolve_voice_file(skin_dir: Path, skin_id: str) -> Path | None:
-    """Locate an optional standalone ``.safetensors`` voice file for a skin.
-
-    Args:
-        skin_dir: Root directory of the skin source tree.
-        skin_id: Canonical skin identifier used to disambiguate filenames.
-
-    Returns:
-        Path to the standalone voice file, or ``None`` if absent.
-    """
-    direct = skin_dir / "voice.safetensors"
-    if direct.is_file():
-        return direct
-    voice_dir = skin_dir / "voice"
-    if not voice_dir.is_dir():
-        return None
-    if (voice_dir / "voice_manifest.json").is_file():
-        preferred = voice_dir / f"{skin_id}.safetensors"
-        return preferred if preferred.is_file() else None
-    matches = sorted(voice_dir.glob("*.safetensors"))
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
-        preferred = [p for p in matches if p.stem.lower() == skin_id.lower()]
-        if len(preferred) == 1:
-            return preferred[0]
-        raise ValueError(
-            f"Ambiguous .safetensors voice files in {voice_dir}: "
-            f"{[p.name for p in matches]}"
-        )
-    return None
 
 
 def _load_state_entry(
@@ -824,7 +795,7 @@ def _collect_state_frames(
 
 def _load_optional_bundles(
     skin_dir: Path, skin_id: str, *, voice_pack: Path | None
-) -> tuple[int, bytes | None, bytes | None, list[AssetTuple]]:
+) -> tuple[int, bytes | None, list[AssetTuple]]:
     flags = 0
     theme_bytes: bytes | None = None
     theme_path = skin_dir / "theme.css"
@@ -833,19 +804,17 @@ def _load_optional_bundles(
         validate_theme_css(theme_text)
         theme_bytes = theme_text.encode("utf-8")
         flags |= FLAG_HAS_THEME_CSS
-    voice_bytes: bytes | None = None
-    voice_path = resolve_voice_file(skin_dir, skin_id)
-    if voice_path is not None:
-        voice_bytes = voice_path.read_bytes()
-        flags |= FLAG_HAS_VOICE
-    expressive_assets: list[AssetTuple] = []
     if voice_pack is not None:
         expressive_assets = load_verified_voice_pack(voice_pack)
-        flags |= FLAG_HAS_EXPRESSIVE_VOICE
     elif (skin_dir / "voice" / "voice_manifest.json").is_file():
         expressive_assets = load_verified_voice_pack(skin_dir / "voice")
-        flags |= FLAG_HAS_EXPRESSIVE_VOICE
-    return flags, theme_bytes, voice_bytes, expressive_assets
+    else:
+        raise FileNotFoundError(
+            f"Skin '{skin_id}' is missing required expressive voice pack "
+            f"(expected {skin_dir / 'voice' / 'voice_manifest.json'} or --voice-pack)."
+        )
+    flags |= FLAG_HAS_EXPRESSIVE_VOICE
+    return flags, theme_bytes, expressive_assets
 
 
 def _merge_opaque_runs(
@@ -986,7 +955,7 @@ def pack_wgs(
     )
     hitbox_rects = _compute_frame1_hitbox_rects(frame_blobs, frame_w, frame_h)
 
-    flags, theme_bytes, voice_bytes, expressive_assets = _load_optional_bundles(
+    flags, theme_bytes, expressive_assets = _load_optional_bundles(
         skin_dir, skin_id, voice_pack=voice_pack
     )
 
@@ -998,8 +967,8 @@ def pack_wgs(
         "frame_width": frame_w,
         "frame_height": frame_h,
         "fps": parsed_manifest.fps,
-        "voice_bundled": voice_bytes is not None,
-        "expressive_voice_bundled": bool(expressive_assets),
+        "voice_bundled": False,
+        "expressive_voice_bundled": True,
         "theme_path": "theme.css" if theme_bytes is not None else None,
         "states": normalized_states,
         "persona": parsed_manifest.persona,
@@ -1010,8 +979,6 @@ def pack_wgs(
     assets: list[AssetTuple] = [("manifest.json", KIND_MANIFEST, manifest_bytes, True)]
     if theme_bytes is not None:
         assets.append(("theme.css", KIND_CSS, theme_bytes, True))
-    if voice_bytes is not None:
-        assets.append(("voice.safetensors", KIND_SAFETENSORS, voice_bytes, False))
     assets.extend(expressive_assets)
     assets.extend((vpath, KIND_FRAME, blob, True) for vpath, blob in frame_blobs)
 
@@ -1179,11 +1146,17 @@ def _verify_manifest_frames(
     return manifest, fw, fh
 
 
-def verify_wgs(wgs_path: Path) -> dict[str, Any]:
+def verify_wgs(
+    wgs_path: Path,
+    *,
+    require_expressive_voice: bool = True,
+) -> dict[str, Any]:
     """Strictly verify a ``.wgs`` archive header, TOC, alignment, CRC-32, and manifest.
 
     Args:
         wgs_path: Path to the ``.wgs`` archive to verify.
+        require_expressive_voice: When True, fail if the archive lacks a verified
+            expressive + 18m-refl voice pack or still carries a legacy ``voice.safetensors``.
 
     Returns:
         Verification summary dictionary with skin metadata and entry counts.
@@ -1206,6 +1179,17 @@ def verify_wgs(wgs_path: Path) -> dict[str, Any]:
     has_expressive, has_fallback_18m = verify_expressive_voice_entries(
         wgs_path, decoded
     )
+    if require_expressive_voice:
+        if "voice.safetensors" in decoded:
+            raise ValueError(
+                f"{wgs_path}: contains retired legacy 'voice.safetensors'; "
+                "repack with a verified expressive voice pack"
+            )
+        if not (has_expressive and has_fallback_18m):
+            raise ValueError(
+                f"{wgs_path}: missing required expressive + 18m-refl voice pack "
+                f"(expressive={has_expressive}, lite18m={has_fallback_18m})"
+            )
     return {
         "skin_id": manifest["id"],
         "file_bytes": len(data),

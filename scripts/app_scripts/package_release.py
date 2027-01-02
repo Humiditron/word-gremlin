@@ -367,11 +367,17 @@ def verify_staged_release(out_dir: Path, ext: str) -> None:
             )
 
     skins_dir = out_dir / "skins"
+    pack_wgs_script = REPO_ROOT / "scripts" / "skin_tools" / "scripts" / "pack_wgs.py"
     for skin_id in REQUIRED_SKINS:
-        if not (skins_dir / f"{skin_id}.wgs").is_file():
+        wgs_path = skins_dir / f"{skin_id}.wgs"
+        if not wgs_path.is_file():
             raise RuntimeError(
                 f"Release verification failed: missing skin '{skin_id}.wgs'"
             )
+        run_step(
+            [sys.executable, str(pack_wgs_script), "--verify", str(wgs_path)],
+            cwd=REPO_ROOT,
+        )
 
     data_dir = out_dir / ".word-gremlin"
     _smoke_test_mcp_binary(out_dir / f"gremlin-mcp-tools{ext}", data_dir, "dict_lookup")

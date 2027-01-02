@@ -57,8 +57,8 @@ def test_discover_video_skins_ignores_non_video_folders(tmp_path: Path) -> None:
     work_root = tmp_path / "work"
     _touch_video(work_root / "src_skin" / "cybernetic" / "videos" / "idle_green.mp4")
     _touch_video(work_root / "src_skin" / "gremlin" / "videos" / "idle_green.mp4")
-    # Grandfathered / empty skin folder without videos should be skipped cleanly.
-    (work_root / "src_skin" / "kitty").mkdir(parents=True)
+    # Empty skin folder without videos should be skipped cleanly.
+    (work_root / "src_skin" / "empty_skin").mkdir(parents=True)
 
     assert bs.discover_video_skins(work_root) == ["cybernetic", "gremlin"]
 
@@ -300,29 +300,16 @@ def test_extract_exact_keyframes_and_contact_sheet(tmp_path: Path) -> None:
     assert stamp == {"indices": [2, 5, 8, 5]}
 
 
-def test_discover_and_dry_run_includes_staged_only_skins(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Verify staged-only skins like kitty are discovered and accepted via --skin."""
+def test_requested_skin_without_videos_fails_fast(tmp_path: Path) -> None:
+    """Verify requesting a skin without source videos raises FileNotFoundError."""
     work_root = tmp_path / "work"
     _touch_video(work_root / "src_skin" / "gremlin" / "videos" / "idle_green.mp4")
-    staged_kitty = work_root / "staged" / "kitty"
-    (staged_kitty / "sprites" / "idle").mkdir(parents=True)
-    (staged_kitty / "skin.json").write_text('{"id": "kitty"}\n', encoding="utf-8")
+    staged_only = work_root / "staged" / "orphan"
+    (staged_only / "sprites" / "idle").mkdir(parents=True)
+    (staged_only / "skin.json").write_text('{"id": "orphan"}\n', encoding="utf-8")
 
-    assert bs.discover_staged_only_skins(work_root, exclude={"gremlin"}) == ["kitty"]
-
-    rc_all = bs.main(["--work-root", str(work_root), "--dry-run"])
-    assert rc_all == 0
-    out_all = capsys.readouterr().out
-    assert "Discovered 1 video-backed skin(s): gremlin" in out_all
-    assert "Discovered 1 staged-only skin(s) (pack only): kitty" in out_all
-
-    rc_one = bs.main(["--work-root", str(work_root), "--skin", "kitty", "--dry-run"])
-    assert rc_one == 0
-    out_one = capsys.readouterr().out
-    assert "Discovered 1 staged-only skin(s) (pack only): kitty" in out_one
-    assert "DRY RUN:" in out_one
+    with pytest.raises(FileNotFoundError, match="orphan"):
+        bs.discover_video_skins(work_root, requested=["orphan"])
 
 
 def test_compute_skin_scale_summary_normalizes_by_frame_height(tmp_path: Path) -> None:
@@ -332,7 +319,7 @@ def test_compute_skin_scale_summary_normalizes_by_frame_height(tmp_path: Path) -
     cfg_path.write_text('{"skin_scales": {}}\n', encoding="utf-8")
     for skin_id, h in (
         ("gremlin", 1098),
-        ("kitty", 600),
+        ("kitty", 1328),
         ("sourCherry", 1312),
         ("cybernetic", 1236),
     ):
@@ -347,7 +334,7 @@ def test_compute_skin_scale_summary_normalizes_by_frame_height(tmp_path: Path) -
     )
     assert len(rows) == 4
     assert merged["gremlin"] == 0.18
-    assert merged["kitty"] == 0.33
+    assert merged["kitty"] == 0.15
     assert merged["sourCherry"] == 0.27
     assert merged["cybernetic"] == 0.28
 
