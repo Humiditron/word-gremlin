@@ -52,8 +52,6 @@ pub struct ToolCallProbeResult {
     pub used_fallback_parser: bool,
     /// Raw assistant text content (used to verify no-tool restraint).
     pub content: String,
-    /// Optional llama.cpp timing metrics.
-    pub metrics: Option<LlmReplyMetrics>,
 }
 
 #[derive(Clone, Copy)]
@@ -218,13 +216,11 @@ impl SidecarSupervisor {
         let msg = &val["choices"][0]["message"];
         let (tool_calls, used_fallback_parser) = extract_tool_calls(msg, &synthetic_routes);
         let content = extract_message_content(msg);
-        let metrics = extract_reply_metrics(&val);
 
         Ok(ToolCallProbeResult {
             tool_calls,
             used_fallback_parser,
             content,
-            metrics,
         })
     }
 
