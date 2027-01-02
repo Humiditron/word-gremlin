@@ -2,8 +2,8 @@
 ######################################################
 ||                                                  ||
 ||  File:       theme_color.ts                      ||
-||  Abstract:   HSV theme palette & CSS vars.       ||
-||  Date:       12/26/2026                          ||
+||  Abstract:   HSV theme palette & OKLab cycling.  ||
+||  Date:       01/01/2027                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||  License:    MIT                                 ||
 ||                                                  ||
@@ -33,7 +33,7 @@ function clamp(n: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, n));
 }
 
-export function hsvToHex(hDeg: number, sPct: number, vPct: number): string {
+function hsvToRgbUnit(hDeg: number, sPct: number, vPct: number): [number, number, number] {
   const h = ((hDeg % 360) + 360) % 360;
   const s = clamp(sPct, 0, 100) / 100;
   const v = clamp(vPct, 0, 100) / 100;
@@ -58,11 +58,25 @@ export function hsvToHex(hDeg: number, sPct: number, vPct: number): string {
     [r1, g1, b1] = [c, 0, x];
   }
 
+  return [clamp(r1 + m, 0, 1), clamp(g1 + m, 0, 1), clamp(b1 + m, 0, 1)];
+}
+
+export function hsvToHex(hDeg: number, sPct: number, vPct: number): string {
+  const [r, g, b] = hsvToRgbUnit(hDeg, sPct, vPct);
   const toHex = (val: number) =>
-    Math.round(clamp((val + m) * 255, 0, 255))
+    Math.round(clamp(val * 255, 0, 255))
       .toString(16)
       .padStart(2, "0");
-  return `#${toHex(r1)}${toHex(g1)}${toHex(b1)}`;
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+/**
+ * Formats an HSV color as fractional CSS `rgb(r g b)` to avoid 8-bit integer
+ * quantization banding on low-value dark backgrounds during smooth hue cycling.
+ */
+function hsvToSmoothRgb(hDeg: number, sPct: number, vPct: number): string {
+  const [r, g, b] = hsvToRgbUnit(hDeg, sPct, vPct);
+  return `rgb(${(r * 255).toFixed(2)} ${(g * 255).toFixed(2)} ${(b * 255).toFixed(2)})`;
 }
 
 export function deriveThemePalette(
@@ -75,10 +89,10 @@ export function deriveThemePalette(
   const vRatio = clamp(value, 20, 100) / 90;
 
   return {
-    bg: hsvToHex(h, clamp(34 * sRatio, 0, 100), clamp(13 * vRatio, 0, 100)),
-    fg: hsvToHex(h, clamp(2 * sRatio, 0, 100), 97),
-    accent: hsvToHex(h, clamp(78 * sRatio, 0, 100), clamp(90 * vRatio, 0, 100)),
-    border: hsvToHex(h, clamp(80 * sRatio, 0, 100), clamp(64 * vRatio, 0, 100)),
+    bg: hsvToSmoothRgb(h, clamp(34 * sRatio, 0, 100), clamp(13 * vRatio, 0, 100)),
+    fg: hsvToSmoothRgb(h, clamp(2 * sRatio, 0, 100), 97),
+    accent: hsvToSmoothRgb(h, clamp(78 * sRatio, 0, 100), clamp(90 * vRatio, 0, 100)),
+    border: hsvToSmoothRgb(h, clamp(80 * sRatio, 0, 100), clamp(64 * vRatio, 0, 100)),
     ok: "#4ade80",
   };
 }
@@ -117,6 +131,10 @@ export function glowHueToHex(hue: number): string {
   return hsvToHex(hue, 86, 100);
 }
 
+function glowHueToSmoothCss(hue: number): string {
+  return hsvToSmoothRgb(hue, 86, 100);
+}
+
 export function applyWindowEffects(effects: WindowVisualEffects): void {
   const root = document.documentElement;
   const rootStyle = root.style;
@@ -151,65 +169,140 @@ export interface ThemeColorControllerOptions {
   onLiveHue?: (hue: number) => void;
 }
 
-const CYCLE_FRAME_MS = 33;
-const YELLOW_BAND_CENTER_DEG = 60;
-const YELLOW_BAND_WIDTH_DEG = 24;
-const YELLOW_BAND_SLOWDOWN = 0.52;
-
-function rawPerceptualHueScale(hueDeg: number): number {
-  const wrapped = ((hueDeg % 360) + 360) % 360;
-  const rawDelta = Math.abs(wrapped - YELLOW_BAND_CENTER_DEG);
-  const dist = Math.min(rawDelta, 360 - rawDelta);
-  const ratio = dist / YELLOW_BAND_WIDTH_DEG;
-  return 1 - YELLOW_BAND_SLOWDOWN * Math.exp(-(ratio * ratio));
+function srgbToLinear(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 }
 
 /**
- * Harmonic-mean normalization factor so slowing down through the narrow yellow
- * perceptual band preserves the exact full-wheel `cycle_seconds` duration.
+ * Converts an HSV hue angle (at the default accent saturation/value) into
+ * Björn Ottosson's perceptual OKLab coordinates `(L, a, b)`.
  */
-const PERCEPTUAL_SCALE_NORM = (() => {
-  let invSum = 0;
-  for (let deg = 0; deg < 360; deg += 1) {
-    invSum += 1 / rawPerceptualHueScale(deg);
+function hsvAccentToOklab(hueDeg: number): [number, number, number] {
+  const [sr, sg, sb] = hsvToRgbUnit(hueDeg, 78, 90);
+  const r = srgbToLinear(sr);
+  const g = srgbToLinear(sg);
+  const b = srgbToLinear(sb);
+
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+}
+
+/**
+ * Precomputed 360-entry perceptual angular-velocity table derived from OKLab
+ * arc-length density (`1 / dE_oklab`) with circular Gaussian smoothing and
+ * harmonic-mean normalization so:
+ * - perceived color change per second is uniform across all 360° (red, orange,
+ *   yellow, green, cyan, blue, violet, magenta),
+ * - there are no velocity kinks at HSV's 60° sector corners, and
+ * - a full 360° revolution completes in the exact configured `cycle_seconds`.
+ */
+const PERCEPTUAL_VELOCITY_LUT: Float64Array = (() => {
+  const lab = new Array<[number, number, number]>(360);
+  for (let d = 0; d < 360; d += 1) {
+    lab[d] = hsvAccentToOklab(d);
   }
-  return invSum / 360;
+
+  const rawVel = new Float64Array(360);
+  let meanSpeed = 0;
+  const speeds = new Float64Array(360);
+  for (let d = 0; d < 360; d += 1) {
+    const prev = lab[(d + 359) % 360] ?? [0, 0, 0];
+    const next = lab[(d + 1) % 360] ?? [0, 0, 0];
+    const dL = (next[0] - prev[0]) * 0.5;
+    const da = (next[1] - prev[1]) * 0.5;
+    const db = (next[2] - prev[2]) * 0.5;
+    const speed = Math.max(1e-5, Math.hypot(dL, da, db));
+    speeds[d] = speed;
+    meanSpeed += speed;
+  }
+  meanSpeed /= 360;
+
+  for (let d = 0; d < 360; d += 1) {
+    const rel = meanSpeed / (speeds[d] ?? meanSpeed);
+    rawVel[d] = clamp(rel, 0.35, 2.2);
+  }
+
+  // Circular Gaussian smoothing (sigma = 8 deg) removes HSV 60-degree corner kinks.
+  const radius = 20;
+  const sigma = 8;
+  const kernel = new Float64Array(radius * 2 + 1);
+  let kSum = 0;
+  for (let i = -radius; i <= radius; i += 1) {
+    const w = Math.exp(-(i * i) / (2 * sigma * sigma));
+    kernel[i + radius] = w;
+    kSum += w;
+  }
+
+  const smoothed = new Float64Array(360);
+  let invSum = 0;
+  for (let d = 0; d < 360; d += 1) {
+    let acc = 0;
+    for (let i = -radius; i <= radius; i += 1) {
+      acc += (rawVel[(d + i + 360) % 360] ?? 1) * (kernel[i + radius] ?? 0);
+    }
+    const v = acc / kSum;
+    smoothed[d] = v;
+    invSum += 1 / v;
+  }
+
+  const norm = invSum / 360;
+  for (let d = 0; d < 360; d += 1) {
+    smoothed[d] = (smoothed[d] ?? 1) * norm;
+  }
+  return smoothed;
 })();
 
 /**
- * Returns the angular-velocity multiplier at `hueDeg` that eases movement
- * through HSV's perceptually compressed yellow band (~45°–75°) while keeping
- * total 360° cycle time unchanged.
+ * Returns the OKLab-normalized angular-velocity multiplier at `hueDeg` so
+ * perceived color velocity stays smooth and uniform across the entire 360°
+ * wheel while keeping total `cycle_seconds` unchanged.
  *
  * @param hueDeg - Current HSV hue angle in degrees.
  * @returns Normalized step-size multiplier (> 0).
  */
 export function perceptualHueStepScale(hueDeg: number): number {
-  return rawPerceptualHueScale(hueDeg) * PERCEPTUAL_SCALE_NORM;
-}
-
-function computeCycleTiming(
-  rawCycleSeconds: number,
-  fallbackSeconds: number,
-): {
-  stepMs: number;
-  baseHueStep: number;
-} {
-  const cycleSecs = clamp(rawCycleSeconds > 0 ? rawCycleSeconds : fallbackSeconds, 10, 600);
-  const stepMs = CYCLE_FRAME_MS;
-  const baseHueStep = (360 * stepMs) / (cycleSecs * 1000);
-  return { stepMs, baseHueStep };
+  const wrapped = ((hueDeg % 360) + 360) % 360;
+  const i0 = Math.floor(wrapped) % 360;
+  const i1 = (i0 + 1) % 360;
+  const t = wrapped - Math.floor(wrapped);
+  const v0 = PERCEPTUAL_VELOCITY_LUT[i0] ?? 1;
+  const v1 = PERCEPTUAL_VELOCITY_LUT[i1] ?? 1;
+  return v0 + (v1 - v0) * t;
 }
 
 /**
- * Owns theme hue-cycle and border-glow-cycle intervals across windows so
- * `main.ts` and `panels.ts` share one deterministic visual lifecycle.
+ * Advances a hue angle by `baseDeltaDeg` using midpoint (RK2) integration over
+ * `perceptualHueStepScale` for smooth, drift-free frame stepping.
+ */
+function advancePerceptualHue(hueDeg: number, baseDeltaDeg: number): number {
+  const halfStep = baseDeltaDeg * perceptualHueStepScale(hueDeg) * 0.5;
+  const midHue = (hueDeg + halfStep + 360) % 360;
+  const fullStep = baseDeltaDeg * perceptualHueStepScale(midHue);
+  return (hueDeg + fullStep + 360) % 360;
+}
+
+function clampCycleSeconds(rawCycleSeconds: number, fallbackSeconds: number): number {
+  return clamp(rawCycleSeconds > 0 ? rawCycleSeconds : fallbackSeconds, 10, 600);
+}
+
+const MAX_FRAME_DT_SEC = 0.25;
+
+/**
+ * Owns VSync-locked (`requestAnimationFrame`) theme hue-cycle and border-glow-cycle
+ * animations across windows so `main.ts` and `panels.ts` share one smooth lifecycle.
  */
 export class ThemeColorController {
   private readonly shouldSkipTick: () => boolean;
   private readonly onLiveHue: ((hue: number) => void) | undefined;
-  private hueCycleTimer: ReturnType<typeof globalThis.setInterval> | null = null;
-  private glowCycleTimer: ReturnType<typeof globalThis.setInterval> | null = null;
+  private rafId: number | null = null;
+  private lastFrameMs: number | null = null;
   private liveCycleHue = DEFAULT_THEME_COLOR_SETTINGS.hue;
   private liveGlowHue = DEFAULT_THEME_COLOR_SETTINGS.border_glow_hue;
 
@@ -219,98 +312,104 @@ export class ThemeColorController {
   }
 
   public stop(): void {
-    if (this.hueCycleTimer !== null) {
-      globalThis.clearInterval(this.hueCycleTimer);
-      this.hueCycleTimer = null;
+    if (this.rafId !== null) {
+      globalThis.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
     }
-    if (this.glowCycleTimer !== null) {
-      globalThis.clearInterval(this.glowCycleTimer);
-      this.glowCycleTimer = null;
-    }
+    this.lastFrameMs = null;
   }
 
   public apply(settings: ThemeColorSettings): void {
     this.stop();
-    this.applyThemeVars(settings);
-    this.applyGlowAndTransparency(settings);
+
+    const themeCycles = settings.hue_cycle;
+    const glowCustomActive =
+      settings.border_glow_enabled && settings.border_glow_custom && !settings.sync_theme_glow;
+    const glowCycles = glowCustomActive && (settings.hue_cycle || settings.border_glow_cycle);
+
+    if (themeCycles) {
+      this.liveCycleHue = ((settings.hue % 360) + 360) % 360;
+      applyThemeColorVars(this.liveCycleHue, settings.saturation, settings.value);
+    } else if (settings.custom_enabled) {
+      applyThemeColorVars(settings.hue, settings.saturation, settings.value);
+    } else {
+      clearThemeColorVars();
+    }
+
+    if (glowCycles) {
+      this.liveGlowHue = ((settings.border_glow_hue % 360) + 360) % 360;
+      applyWindowEffects({
+        borderGlowEnabled: true,
+        borderGlowColor: glowHueToSmoothCss(this.liveGlowHue),
+        borderGlowIntensity: settings.border_glow_intensity,
+        transparencyEnabled: settings.transparency_enabled,
+        windowOpacity: settings.window_opacity,
+      });
+    } else {
+      applyWindowEffects({
+        borderGlowEnabled: settings.border_glow_enabled,
+        borderGlowColor: glowCustomActive ? glowHueToSmoothCss(settings.border_glow_hue) : null,
+        borderGlowIntensity: settings.border_glow_intensity,
+        transparencyEnabled: settings.transparency_enabled,
+        windowOpacity: settings.window_opacity,
+      });
+    }
+
+    if (!themeCycles && !glowCycles) {
+      return;
+    }
+
+    const themeDegPerSec =
+      360 / clampCycleSeconds(settings.cycle_seconds, DEFAULT_THEME_COLOR_SETTINGS.cycle_seconds);
+    const glowDegPerSec =
+      360 /
+      clampCycleSeconds(
+        settings.cycle_seconds,
+        DEFAULT_THEME_COLOR_SETTINGS.border_glow_cycle_seconds,
+      );
+
+    let lastReportedHue = Math.round(this.liveCycleHue) % 360;
+    if (themeCycles) {
+      this.onLiveHue?.(lastReportedHue);
+    }
+
+    const tick = (nowMs: number): void => {
+      const prevMs = this.lastFrameMs;
+      this.lastFrameMs = nowMs;
+
+      if (prevMs !== null && !this.shouldSkipTick()) {
+        const dtSec = clamp((nowMs - prevMs) / 1000, 0, MAX_FRAME_DT_SEC);
+        if (dtSec > 0) {
+          if (themeCycles) {
+            this.liveCycleHue = advancePerceptualHue(this.liveCycleHue, themeDegPerSec * dtSec);
+            applyThemeColorVars(this.liveCycleHue, settings.saturation, settings.value);
+            const roundedHue = Math.round(this.liveCycleHue) % 360;
+            if (roundedHue !== lastReportedHue) {
+              lastReportedHue = roundedHue;
+              this.onLiveHue?.(roundedHue);
+            }
+          }
+          if (glowCycles) {
+            this.liveGlowHue = advancePerceptualHue(this.liveGlowHue, glowDegPerSec * dtSec);
+            applyWindowEffects({
+              borderGlowEnabled: true,
+              borderGlowColor: glowHueToSmoothCss(this.liveGlowHue),
+              borderGlowIntensity: settings.border_glow_intensity,
+              transparencyEnabled: settings.transparency_enabled,
+              windowOpacity: settings.window_opacity,
+            });
+          }
+        }
+      }
+
+      this.rafId = globalThis.requestAnimationFrame(tick);
+    };
+
+    this.rafId = globalThis.requestAnimationFrame(tick);
   }
 
   public dispose(): void {
     this.stop();
-  }
-
-  private applyThemeVars(settings: ThemeColorSettings): void {
-    if (settings.hue_cycle) {
-      const { stepMs, baseHueStep } = computeCycleTiming(
-        settings.cycle_seconds,
-        DEFAULT_THEME_COLOR_SETTINGS.cycle_seconds,
-      );
-      this.liveCycleHue = ((settings.hue % 360) + 360) % 360;
-      applyThemeColorVars(this.liveCycleHue, settings.saturation, settings.value);
-      let lastReportedHue = Math.round(this.liveCycleHue) % 360;
-      this.onLiveHue?.(lastReportedHue);
-      this.hueCycleTimer = globalThis.setInterval(() => {
-        if (this.shouldSkipTick()) {
-          return;
-        }
-        const step = baseHueStep * perceptualHueStepScale(this.liveCycleHue);
-        this.liveCycleHue = (this.liveCycleHue + step) % 360;
-        applyThemeColorVars(this.liveCycleHue, settings.saturation, settings.value);
-        const roundedHue = Math.round(this.liveCycleHue) % 360;
-        if (roundedHue !== lastReportedHue) {
-          lastReportedHue = roundedHue;
-          this.onLiveHue?.(roundedHue);
-        }
-      }, stepMs);
-      return;
-    }
-    if (settings.custom_enabled) {
-      applyThemeColorVars(settings.hue, settings.saturation, settings.value);
-      return;
-    }
-    clearThemeColorVars();
-  }
-
-  private applyGlowAndTransparency(settings: ThemeColorSettings): void {
-    const glowCustomActive =
-      settings.border_glow_enabled && settings.border_glow_custom && !settings.sync_theme_glow;
-    const glowShouldCycle = glowCustomActive && (settings.hue_cycle || settings.border_glow_cycle);
-    if (!glowShouldCycle) {
-      applyWindowEffects({
-        borderGlowEnabled: settings.border_glow_enabled,
-        borderGlowColor: glowCustomActive ? glowHueToHex(settings.border_glow_hue) : null,
-        borderGlowIntensity: settings.border_glow_intensity,
-        transparencyEnabled: settings.transparency_enabled,
-        windowOpacity: settings.window_opacity,
-      });
-      return;
-    }
-    const { stepMs, baseHueStep } = computeCycleTiming(
-      settings.cycle_seconds,
-      DEFAULT_THEME_COLOR_SETTINGS.border_glow_cycle_seconds,
-    );
-    this.liveGlowHue = ((settings.border_glow_hue % 360) + 360) % 360;
-    applyWindowEffects({
-      borderGlowEnabled: true,
-      borderGlowColor: glowHueToHex(this.liveGlowHue),
-      borderGlowIntensity: settings.border_glow_intensity,
-      transparencyEnabled: settings.transparency_enabled,
-      windowOpacity: settings.window_opacity,
-    });
-    this.glowCycleTimer = globalThis.setInterval(() => {
-      if (this.shouldSkipTick()) {
-        return;
-      }
-      const step = baseHueStep * perceptualHueStepScale(this.liveGlowHue);
-      this.liveGlowHue = (this.liveGlowHue + step) % 360;
-      applyWindowEffects({
-        borderGlowEnabled: true,
-        borderGlowColor: glowHueToHex(this.liveGlowHue),
-        borderGlowIntensity: settings.border_glow_intensity,
-        transparencyEnabled: settings.transparency_enabled,
-        windowOpacity: settings.window_opacity,
-      });
-    }, stepMs);
   }
 }
 
