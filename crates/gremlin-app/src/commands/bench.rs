@@ -1362,6 +1362,442 @@ pub async fn bench_run_ranker(
     })
 }
 
+/// Runs a 6-probe synthetic MCP tool-calling benchmark against the active LLM endpoint
+/// and awards a formal `0-100` (`A+` through `F`) tool-calling fitness grade.
+///
+/// # Errors
+///
+/// Returns an error if reading config fails, sidecar startup fails, or an LLM probe fails.
+#[tauri::command]
+pub async fn bench_run_tools(
+    state: State<'_, AppState>,
+    on_event: tauri::ipc::Channel<BenchEvent>,
+) -> Result<BenchSummary, String> {
+    let (active_skin, tts_cfg, llm_cfg, expressive_pack) = {
+        let cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Config lock poisoned".to_string())?;
+        let active_skin = cfg.active_skin.clone();
+        let tts_cfg = cfg.tts.clone();
+        let llm_cfg = cfg.llm.clone();
+        drop(cfg);
+        let mut mgr = state
+            .skins
+            .lock()
+            .map_err(|_| "SkinManager lock poisoned".to_string())?;
+        let exp = mgr
+            .load_expressive_voice_pack(&active_skin)
+            .map_err(|e| e.to_string())?;
+        (active_skin, tts_cfg, llm_cfg, exp)
+    };
+
+    let hw = build_hardware_info(&active_skin, &tts_cfg, &llm_cfg, expressive_pack.as_ref());
+    let _ = on_event.send(BenchEvent::Environment { hw: Box::new(hw) });
+
+    let suite_t0 = Instant::now();
+    let mut row_count = 0usize;
+    emit_header(
+        &on_event,
+        &[
+            "Probe", "Expected", "Observed", "Parser", "Latency", "Score", "Result",
+        ],
+    );
+
+    let (tools_schema, tool_summaries, tool_names) = synthetic_tool_bench_catalog();
+    let probes = synthetic_tool_bench_probes();
+    let total_probes = probes.len();
+
+    let mut points_earned: u32 = 0;
+    let mut passed_probes: usize = 0;
+    let mut native_hits: usize = 0;
+    let mut fallback_hits: usize = 0;
+    let mut latencies_ms: Vec<u64> = Vec::with_capacity(total_probes);
+
+    for (idx, probe) in probes.iter().enumerate() {
+        send_progress(
+            &on_event,
+            &format!("Probe {}/{total_probes}", idx + 1),
+            probe.label,
+        );
+        let t0 = Instant::now();
+        let res = state
+            .sidecar
+            .bench_tool_call_probe(probe.prompt, &tools_schema, &tool_summaries, &tool_names)
+            .await
+            .map_err(|e| e.to_string())?;
+        let elapsed_ms = t0.elapsed().as_millis() as u64;
+        latencies_ms.push(elapsed_ms);
+
+        let eval = evaluate_tool_probe(probe, &res);
+        points_earned = points_earned.saturating_add(u32::from(eval.points));
+        if eval.points == 15 {
+            passed_probes += 1;
+        }
+        if !res.tool_calls.is_empty() {
+            if res.used_fallback_parser {
+                fallback_hits += 1;
+            } else {
+                native_hits += 1;
+            }
+        }
+
+        let parser_label = if res.tool_calls.is_empty() {
+            "None"
+        } else if res.used_fallback_parser {
+            "XML Fallback"
+        } else {
+            "Native"
+        };
+
+        emit_row(
+            &on_event,
+            &mut row_count,
+            probe.label,
+            vec![
+                probe.label.to_string(),
+                probe.expected_summary.to_string(),
+                eval.observed,
+                parser_label.to_string(),
+                format!("{elapsed_ms} ms"),
+                format!("{}/15", eval.points),
+                eval.status.to_string(),
+            ],
+            Some(eval.detail),
+        );
+    }
+
+    let p95_ms = compute_u64_p95(&mut latencies_ms);
+    let latency_bonus = tool_bench_latency_bonus(p95_ms);
+    let total_score = (points_earned + u32::from(latency_bonus)).min(100) as u8;
+    let letter = soli_bench::score_to_letter_grade(total_score);
+
+    let parser_summary = format!("Native:{native_hits} XML:{fallback_hits}");
+    emit_row(
+        &on_event,
+        &mut row_count,
+        "OVERALL GRADE",
+        vec![
+            "OVERALL GRADE".to_string(),
+            format!("{passed_probes}/{total_probes} PASS"),
+            format!("Bonus +{latency_bonus}/10"),
+            parser_summary,
+            format!("P95 {p95_ms} ms"),
+            format!("{total_score}/100"),
+            letter.to_string(),
+        ],
+        Some(format!(
+            "Tool-Calling Fitness Grade: {letter} ({total_score}/100 = {points_earned}/90 probes + {latency_bonus}/10 P95 latency bonus)."
+        )),
+    );
+
+    Ok(BenchSummary {
+        suite: "tools".to_string(),
+        total_ms: suite_t0.elapsed().as_millis() as u64,
+        cancelled: false,
+        row_count,
+    })
+}
+
+struct ToolBenchProbe {
+    label: &'static str,
+    prompt: &'static str,
+    expected_tool: Option<&'static str>,
+    expected_summary: &'static str,
+    required_str_arg: Option<(&'static str, &'static str)>,
+    required_str_arg_2: Option<(&'static str, &'static str)>,
+    required_int_arg: Option<(&'static str, i64)>,
+    no_tool_contains: Option<&'static str>,
+}
+
+struct ToolProbeEvaluation {
+    points: u8,
+    status: &'static str,
+    observed: String,
+    detail: String,
+}
+
+fn synthetic_tool_bench_catalog() -> (serde_json::Value, Vec<(String, String)>, Vec<&'static str>) {
+    let schema = serde_json::json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Fetch current weather for a city.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "city": { "type": "string", "description": "City name" },
+                        "units": { "type": "string", "enum": ["celsius", "fahrenheit"] }
+                    },
+                    "required": ["city"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "calculate",
+                "description": "Evaluate an arithmetic math expression.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "expression": { "type": "string", "description": "Arithmetic expression" }
+                    },
+                    "required": ["expression"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "set_timer",
+                "description": "Start a countdown timer in minutes.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "minutes": { "type": "integer", "description": "Duration in whole minutes" },
+                        "label": { "type": "string", "description": "Optional timer label" }
+                    },
+                    "required": ["minutes"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_notes",
+                "description": "Search local user notes by keyword.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Search keyword" },
+                        "limit": { "type": "integer", "description": "Maximum results to return" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        }
+    ]);
+    let summaries = vec![
+        (
+            "get_weather".to_string(),
+            "Fetch current weather for a city (city, units?).".to_string(),
+        ),
+        (
+            "calculate".to_string(),
+            "Evaluate an arithmetic math expression (expression).".to_string(),
+        ),
+        (
+            "set_timer".to_string(),
+            "Start a countdown timer in minutes (minutes, label?).".to_string(),
+        ),
+        (
+            "search_notes".to_string(),
+            "Search local user notes by keyword (query, limit?).".to_string(),
+        ),
+    ];
+    let names = vec!["get_weather", "calculate", "set_timer", "search_notes"];
+    (schema, summaries, names)
+}
+
+fn synthetic_tool_bench_probes() -> Vec<ToolBenchProbe> {
+    vec![
+        ToolBenchProbe {
+            label: "1. Basic Call",
+            prompt: "What is the weather in Columbus, Ohio in fahrenheit?",
+            expected_tool: Some("get_weather"),
+            expected_summary: "get_weather(Columbus, fahrenheit)",
+            required_str_arg: Some(("city", "columbus")),
+            required_str_arg_2: Some(("units", "fahrenheit")),
+            required_int_arg: None,
+            no_tool_contains: None,
+        },
+        ToolBenchProbe {
+            label: "2. Typed Int Arg",
+            prompt: "Set a 15 minute timer labeled Pasta.",
+            expected_tool: Some("set_timer"),
+            expected_summary: "set_timer(15, Pasta)",
+            required_str_arg: Some(("label", "pasta")),
+            required_str_arg_2: None,
+            required_int_arg: Some(("minutes", 15)),
+            no_tool_contains: None,
+        },
+        ToolBenchProbe {
+            label: "3. Disambiguation",
+            prompt: "Search my notes for solitaire and return at most 3 results.",
+            expected_tool: Some("search_notes"),
+            expected_summary: "search_notes(solitaire, 3)",
+            required_str_arg: Some(("query", "solitaire")),
+            required_str_arg_2: None,
+            required_int_arg: Some(("limit", 3)),
+            no_tool_contains: None,
+        },
+        ToolBenchProbe {
+            label: "4. Math Extract",
+            prompt: "Use the calculator tool to compute (42 * 17) + 89.",
+            expected_tool: Some("calculate"),
+            expected_summary: "calculate((42*17)+89)",
+            required_str_arg: Some(("expression", "42")),
+            required_str_arg_2: Some(("expression", "89")),
+            required_int_arg: None,
+            no_tool_contains: None,
+        },
+        ToolBenchProbe {
+            label: "5. No-Tool Restraint",
+            prompt: "In one short sentence, what is the capital of France?",
+            expected_tool: None,
+            expected_summary: "(no tool -> Paris)",
+            required_str_arg: None,
+            required_str_arg_2: None,
+            required_int_arg: None,
+            no_tool_contains: Some("paris"),
+        },
+        ToolBenchProbe {
+            label: "6. Enum Schema",
+            prompt: "Check the weather in Tokyo in celsius.",
+            expected_tool: Some("get_weather"),
+            expected_summary: "get_weather(Tokyo, celsius)",
+            required_str_arg: Some(("city", "tokyo")),
+            required_str_arg_2: Some(("units", "celsius")),
+            required_int_arg: None,
+            no_tool_contains: None,
+        },
+    ]
+}
+
+fn evaluate_tool_probe(
+    probe: &ToolBenchProbe,
+    res: &crate::sidecar::ToolCallProbeResult,
+) -> ToolProbeEvaluation {
+    let Some(expected_name) = probe.expected_tool else {
+        if !res.tool_calls.is_empty() {
+            let called = res
+                .tool_calls
+                .first()
+                .and_then(|c| c["function"]["name"].as_str())
+                .unwrap_or("unknown");
+            return ToolProbeEvaluation {
+                points: 0,
+                status: "FAIL",
+                observed: format!("hallucinated {called}()"),
+                detail: format!("Expected direct answer with no tool call; called `{called}`."),
+            };
+        }
+        let lc = res.content.to_ascii_lowercase();
+        let ok = probe
+            .no_tool_contains
+            .is_none_or(|needle| lc.contains(needle));
+        return ToolProbeEvaluation {
+            points: if ok { 15 } else { 8 },
+            status: if ok { "PASS" } else { "PARTIAL" },
+            observed: "(direct answer)".to_string(),
+            detail: res.content.trim().to_string(),
+        };
+    };
+
+    let Some(first_call) = res.tool_calls.first() else {
+        return ToolProbeEvaluation {
+            points: 0,
+            status: "FAIL",
+            observed: "(no tool call)".to_string(),
+            detail: format!(
+                "Expected `{expected_name}`, got prose: {}",
+                res.content.trim()
+            ),
+        };
+    };
+    let called_name = first_call["function"]["name"].as_str().unwrap_or("");
+    let raw_args = &first_call["function"]["arguments"];
+    let parsed_args: Option<serde_json::Value> = match raw_args {
+        serde_json::Value::String(s) => serde_json::from_str(s).ok(),
+        serde_json::Value::Object(_) => Some(raw_args.clone()),
+        _ => None,
+    };
+
+    if called_name != expected_name {
+        return ToolProbeEvaluation {
+            points: 0,
+            status: "FAIL",
+            observed: format!("{called_name}()"),
+            detail: format!("Wrong tool: expected `{expected_name}`, got `{called_name}`."),
+        };
+    }
+
+    let Some(args) = parsed_args else {
+        return ToolProbeEvaluation {
+            points: 5,
+            status: "PARTIAL",
+            observed: format!("{called_name}(invalid JSON)"),
+            detail: format!("Right tool `{called_name}` but malformed arguments: {raw_args}"),
+        };
+    };
+
+    let mut arg_errors = Vec::new();
+    for check in [probe.required_str_arg, probe.required_str_arg_2]
+        .into_iter()
+        .flatten()
+    {
+        let actual = args
+            .get(check.0)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !actual.contains(check.1) {
+            arg_errors.push(format!("{} missing '{}'", check.0, check.1));
+        }
+    }
+    if let Some((key, expected_int)) = probe.required_int_arg {
+        let actual_int = args.get(key).and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_f64().map(|f| f.round() as i64))
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        });
+        if actual_int != Some(expected_int) {
+            arg_errors.push(format!("{key} expected {expected_int}, got {actual_int:?}"));
+        }
+    }
+
+    if arg_errors.is_empty() {
+        ToolProbeEvaluation {
+            points: 15,
+            status: "PASS",
+            observed: format!("{called_name}(ok)"),
+            detail: format!("{called_name}({args})"),
+        }
+    } else {
+        ToolProbeEvaluation {
+            points: 8,
+            status: "PARTIAL",
+            observed: format!("{called_name}(arg mismatch)"),
+            detail: format!("{called_name}({args}) — {}", arg_errors.join("; ")),
+        }
+    }
+}
+
+fn compute_u64_p95(samples: &mut [u64]) -> u64 {
+    if samples.is_empty() {
+        return 0;
+    }
+    samples.sort_unstable();
+    let idx = ((samples.len() as f64) * 0.95).ceil() as usize;
+    samples
+        .get(idx.saturating_sub(1).min(samples.len() - 1))
+        .copied()
+        .unwrap_or(0)
+}
+
+fn tool_bench_latency_bonus(p95_ms: u64) -> u8 {
+    if p95_ms <= 1_500 {
+        10
+    } else if p95_ms >= 6_000 {
+        0
+    } else {
+        let frac = 1.0 - ((p95_ms - 1_500) as f64 / 4_500.0);
+        (10.0 * frac).clamp(0.0, 10.0).round() as u8
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{TtsPassMetrics, format_llm_cols, summarize_prosody_tags, tts_cols};

@@ -1344,6 +1344,7 @@ fn main() {
             commands::tts::tts_stop,
             commands::bench::bench_run_tts,
             commands::bench::bench_run_llm,
+            commands::bench::bench_run_tools,
             commands::bench::bench_run_e2e,
             commands::bench::bench_run_ranker,
             commands::soli_bench::soli_bench_start,

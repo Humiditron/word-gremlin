@@ -274,7 +274,8 @@ Prefer moving cards to Foundations, uncovering face-down cards, or building Tabl
 Only choose DRAW or RECYCLE when no productive board move exists. \
 Never undo your previous move, repeat a cycle, or pull cards down from Foundations unless no other move exists.";
 
-const RETRY_TEMPERATURE: f32 = 0.2;
+const RETRY_TEMPERATURE_STEP_1: f32 = 0.3;
+const RETRY_TEMPERATURE_STEP_2: f32 = 0.6;
 
 impl OpenAiCompatAgent {
     fn post_chat_completion(
@@ -349,11 +350,8 @@ impl Agent for OpenAiCompatAgent {
     ) -> Result<AgentDecision, BenchError> {
         let t0 = Instant::now();
         let user_prompt = format_observation_prompt(obs, legal_moves, recent_moves);
-        let temperature = if recent_moves.iter().any(|mv| mv.contains("[ILLEGAL")) {
-            RETRY_TEMPERATURE
-        } else {
-            0.0
-        };
+        let retry_attempt = extract_illegal_retry(recent_moves).map(|(_, attempt)| attempt);
+        let temperature = retry_temperature_for_attempt(retry_attempt);
         let raw_content = self.post_chat_completion(&user_prompt, temperature, timeout_ms)?;
         let token = extract_first_move_token(&raw_content);
         let latency_ms = t0.elapsed().as_millis() as u64;
@@ -437,15 +435,36 @@ pub fn format_observation_prompt(
         }
         out.push('\n');
     }
-    let has_illegal_retry = recent_moves.iter().any(|mv| mv.contains("[ILLEGAL"));
-    if has_illegal_retry {
-        out.push_str(
-            "Your previous move was ILLEGAL. Reply with ONLY one exact token from Legal moves above:",
+    if let Some((bad_move, prior_failures)) = extract_illegal_retry(recent_moves) {
+        let next_attempt = prior_failures.saturating_add(1);
+        let _ = write!(
+            out,
+            "Retry {next_attempt}/3: '{bad_move}' is ILLEGAL. Pick a DIFFERENT exact token from Legal moves above:"
         );
     } else {
         out.push_str("Choose the best move token:");
     }
     out
+}
+
+fn extract_illegal_retry(recent_moves: &[String]) -> Option<(&str, u32)> {
+    recent_moves.iter().rev().find_map(|entry| {
+        let (token, rest) = entry.split_once(" [ILLEGAL")?;
+        let attempt = rest
+            .split('#')
+            .nth(1)
+            .and_then(|s| s.trim_end_matches(']').parse::<u32>().ok())
+            .unwrap_or(1);
+        Some((token.trim(), attempt))
+    })
+}
+
+const fn retry_temperature_for_attempt(attempt: Option<u32>) -> f32 {
+    match attempt {
+        None => 0.0,
+        Some(1) => RETRY_TEMPERATURE_STEP_1,
+        Some(_) => RETRY_TEMPERATURE_STEP_2,
+    }
 }
 
 fn strip_think_blocks(raw: &str) -> &str {
@@ -502,6 +521,35 @@ mod tests {
         assert_eq!(
             extract_first_move_token("<think>hmm</think> Move: T1->F"),
             "T1->F"
+        );
+    }
+
+    #[test]
+    fn illegal_retry_prompts_and_temperatures_escalate_across_attempts() {
+        let state = EngineState::from_seed(0x5011_0001);
+        let obs = state.public_observation();
+        let legal = state.legal_moves();
+
+        let retry1_history = vec!["W->T1 [ILLEGAL #1]".to_string()];
+        let retry2_history = vec!["W->T1 [ILLEGAL #2]".to_string()];
+
+        let prompt1 = format_observation_prompt(&obs, Some(&legal), &retry1_history);
+        let prompt2 = format_observation_prompt(&obs, Some(&legal), &retry2_history);
+
+        assert!(prompt1.contains("Retry 2/3: 'W->T1' is ILLEGAL."));
+        assert!(prompt2.contains("Retry 3/3: 'W->T1' is ILLEGAL."));
+        assert_ne!(prompt1, prompt2);
+
+        assert_eq!(extract_illegal_retry(&retry1_history), Some(("W->T1", 1)));
+        assert_eq!(extract_illegal_retry(&retry2_history), Some(("W->T1", 2)));
+        assert_eq!(retry_temperature_for_attempt(None), 0.0);
+        assert_eq!(
+            retry_temperature_for_attempt(Some(1)),
+            RETRY_TEMPERATURE_STEP_1
+        );
+        assert_eq!(
+            retry_temperature_for_attempt(Some(2)),
+            RETRY_TEMPERATURE_STEP_2
         );
     }
 }

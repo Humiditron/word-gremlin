@@ -28,6 +28,7 @@ use serde::Serialize;
 
 use crate::AggregateMetrics;
 use crate::BenchError;
+use crate::FitnessGrade;
 use crate::MAX_ILLEGAL_RETRIES;
 use crate::QualificationPolicy;
 use crate::QualificationReport;
@@ -41,6 +42,7 @@ use crate::engine::OpenBoardSnapshot;
 use crate::engine::PublicObservation;
 use crate::engine::TerminalStatus;
 use crate::engine::parse_move;
+use crate::evaluate_fitness_grade;
 use crate::evaluate_qualification;
 
 /// Default maximum turns per deal before [`TerminalStatus::TurnLimit`].
@@ -105,6 +107,8 @@ pub struct RunSummary {
     pub total_guardrail_assists: u32,
     /// Pass/fail qualification verdict against the configured policy.
     pub qualification: QualificationReport,
+    /// Formal 0-100 fitness score and letter grade (`A+` through `F`).
+    pub grade: FitnessGrade,
     /// Saved `trace.jsonl` path, if tracing was enabled.
     pub trace_path: Option<PathBuf>,
 }
@@ -223,15 +227,30 @@ impl EpisodeAccumulator {
             .games
             .iter()
             .fold(0u32, |sum, g| sum.saturating_add(g.guardrail_assists));
+        let avg_foundation_cards = (total_foundation as f64) / total_games;
+        let had_abort = self.games.iter().any(|g| {
+            matches!(
+                g.terminal_status,
+                TerminalStatus::IllegalAbort | TerminalStatus::CycleAbort
+            )
+        });
+        let grade = evaluate_fitness_grade(
+            &metrics,
+            avg_foundation_cards,
+            self.games.len(),
+            had_abort,
+            total_repeat_moves,
+        );
 
         Ok(RunSummary {
             player_label,
             games: self.games.clone(),
             metrics,
-            avg_foundation_cards: (total_foundation as f64) / total_games,
+            avg_foundation_cards,
             total_repeat_moves,
             total_guardrail_assists,
             qualification,
+            grade,
             trace_path,
         })
     }
@@ -476,7 +495,7 @@ fn apply_and_record_turn<F: FnMut(RunEvent)>(
         push_recent_move(
             &mut ep.recent_moves,
             &decision.raw_text,
-            RecentMoveKind::Illegal,
+            RecentMoveKind::Illegal(ep.consecutive_illegal),
         );
     }
 
@@ -516,7 +535,7 @@ fn apply_and_record_turn<F: FnMut(RunEvent)>(
 enum RecentMoveKind {
     Normal,
     Repeat,
-    Illegal,
+    Illegal(u32),
 }
 
 fn push_recent_move(recent_moves: &mut Vec<String>, raw_text: &str, kind: RecentMoveKind) {
@@ -527,7 +546,7 @@ fn push_recent_move(recent_moves: &mut Vec<String>, raw_text: &str, kind: Recent
     let entry = match kind {
         RecentMoveKind::Normal => raw_text.to_string(),
         RecentMoveKind::Repeat => format!("{raw_text} [REPEAT - DO NOT LOOP]"),
-        RecentMoveKind::Illegal => format!("{raw_text} [ILLEGAL - PICK FROM LEGAL MOVES]"),
+        RecentMoveKind::Illegal(attempt) => format!("{raw_text} [ILLEGAL #{attempt}]"),
     };
     recent_moves.push(entry);
 }

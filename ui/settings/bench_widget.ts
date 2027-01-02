@@ -2,8 +2,8 @@
 ######################################################
 ||                                                  ||
 ||  File:       bench_widget.ts                     ||
-||  Abstract:   LLM & ranker benchmark widget.      ||
-||  Date:       12/26/2026                          ||
+||  Abstract:   Unified runtime benchmark suite.    ||
+||  Date:       01/01/2027                          ||
 ||  Author:     Humiditron and Gemini               ||
 ||  License:    MIT                                 ||
 ||                                                  ||
@@ -20,6 +20,7 @@ import { Icons } from "../icons";
 import { logIpcError } from "../ipc_errors";
 import { DisposableBag, ScopedTimer } from "../lifecycle";
 import { SoliBenchView } from "../soli_bench/soli_bench_view";
+import type { RunSummary } from "../soli_bench/types";
 import type { PanelWidget, WindowHostContext } from "../windowing/widget";
 import { setStatusWithSpinner } from "./ui_helpers";
 
@@ -54,15 +55,28 @@ interface BenchSummary {
   rowCount: number;
 }
 
-type BenchSuite = "tts" | "tts-ab" | "llm" | "e2e" | "ranker";
+type BenchSuite = "tts" | "llm" | "tools" | "e2e" | "ranker";
 
 interface BenchSuiteMeta {
   suite: BenchSuite;
   navLabel: string;
   title: string;
+  category: string;
   subtitle: string;
+  target: string;
   runLabel: string;
   hasAudioOption: boolean;
+}
+
+interface BenchReportEntry {
+  timestamp: string;
+  suiteLabel: string;
+  category: string;
+  modelLabel: string;
+  headline: string;
+  badgeText: string;
+  tierClass: string;
+  markdownSection: string;
 }
 
 const RUNTIME_SUITES: readonly BenchSuiteMeta[] = [
@@ -70,31 +84,43 @@ const RUNTIME_SUITES: readonly BenchSuiteMeta[] = [
     suite: "tts",
     navLabel: "TTS Suite",
     title: "TTS Suite",
-    subtitle: "Cold, Warm, and Neutral synthesis passes on the active quant.",
+    category: "Latency Bench",
+    subtitle:
+      "Measures Cold, Warm, and Neutral voice synthesis speed on your active Pocket TTS quant.",
+    target: "TTFA < 500 ms · RTF < 0.50x (faster than real time)",
     runLabel: "Run TTS Suite",
-    hasAudioOption: true,
-  },
-  {
-    suite: "tts-ab",
-    navLabel: "Q8 vs Q4",
-    title: "Q8 vs Q4",
-    subtitle: "Compare Q8_0 and Q4_0 voice quants side-by-side (expressive skins).",
-    runLabel: "Run Q8 vs Q4",
     hasAudioOption: true,
   },
   {
     suite: "llm",
     navLabel: "LLM Bench",
     title: "LLM Bench",
-    subtitle: "Exact llama.cpp prompt/decode timings and prosody tag check.",
+    category: "Throughput + Sanity",
+    subtitle:
+      "Measures prompt/decode tok/s on llama.cpp and verifies expressive [<emotion %>] prosody tag emission.",
+    target: "Decode >= 25 t/s · Prosody Tags PASS",
     runLabel: "Run LLM Bench",
+    hasAudioOption: false,
+  },
+  {
+    suite: "tools",
+    navLabel: "Tool Call",
+    title: "Tool Calling Bench",
+    category: "Capability Eval",
+    subtitle:
+      "6 synthetic MCP tool probes testing JSON schema args, typed ints, enums, and no-tool restraint.",
+    target: "Grade >= B (80+/100) · Native parser",
+    runLabel: "Run Tool Bench",
     hasAudioOption: false,
   },
   {
     suite: "e2e",
     navLabel: "E2E",
     title: "End-to-End (LLM -> TTS)",
-    subtitle: "Combined local LLM generation to TTS audio latency benchmark.",
+    category: "Integration Bench",
+    subtitle:
+      "Chains expressive LLM generation straight into streaming TTS to measure total perceived latency.",
+    target: "Low prompt-to-first-audio turnaround · Tags PASS",
     runLabel: "Run E2E",
     hasAudioOption: true,
   },
@@ -102,7 +128,10 @@ const RUNTIME_SUITES: readonly BenchSuiteMeta[] = [
     suite: "ranker",
     navLabel: "Ranker",
     title: "GEC Ranker",
-    subtitle: "Benchmark the active Tier 1.5 Ettin-68M GEC sidecar.",
+    category: "Accuracy + Speed",
+    subtitle:
+      "Tests Tier 1.5 ONNX GEC ranker cold load, prose-vs-code tie-breaking, homophones, and 20x warm speed.",
+    target: "Accurate top picks · Order-invariant · < 100 ms warm",
     runLabel: "Run Ranker",
     hasAudioOption: false,
   },
@@ -129,6 +158,20 @@ function makeIconButton(
   return btn;
 }
 
+function letterToTierClass(letter: string): string {
+  const ch = letter.trim().charAt(0).toLowerCase();
+  if (ch === "a") return "tier-a";
+  if (ch === "b") return "tier-b";
+  if (ch === "c") return "tier-c";
+  if (ch === "d") return "tier-d";
+  return "tier-f";
+}
+
+function nowTimeLabel(): string {
+  const d = new Date();
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
 export class BenchWidget implements PanelWidget {
   public readonly id = "benchmark";
   public readonly defaultTitle = "Word Gremlin — Runtime Benchmarks";
@@ -147,8 +190,18 @@ export class BenchWidget implements PanelWidget {
   private runButtons: HTMLButtonElement[] = [];
   private stopBtn: HTMLButtonElement = document.createElement("button");
   private copyBtn: HTMLButtonElement = document.createElement("button");
+
+  private reportNavBtn: HTMLButtonElement = document.createElement("button");
+  private reportEnvEl: HTMLElement = document.createElement("div");
+  private reportStatusEl: HTMLElement = document.createElement("div");
+  private reportTableWrapEl: HTMLElement = document.createElement("div");
+  private reportCopyBtn: HTMLButtonElement = document.createElement("button");
+  private reportRunSuiteBtn: HTMLButtonElement = document.createElement("button");
+  private reportEntries: BenchReportEntry[] = [];
+  private latestHw: BenchHardwareInfo | null = null;
+
   private running = false;
-  private activeSuite: BenchSuite = "tts";
+  private activeSuite: BenchSuite = "llm";
   private soliView: SoliBenchView | null = null;
   private soliMounted = false;
 
@@ -163,11 +216,13 @@ export class BenchWidget implements PanelWidget {
   private audioChain: Promise<void> = Promise.resolve();
   private lifecycle = new DisposableBag();
   private copyResetTimer = new ScopedTimer(this.lifecycle);
+  private reportCopyResetTimer = new ScopedTimer(this.lifecycle);
 
   public mount(container: HTMLElement, ctx: WindowHostContext): void {
     this.ctx = ctx;
     this.lifecycle = new DisposableBag();
     this.copyResetTimer = new ScopedTimer(this.lifecycle);
+    this.reportCopyResetTimer = new ScopedTimer(this.lifecycle);
     this.runButtons = [];
     const el = this.build();
     this.rootEl = el;
@@ -217,37 +272,53 @@ export class BenchWidget implements PanelWidget {
     navHeading.textContent = "Bench";
     sidebar.appendChild(navHeading);
 
-    const initialMeta = RUNTIME_SUITES[0];
+    const reportPane = this.buildReportPane();
+
+    const initialMeta = RUNTIME_SUITES[1] ?? RUNTIME_SUITES[0];
     const runtimePane = document.createElement("div");
-    runtimePane.className = "wb-settings-pane";
+    runtimePane.className = "wb-settings-pane hidden";
     const {
       headerEl: runtimeHeader,
       titleEl: runtimeTitle,
       subEl: runtimeSub,
-    } = this.buildPaneHeader(initialMeta?.title ?? "TTS Suite", initialMeta?.subtitle ?? "");
+      categoryEl: runtimeCategory,
+      targetEl: runtimeTarget,
+    } = this.buildPaneHeader(
+      initialMeta?.title ?? "LLM Bench",
+      initialMeta?.subtitle ?? "",
+      initialMeta?.category ?? "Bench",
+      initialMeta?.target ?? "",
+    );
     runtimePane.appendChild(runtimeHeader);
 
     const soliPane = document.createElement("div");
     soliPane.className = "wb-settings-pane hidden";
     const { headerEl: soliHeader } = this.buildPaneHeader(
       "Soli-Bench",
-      "Deterministic Klondike Turn-1 qualification suite for local LLMs.",
+      "Multi-turn stateful Klondike decision loop testing rule discipline, planning, and loop stability.",
+      "Endurance / Loop Eval",
+      "QUALIFIED · Grade >= B (use Smoke5 or Bench20 for official grade)",
     );
     const soliHost = document.createElement("div");
     soliPane.append(soliHeader, soliHost);
 
     const { runBtn, optRow } = this.buildRuntimeControls(
       runtimePane,
-      initialMeta?.runLabel ?? "Run TTS Suite",
+      initialMeta?.runLabel ?? "Run LLM Bench",
     );
+    optRow.classList.toggle("hidden", !(initialMeta?.hasAudioOption ?? false));
     this.buildRuntimeOutputBody(runtimePane);
+
     this.buildSidebarNav({
       sidebar,
+      reportPane,
       runtimePane,
       soliPane,
       soliHost,
       runtimeTitle,
       runtimeSub,
+      runtimeCategory,
+      runtimeTarget,
       runBtn,
       optRow,
     });
@@ -256,7 +327,7 @@ export class BenchWidget implements PanelWidget {
     contentWrap.className = "wb-settings-content";
     const scrollBody = document.createElement("div");
     scrollBody.className = "wb-settings-scroll";
-    scrollBody.append(runtimePane, soliPane);
+    scrollBody.append(reportPane, runtimePane, soliPane);
     contentWrap.appendChild(scrollBody);
     layout.append(sidebar, contentWrap);
     card.appendChild(layout);
@@ -266,7 +337,15 @@ export class BenchWidget implements PanelWidget {
   private buildPaneHeader(
     title: string,
     subtitle: string,
-  ): { headerEl: HTMLElement; titleEl: HTMLElement; subEl: HTMLElement } {
+    category: string,
+    target: string,
+  ): {
+    headerEl: HTMLElement;
+    titleEl: HTMLElement;
+    subEl: HTMLElement;
+    categoryEl: HTMLElement;
+    targetEl: HTMLElement;
+  } {
     const headerEl = document.createElement("div");
     headerEl.className = "wb-settings-pane-header";
     const titleEl = document.createElement("h2");
@@ -275,8 +354,87 @@ export class BenchWidget implements PanelWidget {
     const subEl = document.createElement("p");
     subEl.className = "wb-view-subtitle";
     subEl.textContent = subtitle;
-    headerEl.append(titleEl, subEl);
-    return { headerEl, titleEl, subEl };
+
+    const metaStrip = document.createElement("div");
+    metaStrip.className = "bench-meta-strip";
+
+    const catPill = document.createElement("span");
+    catPill.className = "bench-meta-pill";
+    const catStrong = document.createElement("strong");
+    catStrong.textContent = "Type:";
+    const categoryEl = document.createElement("span");
+    categoryEl.textContent = category;
+    catPill.append(catStrong, categoryEl);
+
+    const targetPill = document.createElement("span");
+    targetPill.className = "bench-meta-pill target";
+    const targetStrong = document.createElement("strong");
+    targetStrong.textContent = "Target:";
+    const targetEl = document.createElement("span");
+    targetEl.textContent = target;
+    targetPill.append(targetStrong, targetEl);
+
+    metaStrip.append(catPill, targetPill);
+    headerEl.append(titleEl, subEl, metaStrip);
+    return { headerEl, titleEl, subEl, categoryEl, targetEl };
+  }
+
+  private buildReportPane(): HTMLDivElement {
+    const pane = document.createElement("div");
+    pane.className = "wb-settings-pane";
+    const { headerEl } = this.buildPaneHeader(
+      "Benchmark Report",
+      "Unified ledger capturing every completed test in this session so you can compare models side by side.",
+      "Unified Report",
+      "Run individual tests or click Run Model Suite to populate",
+    );
+
+    const controls = document.createElement("div");
+    controls.className = "bench-controls";
+
+    this.reportRunSuiteBtn = document.createElement("button");
+    this.reportRunSuiteBtn.type = "button";
+    this.reportRunSuiteBtn.className = "wg-btn wg-btn-primary";
+    this.reportRunSuiteBtn.textContent = "Run Model Suite";
+    this.reportRunSuiteBtn.title =
+      "Run LLM Bench followed by Tool Calling Bench on the active model and log both to this report.";
+    this.reportRunSuiteBtn.onclick = () => void this.runModelSuite();
+    this.runButtons.push(this.reportRunSuiteBtn);
+
+    this.reportCopyBtn = makeIconButton(
+      () => Icons.copy(12),
+      "Copy Full Report",
+      "Copy the unified Markdown report with executive comparison table and full test details",
+      () => void this.copyFullReport(),
+    );
+    this.reportCopyBtn.disabled = true;
+
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "wg-btn wg-btn-ghost";
+    clearBtn.textContent = "Clear Report";
+    clearBtn.onclick = () => {
+      this.reportEntries = [];
+      this.renderReportTable();
+      this.reportStatusEl.textContent = "Report cleared. Run any bench tab to capture new entries.";
+    };
+
+    controls.append(this.reportRunSuiteBtn, this.reportCopyBtn, clearBtn);
+
+    this.reportEnvEl = document.createElement("div");
+    this.reportEnvEl.className = "bench-env hidden";
+
+    this.reportStatusEl = document.createElement("div");
+    this.reportStatusEl.className = "bench-status";
+    this.reportStatusEl.textContent =
+      "Every completed test (TTS, LLM, Tool Call, E2E, Ranker, Solitaire) logs here automatically.";
+
+    this.reportTableWrapEl = document.createElement("div");
+    this.reportTableWrapEl.className = "bench-results";
+    this.renderReportTable();
+
+    pane.append(headerEl, controls, this.reportEnvEl, this.reportStatusEl, this.reportTableWrapEl);
+    return pane;
   }
 
   private buildRuntimeControls(
@@ -318,11 +476,14 @@ export class BenchWidget implements PanelWidget {
 
   private buildSidebarNav(opts: {
     sidebar: HTMLElement;
+    reportPane: HTMLElement;
     runtimePane: HTMLElement;
     soliPane: HTMLElement;
     soliHost: HTMLElement;
     runtimeTitle: HTMLElement;
     runtimeSub: HTMLElement;
+    runtimeCategory: HTMLElement;
+    runtimeTarget: HTMLElement;
     runBtn: HTMLButtonElement;
     optRow: HTMLElement;
   }): void {
@@ -332,20 +493,37 @@ export class BenchWidget implements PanelWidget {
         b.classList.toggle("active", b === activeBtn);
       }
     };
+    const showOnly = (target: HTMLElement): void => {
+      opts.reportPane.classList.toggle("hidden", target !== opts.reportPane);
+      opts.runtimePane.classList.toggle("hidden", target !== opts.runtimePane);
+      opts.soliPane.classList.toggle("hidden", target !== opts.soliPane);
+    };
+
+    this.reportNavBtn = document.createElement("button");
+    this.reportNavBtn.type = "button";
+    this.reportNavBtn.className = "wb-settings-nav-btn active";
+    this.reportNavBtn.textContent = "Report";
+    this.reportNavBtn.onclick = () => {
+      setActiveNav(this.reportNavBtn);
+      showOnly(opts.reportPane);
+      this.renderReportTable();
+    };
+    navBtns.push(this.reportNavBtn);
+    opts.sidebar.appendChild(this.reportNavBtn);
 
     for (const meta of RUNTIME_SUITES) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className =
-        meta.suite === this.activeSuite ? "wb-settings-nav-btn active" : "wb-settings-nav-btn";
+      btn.className = "wb-settings-nav-btn";
       btn.textContent = meta.navLabel;
       btn.onclick = () => {
         this.activeSuite = meta.suite;
         setActiveNav(btn);
-        opts.runtimePane.classList.remove("hidden");
-        opts.soliPane.classList.add("hidden");
+        showOnly(opts.runtimePane);
         opts.runtimeTitle.textContent = meta.title;
         opts.runtimeSub.textContent = meta.subtitle;
+        opts.runtimeCategory.textContent = meta.category;
+        opts.runtimeTarget.textContent = meta.target;
         opts.runBtn.textContent = meta.runLabel;
         opts.optRow.classList.toggle("hidden", !meta.hasAudioOption);
       };
@@ -359,11 +537,13 @@ export class BenchWidget implements PanelWidget {
     soliTabBtn.textContent = "Solitaire";
     soliTabBtn.onclick = () => {
       setActiveNav(soliTabBtn);
-      opts.soliPane.classList.remove("hidden");
-      opts.runtimePane.classList.add("hidden");
+      showOnly(opts.soliPane);
       if (!this.soliMounted) {
         this.soliMounted = true;
-        this.soliView = new SoliBenchView((busy) => this.ctx?.setBusy(busy));
+        this.soliView = new SoliBenchView(
+          (busy) => this.ctx?.setBusy(busy),
+          (summary) => this.recordSolitaireEntry(summary),
+        );
         this.soliView.mount(opts.soliHost);
       } else {
         void this.soliView?.refreshProviderGate();
@@ -381,7 +561,7 @@ export class BenchWidget implements PanelWidget {
     this.statusEl.className = "bench-status";
     this.statusEl.setAttribute("role", "status");
     this.statusEl.setAttribute("aria-live", "polite");
-    this.statusEl.textContent = "Ready. Click Run above to measure live local latency.";
+    this.statusEl.textContent = "Ready. Click Run above to measure live local performance.";
 
     this.progressWrapEl = document.createElement("div");
     this.progressWrapEl.className = "wg-progress hidden";
@@ -491,6 +671,7 @@ export class BenchWidget implements PanelWidget {
   }
 
   private renderEnvironment(hw: BenchHardwareInfo): void {
+    this.latestHw = hw;
     this.mdEnvLines = [
       `CPU: ${hw.cpuModel} (${hw.physicalCores}C/${hw.logicalCores}T, ${hw.simd}, ${hw.osArch})`,
       `TTS: ${hw.skin} | ${hw.ttsModel} (${hw.ttsQuant}) | steer=${hw.ttsSteerMode} hybrid=${hw.ttsHybridMode} dsp=${hw.ttsDsp}`,
@@ -498,6 +679,9 @@ export class BenchWidget implements PanelWidget {
     ];
     this.envEl.textContent = this.mdEnvLines.join("\n");
     this.envEl.classList.remove("hidden");
+
+    this.reportEnvEl.textContent = this.mdEnvLines.join("\n");
+    this.reportEnvEl.classList.remove("hidden");
   }
 
   private ensureTable(columns: string[]): HTMLTableSectionElement {
@@ -549,9 +733,26 @@ export class BenchWidget implements PanelWidget {
     }
   }
 
-  private async runSuite(suite: BenchSuite): Promise<void> {
+  private async runModelSuite(): Promise<void> {
     if (this.running) {
       return;
+    }
+    setStatusWithSpinner(this.reportStatusEl, "Running Model Suite (1/2: LLM Bench)...", true);
+    const llmOk = await this.runSuite("llm", true);
+    if (!llmOk) {
+      this.reportStatusEl.textContent = "Model Suite halted during LLM Bench.";
+      return;
+    }
+    setStatusWithSpinner(this.reportStatusEl, "Running Model Suite (2/2: Tool Calling Bench)...", true);
+    const toolsOk = await this.runSuite("tools", true);
+    this.reportStatusEl.textContent = toolsOk
+      ? "Model Suite complete — LLM Bench & Tool Calling Bench logged below. Switch models or run Solitaire to compare."
+      : "Model Suite halted during Tool Calling Bench.";
+  }
+
+  private async runSuite(suite: BenchSuite, quietReportStatus = false): Promise<boolean> {
+    if (this.running) {
+      return false;
     }
     this.stopAudio();
     this.resetView();
@@ -569,6 +770,9 @@ export class BenchWidget implements PanelWidget {
         this.appendTableRow(msg.pass, msg.cols, msg.detail);
       } else if (msg.event === "progress") {
         setStatusWithSpinner(this.statusEl, `${msg.step}: ${msg.detail}`, true);
+        if (quietReportStatus) {
+          setStatusWithSpinner(this.reportStatusEl, `${suite.toUpperCase()} — ${msg.step}: ${msg.detail}`, true);
+        }
       } else if (msg.event === "audioChunk") {
         this.enqueueWavChunk(msg.wav_base64);
       }
@@ -576,14 +780,16 @@ export class BenchWidget implements PanelWidget {
 
     try {
       let summary: BenchSummary;
-      if (suite === "tts" || suite === "tts-ab") {
+      if (suite === "tts") {
         summary = await invoke<BenchSummary>("bench_run_tts", {
           playAudio: this.playAudioCb.checked,
-          compareQ40: suite === "tts-ab",
+          compareQ40: false,
           onEvent,
         });
       } else if (suite === "llm") {
         summary = await invoke<BenchSummary>("bench_run_llm", { onEvent });
+      } else if (suite === "tools") {
+        summary = await invoke<BenchSummary>("bench_run_tools", { onEvent });
       } else if (suite === "ranker") {
         summary = await invoke<BenchSummary>("bench_run_ranker", { onEvent });
       } else {
@@ -595,11 +801,229 @@ export class BenchWidget implements PanelWidget {
       this.statusEl.textContent = summary.cancelled
         ? `Cancelled after ${summary.totalMs} ms.`
         : `Done (${summary.suite.toUpperCase()}) in ${summary.totalMs} ms.`;
+      if (!summary.cancelled && this.mdRows.length > 0) {
+        this.recordRuntimeEntry(suite, summary.totalMs);
+      }
+      return !summary.cancelled;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.statusEl.textContent = `Error: ${msg}`;
+      if (quietReportStatus) {
+        this.reportStatusEl.textContent = `Error (${suite.toUpperCase()}): ${msg}`;
+      }
+      return false;
     } finally {
       this.setRunning(false);
+    }
+  }
+
+  private recordRuntimeEntry(suite: BenchSuite, totalMs: number): void {
+    const meta = RUNTIME_SUITES.find((m) => m.suite === suite);
+    const suiteLabel = meta?.navLabel ?? suite.toUpperCase();
+    const category = meta?.category ?? "Bench";
+    const hw = this.latestHw;
+    const modelLabel =
+      suite === "tts"
+        ? hw
+          ? `${hw.ttsModel} (${hw.ttsQuant})`
+          : "Pocket TTS"
+        : suite === "ranker"
+          ? this.mdRows[0]?.[1] ?? "ONNX Ranker"
+          : hw
+            ? `${hw.llmModel} (${hw.llmBackend})`
+            : "Active LLM";
+
+    let badgeText = "DONE";
+    let tierClass = "tier-pass";
+    let headline = `${this.mdRows.length} pass(es) · ${totalMs} ms`;
+
+    if (suite === "tools") {
+      const gradeRow = this.mdRows.at(-1);
+      const letter = gradeRow?.[6] ?? "F";
+      const score = gradeRow?.[5] ?? "0/100";
+      const passRate = gradeRow?.[1] ?? "";
+      const p95 = gradeRow?.[4] ?? "";
+      const parser = gradeRow?.[3] ?? "";
+      badgeText = `${letter} (${score})`;
+      tierClass = letterToTierClass(letter);
+      headline = `${passRate} · ${p95} · ${parser}`;
+    } else if (suite === "llm") {
+      const plainRow = this.mdRows[0];
+      const emoRow = this.mdRows[1];
+      const genTps = plainRow?.[4] ?? "--";
+      const tags = emoRow?.[6] ?? "n/a";
+      const tagsPass = tags.includes("PASS");
+      badgeText = tagsPass ? "PASS" : "WARN";
+      tierClass = tagsPass ? "tier-pass" : "tier-warn";
+      headline = `Gen ${genTps} t/s · Tags ${tags} · ${totalMs} ms`;
+    } else if (suite === "tts") {
+      const warmRow = this.mdRows[1] ?? this.mdRows[0];
+      const ttfa = warmRow?.[2] ?? "--";
+      const rtf = warmRow?.[5] ?? "--";
+      const speed = warmRow?.[6] ?? "--";
+      badgeText = "PASS";
+      tierClass = "tier-pass";
+      headline = `Warm TTFA ${ttfa} · RTF ${rtf} (${speed})`;
+    } else if (suite === "e2e") {
+      const lastRow = this.mdRows.at(-1);
+      badgeText = "PASS";
+      tierClass = "tier-pass";
+      headline = `Total ${totalMs} ms · ${lastRow?.[0] ?? "E2E"}`;
+    } else if (suite === "ranker") {
+      badgeText = "PASS";
+      tierClass = "tier-pass";
+      headline = `${this.mdRows.length} checks · ${totalMs} ms`;
+    }
+
+    const mdLines = [`### ${suiteLabel} — ${modelLabel} (${badgeText})`];
+    if (this.mdHeaders.length > 0) {
+      mdLines.push(`| ${this.mdHeaders.join(" | ")} |`);
+      mdLines.push(`| ${this.mdHeaders.map(() => "---").join(" | ")} |`);
+    }
+    for (const r of this.mdRows) {
+      mdLines.push(`| ${r.join(" | ")} |`);
+    }
+    if (this.mdDetails.length > 0) {
+      mdLines.push("", ...this.mdDetails);
+    }
+
+    this.reportEntries.push({
+      timestamp: nowTimeLabel(),
+      suiteLabel,
+      category,
+      modelLabel,
+      headline,
+      badgeText,
+      tierClass,
+      markdownSection: mdLines.join("\n"),
+    });
+    this.renderReportTable();
+  }
+
+  private recordSolitaireEntry(summary: RunSummary): void {
+    const prov = summary.grade.provisional ? " · Prov" : "";
+    const badgeText = `${summary.grade.letter} (${summary.grade.score}/100${prov})`;
+    const tierClass = letterToTierClass(summary.grade.letter);
+    const headline = `${summary.qualification.verdict} · Avg ${summary.avg_foundation_cards.toFixed(1)}/52 · Illegal ${(summary.metrics.illegal_move_rate * 100).toFixed(1)}% · P95 ${summary.metrics.latency_p95_ms} ms`;
+
+    const bd = summary.grade.breakdown;
+    const mdLines = [
+      `### Solitaire — ${summary.player_label} (${badgeText})`,
+      "| Verdict | Grade | Deals | Avg Foundations | Illegal Rate | Cycle Rate | P95 Latency |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+      `| ${summary.qualification.verdict} | ${badgeText} | ${summary.games.length} | ${summary.avg_foundation_cards.toFixed(1)} / 52 | ${(summary.metrics.illegal_move_rate * 100).toFixed(2)}% | ${(summary.metrics.cycle_stagnation_rate * 100).toFixed(1)}% | ${summary.metrics.latency_p95_ms} ms |`,
+      "",
+      `- **Breakdown:** Validity ${bd.validity.toFixed(1)}/35 · Progress ${bd.progress.toFixed(1)}/35 · Stability ${bd.stability.toFixed(1)}/15 · Speed ${bd.speed.toFixed(1)}/15`,
+    ];
+
+    this.reportEntries.push({
+      timestamp: nowTimeLabel(),
+      suiteLabel: "Solitaire",
+      category: "Endurance / Loop Eval",
+      modelLabel: summary.player_label,
+      headline,
+      badgeText,
+      tierClass,
+      markdownSection: mdLines.join("\n"),
+    });
+    this.renderReportTable();
+  }
+
+  private renderReportTable(): void {
+    this.reportNavBtn.textContent =
+      this.reportEntries.length > 0 ? `Report (${this.reportEntries.length})` : "Report";
+    this.reportCopyBtn.disabled = this.reportEntries.length === 0;
+    this.reportTableWrapEl.innerHTML = "";
+
+    if (this.reportEntries.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "bench-report-empty";
+      empty.textContent =
+        "No benchmark entries recorded yet. Click Run Model Suite above or run any test from the sidebar — each result will appear here for side-by-side comparison and Markdown export.";
+      this.reportTableWrapEl.appendChild(empty);
+      return;
+    }
+
+    const table = document.createElement("table");
+    table.className = "bench-table";
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const col of ["Time", "Test", "Model / Profile", "Key Metrics", "Grade / Status"]) {
+      const th = document.createElement("th");
+      th.textContent = col;
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+
+    const tbody = document.createElement("tbody");
+    for (const entry of this.reportEntries) {
+      const tr = document.createElement("tr");
+
+      const tdTime = document.createElement("td");
+      tdTime.textContent = entry.timestamp;
+
+      const tdTest = document.createElement("td");
+      tdTest.className = "bench-cell-label";
+      tdTest.textContent = entry.suiteLabel;
+      tdTest.title = entry.category;
+
+      const tdModel = document.createElement("td");
+      tdModel.textContent = entry.modelLabel;
+
+      const tdMetrics = document.createElement("td");
+      tdMetrics.textContent = entry.headline;
+
+      const tdBadge = document.createElement("td");
+      const badge = document.createElement("span");
+      badge.className = `bench-report-badge ${entry.tierClass}`;
+      badge.textContent = entry.badgeText;
+      tdBadge.appendChild(badge);
+
+      tr.append(tdTime, tdTest, tdModel, tdMetrics, tdBadge);
+      tbody.appendChild(tr);
+    }
+
+    table.append(thead, tbody);
+    this.reportTableWrapEl.appendChild(table);
+  }
+
+  private async copyFullReport(): Promise<void> {
+    if (this.reportEntries.length === 0) {
+      return;
+    }
+    const lines: string[] = ["# Word Gremlin Benchmark Report", ""];
+    if (this.mdEnvLines.length > 0) {
+      lines.push("## Environment", ...this.mdEnvLines.map((l) => `- ${l}`), "");
+    }
+    lines.push(
+      "## Summary Comparison",
+      "| Time | Test | Category | Model / Profile | Key Metrics | Grade / Status |",
+      "| --- | --- | --- | --- | --- | --- |",
+    );
+    for (const e of this.reportEntries) {
+      lines.push(
+        `| ${e.timestamp} | ${e.suiteLabel} | ${e.category} | ${e.modelLabel} | ${e.headline} | ${e.badgeText} |`,
+      );
+    }
+    lines.push("", "## Detailed Entries", "");
+    for (const e of this.reportEntries) {
+      lines.push(e.markdownSection, "");
+    }
+
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      const prev = this.reportCopyBtn.lastChild;
+      if (prev) {
+        prev.textContent = "Copied";
+      }
+      this.reportCopyResetTimer.schedule(1200, () => {
+        if (prev) {
+          prev.textContent = "Copy Full Report";
+        }
+      });
+    } catch (err) {
+      logIpcError("bench.copyFullReport", err);
+      this.reportStatusEl.textContent = "Clipboard copy failed.";
     }
   }
 
@@ -632,8 +1056,8 @@ export class BenchWidget implements PanelWidget {
           prev.textContent = "Copy Markdown";
         }
       });
-    } catch (err: unknown) {
-      logIpcError("bench.copyMarkdown", err);
+    } catch (err) {
+      logIpcError("bench.copyResults", err);
       this.statusEl.textContent = "Clipboard copy failed.";
     }
   }

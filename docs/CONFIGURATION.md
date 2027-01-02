@@ -257,6 +257,7 @@ Word Gremlin checks each provider's environment variable first, then falls back 
 | Local Model | Quant | Size | Context | Good For |
 | :--- | :--- | :--- | :--- | :--- |
 | `Qwen3.5-4B-Q3_K_M.gguf` | `Q3_K_M` | ~2.1 GB | 8192 | Highest-quality 4 GB Vulkan GPU chat & MCP tool calling |
+| `gemma-4-E2B-it-Q4_K_M.gguf` | `Q4_K_M` | ~2.9 GB | 8192 | Fast Gemma 4 E2B instruction-tuned local chat & structured tasks (`unsloth/gemma-4-E2B-it-GGUF:Q4_K_M`) |
 | `Phi-4-mini-instruct-Q4_K_M.gguf` | `Q4_K_M` | ~2.5 GB | 8192 | Strong 3.8B instruction following, reasoning & structured edits (`unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M`) |
 | `Spark-X2.6-4B-Q4_K_M.gguf` | `Q4_K_M` | ~3.5 GB | 8192 | High-capability 4B on-device agent, coding & tool-calling model (`XHToken/Spark-X2.6-4B-GGUF:Q4_K_M`) |
 | `Qwen3.5-2B-Q4_K_M.gguf` | `Q4_K_M` | ~1.2 GB | 8192 | Balanced default for both CPU-only and 4 GB GPU tool calling |

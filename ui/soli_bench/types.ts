@@ -97,6 +97,21 @@ export interface QualificationReport {
   failed_rules: string[];
 }
 
+export interface FitnessBreakdown {
+  validity: number;
+  progress: number;
+  stability: number;
+  speed: number;
+}
+
+export interface FitnessGrade {
+  letter: string;
+  score: number;
+  provisional: boolean;
+  capped_by_abort: boolean;
+  breakdown: FitnessBreakdown;
+}
+
 export interface RunSummary {
   player_label: string;
   games: GameEndSummary[];
@@ -105,6 +120,7 @@ export interface RunSummary {
   total_repeat_moves: number;
   total_guardrail_assists: number;
   qualification: QualificationReport;
+  grade: FitnessGrade;
   trace_path: string | null;
 }
 
@@ -186,6 +202,17 @@ function isGameEndSummary(val: unknown): val is GameEndSummary {
   );
 }
 
+function isFitnessGrade(val: unknown): val is FitnessGrade {
+  return (
+    isRecord(val) &&
+    typeof val.letter === "string" &&
+    typeof val.score === "number" &&
+    typeof val.provisional === "boolean" &&
+    typeof val.capped_by_abort === "boolean" &&
+    isRecord(val.breakdown)
+  );
+}
+
 function isRunSummary(val: unknown): val is RunSummary {
   if (!isRecord(val)) {
     return false;
@@ -197,7 +224,8 @@ function isRunSummary(val: unknown): val is RunSummary {
     typeof val.avg_foundation_cards === "number" &&
     typeof val.total_repeat_moves === "number" &&
     typeof val.total_guardrail_assists === "number" &&
-    isRecord(val.qualification)
+    isRecord(val.qualification) &&
+    isFitnessGrade(val.grade)
   );
 }
 

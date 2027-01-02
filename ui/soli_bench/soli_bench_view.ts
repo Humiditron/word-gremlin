@@ -128,9 +128,14 @@ export class SoliBenchView {
   private activePlayerLabel = "Idle";
   private lastTracePath: string | null = null;
   private onBusyChange: (busy: boolean) => void;
+  private onSummary: ((summary: RunSummary) => void) | undefined;
 
-  public constructor(onBusyChange: (busy: boolean) => void) {
+  public constructor(
+    onBusyChange: (busy: boolean) => void,
+    onSummary?: (summary: RunSummary) => void,
+  ) {
     this.onBusyChange = onBusyChange;
+    this.onSummary = onSummary;
   }
 
   public mount(container: HTMLElement): void {
@@ -490,6 +495,7 @@ export class SoliBenchView {
         this.lastTracePath = ev.summary.trace_path;
         this.setPlayerLabel(ev.summary.player_label);
         this.renderScorecard(ev.summary);
+        this.onSummary?.(ev.summary);
         return;
       }
       this.setStatus(`Cancelled after ${ev.completed_seeds} completed deal(s).`);
@@ -782,12 +788,27 @@ export class SoliBenchView {
     badge.textContent = summary.qualification.verdict;
     badge.title = METRIC_TOOLTIPS.verdict;
 
+    const gradeEl = document.createElement("span");
+    const tierChar = summary.grade.letter.charAt(0).toLowerCase();
+    const tierClass = ["a", "b", "c", "d", "f"].includes(tierChar) ? `grade-${tierChar}` : "grade-f";
+    gradeEl.className = `soli-grade-badge ${tierClass}`;
+    const provTag = summary.grade.provisional ? " · Prov" : "";
+    gradeEl.textContent = `${summary.grade.letter} (${summary.grade.score}/100${provTag})`;
+    const bd = summary.grade.breakdown;
+    const capNote = summary.grade.capped_by_abort
+      ? " [Capped at C+ due to ILLEGAL/CYCLE ABORT]"
+      : "";
+    const provNote = summary.grade.provisional
+      ? " (Provisional: <5 seeds; run Smoke5 or Bench20 for an official grade)"
+      : "";
+    gradeEl.title = `Agentic Loop Fitness: Validity ${bd.validity.toFixed(1)}/35 · Progress ${bd.progress.toFixed(1)}/35 · Stability ${bd.stability.toFixed(1)}/15 · Speed ${bd.speed.toFixed(1)}/15${capNote}${provNote}`;
+
     const modelLbl = document.createElement("span");
     modelLbl.className = "soli-pile-label";
     modelLbl.textContent =
       summary.player_label.length > 0 ? summary.player_label : this.activePlayerLabel;
 
-    left.append(badge, modelLbl);
+    left.append(badge, gradeEl, modelLbl);
     header.appendChild(left);
 
     if (summary.trace_path !== null && summary.trace_path.length > 0) {

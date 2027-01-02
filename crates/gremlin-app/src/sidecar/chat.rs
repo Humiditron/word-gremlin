@@ -43,6 +43,19 @@ const TOOL_CALL_SYSTEM_TEMPLATE: &str = "\n\n## Tool Calling Protocol\n\
 - If no tool is needed, answer directly without calling any tool.\n\n\
 Available MCP tools:";
 
+/// Result of a single-turn synthetic tool-calling probe (`bench_run_tools`).
+#[derive(Debug, Clone)]
+pub struct ToolCallProbeResult {
+    /// Parsed OpenAI-format tool call objects (`native` or `<tool_call>` fallback).
+    pub tool_calls: Vec<Value>,
+    /// True when tool calls were recovered from inline `<tool_call>` XML tags instead of native `tool_calls`.
+    pub used_fallback_parser: bool,
+    /// Raw assistant text content (used to verify no-tool restraint).
+    pub content: String,
+    /// Optional llama.cpp timing metrics.
+    pub metrics: Option<LlmReplyMetrics>,
+}
+
 #[derive(Clone, Copy)]
 struct ChatTurnOptions {
     allow_tools: bool,
@@ -137,6 +150,82 @@ impl SidecarSupervisor {
             true,
         )
         .await
+    }
+
+    /// Runs a single-turn synthetic tool-calling probe through the active LLM endpoint using
+    /// Word Gremlin's real tool-calling system template and native/XML fallback parser without
+    /// executing any side-effectful MCP servers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if reading config fails, sidecar startup fails, or the HTTP request fails.
+    pub async fn bench_tool_call_probe(
+        &self,
+        prompt: &str,
+        tools_schema: &Value,
+        tool_summaries: &[(String, String)],
+        tool_names: &[&str],
+    ) -> Result<ToolCallProbeResult, SidecarError> {
+        let cfg = self.config_snapshot()?;
+        self.ensure_started().await?;
+        self.touch_activity();
+
+        let remote_cfg = cfg.llm.active_remote_config();
+        let remote_auth = match remote_cfg {
+            Some((_, remote)) => Some(remote.resolve_api_key()?.0),
+            None => None,
+        };
+        let url = match remote_cfg {
+            Some((_, remote)) => {
+                format!("{}/chat/completions", remote.base_url.trim_end_matches('/'))
+            }
+            None => format!("{}/v1/chat/completions", self.endpoint_base()),
+        };
+
+        let opts = ChatTurnOptions {
+            allow_tools: true,
+            expressive_prosody: false,
+            bench_mode: true,
+            max_tokens: 512,
+        };
+        let messages = self.build_initial_chat_messages(
+            &cfg,
+            remote_cfg.is_some(),
+            (
+                prompt,
+                "You are a precise tool-calling assistant. Follow the tool schema strictly.",
+            ),
+            opts,
+            tool_summaries,
+        );
+        let body = build_chat_turn_body(&cfg, remote_cfg, &messages, opts, Some(tools_schema));
+        let empty_headers = HashMap::new();
+        let extra_headers = remote_cfg.map_or(&empty_headers, |(_, r)| &r.extra_headers);
+
+        let resp = self
+            .llm_transport
+            .post_json(&url, remote_auth.as_deref(), extra_headers, &body)
+            .await?;
+        let val = parse_chat_turn_response(resp, remote_cfg.map(|(p, _)| p))?;
+        self.touch_activity();
+
+        let mut synthetic_routes: HashMap<String, (String, Vec<String>)> =
+            HashMap::with_capacity(tool_names.len());
+        for &name in tool_names {
+            synthetic_routes.insert(name.to_string(), ("bench".to_string(), Vec::new()));
+        }
+
+        let msg = &val["choices"][0]["message"];
+        let (tool_calls, used_fallback_parser) = extract_tool_calls(msg, &synthetic_routes);
+        let content = extract_message_content(msg);
+        let metrics = extract_reply_metrics(&val);
+
+        Ok(ToolCallProbeResult {
+            tool_calls,
+            used_fallback_parser,
+            content,
+            metrics,
+        })
     }
 
     #[expect(

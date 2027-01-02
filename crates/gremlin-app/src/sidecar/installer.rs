@@ -211,6 +211,17 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
     },
     ModelProfile {
         num: 2,
+        key: "gemma-4-E2B-it-Q4_K_M.gguf",
+        label: "Gemma4 E2B IT (Q4_K_M)",
+        backend: "",
+        n_gpu_layers: 0,
+        ctx_size: 8192,
+        filename: "gemma-4-E2B-it-Q4_K_M.gguf",
+        size_hint: "~2.9 GB",
+        url: "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf",
+    },
+    ModelProfile {
+        num: 3,
         key: "Phi-4-mini-instruct-Q4_K_M.gguf",
         label: "Phi-4 Mini Instruct (Q4_K_M)",
         backend: "",
@@ -221,7 +232,7 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         url: "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf",
     },
     ModelProfile {
-        num: 3,
+        num: 4,
         key: "Spark-X2.6-4B-Q4_K_M.gguf",
         label: "Spark-X2.6 4B (Q4_K_M)",
         backend: "",
@@ -232,7 +243,7 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         url: "https://huggingface.co/XHToken/Spark-X2.6-4B-GGUF/resolve/main/Spark-X2.6-4B-Q4_K_M.gguf",
     },
     ModelProfile {
-        num: 4,
+        num: 5,
         key: "Qwen3.5-2B-Q4_K_M.gguf",
         label: "Qwen3.5 2B (Q4_K_M)",
         backend: "",
@@ -243,7 +254,7 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         url: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
     },
     ModelProfile {
-        num: 5,
+        num: 6,
         key: "LFM3-1.7B-QAD-Q4_0.gguf",
         label: "LFM3 1.7B QAD (Q4_0)",
         backend: "",
@@ -254,7 +265,7 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-QAD-Q4_0.gguf",
     },
     ModelProfile {
-        num: 6,
+        num: 7,
         key: "Qwen3.5-0.8B-Q6_K.gguf",
         label: "Qwen3.5 0.8B (Q6_K)",
         backend: "",

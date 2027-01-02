@@ -147,6 +147,34 @@ pub struct QualificationReport {
     pub failed_rules: Vec<String>,
 }
 
+/// Four-component sub-score breakdown for [`FitnessGrade`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FitnessBreakdown {
+    /// Rule validity score (`0.0..=35.0`, derived from `illegal_move_rate`).
+    pub validity: f64,
+    /// Board progress score (`0.0..=35.0`, derived from `avg_foundation_cards` + `win_rate`).
+    pub progress: f64,
+    /// Loop stability score (`0.0..=15.0`, derived from `cycle_stagnation_rate` + repeats).
+    pub stability: f64,
+    /// Responsiveness score (`0.0..=15.0`, derived from `latency_p95_ms`).
+    pub speed: f64,
+}
+
+/// Formal 0-100 fitness score and letter grade (`A+` through `F`) for a Soli-Bench run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FitnessGrade {
+    /// Letter grade (`A+`, `A`, `A-`, `B+`, `B`, `B-`, `C+`, `C`, `C-`, `D`, `F`).
+    pub letter: String,
+    /// Composite fitness score (`0..=100`).
+    pub score: u8,
+    /// True when fewer than 5 deals were evaluated (e.g. Single Seed).
+    pub provisional: bool,
+    /// True when an `ILLEGAL_ABORT` or `CYCLE_ABORT` capped the grade at `C+` (`69`).
+    pub capped_by_abort: bool,
+    /// Individual component scores summing to the uncapped total.
+    pub breakdown: FitnessBreakdown,
+}
+
 /// Evaluates aggregate run metrics against a [`QualificationPolicy`] with zero silent fallbacks.
 ///
 /// # Returns
@@ -212,6 +240,67 @@ pub fn evaluate_qualification(
     })
 }
 
+/// Maps a `0..=100` numeric fitness score to a standard letter grade (`A+` through `F`).
+#[must_use]
+pub const fn score_to_letter_grade(score: u8) -> &'static str {
+    match score {
+        95..=100 => "A+",
+        90..=94 => "A",
+        85..=89 => "A-",
+        80..=84 => "B+",
+        75..=79 => "B",
+        70..=74 => "B-",
+        65..=69 => "C+",
+        60..=64 => "C",
+        55..=59 => "C-",
+        50..=54 => "D",
+        _ => "F",
+    }
+}
+
+/// Computes a formal 0-100 [`FitnessGrade`] (`A+` through `F`) from completed run metrics.
+#[must_use]
+pub fn evaluate_fitness_grade(
+    metrics: &AggregateMetrics,
+    avg_foundation_cards: f64,
+    seed_count: usize,
+    had_abort: bool,
+    total_repeats: u32,
+) -> FitnessGrade {
+    let validity = 35.0 * (1.0 - (metrics.illegal_move_rate / 0.12).clamp(0.0, 1.0));
+    let progress = 25.0 * (avg_foundation_cards / 26.0).clamp(0.0, 1.0)
+        + 10.0 * metrics.win_rate.clamp(0.0, 1.0);
+    let repeat_penalty = (f64::from(total_repeats) * 0.5).min(5.0);
+    let stability = (15.0 * (1.0 - metrics.cycle_stagnation_rate.clamp(0.0, 1.0)) - repeat_penalty)
+        .clamp(0.0, 15.0);
+    let speed = if metrics.latency_p95_ms <= 1_000 {
+        15.0
+    } else if metrics.latency_p95_ms >= 5_000 {
+        0.0
+    } else {
+        15.0 * (1.0 - ((metrics.latency_p95_ms - 1_000) as f64 / 4_000.0))
+    };
+
+    let raw_score = (validity + progress + stability + speed)
+        .clamp(0.0, 100.0)
+        .round() as u8;
+    let capped_by_abort = had_abort && raw_score > 69;
+    let score = if capped_by_abort { 69 } else { raw_score };
+
+    FitnessGrade {
+        letter: score_to_letter_grade(score).to_string(),
+        score,
+        provisional: seed_count < 5,
+        capped_by_abort,
+        breakdown: FitnessBreakdown {
+            validity,
+            progress,
+            stability,
+            speed,
+        },
+    }
+}
+
 fn validate_unit_interval(name: &str, value: f64) -> Result<(), BenchError> {
     if !value.is_finite() || !(0.0..=1.0).contains(&value) {
         return Err(BenchError::InvalidParameter(format!(
@@ -250,6 +339,27 @@ mod tests {
                 failed_rules: Vec::new(),
             })
         );
+    }
+
+    #[test]
+    fn fitness_grade_scores_a_plus_and_caps_aborts() {
+        let elite = AggregateMetrics {
+            win_rate: 1.0,
+            illegal_move_rate: 0.0,
+            cycle_stagnation_rate: 0.0,
+            latency_p95_ms: 850,
+        };
+        let grade = evaluate_fitness_grade(&elite, 52.0, 5, false, 0);
+        assert_eq!(grade.letter, "A+");
+        assert_eq!(grade.score, 100);
+        assert!(!grade.provisional);
+        assert!(!grade.capped_by_abort);
+
+        let aborted = evaluate_fitness_grade(&elite, 30.0, 1, true, 0);
+        assert_eq!(aborted.letter, "C+");
+        assert_eq!(aborted.score, 69);
+        assert!(aborted.provisional);
+        assert!(aborted.capped_by_abort);
     }
 
     #[test]

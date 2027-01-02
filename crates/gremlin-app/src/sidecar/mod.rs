@@ -36,6 +36,7 @@ mod installer;
 mod mcp;
 mod process;
 
+pub use self::chat::ToolCallProbeResult;
 pub use self::installer::{BACKEND_PRESETS, ModelProfileStatus};
 pub use self::mcp::{
     McpOverview, McpSessionPool, add_user_mcp_server, remove_user_mcp_server,

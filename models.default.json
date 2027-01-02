@@ -10,6 +10,15 @@
       "url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q3_K_M.gguf"
     },
     {
+      "key": "gemma-4-E2B-it-Q4_K_M.gguf",
+      "label": "Gemma4 E2B IT (Q4_K_M)",
+      "filename": "gemma-4-E2B-it-Q4_K_M.gguf",
+      "size_hint": "~2.9 GB",
+      "ctx_size": 8192,
+      "n_gpu_layers": 0,
+      "url": "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf"
+    },
+    {
       "key": "Phi-4-mini-instruct-Q4_K_M.gguf",
       "label": "Phi-4 Mini Instruct (Q4_K_M)",
       "filename": "Phi-4-mini-instruct-Q4_K_M.gguf",
