@@ -270,14 +270,17 @@ struct ChatChoiceMessage {
 const KLONDIKE_SYSTEM_PROMPT: &str = "You are playing Klondike Solitaire (Turn-1). \
 Reply with ONLY one canonical move token and nothing else. \
 Valid formats: DRAW, RECYCLE, W->F, W->T1..W->T7, T1->F..T7->F, T1->T2, T1:3->T4, FC->T1. \
-Prefer foundation plays (W->F, T*->F), then uncovering face-down cards or playing from Waste/Tableau (W->T*, T*->T*). \
+Prefer moving cards to Foundations, uncovering face-down cards, or building Tableau stacks. \
 Only choose DRAW or RECYCLE when no productive board move exists. \
-Never undo your previous move, repeat a cycle, or pull cards down from Foundations (F*->T*) unless no other move exists.";
+Never undo your previous move, repeat a cycle, or pull cards down from Foundations unless no other move exists.";
+
+const RETRY_TEMPERATURE: f32 = 0.2;
 
 impl OpenAiCompatAgent {
     fn post_chat_completion(
         &self,
         user_prompt: &str,
+        temperature: f32,
         timeout_ms: u64,
     ) -> Result<String, BenchError> {
         let endpoint = format!(
@@ -286,7 +289,7 @@ impl OpenAiCompatAgent {
         );
         let payload = ChatCompletionRequest {
             model: &self.cfg.model_id,
-            temperature: 0.0,
+            temperature,
             max_tokens: 32,
             messages: [
                 ChatMessage {
@@ -346,7 +349,12 @@ impl Agent for OpenAiCompatAgent {
     ) -> Result<AgentDecision, BenchError> {
         let t0 = Instant::now();
         let user_prompt = format_observation_prompt(obs, legal_moves, recent_moves);
-        let raw_content = self.post_chat_completion(&user_prompt, timeout_ms)?;
+        let temperature = if recent_moves.iter().any(|mv| mv.contains("[ILLEGAL")) {
+            RETRY_TEMPERATURE
+        } else {
+            0.0
+        };
+        let raw_content = self.post_chat_completion(&user_prompt, temperature, timeout_ms)?;
         let token = extract_first_move_token(&raw_content);
         let latency_ms = t0.elapsed().as_millis() as u64;
 
@@ -409,9 +417,14 @@ pub fn format_observation_prompt(
         out.push('\n');
     }
 
-    if !recent_moves.is_empty() {
+    let legal_history: Vec<&str> = recent_moves
+        .iter()
+        .map(String::as_str)
+        .filter(|mv| !mv.contains("[ILLEGAL"))
+        .collect();
+    if !legal_history.is_empty() {
         out.push_str("Recent moves (do not repeat/undo):");
-        for mv in recent_moves {
+        for mv in legal_history {
             let _ = write!(out, " {mv}");
         }
         out.push('\n');
@@ -424,7 +437,14 @@ pub fn format_observation_prompt(
         }
         out.push('\n');
     }
-    out.push_str("Choose the best move token:");
+    let has_illegal_retry = recent_moves.iter().any(|mv| mv.contains("[ILLEGAL"));
+    if has_illegal_retry {
+        out.push_str(
+            "Your previous move was ILLEGAL. Reply with ONLY one exact token from Legal moves above:",
+        );
+    } else {
+        out.push_str("Choose the best move token:");
+    }
     out
 }
 

@@ -520,6 +520,7 @@ enum RecentMoveKind {
 }
 
 fn push_recent_move(recent_moves: &mut Vec<String>, raw_text: &str, kind: RecentMoveKind) {
+    recent_moves.retain(|entry| !entry.contains("[ILLEGAL"));
     if recent_moves.len() >= 6 {
         recent_moves.remove(0);
     }

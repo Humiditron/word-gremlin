@@ -356,7 +356,7 @@ export class BenchWidget implements PanelWidget {
     const soliTabBtn = document.createElement("button");
     soliTabBtn.type = "button";
     soliTabBtn.className = "wb-settings-nav-btn";
-    soliTabBtn.textContent = "Soli-Bench";
+    soliTabBtn.textContent = "Solitaire";
     soliTabBtn.onclick = () => {
       setActiveNav(soliTabBtn);
       opts.soliPane.classList.remove("hidden");
